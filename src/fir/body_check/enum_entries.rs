@@ -1,8 +1,7 @@
 //! Checked representation of enum-entry reads.
 //!
-//! Resolution supplies the exact entry declaration when it belongs to this module. A read from
-//! code lexically owned by that declaration uses the already-recorded receiver/capture graph;
-//! every other entry read remains a target-realized static value.
+//! An entry is a static value, except inside its own class, where resolution selects that class's
+//! instance as the receiver and the read goes through the ordinary receiver/capture graph.
 
 use super::*;
 
@@ -12,109 +11,22 @@ impl BodyFirChecker<'_> {
         expression: ExprId,
         entry: &crate::resolve::ResolvedEnumEntry,
     ) -> Result<FirExprKind, BodyCheckFailure> {
-        let ordinary = || FirExprKind::EnumEntry {
+        // Read with the entry's own type, the receiver is cast to the enum as any entry read is.
+        if let Some(selected) = entry.own_receiver.as_ref() {
+            let cause = self.expression_origin(expression)?;
+            let span = self.file.expr_span(expression);
+            if let Some(receiver) = self.materialize_implicit_receiver(cause, span, selected)? {
+                if let Some(value) = self.body.expr(receiver.value) {
+                    return Ok(value.kind.clone());
+                }
+            }
+        }
+        Ok(FirExprKind::EnumEntry {
             classifier: entry.classifier,
             ordinal: entry.ordinal,
             name: entry.name.clone().into_boxed_str(),
             self_receiver: None,
-        };
-        let Some(declaration) = entry.declaration else {
-            return Ok(ordinary());
-        };
-        let expected_owner = crate::fir::EnclosingInstanceOwner {
-            declaration,
-            kind: crate::fir::EnclosingInstanceKind::EnumEntry,
-        };
-        if let Some(binding) = self
-            .class_receivers
-            .iter()
-            .copied()
-            .filter(|binding| binding.enclosing_instance_owner == Some(expected_owner))
-            .min_by_key(|binding| binding.enclosing_depth)
-        {
-            let origin = self.expression_origin(expression)?;
-            return self.class_storage_read_kind(binding, origin);
-        }
-        let Some(path) = self.enclosing_enum_entry_path(declaration) else {
-            return Ok(ordinary());
-        };
-
-        if self.body.local_callable().is_some() {
-            // A callable directly under the entry may execute only after the constructor publishes
-            // the static field. A callable nested through an inner classifier is part of that
-            // classifier's construction path and must capture its enclosing entry parameter.
-            if path.is_empty() {
-                return Ok(ordinary());
-            }
-            let origin = self.expression_origin(expression)?;
-            let ty = self.expression_type(expression)?;
-            self.body
-                .add_implicit_receiver_capture(FirImplicitReceiverCapture {
-                    origin,
-                    enclosing_depth: 0,
-                    current: false,
-                    depth: 0,
-                    path: path.clone().into_boxed_slice(),
-                    ty,
-                    receiver: self.enclosing_instance(declaration),
-                });
-            Ok(FirExprKind::CapturedImplicitReceiver {
-                enclosing_depth: 0,
-                current: false,
-                depth: 0,
-                path: path.into_boxed_slice(),
-            })
-        } else if path.is_empty() {
-            let depth = self.receiver_frame().dispatch_depth.ok_or_else(|| {
-                self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::MissingStableCallTarget,
-                )
-            })?;
-            Ok(FirExprKind::ImplicitReceiver {
-                current: depth == 0,
-                depth,
-            })
-        } else {
-            Ok(FirExprKind::EnclosingReceiver {
-                path: path.into_boxed_slice(),
-            })
-        }
-    }
-
-    /// Classifiers between this body and its exact enclosing enum-entry declaration, innermost
-    /// first. An empty path means the body belongs directly to the entry.
-    fn enclosing_enum_entry_path(&self, target: DeclarationId) -> Option<Vec<DeclarationId>> {
-        let mut current = DeclarationId::from_raw(self.body.owner().raw());
-        let mut path = Vec::new();
-        loop {
-            if current == target {
-                return Some(path);
-            }
-            let anchor = self.index.declaration_anchor(current)?;
-            if anchor.kind == crate::fir::DeclarationKind::EnumEntry {
-                return None;
-            }
-            let entry_body = self
-                .index
-                .declaration_header(current)
-                .is_some_and(|header| {
-                    header
-                        .flags
-                        .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
-                });
-            if anchor.kind == crate::fir::DeclarationKind::Classifier && !entry_body {
-                if !self
-                    .index
-                    .declaration_header(current)
-                    .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::INNER))
-                {
-                    return None;
-                }
-                path.push(current);
-            }
-            current = anchor.owner?;
-        }
+        })
     }
 }
 
@@ -336,7 +248,8 @@ enum class Choice {
         // `(this as Choice)::value`, `val e: Choice = this; e::value` -> `Choice`.
         assert_eq!(entry_prop_count, 4, "{property_owners:?}");
         assert_eq!(enum_prop_count, 2, "{property_owners:?}");
-        assert_eq!(callable_owners, vec![Some(entry_owner)]);
+        // `this::foo` names a member the entry's class declares, so it needs no other owner.
+        assert_eq!(callable_owners, vec![None]);
     }
 
     #[test]
@@ -538,7 +451,10 @@ enum class Test {
         assert!(
             matches!(
                 literal_this,
-                Some(FirExprKind::EnclosingReceiver { path }) if path.is_empty()
+                Some(FirExprKind::ImplicitReceiver {
+                    current: true,
+                    depth: 0
+                })
             ),
             "unexpected literalThis condition: {literal_this:?}"
         );

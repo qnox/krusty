@@ -846,7 +846,17 @@ fn enum_entry_override_edge_is_owned_by_the_stable_entry() {
                 && index.declaration_name(*declaration) == Some("ONLY")
         })
         .expect("ONLY entry");
-    let [edge] = index.function_overrides(entry) else {
+    let entry_class = index
+        .owned_declarations(entry)
+        .iter()
+        .copied()
+        .find(|&owned| {
+            index
+                .declaration_header(owned)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS))
+        })
+        .expect("ONLY declares a class");
+    let [edge] = index.function_overrides(entry_class) else {
         let declarations = (0..index.declaration_count())
             .map(|raw| DeclarationId::from_raw(raw as u32))
             .filter_map(|declaration| {

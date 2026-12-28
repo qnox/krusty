@@ -153,7 +153,7 @@ fn selected_enum_properties_apply_their_registered_entry_receiver() {
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(entries.len(), 1, "one complete-program entry subclass");
-    let mut selected_reads = 0;
+    let (mut this_reads, mut captured_reads) = (0, 0);
     for expression in &ir.exprs {
         let IrExpr::Checked(operation) = expression else {
             continue;
@@ -188,28 +188,22 @@ fn selected_enum_properties_apply_their_registered_entry_receiver() {
             .checked_properties
             .get(target)
             .expect("selected property declaration");
-        let Some(class) = property.class.filter(|class| entries.contains(class)) else {
+        if !property.class.is_some_and(|class| entries.contains(&class)) {
             continue;
-        };
+        }
         let receiver = receiver.expect("an entry-owned property needs its selected instance");
-        let IrExpr::TypeOp {
-            op: crate::ir::IrTypeOp::Cast,
-            type_operand,
-            ..
-        } = ir.expr(receiver)
-        else {
-            panic!("the selected entry's receiver application must precede property use")
-        };
-        assert_eq!(
-            *type_operand,
-            Ty::obj_name(ir.classes[class as usize].fq_name_id())
-        );
-        selected_reads += 1;
+        match ir.expr(receiver) {
+            // `this` of the entry's class, or the instance its anonymous object captured.
+            IrExpr::GetValue(0) => this_reads += 1,
+            IrExpr::GetField {
+                class: captor,
+                index: 0,
+                ..
+            } if ir.classes[*captor as usize].is_anonymous_object => captured_reads += 1,
+            other => panic!("an entry property needs the entry's own instance, got {other:?}"),
+        }
     }
-    assert!(
-        selected_reads > 0,
-        "the whole program must exercise entry-owned operations"
-    );
+    assert_eq!((this_reads, captured_reads), (7, 5));
 }
 
 #[test]

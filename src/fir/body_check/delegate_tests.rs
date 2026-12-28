@@ -991,11 +991,11 @@ fn member_extension_delegate_preserves_enum_entry_instance_owner() {
             crate::fir::FirCapturedReceiver::Enclosing {
                 classifier,
                 owner: Some(crate::fir::EnclosingInstanceOwner {
-                    kind: crate::fir::EnclosingInstanceKind::EnumEntry,
+                    kind: crate::fir::EnclosingInstanceKind::Classifier,
                     ..
                 }),
             }
-        )) if *classifier == crate::types::type_name("Scope")
+        )) if *classifier == crate::types::type_name("Scope$ENTRY")
     ));
 }
 

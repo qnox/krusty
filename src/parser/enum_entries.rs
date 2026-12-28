@@ -237,9 +237,9 @@ mod tests {
             .enum_entry_body(c)
             .is_some_and(|body| body.methods.is_empty()));
         assert_eq!(
-            file.decls.len(),
-            1,
-            "an entry body is not a top-level declaration"
+            (file.decls.len(), file.enum_entry_classes.len()),
+            (3, 2),
+            "the enum and each written entry body are class declarations"
         );
     }
 

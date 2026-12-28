@@ -327,8 +327,37 @@ impl Checker<'_> {
                     ordinal,
                     name: name.to_owned(),
                     declaration,
+                    own_receiver: None,
                 },
             );
+        }
+    }
+
+    /// Inside an entry's own class, naming the entry reads that class's instance, so a class or
+    /// lambda nested there captures it.
+    pub(super) fn mark_own_entry_receiver_used(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) {
+        let Some(entry) = self.resolved_enum_entries.get(&expression) else {
+            return;
+        };
+        let Some(entry_class) =
+            crate::types::existing_type_name_nested_child(entry.classifier, &entry.name)
+        else {
+            return;
+        };
+        let receiver = self
+            .implicit_receivers(scope)
+            .into_iter()
+            .find(|receiver| receiver.ty.obj_internal() == Some(entry_class));
+        if let Some(receiver) = receiver {
+            self.mark_extension_receiver_used(expression, receiver);
+            let selection = self.implicit_receiver_selection(receiver);
+            if let Some(entry) = self.resolved_enum_entries.get_mut(&expression) {
+                entry.own_receiver = Some(selection);
+            }
         }
     }
 

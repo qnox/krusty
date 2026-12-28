@@ -182,12 +182,17 @@ enum class E(val s: Signal) {
         2,
         "{anonymous_owners:?}"
     );
+    // The two written in an entry body belong to the declarations of that body's class.
     assert_eq!(
-        anonymous_owners
+        [
+            crate::fir::DeclarationKind::Property,
+            crate::fir::DeclarationKind::Function
+        ]
+        .map(|owned| anonymous_owners
             .iter()
-            .filter(|kind| **kind == crate::fir::DeclarationKind::EnumEntry)
-            .count(),
-        2,
+            .filter(|kind| **kind == owned)
+            .count()),
+        [1, 1],
         "{anonymous_owners:?}"
     );
 }

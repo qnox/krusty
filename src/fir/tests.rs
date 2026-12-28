@@ -1563,16 +1563,25 @@ enum class Choice(val code: Int) {
         .find(|stub| stub.kind == DeclarationKind::EnumEntry)
         .expect("enum entry stub");
     assert_eq!(entry.body, Some(BodyKind::EnumEntry));
+    let entry_class = stubs
+        .iter()
+        .find(|stub| {
+            stub.kind == DeclarationKind::Classifier
+                && ids
+                    .anchor(stub.id)
+                    .is_some_and(|anchor| anchor.owner == Some(entry.id))
+        })
+        .expect("enum entry class stub");
     assert!(stubs.iter().any(|stub| {
         ids.anchor(stub.id)
-            .is_some_and(|anchor| anchor.owner == Some(entry.id))
+            .is_some_and(|anchor| anchor.owner == Some(entry_class.id))
             && stub.signature_inference.is_some()
     }));
     assert!(stubs.iter().any(|stub| {
         stub.kind == DeclarationKind::Initializer
             && ids
                 .anchor(stub.id)
-                .is_some_and(|anchor| anchor.owner == Some(entry.id))
+                .is_some_and(|anchor| anchor.owner == Some(entry_class.id))
     }));
     assert!(
         stubs
@@ -1584,7 +1593,7 @@ enum class Choice(val code: Int) {
 }
 
 #[test]
-fn classifier_hoisted_from_enum_entry_body_keeps_the_entry_as_stable_owner() {
+fn classifier_hoisted_from_enum_entry_body_keeps_the_entry_class_as_stable_owner() {
     let source_text = r#"
 enum class Choice {
     ONE {
@@ -1609,7 +1618,7 @@ enum class Choice {
                     == Some("ONE")
         })
         .expect("enum entry stub");
-    let inner = headers
+    let entry_class = headers
         .stubs
         .iter()
         .find(|stub| {
@@ -1618,6 +1627,17 @@ enum class Choice {
                     .declarations
                     .anchor(stub.id)
                     .is_some_and(|anchor| anchor.owner == Some(entry.id))
+        })
+        .expect("enum entry class stub");
+    let inner = headers
+        .stubs
+        .iter()
+        .find(|stub| {
+            stub.kind == DeclarationKind::Classifier
+                && headers
+                    .declarations
+                    .anchor(stub.id)
+                    .is_some_and(|anchor| anchor.owner == Some(entry_class.id))
         })
         .unwrap_or_else(|| {
             panic!(
@@ -1639,7 +1659,7 @@ enum class Choice {
             .declarations
             .anchor(inner.id)
             .and_then(|anchor| anchor.owner),
-        Some(entry.id)
+        Some(entry_class.id)
     );
     let HeaderDeclarationKind::Classifier { source_name, .. } = headers
         .syntax
@@ -1711,9 +1731,29 @@ enum class Choice {
         .find(|stub| stub.kind == DeclarationKind::Classifier && stub.range == inner_range)
         .expect("nested inner classifier stub");
 
+    let entry_class = stubs
+        .iter()
+        .find(|stub| {
+            stub.kind == DeclarationKind::Classifier
+                && ids
+                    .anchor(stub.id)
+                    .is_some_and(|anchor| anchor.owner == Some(entry.id))
+        })
+        .expect("enum entry class stub");
+    let holder = stubs
+        .iter()
+        .find(|stub| {
+            stub.kind == DeclarationKind::Property
+                && stub.lookup_name.and_then(|name| names.get(name)) == Some("holder")
+        })
+        .expect("holder property stub");
+    assert_eq!(
+        ids.anchor(holder.id).and_then(|anchor| anchor.owner),
+        Some(entry_class.id)
+    );
     assert_eq!(
         ids.anchor(anonymous.id).and_then(|anchor| anchor.owner),
-        Some(entry.id)
+        Some(holder.id)
     );
     assert_eq!(
         ids.anchor(inner.id).and_then(|anchor| anchor.owner),

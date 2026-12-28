@@ -600,10 +600,8 @@ mod tests {
             assert!(!header.flags.has(DeclarationFlags::LOCAL_CLASS), "{name}");
             assert_eq!(header.visibility, crate::types::Visibility::Public);
             let owner = index.declaration_anchor(id).unwrap().owner.unwrap();
-            assert_eq!(
-                index.declaration_anchor(owner).unwrap().kind,
-                DeclarationKind::EnumEntry
-            );
+            let owner = index.declaration_header(owner).unwrap();
+            assert!(owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS));
             let signature = index
                 .signature(id)
                 .expect("published entry-member signature");

@@ -1629,6 +1629,8 @@ pub struct ResolvedEnumEntry {
     /// Stable source declaration identity when the selected entry belongs to the current module.
     /// Dependency entries have no local declaration and remain target-realized static reads.
     pub declaration: Option<crate::fir::DeclarationId>,
+    /// Set for a read inside the entry's own class, where the entry is that class's instance.
+    pub own_receiver: Option<ImplicitReceiverSelection>,
 }
 
 impl ResolvedExtensionCall {
@@ -34459,6 +34461,7 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected, declared);
+        self.mark_own_entry_receiver_used(scope, e);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
         }
