@@ -74,6 +74,7 @@ start	kt_stdin_buffer	lock	standard input buffer
 start	kt_stdin_end	lock	standard input buffer
 start	kt_stdin_ended	lock	standard input buffer
 start	kt_stdin_start	lock	standard input buffer
+start	kt_vdso_clock_gettime	init-once	written by kt_vdso_clock_init at process entry, before any thread exists
 threads	kt_mutator_lock	atomic	the lock word
 threads	kt_numbered_threads	lock	thread numbering
 threads	kt_running	lock	the lock holder; the current thread in a parallel runtime

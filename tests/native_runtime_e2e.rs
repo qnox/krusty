@@ -2219,6 +2219,12 @@ fn equal_callable_references_hash_on_the_wrapping_ring() {
     run_driver("reference_hash_code");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clock_read_uses_the_vdso_and_agrees_with_the_system_call() {
+    run_driver("clock_vdso");
+}
+
 #[test]
 fn string_literals_share_one_root_and_stay_interned_and_alive() {
     run_driver("string_literal_roots");

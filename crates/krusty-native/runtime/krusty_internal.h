@@ -142,6 +142,9 @@ void kt_workers_thread_ended(KThread *thread);
 /* A NULL-terminated vector of `NAME=value` strings. Linux leaves its auxiliary vector after
    the final NULL. Other platforms expose only the environment vector. */
 char **kt_process_environment(void);
+#if defined(__linux__)
+int kt_vdso_clock_init(char **envp);
+#endif
 
 /* Called first on every thread the runtime creates, the program's first among them, and last on
    every one but that, before it ends. Defined weakly to nothing: a static program's POSIX layer

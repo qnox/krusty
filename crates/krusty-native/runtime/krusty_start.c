@@ -53,12 +53,150 @@ static void kt_detect_loader(void) {
     }
 }
 
+#if defined(__linux__)
+
+/* The kernel maps a small shared library, the vDSO, into every process and passes its address in the
+   auxiliary vector. Its `clock_gettime` reads the clock from memory the kernel keeps current, so a
+   timestamp costs a few dozen instructions instead of a system call. A static program has no
+   dynamic loader to find it, so the runtime reads the library's symbol table itself. Anything
+   unexpected in that table leaves the system call in place, which gives the same answer. */
+#define KT_AT_NULL 0
+#define KT_AT_SYSINFO_EHDR 33
+#define KT_PT_LOAD 1
+#define KT_PT_DYNAMIC 2
+#define KT_DT_NULL 0
+#define KT_DT_HASH 4
+#define KT_DT_STRTAB 5
+#define KT_DT_SYMTAB 6
+
+typedef struct {
+    unsigned char ident[16];
+    uint16_t type, machine;
+    uint32_t version;
+    uint64_t entry, program_header_offset, section_header_offset;
+    uint32_t flags;
+    uint16_t header_size, program_header_size, program_header_count;
+    uint16_t section_header_size, section_header_count, section_name_index;
+} KElfHeader;
+
+typedef struct {
+    uint32_t type, flags;
+    uint64_t offset, virtual_address, physical_address, file_size, memory_size, alignment;
+} KElfProgramHeader;
+
+typedef struct {
+    int64_t tag;
+    uint64_t value;
+} KElfDynamic;
+
+typedef struct {
+    uint32_t name;
+    unsigned char info, other;
+    uint16_t section;
+    uint64_t value, size;
+} KElfSymbol;
+
+typedef long (*KClockGettime)(long clock, long *time);
+static KClockGettime kt_vdso_clock_gettime;
+
+static int kt_same_text(const char *a, const char *b) {
+    while (*a != '\0' && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* The vDSO's function is named by the architecture's ABI: the kernel exports `__vdso_clock_gettime`
+   on x86-64 and riscv, and `__kernel_clock_gettime` on aarch64. */
+#if defined(__aarch64__)
+#define KT_VDSO_CLOCK_GETTIME "__kernel_clock_gettime"
+#else
+#define KT_VDSO_CLOCK_GETTIME "__vdso_clock_gettime"
+#endif
+
+/* Look the vDSO up from the auxiliary vector that follows `envp`, and use its clock from here on.
+   Answers whether it found one. The process entry calls it once, before any thread exists. */
+int kt_vdso_clock_init(char **envp) {
+    char **end = envp;
+    while (*end != NULL) {
+        end++;
+    }
+    uintptr_t base = 0;
+    for (const uint64_t *entry = (const uint64_t *)(end + 1); entry[0] != KT_AT_NULL; entry += 2) {
+        if (entry[0] == KT_AT_SYSINFO_EHDR) {
+            base = (uintptr_t)entry[1];
+        }
+    }
+    if (base == 0) {
+        return 0;
+    }
+    const KElfHeader *header = (const KElfHeader *)base;
+    if (header->ident[0] != 0x7f || header->ident[1] != 'E' || header->ident[2] != 'L' ||
+        header->ident[3] != 'F' || header->ident[4] != 2 /* 64-bit */) {
+        return 0;
+    }
+    const KElfProgramHeader *programs =
+        (const KElfProgramHeader *)(base + header->program_header_offset);
+    /* Addresses in the tables are relative to the first loadable segment's virtual address. */
+    uintptr_t bias = 0;
+    int found_load = 0;
+    const KElfDynamic *dynamic = NULL;
+    for (uint16_t at = 0; at < header->program_header_count; at++) {
+        if (programs[at].type == KT_PT_LOAD && !found_load) {
+            bias = base + programs[at].offset - programs[at].virtual_address;
+            found_load = 1;
+        } else if (programs[at].type == KT_PT_DYNAMIC) {
+            dynamic = (const KElfDynamic *)(base + programs[at].offset);
+        }
+    }
+    if (!found_load || dynamic == NULL) {
+        return 0;
+    }
+    const uint32_t *hash = NULL;
+    const char *strings = NULL;
+    const KElfSymbol *symbols = NULL;
+    for (const KElfDynamic *entry = dynamic; entry->tag != KT_DT_NULL; entry++) {
+        if (entry->tag == KT_DT_HASH) {
+            hash = (const uint32_t *)(bias + entry->value);
+        } else if (entry->tag == KT_DT_STRTAB) {
+            strings = (const char *)(bias + entry->value);
+        } else if (entry->tag == KT_DT_SYMTAB) {
+            symbols = (const KElfSymbol *)(bias + entry->value);
+        }
+    }
+    /* The classic hash table's second word is the symbol count. A vDSO built with only the GNU
+       hash has no such word, and keeps the system call. */
+    if (hash == NULL || strings == NULL || symbols == NULL) {
+        return 0;
+    }
+    for (uint32_t at = 0; at < hash[1]; at++) {
+        /* A defined function: symbol type FUNC in the low nibble of `info`, in some section. */
+        if ((symbols[at].info & 0xf) == 2 && symbols[at].section != 0 &&
+            kt_same_text(strings + symbols[at].name, KT_VDSO_CLOCK_GETTIME)) {
+            kt_vdso_clock_gettime = (KClockGettime)(bias + symbols[at].value);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+long kt_sys_clock_gettime(long clock, long *time) {
+    if (kt_vdso_clock_gettime != NULL) {
+        return kt_vdso_clock_gettime(clock, time);
+    }
+    return kt_syscall(KT_SYS_CLOCK_GETTIME, clock, (long)time, 0, 0, 0, 0);
+}
+
+#endif
+
 /* On Linux every supported architecture starts with argc, argv, and envp on the kernel stack. */
 __attribute__((noreturn, used)) void kt_process_start(long *initial_stack) {
     kt_argc = (kt_int)initial_stack[0];
     kt_argv = (char **)(initial_stack + 1);
     kt_envp = kt_argv + kt_argc + 1;
     kt_detect_loader();
+    kt_vdso_clock_init(kt_envp);
     kt_os_thread_begin();
     kt_program_entry();
     kt_exit_process(0);
