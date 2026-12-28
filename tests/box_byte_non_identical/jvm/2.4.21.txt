@@ -488,7 +488,6 @@ objects/compoundAssignmentToArrayAccessToPropertyImportedFromObject.kt
 objects/objectVsClassInitialization_kt5291.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/augmentedAssignmentInInitializer.kt
-operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
 operatorConventions/overloadedSet.kt
@@ -535,7 +534,6 @@ regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
 regressions/floatingSign.kt
-regressions/floatingToString.kt
 regressions/functionClassInvokeProtocol.kt
 regressions/functionLiteralAsLastExpressionInBlock.kt
 regressions/generatedValueClassMembers.kt
