@@ -326,10 +326,8 @@ fn reference_carriers_run() {
     common::expect_box_same_as_kotlinc(SOURCE, "ReferenceInvokeRun");
 }
 
-/// Shapes that cannot yet move their adapter into the carrier retain the dispatching `invoke`.
-/// This pins executable behavior only. Exact class parity is not claimed for the retained path:
-/// its specialized invoke/bridge, capture fields, and metadata remain migration work. The owning
-/// backend unit test separately pins the exact decision that keeps these shapes on that path.
+/// A local function that captures its enclosing receiver emits the carrier kotlinc emits: the
+/// receiver in `this$0`, a typed `invoke`, and the erased bridge. The program also runs.
 #[test]
 fn retained_dispatching_reference_shapes_run() {
     let source = "class Host(val prefix: String) {\n\

@@ -132,14 +132,15 @@ pub struct Lowered {
     pub value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
 }
 
-/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
-/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Flags for a load or store through a reference the program already holds: aligned by
 /// construction, and non-trapping because null receivers are checked before any access.
 fn trusted() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
+/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
+/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
+/// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
 fn isa_for(
     target: NativeTarget,
     verify: bool,
@@ -151,7 +152,7 @@ fn isa_for(
     let mut flags = settings::builder();
     for (name, value) in [
         ("is_pic", "false"),
-        ("opt_level", "none"),
+        ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "true"),
     ] {
@@ -2965,6 +2966,7 @@ fn describe(node: &IrExpr) -> String {
 mod tests {
     use super::*;
     use cranelift_codegen::ir::ArgumentExtension;
+    use cranelift_codegen::settings::OptLevel;
 
     #[test]
     fn a_nullable_primitive_is_carried_as_a_reference() {
@@ -3006,6 +3008,14 @@ mod tests {
                 isa_for(target, true).unwrap().flags().enable_verifier(),
                 "{target}"
             );
+        }
+    }
+
+    #[test]
+    fn every_target_compiles_with_the_optimizer() {
+        for &target in NativeTarget::ALL {
+            let isa = isa_for(target, false).unwrap();
+            assert!(isa.flags().opt_level() == OptLevel::Speed, "{target}");
         }
     }
 }
