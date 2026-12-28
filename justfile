@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -76,6 +76,10 @@ attribution-tests:
 # Clippy findings: a finding in an unchanged member is reported again, a dependency is not re-linted.
 clippy-findings-tests:
     bash scripts/test-clippy-findings.sh
+
+# The smoke check's up-front checks, against disposable clones and stand-in tools.
+smoke-preflight-tests:
+    bash scripts/test-smoke-preflight.sh
 
 # The smoke check's lane selection, against a disposable repository with deleted and renamed paths.
 smoke-selection-tests:

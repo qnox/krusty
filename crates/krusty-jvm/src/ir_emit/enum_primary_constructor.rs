@@ -10,6 +10,7 @@ use super::*;
 
 pub(super) struct EnumPrimaryConstructor<'a> {
     ir: &'a IrFile,
+    class_id: krusty::ir::ClassId,
     c: &'a krusty::ir::IrClass,
     env: &'a EmitEnv<'a>,
     facade: &'a str,
@@ -26,12 +27,13 @@ pub(super) struct EnumPrimaryConstructor<'a> {
 impl<'a> EnumPrimaryConstructor<'a> {
     pub(super) fn new(
         ir: &'a IrFile,
-        c: &'a krusty::ir::IrClass,
+        class_id: krusty::ir::ClassId,
         env: &'a EmitEnv<'a>,
         facade: &'a str,
         owner: &'a str,
         signature_formatter: &JvmSignatureFormatter,
     ) -> Self {
+        let c = &ir.classes[class_id as usize];
         let all_param_tys = class_ctor_jvm_tys(ir, c);
         let ctor_params: Vec<Ty> = [Ty::String, Ty::Int]
             .into_iter()
@@ -48,6 +50,7 @@ impl<'a> EnumPrimaryConstructor<'a> {
         };
         EnumPrimaryConstructor {
             ir,
+            class_id,
             c,
             env,
             facade,
@@ -98,6 +101,7 @@ impl<'a> EnumPrimaryConstructor<'a> {
     pub(super) fn emit(&self, self_desc: &str, cw: &mut ClassWriter) {
         let Self {
             ir,
+            class_id,
             c,
             env,
             facade,
@@ -127,24 +131,31 @@ impl<'a> EnumPrimaryConstructor<'a> {
         // Store constructor-property parameters unless lowering already represented those stores in the
         // init body. The existence of a body property is not that contract: an init body can contain
         // only body-property stores while leaving `explicit_param_stores` false.
-        if !c.explicit_param_stores {
-            let mut slot = 3u16;
-            let mut field_i = 0usize;
-            for (argument, ty) in c.ctor_args.iter().zip(all_param_tys) {
-                if argument.is_field {
-                    let name = instance_field_jvm_name(ir, env.run, c, field_i);
-                    if let Some(line) = property_line(ir, c, field_i as u32) {
-                        store_lines.push((ctor.bytes.len() as u16, line));
-                    }
-                    ctor.aload(0);
-                    load(*ty, slot, &mut ctor);
-                    let field = cw.fieldref(fq, &name, &type_descriptor(*ty));
-                    ctor.putfield(field, slot_words(*ty) as i32);
-                    field_i += 1;
+        let parameter_fields = primary_ctor_parameter_fields(c, all_param_tys.len());
+        let store_parameters =
+            |cw: &mut ClassWriter,
+             ctor: &mut CodeBuilder,
+             store_lines: &mut initializer_lines::ConstructorInitializerLines| {
+                if c.explicit_param_stores {
+                    return;
                 }
-                slot += slot_words(*ty);
-            }
-        }
+                let mut slot = 3u16;
+                for (index, ty) in all_param_tys.iter().enumerate() {
+                    // Delegate storage precedes the property fields, so a parameter's field is the one
+                    // lowering recorded for it, not its ordinal among the properties.
+                    if let Some(field_index) = parameter_fields[index] {
+                        let name = instance_field_jvm_name(ir, env.run, c, field_index);
+                        if let Some(line) = property_line(ir, c, field_index as u32) {
+                            store_lines.push((ctor.bytes.len() as u16, line));
+                        }
+                        ctor.aload(0);
+                        load(*ty, slot, ctor);
+                        let field = cw.fieldref(fq, &name, &type_descriptor(*ty));
+                        ctor.putfield(field, slot_words(*ty) as i32);
+                    }
+                    slot += slot_words(*ty);
+                }
+            };
         // Emit body-property stores and `init` statements through the standard IR emitter, mapping value
         // ids onto the enum's slot layout: `this` at 0, then every user parameter at slots 3+ after the
         // synthetic name and ordinal. A pure SetField block retains each store's source line.
@@ -172,11 +183,23 @@ impl<'a> EnumPrimaryConstructor<'a> {
                 let s = e.frame.enter(FrameKey::Value(value), *t);
                 e.slots.insert(value, (s, *t));
             }
+            // As in a class constructor, the interface delegates are stored ahead of the
+            // constructor properties.
+            let rest = e.emit_interface_delegation_initializers(
+                *class_id,
+                &mut ctor,
+                store_lines.recording(),
+            );
+            store_parameters(e.cw, &mut ctor, &mut store_lines);
             e.render_initializer_boundaries = true;
-            e.emit_constructor_init_body(c, init_body, &mut ctor, &mut store_lines);
+            for statement in rest {
+                e.emit_constructor_init_body(c, statement, &mut ctor, &mut store_lines);
+            }
             e.render_initializer_boundaries = false;
             max_locals = max_locals.max(e.frame.max());
             store_lines.record_restored(&ctor, marks_before);
+        } else {
+            store_parameters(cw, &mut ctor, &mut store_lines);
         }
         // The `return` maps to the primary constructor's start; a pending closing `init` line owns a
         // `nop` before that transition.

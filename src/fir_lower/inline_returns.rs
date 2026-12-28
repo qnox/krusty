@@ -165,6 +165,11 @@ pub(super) fn prepare_inline_template(
         Ty::Unit
     };
     ir.set_logical_type(frame, frame_type);
+    // The frame replaces the body at its place, so the lambda's closing brace stays reachable
+    // from it.
+    if let Some(end) = ir.end_line(root) {
+        ir.set_end_line(frame, end);
+    }
     Some(frame)
 }
 

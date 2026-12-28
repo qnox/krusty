@@ -81,8 +81,8 @@ pub use entry::{Entry, BOX_RESULT_FRAME};
 
 pub use module_facts::{
     AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
-    BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor, EnumEntriesAccessor,
-    UndeterminedType,
+    BackendModuleFacts, CStructValueLayout, CheckedBackendClassifiers, DependencyImplementor,
+    EnumEntriesAccessor, UndeterminedType,
 };
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
@@ -285,10 +285,13 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) {
         match decline {
-            CommonIrPreparationError::Suspend(declined) => diags.error(
-                crate::diag::Span::new(0, 0),
-                self.capability_decline(declined.construct()),
-            ),
+            CommonIrPreparationError::Suspend(declined) => {
+                let mut message = self.capability_decline(declined.construct());
+                if let Some(function) = declined.function() {
+                    message.push_str(&format!(", in the function `{function}`"));
+                }
+                diags.error(crate::diag::Span::new(0, 0), message)
+            }
             CommonIrPreparationError::Decline(construct) => diags.error(
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(construct),
