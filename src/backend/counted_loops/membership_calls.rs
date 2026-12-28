@@ -18,10 +18,11 @@ use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
 
 use super::contains::Membership;
 
-/// A recognized membership call: the test it stands for and the range literal it no longer builds.
+/// A recognized membership call: the test it stands for and the range literal it no longer
+/// builds, when its range is one.
 pub(super) struct MembershipCall {
     pub(super) test: MembershipTest,
-    pub(super) range: ExprId,
+    pub(super) literal: Option<ExprId>,
 }
 
 /// How a recognized membership compares its value with the bounds.
@@ -34,6 +35,19 @@ pub(super) enum MembershipTest {
     Comparable(ComparableMembership),
     /// From 0 until the size of an `indices` read's receiver (`IndicesHandler`).
     Indices(IndicesMembership),
+    /// Between the `first` and `last` of a range value (`DefaultProgressionHandler`).
+    Value(ValueMembership),
+}
+
+/// Membership in a value of a stdlib range class.
+pub(super) struct ValueMembership {
+    pub(super) value: ExprId,
+    pub(super) range: ExprId,
+    /// The range class the bounds are read from.
+    pub(super) view: Ty,
+    pub(super) bounds: crate::ir::IrRangeBounds,
+    /// The widest numeric type of the bounds and the value.
+    pub(super) comparison: Ty,
 }
 
 /// Membership in the `indices` of an array, a `Collection` or a `CharSequence`.
@@ -140,10 +154,12 @@ pub(super) fn recognize(
                 bound,
                 comparison: Ty::range_comparison_type(Ty::Int, Ty::Int, value_type)?,
             }),
-            range,
+            literal: Some(range),
         });
     }
-    let literal = range_literal(ir, callables, classifiers, range)?;
+    let Some(literal) = range_literal(ir, callables, classifiers, range) else {
+        return range_value(ir, range, value, value_type, role);
+    };
     // A stdlib extension returns false for a null argument (`IntRange.contains(Int?)`); kotlinc
     // calls it.
     if role == ContainsRole::Closed && value_type.is_nullable() {
@@ -168,37 +184,15 @@ pub(super) fn recognize(
                     end: literal.end,
                     view: Ty::obj_args_name(crate::types::wk::comparable(), &[element]),
                 }),
-                range,
+                literal: Some(range),
             });
         }
     };
     let (comparison, widened) = match role {
-        ContainsRole::Closed => {
-            let operands = [
-                literal.start_type.range_operand_bound(),
-                literal.end_type.range_operand_bound(),
-                value_type.range_operand_bound(),
-            ];
-            if !operands.iter().copied().all(is_comparable_scalar) {
-                return None;
-            }
-            let comparison = Ty::range_comparison_type(operands[0], operands[1], operands[2])?;
-            if comparison.is_unsigned() && ir.range_runtime.unsigned_compare(comparison).is_none() {
-                return None;
-            }
-            if comparison.is_unsigned()
-                && operands.iter().any(|&operand| {
-                    operand != comparison
-                        && ir
-                            .range_runtime
-                            .unsigned_widening(operand, comparison)
-                            .is_none()
-                })
-            {
-                return None;
-            }
-            (comparison, false)
-        }
+        ContainsRole::Closed => (
+            closed_comparison(ir, [literal.start_type, literal.end_type, value_type])?,
+            false,
+        ),
         ContainsRole::Iterable => {
             let start = literal.start_type.range_operand_bound();
             if start != literal.end_type.range_operand_bound()
@@ -223,7 +217,78 @@ pub(super) fn recognize(
         } else {
             MembershipTest::Scalar(membership)
         },
-        range,
+        literal: Some(range),
+    })
+}
+
+/// The type a `contains` of a closed range compares its two bounds and value in, when the
+/// stdlib declares what comparing them needs.
+fn closed_comparison(ir: &IrFile, operands: [Ty; 3]) -> Option<Ty> {
+    let operands = operands.map(Ty::range_operand_bound);
+    if !operands.iter().copied().all(is_comparable_scalar) {
+        return None;
+    }
+    let comparison = Ty::range_comparison_type(operands[0], operands[1], operands[2])?;
+    if comparison.is_unsigned() && ir.range_runtime.unsigned_compare(comparison).is_none() {
+        return None;
+    }
+    if comparison.is_unsigned()
+        && operands.iter().any(|&operand| {
+            operand != comparison
+                && ir
+                    .range_runtime
+                    .unsigned_widening(operand, comparison)
+                    .is_none()
+        })
+    {
+        return None;
+    }
+    Some(comparison)
+}
+
+/// Membership in `range` when it is a value of a stdlib range class. Those step by one, so
+/// kotlinc's `DefaultProgressionHandler` reads the two bounds and compares. A progression, a
+/// `ClosedRange` and a nullable value keep their call.
+fn range_value(
+    ir: &IrFile,
+    range: ExprId,
+    value: ExprId,
+    value_type: Ty,
+    role: ContainsRole,
+) -> Option<MembershipCall> {
+    if role != ContainsRole::Closed || value_type.is_nullable() {
+        return None;
+    }
+    // A `contains` declared on `ClosedRange` receives the range upcast to it.
+    let range = match *ir.expr(range) {
+        IrExpr::TypeOp {
+            op: crate::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            upcast: true,
+            ..
+        } => arg,
+        _ => range,
+    };
+    // A smart cast leaves the value at its declared type, which is no range class: kotlinc's
+    // header reads that type and keeps the call.
+    if matches!(ir.expr(range), IrExpr::TypeOp { .. }) {
+        return None;
+    }
+    let view = ir.checked_type(range)?;
+    if view.is_nullable() {
+        return None;
+    }
+    let bounds = ir.range_runtime.range_bounds(view.obj_internal()?)?;
+    let comparison = closed_comparison(ir, [bounds.first.ty, bounds.last.ty, value_type])?;
+    Some(MembershipCall {
+        test: MembershipTest::Value(ValueMembership {
+            value,
+            range,
+            view,
+            bounds,
+            comparison,
+        }),
+        literal: None,
     })
 }
 

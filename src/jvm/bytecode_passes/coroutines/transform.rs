@@ -128,9 +128,9 @@ fn replace_returns_unit_markers(method: &mut EditableMethod) {
                 Node::Insn(Insn::Op(POP)),
                 Node::Insn(Insn::Field {
                     op: GETSTATIC,
-                    owner: "kotlin/Unit".to_string(),
-                    name: "INSTANCE".to_string(),
-                    desc: "Lkotlin/Unit;".to_string(),
+                    owner: "kotlin/Unit".to_string().into(),
+                    name: "INSTANCE".to_string().into(),
+                    desc: "Lkotlin/Unit;".to_string().into(),
                 }),
             ],
         );

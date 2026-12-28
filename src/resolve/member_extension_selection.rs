@@ -849,6 +849,7 @@ mod tests {
                         receiver_depth,
                         dsl_shadowed: false,
                         unavailable: false,
+                        proven_present: false,
                     }
                 },
             )

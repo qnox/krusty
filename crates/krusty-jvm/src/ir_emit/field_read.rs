@@ -126,6 +126,10 @@ impl Emitter<'_> {
             }
             let field_ref = self.cw.fieldref(&owner, &name, &type_descriptor(field_ty));
             code.getstatic(field_ref, slot_words(field_ty) as i32);
+            self.record_property_read_realization(
+                expression,
+                PropertyReadRealization::Named(source_name.clone()),
+            );
         } else {
             self.emit_value(receiver, code);
             let field_ref = self.cw.fieldref(&owner, &name, &type_descriptor(field_ty));
