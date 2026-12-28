@@ -267,17 +267,12 @@ fn a_message_reads_what_its_class_captures() {
     assert_box_ok(CAPTURING_MESSAGES);
 }
 
-/// kotlinc's plugin drops these messages without evaluating them, so they are not compiled.
+/// kotlinc's plugin drops these messages without evaluating them. A dropped function reference
+/// would still leave its class behind, so it is not compiled.
 #[test]
-fn a_message_that_is_not_a_lambda_or_a_variable_is_rejected() {
+fn a_dropped_message_that_declares_a_function_is_rejected() {
     let source = r#"
 fun lazyMsg() = "ref"
-
-fun make(): () -> String = { "made" }
-
-fun called(a: Int) {
-    require(a == 2, make())
-}
 
 fun referenced(a: Int) {
     require(a == 2, ::lazyMsg)
@@ -285,11 +280,63 @@ fun referenced(a: Int) {
 "#;
     let errors = compile_with_rewrite(source, vec![common::stdlib_jar()]).err();
     let rejected =
-        "krusty does not support Power-Assert of a message that is not a lambda or a variable yet";
-    assert_eq!(
-        errors,
-        Some(vec![rejected.to_string(), rejected.to_string()])
-    );
+        "krusty does not support Power-Assert of a dropped message that declares a function yet";
+    assert_eq!(errors, Some(vec![rejected.to_string()]));
+}
+
+/// Which of a function's overloads kotlinc would take depends on their declaration order when a
+/// string fits more than one.
+#[test]
+fn a_call_that_fits_several_string_overloads_is_rejected() {
+    let source = r#"
+package checks
+
+fun check(condition: Boolean) {}
+
+fun check(condition: Boolean, message: Comparable<String>) {}
+
+fun check(condition: Boolean, message: String) {}
+
+fun called(a: Int) {
+    check(a == 2)
+}
+"#;
+    let errors = compile_with_rewrite_of(source, vec![common::stdlib_jar()], &["checks.check"]).err();
+    let rejected =
+        "krusty does not support Power-Assert of a function with several message overloads yet";
+    assert_eq!(errors, Some(vec![rejected.to_string()]));
+}
+
+/// An overload that takes something a string is not leaves the string one as the only choice.
+#[test]
+fn an_overload_that_takes_no_string_does_not_compete() {
+    let source = r#"
+package checks
+
+fun check(condition: Boolean) {}
+
+fun check(condition: Boolean, message: Int) {}
+
+fun check(condition: Boolean, message: String) {
+    if (!condition) throw IllegalStateException(message)
+}
+
+fun box(): String {
+    val a = 1
+    return try {
+        check(a == 2)
+        "passed"
+    } catch (e: IllegalStateException) {
+        if (e.message == "\ncheck(a == 2)\n      | |\n      | false\n      1\n") "OK" else "${e.message}"
+    }
+}
+"#;
+    let classes = compile_with_rewrite_of(source, vec![common::stdlib_jar()], &["checks.check"])
+        .expect("the string overload is selected");
+    let classpath = [common::stdlib_jar()];
+    let box_class = common::find_box_class(&classes).expect("a class with box()");
+    let result = common::run_box(&classes, &box_class, &classpath);
+    assert_eq!(result.as_deref(), Some("OK"));
 }
 
 /// Calls compared class for class with kotlinc's plugin, with and without a message literal.

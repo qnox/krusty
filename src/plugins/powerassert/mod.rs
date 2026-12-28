@@ -189,10 +189,29 @@ fn is_lazy_message(ty: Ty) -> bool {
         if params.is_empty() && (*ret == Ty::String || *ret == Ty::obj("kotlin/Any")))
 }
 
-/// Whether a parameter of type `ty`, which is not `String`, would accept a string.
-fn is_wider_than_string(ty: Ty) -> bool {
+/// Whether a parameter of type `ty`, which is not `String`, may accept a string: it names `Any`,
+/// a supertype of `String`, or a type parameter.
+fn may_take_a_string(runtime: &dyn PluginRuntime, ty: Ty) -> bool {
     let ty = ty.non_null();
-    ty == Ty::obj("kotlin/Any") || ty == Ty::obj("kotlin/CharSequence")
+    if matches!(ty.kind(), TyKind::TyParam(..)) || ty == Ty::obj("kotlin/Any") {
+        return true;
+    }
+    let Some(wanted) = ty.obj_internal() else {
+        return false;
+    };
+    let mut pending = vec![crate::types::type_name("kotlin/String")];
+    while let Some(classifier) = pending.pop() {
+        if classifier == wanted {
+            return true;
+        }
+        match runtime.classifier(classifier) {
+            Some(declaration) => pending.extend(declaration.supertypes),
+            // Without `String`'s declaration its supertypes are unknown.
+            None if classifier == crate::types::type_name("kotlin/String") => return true,
+            None => {}
+        }
+    }
+    false
 }
 
 /// How the parameter after the condition takes the diagram.
@@ -443,7 +462,12 @@ fn call_with_message(
 fn declares_a_function(ir: &IrFile, expression: ExprId) -> bool {
     let mut pending = vec![expression];
     while let Some(expression) = pending.pop() {
-        if matches!(ir.exprs[expression as usize], IrExpr::Lambda { .. }) {
+        if matches!(
+            ir.exprs[expression as usize],
+            IrExpr::Lambda { .. }
+                | IrExpr::CallableReference(_)
+                | IrExpr::LocalPropertyReference(_)
+        ) {
             return true;
         }
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
@@ -476,7 +500,9 @@ fn call_message_overload(
             // the overloads do not record.
             let other_fits = overloads.iter().any(|overload| {
                 matches!(*overload.params, [condition, message]
-                    if condition == Ty::Boolean && is_wider_than_string(message))
+                    if condition == Ty::Boolean
+                        && MessageParameter::of(message).is_none()
+                        && may_take_a_string(runtime, message))
             });
             let mut text = taking(MessageParameter::Text);
             match (text.next(), text.next()) {
