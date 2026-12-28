@@ -14,7 +14,24 @@ fun unitTail(items: MutableList<String>, item: String) {
     notInlined()
 }
 
+// A nullable result formal is constrained by the lambda's own value, not coerced to `Unit`.
+inline fun <T : Any> nul(a: () -> T?): T? = a()
+
+fun run0(f: () -> Unit) {
+    f()
+}
+
+class Sized {
+    fun rm(s: String) = s.length
+}
+
+fun nullableTail(s: Sized) {
+    run0 { nul { s.rm("b") } }
+    run0 { nul { if (s.rm("a") == 1) null else "x" } }
+}
+
 fun box(): String {
+    nullableTail(Sized())
     val items = mutableListOf("a", "a", "a", "b")
     unitTail(items, "a")
     return if (items == listOf("b")) "OK" else "Fail: $items"
