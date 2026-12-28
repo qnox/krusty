@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use super::super::tree_decoding::class_scan::DeclaredClass;
 use super::*;
 use crate::klib::KlibArchive;
