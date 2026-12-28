@@ -4016,7 +4016,7 @@ struct Emitter<'a> {
     keeps_marked_body: bool,
     /// The marker-stream unit of each expression and the units whose stream is unparseable (see
     /// [`Emitter::inline_arguments_poisoned`]); computed on first use.
-    inline_argument_units: std::cell::OnceCell<InlineArgumentUnits>,
+    inline_argument_units: std::cell::OnceCell<in_place_arguments::InlineArgumentUnits>,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -5431,12 +5431,6 @@ impl<'a> Emitter<'a> {
 }
 
 /// The `LambdaMetafactory.metafactory` bootstrap-method descriptor (the standard non-altmetafactory form).
-/// Each expression's marker-stream unit, and the units kotlinc cannot parse.
-type InlineArgumentUnits = (
-    std::collections::HashMap<u32, u32>,
-    std::collections::HashSet<u32>,
-);
-
 const LMF_METAFACTORY_DESC: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;\
 Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;\
 Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";

@@ -5,6 +5,12 @@ use krusty::libraries::InlineKind;
 
 use super::Emitter;
 
+/// Each expression's marker-stream unit, and the units kotlinc cannot parse.
+pub(super) type InlineArgumentUnits = (
+    std::collections::HashMap<u32, u32>,
+    std::collections::HashSet<u32>,
+);
+
 /// The facts about an argument's code that only emission knows: whether a node is written as
 /// straight-line code with no local of its own.
 pub(super) trait EmittedShape {
