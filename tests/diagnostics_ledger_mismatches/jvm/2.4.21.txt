@@ -1826,7 +1826,6 @@ compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_enumJ
 compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_sealedClass.kt
 compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_sealedSubClass.kt
 compiler/testData/diagnostics/tests/exhaustiveness/positive/smartcastToExhaustiveInterface.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/approximation.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/bareTypes.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnAgainstSam.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnTypeProjectionInParameter.kt
@@ -1837,7 +1836,6 @@ compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/notApplicable.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/recursiveBounds.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/reifiedArguments.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/simple.kt
 compiler/testData/diagnostics/tests/exposed/ambiguousAnonymousExposed.kt
 compiler/testData/diagnostics/tests/exposed/exceptionOnFakeInvisible.kt
 compiler/testData/diagnostics/tests/exposed/functional.kt
@@ -3917,7 +3915,6 @@ compiler/testData/diagnostics/tests/platformTypes/methodCall/flexibilityThroughT
 compiler/testData/diagnostics/tests/platformTypes/methodCall/multipleExactBoundsNullable.kt
 compiler/testData/diagnostics/tests/platformTypes/noAnnotationInClassPath.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/methodTypeParameter.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/noInheritanceReturnType.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/onTypeProjection.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/substitutionInSuperType.kt
