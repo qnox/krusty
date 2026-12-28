@@ -1,7 +1,7 @@
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Count(val value: Int)
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Wrapped(val value: Any?)
 
 class Recorder {
