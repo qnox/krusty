@@ -66,6 +66,12 @@ static void *detached(void *argument) {
     return NULL;
 }
 
+/* Ends with `pthread_exit` rather than a return; its runtime thread record ends with it. */
+static void *exit_early(void *argument) {
+    (void)argument;
+    pthread_exit((void *)7);
+}
+
 static volatile pthread_t handled_on;
 
 static void on_usr1(int number) {
@@ -112,6 +118,13 @@ void kt_program_entry(void) {
         void *result = NULL;
         DRIVER_CHECK(pthread_join(threads[index], &result) == 0, "pthread_join failed");
         DRIVER_CHECK(result == (void *)(index * 10), "pthread_join did not answer the result");
+    }
+    for (int round = 0; round < 20; round++) {
+        pthread_t leaver;
+        void *left = NULL;
+        DRIVER_CHECK(pthread_create(&leaver, NULL, exit_early, NULL) == 0 &&
+                         pthread_join(leaver, &left) == 0 && left == (void *)7,
+                     "pthread_exit did not answer its result");
     }
     DRIVER_CHECK(counter == (long)THREADS * ROUNDS, "the mutex let increments race");
     DRIVER_CHECK(errno == ENOENT, "the threads changed the main thread's errno");
