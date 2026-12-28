@@ -15,6 +15,9 @@ pub enum NullCheck {
         /// its getter, for a read realized as one.
         kotlin_property: Option<String>,
         site: NullCheckSite,
+        /// The line kotlinc marks the check at when it is not the checked expression's own: the
+        /// line of the last smart-cast read inside it.
+        line: Option<u32>,
     },
     /// The same implicit cast over a value it cannot name, such as a block's result. kotlinc keeps
     /// the value in a temporary and checks it with `Intrinsics.checkNotNull(value)`.

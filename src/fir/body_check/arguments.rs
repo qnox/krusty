@@ -1101,7 +1101,7 @@ impl BodyFirChecker<'_> {
                     return Ok(value);
                 }
                 let cause = self.expression_origin(source)?;
-                let conversion = self.platform_narrowing_conversion(None, cause, target);
+                let conversion = self.platform_narrowing_conversion(None, None, cause, target);
                 Ok(self.body.add_implicit_conversion(value, target, conversion))
             }
             Expr::Block { .. } => Ok(value),
@@ -1244,7 +1244,22 @@ impl BodyFirChecker<'_> {
         } else {
             self.platform_narrowing_message(source)
         };
-        self.platform_narrowing_conversion(message, cause, target)
+        let smart_cast_line = self.last_smart_cast_line(source);
+        self.platform_narrowing_conversion(message, smart_cast_line, cause, target)
+    }
+
+    /// The line of the last smart-cast read inside `source`, which kotlinc's check of the value
+    /// `source` produces marks: a temporary then holds the value across that line, so the checked
+    /// value is not folded into a `dup` unless the line is the one the expression ends on.
+    fn last_smart_cast_line(&self, source: ExprId) -> Option<u32> {
+        let span = self.file.expr_span(source)?;
+        let &(_, raw) = self
+            .info
+            .narrowed_reads
+            .range((span.lo, 0)..=(span.hi, u32::MAX))
+            .next_back()?;
+        let line = *self.file.expr_source_lines.get(raw as usize)?;
+        (line != 0).then_some(line)
     }
 
     /// Whether the checked `value` reads a local value, directly or through the storage a lambda
@@ -1284,6 +1299,7 @@ impl BodyFirChecker<'_> {
     fn platform_narrowing_conversion(
         &mut self,
         name: Option<PlatformValueName>,
+        smart_cast_line: Option<u32>,
         cause: OriginId,
         target: ResolvedTy,
     ) -> FirConversion {
@@ -1295,6 +1311,7 @@ impl BodyFirChecker<'_> {
             message,
             kotlin_property,
             site: crate::fir::FirPlatformNarrowingSite::Value,
+            smart_cast_line,
         });
         FirConversion {
             origin: cause,
