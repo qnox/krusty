@@ -10719,10 +10719,11 @@ impl<'a> Checker<'a> {
                                 });
                             }
                             return self.with_argument_lambda(a, false, |checker| {
-                                checker.check_lambda_with_types_labeled(
+                                checker.check_lambda_with_types_and_return(
                                     scope,
                                     a,
                                     &pt,
+                                    coerce_return_to_unit,
                                     call_fn_name.as_deref(),
                                 )
                             });
