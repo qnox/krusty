@@ -148,6 +148,34 @@ impl DependencyCallableSignature<'_> {
             && signature.declaration().segments() == ["findAssociatedObject"]
     }
 
+    /// `kotlin.native.concurrent.Worker.execute(mode, producer, job): Future<T2>`, which a
+    /// Kotlin/Native build realizes itself: the stdlib body only throws.
+    pub fn is_worker_execute(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        let [mode, producer, job] = self.parameters else {
+            return false;
+        };
+        let function = |ty: &Ty| matches!(ty.kind(), TyKind::Fun(shape) if !shape.suspend && !shape.has_receiver);
+        self.owner
+            == SemanticCallableOwner::Classifier(type_name("kotlin/native/concurrent/Worker"))
+            && self.name == "execute"
+            && self.kind == ExternalCallableKind::Member
+            && mode
+                .nominal_classifier()
+                .is_some_and(|class| class.matches("kotlin/native/concurrent/TransferMode"))
+            && function(producer)
+            && function(job)
+            && self
+                .result
+                .nominal_classifier()
+                .is_some_and(|class| class.matches("kotlin/native/concurrent/Future"))
+            && signature.package().segments() == ["kotlin", "native", "concurrent"]
+            && matches!(signature.declaration().segments(),
+                [class, name] if class == "Worker" && name == "execute")
+    }
+
     /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
     /// the companion object of `T`.
     pub fn is_cvariable_type_of(self) -> bool {

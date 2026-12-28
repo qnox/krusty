@@ -181,6 +181,7 @@ void kt_initializer_leave(void);
 /* `kotlin.native.processUnhandledException`: run the program's hook on `thrown`, and end the process
    on the exception the hook raises. */
 void Kotlin_processUnhandledException(KRef thrown);
+int32_t kt_worker_execute(int32_t id, KRef producer, KRef job);
 
 /* The end of the process for an exception that left a function C called. */
 void kt_end_on_uncaught_callback(void);

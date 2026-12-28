@@ -327,6 +327,7 @@ impl Backend for CraneliftBackend {
             || declaration.is_cvariable_type_of()
             || declaration.is_static_c_function()
             || declaration.is_associated_object_lookup()
+            || declaration.is_worker_execute()
     }
 
     fn realizes_dependency_getter(

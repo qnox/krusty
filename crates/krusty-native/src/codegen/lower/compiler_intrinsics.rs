@@ -275,6 +275,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_worker_execute)
+        {
+            return Some(self.worker_execute(dispatch_receiver, args));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())

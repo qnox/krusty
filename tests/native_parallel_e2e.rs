@@ -599,3 +599,54 @@ fn forty_nested_initializers_run() {
         "78\n",
     );
 }
+
+// PLATFORM-SPECIFIC: `Worker.execute` is Kotlin/Native's own, a call its compiler realizes. The
+// expected output is what kotlinc-native prints for the same program.
+const WORKER_EXECUTE_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun spin(n: Int): Long { var x = 1L; for (i in 0 until n) x = x * 6364136223846793005L + 1442695040888963407L; return x }
+
+class Box(val values: IntArray)
+
+@Suppress("RETURN_VALUE_NOT_USED")
+fun main() {
+    val workers = Array(3) { Worker.start() }
+    val futures = workers.mapIndexed { i, w -> w.execute(TransferMode.SAFE, { 1000 * (i + 1) }) { n -> spin(n) } }
+    var s = 0L
+    for (f in futures) s = s xor f.result
+    println("spin=$s")
+    val boxed = workers[0].execute(TransferMode.SAFE, { Box(IntArray(4) { it * 3 }) }) { b -> b.values.sum() }
+    println("sum=${boxed.result}")
+    val text = workers[1].execute(TransferMode.SAFE, { "ab" }) { it + it }
+    println("text=${text.result}")
+    val later = workers[2].execute(TransferMode.SAFE, { 7 }) { it * 6 }
+    println("state=${later.state in listOf(FutureState.SCHEDULED, FutureState.COMPUTED)} value=${later.result}")
+    try {
+        workers[0].execute(TransferMode.SAFE, { error("producer failed") }) { _: Nothing -> 1 }
+    } catch (e: IllegalStateException) {
+        println("caught=${e.message}")
+    }
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn worker_execute_runs_the_producer_here_and_the_job_on_the_worker() {
+    let Some(output) = run(WORKER_EXECUTE_PROGRAM, &["-target", "linux_x64"]) else {
+        eprintln!("skipping: no Kotlin/Native distribution or linkable linux_x64 host");
+        return;
+    };
+    assert_eq!(
+        output,
+        "spin=1668494255365508609\nsum=18\ntext=abab\nstate=true value=42\ncaught=producer failed\n"
+    );
+    let parallel = run(
+        WORKER_EXECUTE_PROGRAM,
+        &["-target", "linux_x64", "-Xnative-parallel"],
+    )
+    .expect("the same host");
+    assert_eq!(parallel, output);
+}

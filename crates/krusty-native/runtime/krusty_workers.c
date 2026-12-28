@@ -104,6 +104,10 @@ typedef struct KWorkerJob {
     struct KWorkerJob *next;
     void *operation;
     int64_t due_us;
+    /* A `Worker.execute` job: the handle of the producer's result, which `operation`, the job
+       function, takes; and the id of the future that receives its result. Zero for other jobs. */
+    void *argument;
+    int32_t future;
 } KWorkerJob;
 
 typedef struct KWorker {
@@ -144,6 +148,8 @@ static KWorkerJob *kt_job_allocate(void) {
     KWorkerJob *job = kt_job_free;
     kt_job_free = job->next;
     job->next = NULL;
+    job->argument = NULL;
+    job->future = 0;
     return job;
 }
 
@@ -190,6 +196,8 @@ static KWorker *kt_worker_ever_by_id(int32_t id) {
     return NULL;
 }
 
+static void kt_future_dropped(int32_t id);
+
 /* Free a job list and the handle of every job on it: the worker will never run them. */
 static void kt_worker_drop_jobs(KWorkerJob *job) {
     while (job != NULL) {
@@ -197,6 +205,12 @@ static void kt_worker_drop_jobs(KWorkerJob *job) {
         /* The termination job has no function, so no handle. */
         if (job->operation != NULL) {
             Kotlin_native_internal_ref_disposeExternalRCRef(job->operation);
+        }
+        if (job->argument != NULL) {
+            Kotlin_native_internal_ref_disposeExternalRCRef(job->argument);
+        }
+        if (job->future != 0) {
+            kt_future_dropped(job->future);
         }
         kt_job_release(job);
         job = next;
@@ -275,6 +289,8 @@ static void kt_worker_terminate(KWorker *worker) {
     }
 }
 
+static void kt_worker_run_execute_job(KWorker *worker, void *operation, void *argument, int32_t future);
+
 /* Run the first queued job. Answers whether a job ran: the termination job does not count. */
 static bool kt_worker_process_one(KWorker *worker) {
     KWorkerJob *job = worker->queue_head;
@@ -286,7 +302,13 @@ static bool kt_worker_process_one(KWorker *worker) {
         worker->queue_tail = NULL;
     }
     void *operation = job->operation;
+    void *argument = job->argument;
+    int32_t future = job->future;
     kt_job_release(job);
+    if (future != 0) {
+        kt_worker_run_execute_job(worker, operation, argument, future);
+        return true;
+    }
     if (operation == NULL) {
         /* The termination job has no function to run, and Kotlin/Native answers that no job ran. */
         kt_worker_terminate(worker);
@@ -466,6 +488,140 @@ typedef struct KTerminationFuture {
 static KTerminationFuture *kt_termination_futures;
 static int32_t kt_next_termination_future = 1;
 
+/* ---- Worker.execute ---------------------------------------------------------------------------
+
+   `execute(mode, producer, job)` runs `producer` on the calling thread and queues `job`, a function
+   value, with the producer's result for the worker. Its future holds the job's result as a retained
+   handle once the job has run. */
+typedef struct KExecuteFuture {
+    struct KExecuteFuture *next;
+    int32_t id;
+    int32_t worker;
+    bool computed;
+    /* Dropped with its worker before the job ran. */
+    bool dropped;
+    void *result;
+} KExecuteFuture;
+
+static KExecuteFuture *kt_execute_futures;
+
+/* Advanced whenever an execute future is computed or dropped; `consume` sleeps on it. */
+static uint32_t kt_future_changes;
+
+static KExecuteFuture *kt_execute_future_by_id(int32_t id) {
+    for (KExecuteFuture *future = kt_execute_futures; future != NULL; future = future->next) {
+        if (future->id == id) {
+            return future;
+        }
+    }
+    return NULL;
+}
+
+static void kt_future_changed(void) {
+    __atomic_fetch_add(&kt_future_changes, 1, __ATOMIC_RELEASE);
+    kt_sys_futex_wake(&kt_future_changes, 1 << 30);
+}
+
+static void kt_future_dropped(int32_t id) {
+    KExecuteFuture *future = kt_execute_future_by_id(id);
+    if (future != NULL) {
+        future->dropped = true;
+        kt_future_changed();
+    }
+}
+
+static void kt_worker_run_execute_job(KWorker *worker, void *operation, void *argument,
+                                      int32_t future_id) {
+    KRef function = Kotlin_native_internal_ref_dereferenceExternalRCRef(operation);
+    KRef input = Kotlin_native_internal_ref_dereferenceExternalRCRef(argument);
+    Kotlin_native_internal_ref_disposeExternalRCRef(operation);
+    Kotlin_native_internal_ref_disposeExternalRCRef(argument);
+    KRef output = kt_itf__1_function_1(function, input);
+    if (KT_PENDING != NULL) {
+        KRef thrown = KT_PENDING;
+        kt_clear_pending();
+        output = NULL;
+        if (worker->error_reporting) {
+            Kotlin_processUnhandledException(thrown);
+        }
+    }
+    KExecuteFuture *future = kt_execute_future_by_id(future_id);
+    if (future != NULL) {
+        future->result = Kotlin_native_internal_ref_createRetainedExternalRCRef(output);
+        future->computed = true;
+        kt_future_changed();
+    }
+}
+
+/* `Worker.execute`: the future's id, or zero with an exception pending. */
+int32_t kt_worker_execute(int32_t id, KRef producer, KRef job) {
+    KWorker *worker = kt_worker_by_id(id);
+    if (worker == NULL) {
+        KT_WORKER_FAIL("Worker is already terminated");
+        return 0;
+    }
+    KRef input = kt_itf__1_function_0(producer);
+    if (KT_PENDING != NULL) {
+        return 0;
+    }
+    /* The producer may have ended the worker. */
+    worker = kt_worker_by_id(id);
+    if (worker == NULL) {
+        KT_WORKER_FAIL("Worker is already terminated");
+        return 0;
+    }
+    KWorkerJob *queued = kt_job_allocate();
+    queued->argument = Kotlin_native_internal_ref_createRetainedExternalRCRef(input);
+    queued->operation = Kotlin_native_internal_ref_createRetainedExternalRCRef(job);
+    KExecuteFuture *future = (KExecuteFuture *)kt_map(sizeof(KExecuteFuture));
+    future->id = kt_next_termination_future++;
+    future->worker = id;
+    future->next = kt_execute_futures;
+    kt_execute_futures = future;
+    queued->future = future->id;
+    if (worker->queue_tail != NULL) {
+        worker->queue_tail->next = queued;
+    } else {
+        worker->queue_head = queued;
+    }
+    worker->queue_tail = queued;
+    kt_worker_wake(worker);
+    return future->id;
+}
+
+/* `Future.consume` of an execute future: wait until its job has run, forget the future, and answer
+   the retained handle of the result. */
+static void *kt_consume_execute_future(KExecuteFuture *future) {
+    for (;;) {
+        if (future->computed) {
+            break;
+        }
+        KWorker *worker = kt_worker_ever_by_id(future->worker);
+        if (future->dropped || worker == NULL || worker->terminated ||
+            !worker->started) {
+            /* Nothing will compute it: the worker ended, or it is this thread's own and so
+               cannot run while this call waits. */
+            KT_WORKER_FAIL("Future is not computed");
+            return NULL;
+        }
+        uint32_t seen = __atomic_load_n(&kt_future_changes, __ATOMIC_ACQUIRE);
+        if (future->computed || future->dropped) {
+            continue;
+        }
+        KThread *released = kt_native_enter();
+        kt_sys_futex_wait(&kt_future_changes, seen);
+        kt_native_leave(released);
+    }
+    for (KExecuteFuture **link = &kt_execute_futures; *link != NULL; link = &(*link)->next) {
+        if (*link == future) {
+            *link = future->next;
+            return future->result;
+        }
+    }
+    KT_WORKER_FAIL("Future is invalid");
+    return NULL;
+}
+
 /* `Worker.requestTermination(processScheduledJobs)`: queue the termination job, which ends the
    worker when it runs, as Kotlin/Native's `putJob(job, !processScheduledJobs)` does. With
    `process_scheduled` it queues behind the jobs already queued, and behind the delayed ones; without
@@ -513,6 +669,10 @@ int32_t Kotlin_Worker_requestTerminationWorkerInternal(int32_t id, bool process_
    or one already consumed, `SCHEDULED` (1) until its termination job has run and `COMPUTED` (2)
    after. */
 int32_t Kotlin_Worker_stateOfFuture(int32_t id) {
+    KExecuteFuture *executed = kt_execute_future_by_id(id);
+    if (executed != NULL) {
+        return executed->computed ? 2 : 1;
+    }
     for (KTerminationFuture *future = kt_termination_futures; future != NULL; future = future->next) {
         if (future->id == id) {
             KWorker *worker = kt_worker_ever_by_id(future->worker);
@@ -528,6 +688,10 @@ void Kotlin_Worker_waitTermination(int32_t id);
    `INVALID` from then on) and answer the retained reference of its result. A termination computes
    no value, so the reference holds `null`. A started worker's future waits for the worker to end. */
 void *Kotlin_Worker_consumeFuture(int32_t id) {
+    KExecuteFuture *executed = kt_execute_future_by_id(id);
+    if (executed != NULL) {
+        return kt_consume_execute_future(executed);
+    }
     KTerminationFuture *future = kt_termination_futures;
     while (future != NULL && future->id != id) {
         future = future->next;
