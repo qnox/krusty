@@ -89,7 +89,7 @@ fn prepared_source(
 }
 
 /// The corpus's Java stubs, compiled once into a class directory.
-fn compile_stubs(corpus: &PluginCorpus) -> Vec<PathBuf> {
+pub(super) fn compile_stubs(corpus: &PluginCorpus) -> Vec<PathBuf> {
     let Some(stubs) = &corpus.stubs else {
         return Vec::new();
     };
@@ -121,10 +121,10 @@ fn compile_stubs(corpus: &PluginCorpus) -> Vec<PathBuf> {
     vec![classes]
 }
 
-struct Case {
-    key: String,
-    source: String,
-    stem: String,
+pub(super) struct Case {
+    pub(super) key: String,
+    pub(super) source: String,
+    pub(super) stem: String,
 }
 
 /// What running one case showed: its outcome and, for a pass, whether its classes are
@@ -218,17 +218,11 @@ fn summary_line(plugin: &str, passed: usize, applicable: usize, identical: usize
     format!("{plugin} rewrite {passed} {applicable} {identical}\n")
 }
 
-/// Returns the corpus's summary line, or `None` when it does not cover this run's Kotlin release.
-/// The line is returned with the inventory disagreements, so a failing run still reports its counts.
-fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
-    let version = krusty::kotlin_version::environment_release();
-    if !corpus.kotlin.contains(version) {
-        eprintln!(
-            "{} corpus: skipped, it covers Kotlin {} and this run is {version}",
-            corpus.plugin, corpus.kotlin
-        );
-        return (None, Ok(()));
-    }
+/// Every upstream case of `corpus`, prepared to compile, from its provisioned checkout.
+fn corpus_cases(
+    corpus: &PluginCorpus,
+    version: krusty::kotlin_version::KotlinVersion,
+) -> Vec<Case> {
     let directive = corpus
         .directive
         .as_deref()
@@ -285,6 +279,39 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         corpus.plugin,
         root.display()
     );
+    cases
+}
+
+/// The included cases that compile to the reference compiler's classes.
+pub(super) fn identical_cases(corpus: &PluginCorpus) -> Vec<Case> {
+    let version = krusty::kotlin_version::environment_release();
+    let dir = boxes_dir(corpus);
+    let load = |name, required| {
+        box_ratchet::load_path(
+            &box_ratchet::read_path_in(&dir, name, LANE, version),
+            required,
+        )
+    };
+    let included = load(INCLUDED, true);
+    // Only a `box` corpus lists the passing cases whose classes differ.
+    let different = load(BYTE_NON_IDENTICAL, corpus.check == CaseCheck::Box);
+    let mut cases = corpus_cases(corpus, version);
+    cases.retain(|case| included.contains(&case.key) && !different.contains(&case.key));
+    cases
+}
+
+/// Returns the corpus's summary line, or `None` when it does not cover this run's Kotlin release.
+/// The line is returned with the inventory disagreements, so a failing run still reports its counts.
+fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
+    let version = krusty::kotlin_version::environment_release();
+    if !corpus.kotlin.contains(version) {
+        eprintln!(
+            "{} corpus: skipped, it covers Kotlin {} and this run is {version}",
+            corpus.plugin, corpus.kotlin
+        );
+        return (None, Ok(()));
+    }
+    let cases = corpus_cases(corpus, version);
     let stubs = compile_stubs(corpus);
     let results: Vec<(String, CaseResult)> = cases
         .par_iter()

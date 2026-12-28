@@ -90,6 +90,8 @@ mod native_dependency_super_secondary_constructor;
 mod native_dependency_suspend_value_when_in_try;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
+#[path = "plugin_box_cost.rs"]
+mod plugin_box_cost;
 #[path = "program_deadline.rs"]
 mod program_deadline;
 #[path = "common/reference_targets/recorded_library.rs"]

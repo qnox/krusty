@@ -36,6 +36,7 @@ const releases = readSupportedReleases();
 const pluginSuites = readPluginSuites(PLUGINS.map(([id]) => id));
 const pluginReport = (release: string) => box?.versions.find((v) => v.version === release)?.plugins;
 const pluginResult = (release: string, plugin: string, lane: string) => pluginReport(release)?.find((r) => r.plugin === plugin && r.lane === lane);
+const pluginCost = (release: string, plugin: string, lane: string) => box?.versions.find((v) => v.version === release)?.pluginCosts?.find((r) => r.plugin === plugin && r.lane === lane);
 
 
 // The nightly corpus run that measured every project shown.
@@ -420,7 +421,7 @@ const slot = plotW / Math.max(1, runs.length - 1);
       <div class="section-head">
         <p class="eyebrow">Compiler plugins</p>
         <h2>Plugin tests</h2>
-        <p>Each plugin's box tests, compiled by krusty's built-in implementation of the plugin and by <code>kotlinc</code> with the real one. A case counts only when krusty's classes are byte-identical to <code>kotlinc</code>'s. Cases <code>kotlinc</code> itself cannot run here are left out. These plugins ship with Kotlin, so the plugin version for a release is that release's.</p>
+        <p>Each plugin's box tests, compiled by krusty's built-in implementation of the plugin and by <code>kotlinc</code> with the real one. A case counts only when krusty's classes are byte-identical to <code>kotlinc</code>'s. Cases <code>kotlinc</code> itself cannot run here are left out. These plugins ship with Kotlin, so the plugin version for a release is that release's. Time and memory are krusty's against <code>kotlinc</code>'s on the same identical cases, one fresh compiler process each: the total compile time and the median peak memory of one compile.</p>
       </div>
       <div class="table-scroll">
         <table class="table-compact">
@@ -442,8 +443,17 @@ const slot = plotW / Math.max(1, runs.length - 1);
                 </td>
                 {releases.map((release) => {
                   const r = pluginResult(release, id, "rewrite");
+                  const c = pluginCost(release, id, "rewrite");
                   return r ? (
-                    <td class="num">{pct(r.identical, r.applicable)}<div class="sub">{share(r.identical, r.applicable)} cases</div></td>
+                    <td class="num">
+                      {pct(r.identical, r.applicable)}<div class="sub">{share(r.identical, r.applicable)} cases</div>
+                      {c ? (
+                        <>
+                          <div class="sub">time {seconds(c.krustyMs / 1000)} vs {seconds(c.kotlincMs / 1000)}</div>
+                          <div class="sub">memory {c.krustyMib} vs {c.kotlincMib} MB, {c.cases} timed</div>
+                        </>
+                      ) : <div class="sub">time and memory not measured</div>}
+                    </td>
                   ) : <td class="na">not measured yet</td>;
                 })}
               </tr>

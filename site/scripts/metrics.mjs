@@ -9,6 +9,9 @@
 //   box/native-pct-<kotlin>/native-pct.txt        Native case report   "<pct> <passed> <applicable>"
 //   box/plugin-pct-<kotlin>/plugins.txt           plugin corpora, one line per plugin and lane:
 //                                                 "<plugin> <lane> <passed> <applicable> <identical>"
+//   box/plugin-pct-<kotlin>/costs.txt             master runs only: compile cost of the identical cases,
+//                                                 "<plugin> <lane> <cases> <krusty ms> <kotlinc ms>
+//                                                 <krusty MiB> <kotlinc MiB>"
 //   corpus/runs/<run id>/run.json                 one nightly `oss corpus` run on master:
 //                                                 {"databaseId", "headSha", "createdAt", "url", "conclusion"}
 //   corpus/runs/<run id>/summary.json             that run's `summary` artifact (summarize.py --json);
@@ -101,6 +104,26 @@ export function parsePluginReport(text, path) {
     });
 }
 
+/** The plugin cost report: per plugin and lane, both compilers' time and peak memory. */
+export function parsePluginCosts(text, path) {
+  const known = new Set(PLUGINS.map(([id]) => id));
+  const seen = new Set();
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const match = /^([a-z0-9-]+) ([a-z]+) (\d{1,9}) (\d{1,9}) (\d{1,9}) (\d{1,9}) (\d{1,9})$/.exec(line);
+      if (!match) throw new Error(`${path}: not a cost line: ${JSON.stringify(line)}`);
+      const [, plugin, lane] = match;
+      const [cases, krustyMs, kotlincMs, krustyMib, kotlincMib] = match.slice(3).map(Number);
+      if (!known.has(plugin)) throw new Error(`${path}: unknown plugin ${plugin}`);
+      if (!PLUGIN_LANES.includes(lane)) throw new Error(`${path}: unknown lane ${lane}`);
+      if (seen.has(`${plugin} ${lane}`)) throw new Error(`${path}: ${plugin} ${lane} listed twice`);
+      seen.add(`${plugin} ${lane}`);
+      return { plugin, lane, cases, krustyMs, kotlincMs, krustyMib, kotlincMib };
+    });
+}
+
 function readJson(path) {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -118,7 +141,7 @@ function box(dir) {
   }
   const versions = new Map();
   const entry = (version) => {
-    if (!versions.has(version)) versions.set(version, { version, jvm: null, bytes: null, native: null, plugins: null });
+    if (!versions.has(version)) versions.set(version, { version, jvm: null, bytes: null, native: null, plugins: null, pluginCosts: null });
     return versions.get(version);
   };
   for (const artifact of readdirSync(reports)) {
@@ -127,6 +150,8 @@ function box(dir) {
       if (!KOTLIN_VERSION.test(version)) throw new Error(`box/${artifact}: not a box report artifact`);
       const path = join(reports, artifact, "plugins.txt");
       entry(version).plugins = parsePluginReport(readFileSync(path, "utf8"), path);
+      const costs = join(reports, artifact, "costs.txt");
+      if (existsSync(costs)) entry(version).pluginCosts = parsePluginCosts(readFileSync(costs, "utf8"), costs);
       continue;
     }
     const [kind, spec] = Object.entries(BOX_REPORTS).find(([, s]) => artifact.startsWith(s.prefix)) ?? [];

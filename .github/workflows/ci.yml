@@ -1678,12 +1678,26 @@ jobs:
           # Each plugin corpus's counts, for the metrics page's plugin table.
           KRUSTY_PLUGIN_CORPUS_SUMMARY: ${{ github.workspace }}/plugins.txt
         run: just conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
+      # Compile time and peak memory of both compilers on the byte-identical plugin cases, for the
+      # metrics page. It runs alone, after the tests, so nothing competes with what it times.
+      - name: measure plugin compile cost ${{ matrix.version }}
+        if: matrix.target == 'jvm' && github.ref == 'refs/heads/master' && steps.non_box.outcome == 'success'
+        env:
+          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          KRUSTY_PLUGIN_COST: ${{ github.workspace }}/costs.txt
+        run: |
+          set -euo pipefail
+          KRUSTY_KOTLINC="$(just kotlinc "${{ matrix.version }}")"
+          export KRUSTY_KOTLINC KRUSTY_LANGUAGE_VERSION="${{ matrix.version }}" KRUSTY_BIN="$PWD/krusty"
+          ./conformance-bin --exact plugin_box_cost::measure_plugin_compile_cost
       - name: upload plugin corpus results
         if: always() && matrix.target == 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plugin-pct-${{ matrix.version }}
-          path: plugins.txt
+          path: |
+            plugins.txt
+            costs.txt
           # A passing corpora step must have written it; a failed one may have stopped first.
           if-no-files-found: ${{ steps.non_box.outcome == 'success' && 'error' || 'ignore' }}
       # kotlinc's diagnostics test data, scored by false accepts against

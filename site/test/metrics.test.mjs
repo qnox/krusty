@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { builtByCorpus, collectMetrics, compareKotlinVersions, corpusSources, parseBoxReport, parsePluginReport } from "../scripts/metrics.mjs";
+import { builtByCorpus, collectMetrics, compareKotlinVersions, corpusSources, parseBoxReport, parsePluginCosts, parsePluginReport } from "../scripts/metrics.mjs";
 
 function inputs(files) {
   const dir = mkdtempSync(join(tmpdir(), "metrics-"));
@@ -85,8 +85,8 @@ test("box reports group by Kotlin version, newest first, and keep a missing kind
     assert.deepEqual(collectMetrics(dir).box, {
       run: { commit: RUN.headSha, date: RUN.createdAt, url: RUN.url },
       versions: [
-        { version: "2.4.20", jvm: { passed: 2, applicable: 3 }, bytes: null, native: null, plugins: null },
-        { version: "2.4.10", jvm: { passed: 1, applicable: 2 }, bytes: { matched: 1, total: 4 }, native: { passed: 3, applicable: 3 }, plugins: null },
+        { version: "2.4.20", jvm: { passed: 2, applicable: 3 }, bytes: null, native: null, plugins: null, pluginCosts: null },
+        { version: "2.4.10", jvm: { passed: 1, applicable: 2 }, bytes: { matched: 1, total: 4 }, native: { passed: 3, applicable: 3 }, plugins: null, pluginCosts: null },
       ],
     });
   } finally {
@@ -107,6 +107,7 @@ test("plugin reports attach to their Kotlin version", () => {
           { plugin: "parcelize", lane: "rewrite", passed: 2, applicable: 4, identical: 1 },
           { plugin: "compose", lane: "rewrite", passed: 0, applicable: 3, identical: 0 },
         ],
+        pluginCosts: null,
       },
     ]);
   } finally {
@@ -412,4 +413,11 @@ test("a result without build outcomes leaves whole-build comparability unknown",
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test("reads a plugin cost report and rejects a line it does not know", () => {
+  assert.deepEqual(parsePluginCosts("parcelize rewrite 14 4250 54884 101 544\n", "costs.txt"), [
+    { plugin: "parcelize", lane: "rewrite", cases: 14, krustyMs: 4250, kotlincMs: 54884, krustyMib: 101, kotlincMib: 544 },
+  ]);
+  assert.throws(() => parsePluginCosts("parcelize rewrite 14 4250\n", "costs.txt"), /not a cost line/);
 });

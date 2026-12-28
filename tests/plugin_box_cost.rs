@@ -1,0 +1,163 @@
+//! Compile time and peak memory of krusty against kotlinc on each plugin corpus.
+//!
+//! Only the cases that compile to byte-identical classes are measured, each in a fresh process of
+//! both compilers with the same sources, classpath and plugin. One case runs at a time, so the two
+//! compilers never compete for the machine.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+use krusty::conformance::plugin_corpus::PluginCorpus;
+
+use super::{common, plugin_box_corpus};
+
+/// One compiler process: its wall time and the largest resident set of the process tree it ran.
+#[derive(Clone, Copy)]
+struct Cost {
+    millis: u64,
+    peak_kib: u64,
+}
+
+fn run(mut command: Command, log: &Path) -> Cost {
+    let output = std::fs::File::create(log).expect("create the compiler log");
+    command
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().expect("share the compiler log"))
+        .stderr(output);
+    let started = Instant::now();
+    // `wait4` reaps the child and reports its resource use.
+    let child = command.spawn().expect("start the compiler");
+    let pid = libc::pid_t::try_from(child.id()).expect("a process id");
+    let mut status = 0;
+    // SAFETY: `status` and `usage` are valid for writes, and `pid` is this process's own child,
+    // which nothing else waits for.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::wait4(pid, &mut status, 0, &mut usage), pid);
+        usage
+    };
+    let millis = u64::try_from(started.elapsed().as_millis()).expect("a short compile");
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "{command:?} failed:\n{}",
+        std::fs::read_to_string(log).unwrap_or_default()
+    );
+    // Linux reports `ru_maxrss` in KiB and macOS in bytes.
+    let unit = if cfg!(target_os = "macos") { 1024 } else { 1 };
+    Cost {
+        millis,
+        peak_kib: u64::try_from(usage.ru_maxrss).expect("a resident size") / unit,
+    }
+}
+
+fn median(mut values: Vec<u64>) -> u64 {
+    values.sort_unstable();
+    values[values.len() / 2]
+}
+
+/// `<plugin> <lane> <cases> <krusty ms> <kotlinc ms> <krusty MiB> <kotlinc MiB>`: the total wall
+/// time over the measured cases and the median peak memory of one compile.
+fn cost_line(plugin: &str, costs: &[(Cost, Cost)]) -> String {
+    let millis =
+        |side: fn(&(Cost, Cost)) -> Cost| costs.iter().map(|c| side(c).millis).sum::<u64>();
+    let mib = |side: fn(&(Cost, Cost)) -> Cost| {
+        median(costs.iter().map(|c| side(c).peak_kib).collect()) / 1024
+    };
+    format!(
+        "{plugin} rewrite {} {} {} {} {}\n",
+        costs.len(),
+        millis(|c| c.0),
+        millis(|c| c.1),
+        mib(|c| c.0),
+        mib(|c| c.1),
+    )
+}
+
+fn measure(corpus: &PluginCorpus) -> Option<String> {
+    let version = krusty::kotlin_version::environment_release();
+    if !corpus.kotlin.contains(version) {
+        return None;
+    }
+    let identical = plugin_box_corpus::identical_cases(corpus);
+    let plugin = corpus
+        .compiler_arguments(version, krusty::compilation_target::CompilationTarget::Jvm)
+        .unwrap_or_else(|reason| panic!("{reason}"));
+    let kotlinc = krusty::toolchain::kotlinc_path().expect("the reference Kotlin compiler");
+    let stubs = plugin_box_corpus::compile_stubs(corpus);
+    let mut costs = Vec::new();
+    for case in &identical {
+        let prepared = krusty::conformance::prepare_test_source(
+            &case.source,
+            krusty::conformance::TestTarget::Jvm,
+        );
+        // A multi-module or mixed Java case is several compiler runs, not one comparable compile.
+        if krusty::conformance::split_modules(&prepared).is_some() {
+            continue;
+        }
+        let (sources, java) = krusty::conformance::split_files(&prepared)
+            .unwrap_or_else(|reason| panic!("{}: {reason}", case.key));
+        if !java.is_empty() {
+            continue;
+        }
+        let dir = common::scratch_dir().expect("a scratch directory");
+        let files: Vec<PathBuf> = sources
+            .iter()
+            .map(|(name, text)| {
+                let file = dir.join(name).with_extension("kt");
+                std::fs::create_dir_all(file.parent().expect("a source directory"))
+                    .expect("create the source directory");
+                std::fs::write(&file, text).expect("write the case source");
+                file
+            })
+            .collect();
+        let mut classpath = common::classpath_jars_for(&prepared);
+        classpath.extend_from_slice(&stubs);
+        let classpath = std::env::join_paths(&classpath).expect("a classpath");
+        let compile = |compiler: &Path, out: &str| {
+            let mut command = Command::new(compiler);
+            command
+                .args(&files)
+                .arg("-d")
+                .arg(dir.join(out))
+                .arg("-cp")
+                .arg(&classpath)
+                .args(&plugin);
+            run(command, &dir.join(format!("{out}.log")))
+        };
+        costs.push((
+            compile(&common::krusty_binary(), "krusty"),
+            compile(&kotlinc, "kotlinc"),
+        ));
+    }
+    (!costs.is_empty()).then(|| cost_line(&corpus.plugin, &costs))
+}
+
+/// Writes one line per plugin corpus to `KRUSTY_PLUGIN_COST`. Without that variable there is
+/// nothing to write and nothing is compiled.
+#[test]
+fn measure_plugin_compile_cost() {
+    let Some(report) = std::env::var_os("KRUSTY_PLUGIN_COST") else {
+        return;
+    };
+    let lines: String = krusty::conformance::plugin_corpus::all()
+        .iter()
+        .filter(|corpus| corpus.directive.is_some() && !corpus.upstream.is_empty())
+        .filter_map(measure)
+        .collect();
+    std::fs::write(report, lines).expect("write the plugin cost report");
+}
+
+#[test]
+fn a_cost_line_totals_time_and_takes_the_median_peak() {
+    let cost = |millis, peak_kib| Cost { millis, peak_kib };
+    let costs = [
+        (cost(10, 1024), cost(1000, 4096)),
+        (cost(30, 3072), cost(2000, 8192)),
+        (cost(20, 2048), cost(3000, 6144)),
+    ];
+    assert_eq!(
+        cost_line("parcelize", &costs),
+        "parcelize rewrite 3 60 6000 2 6\n"
+    );
+}
