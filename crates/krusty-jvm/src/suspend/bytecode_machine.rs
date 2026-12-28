@@ -315,24 +315,12 @@ pub(super) fn eligible_points(
         }
         _ => suspension_points_in_order(ir, body, suspend_set),
     };
-    // A class member: its machine stays in the member, or, for an overridable one, moves with its
-    // body to `$suspendImpl`. An interface default is the same machine when one of its own
-    // suspension points is a `super` call; the IR machine declines that invokespecial.
-    let super_suspension = points.iter().any(|&call| {
-        matches!(
-            &ir.exprs[call as usize],
-            IrExpr::Call {
-                callee: call_callee,
-                ..
-            } if matches!(&**call_callee, Callee::Special { .. })
-        )
-    });
+    // A class or interface member: its machine stays in the member, or, for an overridable one or
+    // an interface body, moves with it to `$suspendImpl`.
     let class_member = !function.is_static
-        && function.dispatch_receiver.is_some_and(|owner| {
-            ir.classes.iter().any(|class| {
-                class.fq_name_id() == owner && (!class.is_interface || super_suspension)
-            })
-        });
+        && function
+            .dispatch_receiver
+            .is_some_and(|owner| ir.classes.iter().any(|class| class.fq_name_id() == owner));
     // Shapes the transformer cannot take at all: a suspension spliced in from an inline body, or
     // a read of the function's own continuation other than a named function's
     // `suspendCoroutineUninterceptedOrReturn` block, which kotlinc realizes through a fake one.
