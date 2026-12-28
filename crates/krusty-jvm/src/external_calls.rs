@@ -586,6 +586,11 @@ fn realize_expressions(
             ir.call_inline_modifiers.remove(&expression);
             ir.call_declared_params.remove(&expression);
             ir.ext_call_source_receiver.remove(&expression);
+            // A concatenation dispatches nothing: the line a call would enter at its dispatch is
+            // the line of the `StringBuilder` it builds.
+            if let Some(line) = ir.take_dispatch_line(expression) {
+                ir.set_source_line(expression, line);
+            }
             ir.exprs[index] = IrExpr::StringConcat(parts, krusty::ir::IrConcatForm::Template);
             continue;
         }
