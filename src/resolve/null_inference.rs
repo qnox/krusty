@@ -2,6 +2,7 @@
 //! can fix the variable, so the call reports that it cannot be inferred.
 
 use super::*;
+use crate::types::TyParamName;
 
 impl Checker<'_> {
     pub(super) fn dnn_null_inference_formal(
@@ -13,19 +14,29 @@ impl Checker<'_> {
         explicit_type_argument_count: usize,
     ) -> Option<String> {
         let signature = selected.generic_sig.as_ref()?;
-        unshaped_lambdas::argument_signature_parameters(
+        let mapped = unshaped_lambdas::argument_signature_parameters(
             selected,
             args,
             argument_names,
             trailing_lambda,
-        )?
-        .into_iter()
-        .find_map(|(parameter, argument)| {
+        )?;
+        // Another argument that is more than `null` fixes the variable, and then the `null` is
+        // checked against what it was fixed to.
+        let evidenced = |formal: &TyParamName| {
+            mapped.iter().any(|&(parameter, argument)| {
+                !Self::null_only_type(self.expr_types[argument.0 as usize])
+                    && signature.params.get(parameter).is_some_and(|&declared| {
+                        ty_mentions_param(declared, std::slice::from_ref(formal))
+                    })
+            })
+        };
+        mapped.iter().find_map(|&(parameter, argument)| {
             if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
                 return None;
             }
             Self::dnn_inference_formal_for_parameter(signature, parameter, |formal_index| {
                 formal_index < explicit_type_argument_count
+                    || evidenced(&signature.formals[formal_index])
             })
         })
     }
