@@ -901,6 +901,40 @@ fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_ano
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 
+/// A library the KLIB writer cannot serialize completely is refused, and the refusal names the
+/// first declaration it declines instead of every kind of top-level declaration.
+#[test]
+fn a_library_the_writer_declines_names_the_declaration() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let source = "class Declined {\n    fun length(text: String): Int = run { text.length }\n}\n";
+    std::fs::write(scratch.join("lib.kt"), source).expect("write lib.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args([
+            "kotlinc-native",
+            "-p",
+            "library",
+            "-module-name",
+            "lib",
+            "-o",
+        ])
+        .arg(scratch.join("lib"))
+        .arg(scratch.join("lib.kt"))
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    let (code, stdout, stderr) = completed(produced);
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr.replace(&scratch.display().to_string(), "<dir>"),
+        "<dir>/lib.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
+         complete executable IR it cannot serialize: the class `Declined`\nclass Declined {\n^\n"
+    );
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
 /// A library compiled against another records it in its manifest's `depends`, so a consumer
 /// resolves the chain.
 #[test]

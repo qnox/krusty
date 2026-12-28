@@ -131,6 +131,39 @@ pub(super) fn collect(
     (count == classes.len()).then_some(top_level)
 }
 
+/// The name of the first top-level class of `classes` this writer declines, for the diagnostic that
+/// names what a library cannot be written for. `None` when each is written.
+pub(super) fn declined_class(
+    ir: &IrFile,
+    file_name: &str,
+    classes: &[&IrClass],
+    declarations: &DeclarationSignatures,
+    facts: &BodyFacts<'_>,
+) -> Option<String> {
+    let mut count = 0;
+    classes
+        .iter()
+        .filter(|class| {
+            matches!(
+                class.declaration_context,
+                Some(crate::ir::IrClassDeclarationContext::TopLevel)
+            )
+        })
+        .find(|class| {
+            prepared_class(
+                ir,
+                file_name,
+                class,
+                classes,
+                declarations,
+                facts,
+                &mut count,
+            )
+            .is_none()
+        })
+        .map(|class| class_name(class).unwrap_or_else(|| "an unnamed class".to_owned()))
+}
+
 fn prepared_class(
     ir: &IrFile,
     file_name: &str,

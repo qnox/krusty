@@ -325,6 +325,31 @@ pub(super) fn package_properties(
         .collect()
 }
 
+/// The name of the first top-level property of `ir` this writer declines, for the diagnostic that
+/// names what a library cannot be written for. `None` when each is written.
+pub(super) fn declined_package_property(
+    ir: &IrFile,
+    file_name: &str,
+    declarations: &DeclarationSignatures,
+    facts: &BodyFacts<'_>,
+) -> Option<String> {
+    let scope = BodyScope {
+        ir,
+        declarations,
+        callables: facts.callables,
+        builtins: facts.builtins,
+        exports: facts.exports,
+        inline_file: facts.inline_file,
+        dependency_inline_bodies: facts.dependency_inline_bodies,
+        parameters: &[],
+        type_parameters: &[],
+    };
+    ir.package_properties
+        .iter()
+        .find(|property| package_property(ir, file_name, property, &scope, facts).is_none())
+        .map(|property| property.name.clone())
+}
+
 /// A top-level property's storage when its declaration and accessors are supported by this writer.
 pub(super) fn package_property_storage<'a>(
     ir: &'a IrFile,
