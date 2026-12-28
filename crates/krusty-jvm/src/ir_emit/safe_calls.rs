@@ -20,9 +20,6 @@ pub(super) struct SafeCallChainState {
     /// Safe-call receiver temporaries whose slot was reused from a stable local rather than
     /// entered into `FrameMap`.
     reused_receivers: HashSet<u32>,
-    /// Folded elvis temporaries keyed by the outermost safe-call guard that binds them right
-    /// before evaluating its selector.
-    elvis_temporaries_for_guards: HashMap<u32, (u32, Ty)>,
 }
 
 impl SafeCallChainState {
@@ -57,6 +54,15 @@ impl SafeCallChainState {
 
     pub(super) fn take_null_result(&mut self, exit: Label) -> Option<u32> {
         self.null_results.remove(&exit)
+    }
+
+    /// A guard temporary kotlinc's fold removed because its receiver is a stable binding.
+    pub(super) fn mark_aliased_receiver(&mut self, temporary: u32) {
+        self.aliased_receivers.insert(temporary);
+    }
+
+    pub(super) fn is_aliased_receiver(&self, temporary: u32) -> bool {
+        self.aliased_receivers.contains(&temporary)
     }
 
     pub(super) fn mark_member(&mut self, block: u32) {

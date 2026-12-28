@@ -479,27 +479,18 @@ impl Emitter<'_> {
                     code,
                 );
             };
+            if over_safe_call && (chained_receiver || is_elvis_temporary) {
+                if let IrExpr::Block {
+                    value: Some(guard), ..
+                } = self.ir.expr(initializer)
+                {
+                    self.selector_result_holds.insert(*guard, (index, slot_ty));
+                }
+            }
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if let Some(outer_guard) = over_safe_call_guard.filter(|_| is_elvis_temporary) {
-                // Reserve the folded elvis temporary inside the outer safe call's guard right
-                // before its selector runs, after every receiver temporary in the chain has
-                // entered the frame.
-                let reserve_before_selector =
-                    entered.is_none() && semantic_ty.non_null() != Ty::Unit;
-                if reserve_before_selector {
-                    self.safe_call_chains.record_elvis_temporary_for_guard(
-                        outer_guard,
-                        index,
-                        slot_ty,
-                    );
-                }
-                let held_above_frame = if entered.is_some() || reserve_before_selector {
-                    0
-                } else {
-                    super::slot_words(slot_ty)
-                };
-                let outer = self.inside_folded_elvis_safe_call.replace(held_above_frame);
+            } else if over_safe_call && is_elvis_temporary {
+                let outer = std::mem::replace(&mut self.inside_folded_elvis_safe_call, true);
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
                 if reserve_before_selector {
