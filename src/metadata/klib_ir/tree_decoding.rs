@@ -67,6 +67,14 @@ fn exact<T>(
     Ok(output)
 }
 
+/// The items of `table` in a vector of exactly their number. `table` is left empty with its
+/// capacity, for the next tree.
+fn copied_out<T>(table: &mut Vec<T>) -> Vec<T> {
+    let mut output = Vec::with_capacity(table.len());
+    output.append(table);
+    output
+}
+
 /// Decode the top-level declaration `bytes` of one file into its own arena.
 pub(super) fn decode_declaration(
     file: &mut FileTables<'_>,
@@ -293,12 +301,12 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
     fn into_arena(self) -> KlibIrArena {
         let mut filled = self.arena;
         let arena = KlibIrArena {
-            exprs: filled.exprs.drain(..).collect(),
-            types: filled.types.drain(..).collect(),
-            functions: filled.functions.drain(..).collect(),
-            classes: filled.classes.drain(..).collect(),
-            variables: filled.variables.drain(..).collect(),
-            abbreviations: filled.abbreviations.drain(..).collect(),
+            exprs: copied_out(&mut filled.exprs),
+            types: copied_out(&mut filled.types),
+            functions: copied_out(&mut filled.functions),
+            classes: copied_out(&mut filled.classes),
+            variables: copied_out(&mut filled.variables),
+            abbreviations: copied_out(&mut filled.abbreviations),
         };
         SCRATCH.set(filled);
         arena
