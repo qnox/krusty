@@ -689,8 +689,15 @@ impl Emitter<'_> {
             }
             diverges
         } else if let Some((target, operand)) = branch_cast.and_then(|target| {
-            // Only where the smart cast's own type is not what the consumer asks for: the cast
-            // to it would be followed by a second one.
+            // A consumer at the erased top writes no cast of its own, so the arm's smart cast is
+            // materialized at the conditional's own type.
+            let target = if crate::ir_emit::declaration_types::jvm_is_erased_top(target) {
+                result_ty
+            } else {
+                target
+            };
+            // Only where the smart cast's own type is not what is asked for: the cast to it would
+            // be followed by a second one.
             (uncast_smart_casts
                 && !krusty::jvm::names::same_type_descriptor(self.value_ty(body), target))
             .then(|| self.uncast_for_declared_consumer(body))
