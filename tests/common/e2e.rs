@@ -189,6 +189,8 @@ pub fn run_jvm_main(
 
 const NATIVE_SYS_HEADER: &str = include_str!("../../crates/krusty-native/runtime/krusty_sys.h");
 const NATIVE_RUNTIME_HEADER: &str = include_str!("../../crates/krusty-native/runtime/krusty_rt.h");
+const NATIVE_INTERNAL_HEADER: &str =
+    include_str!("../../crates/krusty-native/runtime/krusty_internal.h");
 
 /// The runtime's syscall surface, for tests that pin the native concurrency contract.
 pub fn native_sys_header() -> &'static str {
@@ -198,7 +200,8 @@ pub fn native_sys_header() -> &'static str {
 /// Materialize the two public runtime headers beside a C integration-test driver.
 pub fn write_native_runtime_headers(directory: &std::path::Path) -> std::io::Result<()> {
     std::fs::write(directory.join("krusty_sys.h"), NATIVE_SYS_HEADER)?;
-    std::fs::write(directory.join("krusty_rt.h"), NATIVE_RUNTIME_HEADER)
+    std::fs::write(directory.join("krusty_rt.h"), NATIVE_RUNTIME_HEADER)?;
+    std::fs::write(directory.join("krusty_internal.h"), NATIVE_INTERNAL_HEADER)
 }
 
 /// The analysis a Native compilation of `sources` (`(stem, text)`) starts from: the semantic
