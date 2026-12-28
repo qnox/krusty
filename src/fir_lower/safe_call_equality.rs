@@ -10,8 +10,8 @@
 //! guarded branch leaves the temporary redundant. This preserves source evaluation order while
 //! leaving the common IR in the same canonical shape for every backend.
 //!
-//! It runs at the checked-file handoff, after compiler plugins: kotlinc's plugins see the
-//! comparison as written.
+//! It runs after compiler plugins, which see the comparison as written, and before coroutine
+//! lowering.
 
 use crate::ir::{ExprId, IrBindingStability, IrConst, IrExpr, IrFile};
 use crate::types::{EqualityMode, Ty};

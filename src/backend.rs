@@ -141,6 +141,8 @@ pub struct CheckedIrFile<'a> {
     /// The compiler plugins have realized what they declared at the handoff and rewritten this
     /// file's bodies. A file is realized once, by whichever consumer needs the realized IR first.
     pub(crate) plugins_realized: bool,
+    /// Set once safe-call equalities have taken their guarded form.
+    pub(crate) safe_call_equalities_folded: bool,
 }
 
 impl<'a> CheckedIrFile<'a> {
@@ -157,6 +159,16 @@ impl<'a> CheckedIrFile<'a> {
             self.module_name,
             &self.classifiers,
         );
+    }
+
+    /// Fold each equality with a safe-call operand into the call's null guard, so a null receiver
+    /// short-circuits the other operand. This runs after compiler plugins, which see the comparison
+    /// as written, and before anything normalizes the order operands are evaluated in. Both the
+    /// common preparation and the emission handoff ask for it; the first one does it.
+    pub(crate) fn fold_safe_call_equalities(&mut self) {
+        if !std::mem::replace(&mut self.safe_call_equalities_folded, true) {
+            crate::fir_lower::fold_safe_call_equalities(&mut self.ir);
+        }
     }
 
     /// The source file (by index into the module's sources) and span a checked node came from.
@@ -193,6 +205,7 @@ impl<'a> CheckedIrFile<'a> {
             stems: meta.stems,
             origins: meta.origins,
             plugins_realized: false,
+            safe_call_equalities_folded: false,
         }
     }
 }
