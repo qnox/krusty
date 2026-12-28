@@ -8487,13 +8487,12 @@ impl<'a> Checker<'a> {
                             if matches!(c.file.expr(a), Expr::Elvis { .. })
                                 || c.conditional_yields_lambda(a)
                             {
-                                if let Some(expected) = module_lambda_shape
-                                    .as_ref()
-                                    .and_then(|shape| shape.expected_types.get(i))
-                                    .or_else(|| ext_callable_types.as_ref()?.get(i))
-                                    .copied()
-                                    .flatten()
-                                {
+                                if let Some(expected) = lambda_call_shapes::conditional_argument_type(
+                                    module_lambda_shape.as_ref(),
+                                    ext_callable_types.as_deref(),
+                                    provider_member_lambda_pts.as_deref(),
+                                    i,
+                                ) {
                                     return c.expr_expected(scope, a, expected);
                                 }
                             }

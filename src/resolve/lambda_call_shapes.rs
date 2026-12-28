@@ -533,7 +533,8 @@ impl Checker<'_> {
                 if !matches!(
                     self.file.expr(args[source_index]),
                     Expr::Lambda { .. } | Expr::CallableRef { .. }
-                ) {
+                ) && !self.file.yields_lambda_literal(args[source_index])
+                {
                     return None;
                 }
                 let parameter = *semantic.params.get(parameter_index)?;
@@ -2804,4 +2805,20 @@ fn flexible_lambda_inputs(
         }
     }
     shape
+}
+
+/// The callable type a conditional argument at `index` is expected to have: what the selected
+/// module member declares, else what an extension does, else what a provider member does.
+pub(super) fn conditional_argument_type(
+    module: Option<&MemberLambdaShape>,
+    extension: Option<&[Option<Ty>]>,
+    provider: Option<&[Option<FunctionalArgumentExpectation>]>,
+    index: usize,
+) -> Option<Ty> {
+    module
+        .and_then(|shape| shape.expected_types.get(index))
+        .or_else(|| extension?.get(index))
+        .or_else(|| Some(&provider?.get(index)?.as_ref()?.callable_type))
+        .copied()
+        .flatten()
 }
