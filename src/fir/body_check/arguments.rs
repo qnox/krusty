@@ -1297,10 +1297,10 @@ impl BodyFirChecker<'_> {
         cause: OriginId,
         target: ResolvedTy,
     ) -> FirConversion {
-        // Reordered named arguments make the call a composite expression: their values are
-        // evaluated in source order into temporaries before the invocation, so the check cannot
-        // name that composite producer.
-        let message = if self.call_reorders_arguments(source) || self.reads_local_storage(value) {
+        // Reordered named arguments, and omitted defaulted arguments (the call becomes the
+        // `$default` stub's), make the call a composite expression, so the check cannot name that
+        // composite producer.
+        let message = if self.call_composes_arguments(source) || self.reads_local_storage(value) {
             None
         } else {
             self.platform_narrowing_message(source)
@@ -1328,7 +1328,7 @@ impl BodyFirChecker<'_> {
         })
     }
 
-    fn call_reorders_arguments(&self, source: ExprId) -> bool {
+    fn call_composes_arguments(&self, source: ExprId) -> bool {
         matches!(self.file.expr(source), Expr::Call { .. })
             && self
                 .info
@@ -1339,6 +1339,11 @@ impl BodyFirChecker<'_> {
                         .argument_bindings
                         .windows(2)
                         .any(|pair| pair[0].parameter > pair[1].parameter)
+                        || commitment
+                            .slots
+                            .iter()
+                            .zip(&commitment.declares_default)
+                            .any(|(slot, declares_default)| slot.is_none() && *declares_default)
                 })
     }
 

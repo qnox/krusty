@@ -1941,6 +1941,23 @@ impl BodyLowering<'_> {
                     })
                     .map(platform_null_check)?;
                 if let crate::ir::NullCheck::Unnamed { site } = check {
+                    // A call that composes its arguments returns the callee's erased value, which
+                    // kotlinc keeps in the temporary, checks, and casts where it is read back.
+                    if let IrExpr::TypeOp {
+                        op: IrTypeOp::ImplicitCoercion,
+                        arg,
+                        ..
+                    } = self.ir.expr(expression)
+                    {
+                        let arg = *arg;
+                        if matches!(self.ir.expr(arg), IrExpr::Call { .. }) {
+                            let erased = Ty::nullable(Ty::obj("kotlin/Any"));
+                            return Ok((
+                                self.unnamed_null_check(arg, erased, to.get(), site),
+                                None,
+                            ));
+                        }
+                    }
                     return Ok((
                         self.unnamed_null_check(expression, source_type, to.get(), site),
                         None,
