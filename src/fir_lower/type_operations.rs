@@ -149,6 +149,7 @@ impl BodyLowering<'_> {
                 plan.same_erased_upper_bound,
             )),
             crate::fir::FirTypeOperation::Cast(plan) => {
+                let operand = self.declared_cast_operand(operand, plan.declared_operand);
                 let cast = self.ir.add_expr(
                     IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
                         .with_erased(plan.erased)
@@ -200,6 +201,8 @@ impl BodyLowering<'_> {
             .ty
             .get();
         let value = self.expression(operand)?;
+        let value = self.declared_cast_operand(value, plan.declared_operand);
+        let operand_type = plan.declared_operand.unwrap_or(operand_type);
         let shape = crate::ir::SafeCastShape {
             erased: plan.erased,
             same_erased_upper_bound: plan.same_erased_upper_bound,

@@ -1,7 +1,7 @@
 //! Conditional-result joining and branch-value discovery.
 
 use super::{Checker, CheckerScope, Wanted};
-use crate::ast::{Expr, ExprId, File};
+use crate::ast::{Expr, ExprId, File, Stmt};
 use crate::integer_constant::IntegerConstant;
 use crate::libraries::GenericSig;
 use crate::symbol_resolver::CallArgKind;
@@ -94,6 +94,12 @@ pub(super) fn join_adapted_branches(
         checker,
         &[(left.expression, left.ty), (right.expression, right.ty)],
     );
+    // A constant conditional that took its sibling's primitive adapts its own leaves.
+    for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
+        if adapted != branch.ty {
+            checker.adapt_constant_conditional_leaves(scope, branch.expression, adapted);
+        }
+    }
     join_types(checker, scope, expected, adapted[0], adapted[1], expression)
 }
 
@@ -126,6 +132,24 @@ pub(super) fn adapted_try_result(
 /// branch results and the alternatives of a smart cast (`is A, is B`) both use it.
 pub(super) fn common_value_supertype(checker: &Checker<'_>, left: Ty, right: Ty) -> Option<Ty> {
     checker.semantic_common_supertype(left, right)
+}
+
+/// The type of a conditional whose primitive value a declaration expects as that primitive's
+/// nullable form: kotlinc types the whole `if`, `when` or `try` as the declared `Int?`, so each
+/// branch produces a boxed value. A wider or an inferred expectation leaves the branches' type,
+/// and so does a lambda's result, which the lambda's return converts. An elvis keeps the type of
+/// its operands.
+fn nullable_primitive_result(declared: Option<Ty>, result: Ty) -> Ty {
+    match declared {
+        Some(declared)
+            if !result.is_reference()
+                && declared.is_nullable()
+                && declared.non_null() == result =>
+        {
+            declared
+        }
+        _ => result,
+    }
 }
 
 /// Join the values produced by two conditional branches.
@@ -606,11 +630,44 @@ impl Checker<'_> {
         expected: Option<Ty>,
         result: Ty,
         branches: impl IntoIterator<Item = (ExprId, Ty)>,
-    ) {
+    ) -> Ty {
         let owner = self.conditional_completion_owner(scope, conditional, expected, result);
         for (branch, _) in branches {
             self.complete_conditional_branch(scope, branch, owner);
         }
+        let declared = self
+            .expectation_fixes_branches(scope, conditional, expected)
+            .filter(|_| !self.is_lambda_result(conditional) && !self.is_assigned(conditional));
+        nullable_primitive_result(declared, result)
+    }
+
+    /// Whether `conditional` is the value an assignment writes. The write narrows its target to
+    /// this type, which kotlinc leaves the branches' own.
+    fn is_assigned(&self, conditional: ExprId) -> bool {
+        let Some(parent) = self.expectation_frames.iter().rev().nth(1) else {
+            return false;
+        };
+        let Expr::Block { stmts, .. } = self.file.expr(parent.expression) else {
+            return false;
+        };
+        stmts.iter().any(|&statement| {
+            matches!(self.file.stmt(statement), Stmt::Assign { value, .. } if *value == conditional)
+        })
+    }
+
+    /// Whether `conditional` is the value the lambda being checked produces: its body, or the
+    /// trailing expression of blocks that end it.
+    fn is_lambda_result(&self, conditional: ExprId) -> bool {
+        let mut value = conditional;
+        for frame in self.expectation_frames.iter().rev().skip(1) {
+            let parent = frame.expression;
+            if !matches!(self.file.expr(parent), Expr::Block { trailing, .. } if *trailing == Some(value))
+            {
+                break;
+            }
+            value = parent;
+        }
+        self.lambda_returns.is_result_value(value)
     }
 
     fn complete_conditional_branch(

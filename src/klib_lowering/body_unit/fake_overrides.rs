@@ -19,7 +19,10 @@ use crate::metadata::id_signature::{
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
 use crate::metadata::klib_ir::{KlibFileLocalOrigin, KlibIrSignature};
 use crate::metadata::semantic::KotlinType;
-use enclosing_function::{enclosing_function_mangle, member_mangled, setter_mangled};
+use enclosing_function::{
+    enclosing_function_mangle, local_function_mangle, member_mangled, model_argument,
+    outer_parameter_id, setter_mangled, Bindings,
+};
 
 /// The outcome of resolving a fake override: the inherited member's signature, or `None` when the
 /// call names no fake override.
@@ -167,35 +170,41 @@ impl LocalHierarchy<'_> {
         let enclosing = self.enclosing_function_mangle(class_signature)?;
         let mut matching: Vec<Candidate> = Vec::new();
         let mut saw_unmodeled = false;
-        self.walk_supertypes(arena, class, |owner_arena, owner_class| {
-            for member in &owner_class.members {
-                let KlibIrMember::Function(declared) = member else {
-                    continue;
-                };
-                let function = owner_arena.function(*declared);
-                if function.constructor
-                    || crate::metadata::semantic::declaration_visibility(function.base.flags)
-                        == crate::types::Visibility::Private
-                {
-                    continue;
+        let outer = enclosing.outer_counts();
+        self.walk_supertypes(
+            arena,
+            class,
+            &enclosing,
+            |owner_arena, owner_class, bound| {
+                for member in &owner_class.members {
+                    let KlibIrMember::Function(declared) = member else {
+                        continue;
+                    };
+                    let function = owner_arena.function(*declared);
+                    if function.constructor
+                        || crate::metadata::semantic::declaration_visibility(function.base.flags)
+                            == crate::types::Visibility::Private
+                    {
+                        continue;
+                    }
+                    let Ok(mangled) = member_mangled(owner_arena, function, bound, &outer) else {
+                        saw_unmodeled = true;
+                        continue;
+                    };
+                    if mangled_id(&format!("{}{mangled}", enclosing.text)) == callee_id as u64 {
+                        matching.push(Candidate {
+                            signature: function.base.symbol.signature.clone(),
+                            overridden: function
+                                .overridden
+                                .iter()
+                                .map(|symbol| symbol.signature.clone())
+                                .collect(),
+                        });
+                    }
                 }
-                let Ok(mangled) = member_mangled(owner_arena, function) else {
-                    saw_unmodeled = true;
-                    continue;
-                };
-                if mangled_id(&format!("{enclosing}{mangled}")) == callee_id as u64 {
-                    matching.push(Candidate {
-                        signature: function.base.symbol.signature.clone(),
-                        overridden: function
-                            .overridden
-                            .iter()
-                            .map(|symbol| symbol.signature.clone())
-                            .collect(),
-                    });
-                }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         if matching.is_empty() && saw_unmodeled {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a fake override of a member function with an unmodeled signature",
@@ -215,7 +224,7 @@ impl LocalHierarchy<'_> {
         let enclosing = self.enclosing_function_mangle(class_signature)?;
         let mut matching: Vec<Candidate> = Vec::new();
         let mut saw_unmodeled = false;
-        self.walk_supertypes(arena, class, |owner_arena, owner_class| {
+        self.walk_supertypes(arena, class, &enclosing, |owner_arena, owner_class, _| {
             for member in &owner_class.members {
                 let KlibIrMember::Property(declared) = member else {
                     continue;
@@ -234,7 +243,7 @@ impl LocalHierarchy<'_> {
                     continue;
                 }
                 let (expected_property_id, expected_getter_id) =
-                    enclosed_ids(&enclosing, &declared.name);
+                    enclosed_ids(&enclosing.text, &declared.name);
                 if expected_property_id != property_id as u64 {
                     continue;
                 }
@@ -259,7 +268,7 @@ impl LocalHierarchy<'_> {
                     {
                         match setter_mangled(owner_arena, &declared.name, setter) {
                             Ok(mangled)
-                                if mangled_id(&format!("{enclosing}{mangled}"))
+                                if mangled_id(&format!("{}{mangled}", enclosing.text))
                                     == callee_id as u64 =>
                             {
                                 matching.push(Candidate {
@@ -291,11 +300,16 @@ impl LocalHierarchy<'_> {
         &self,
         arena: &KlibIrArena,
         class: &KlibIrClass,
-        mut visit: impl FnMut(&KlibIrArena, &KlibIrClass) -> Result<(), KlibBodyDeclineReason>,
+        enclosing: &Enclosing,
+        mut visit: impl FnMut(
+            &KlibIrArena,
+            &KlibIrClass,
+            &Bindings,
+        ) -> Result<(), KlibBodyDeclineReason>,
     ) -> Result<(), KlibBodyDeclineReason> {
-        let mut pending = supertype_signatures(arena, class);
+        let mut pending = supertype_bindings(arena, class, &enclosing.bindings(), self);
         let mut seen = crate::fx_hash::HashSet::default();
-        while let Some(owner) = pending.pop() {
+        while let Some((owner, bound)) = pending.pop() {
             if !seen.insert(owner.clone()) {
                 continue;
             }
@@ -303,18 +317,18 @@ impl LocalHierarchy<'_> {
             let Some((owner_arena, owner_class)) = self.class_of(&owner) else {
                 continue;
             };
-            visit(owner_arena, owner_class)?;
-            pending.extend(supertype_signatures(owner_arena, owner_class));
+            visit(owner_arena, owner_class, &bound)?;
+            pending.extend(supertype_bindings(owner_arena, owner_class, &bound, self));
         }
         Ok(())
     }
 
-    /// The mangled signature of the function the local class `class` is declared in, found by
+    /// The mangled signature of the declaration the local class `class` is declared in, found by
     /// following the classes that enclose it outward.
     fn enclosing_function_mangle(
         &self,
         class: &KlibIrSignature,
-    ) -> Result<String, KlibBodyDeclineReason> {
+    ) -> Result<Enclosing, KlibBodyDeclineReason> {
         let module = self.module;
         let bodies = self.bodies;
         // The type-parameter containers kotlinc meets before the function: the property or getter
@@ -346,15 +360,67 @@ impl LocalHierarchy<'_> {
                     &container,
                     containers,
                     &|sig| self.class_of(sig),
-                );
+                )
+                .map(|text| Enclosing {
+                    text,
+                    outer: Vec::new(),
+                });
+            }
+            if let Some((arena, function)) = bodies.module_local_function(module, &container) {
+                return self.local_member_enclosing(arena, function, containers);
             }
             if bodies.module_local_class(module, &container).is_none() {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a local class declared in a declaration that is no top-level function or local class",
+                    "a local class declared in a declaration that is no top-level function, local function or local class",
                 ));
             }
             class = container;
         }
+    }
+
+    /// The enclosing text of a local class declared in `function`, a member of another local
+    /// class: kotlinc writes just the function's own mangle, and names the type parameters of the
+    /// class around it as containers met after the function.
+    fn local_member_enclosing(
+        &self,
+        arena: &KlibIrArena,
+        function: &crate::metadata::klib_ir::tree::KlibIrFunction,
+        containers: usize,
+    ) -> Result<Enclosing, KlibBodyDeclineReason> {
+        let Some(receiver) = &function.dispatch_receiver else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a local class declared in a local function that is no member",
+            ));
+        };
+        let KlibIrType::Simple { classifier, .. } = arena.ty(receiver.ty) else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a local member function whose dispatch receiver is no class",
+            ));
+        };
+        let Some((_, owner)) = self.class_of(&classifier.signature) else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a local member function of a class the module does not serialize",
+            ));
+        };
+        let text = local_function_mangle(arena, function, containers)?;
+        // Each class passed so far declares no type parameter; then the function's own, then the
+        // class that declares it.
+        let mut outer = vec![Vec::new(); containers - 1];
+        outer.push(
+            function
+                .type_parameters
+                .iter()
+                .map(|parameter| parameter.base.symbol.signature.clone())
+                .collect(),
+        );
+        outer.push(
+            owner
+                .type_parameters
+                .iter()
+                .map(|parameter| parameter.base.symbol.signature.clone())
+                .collect(),
+        );
+        Ok(Enclosing { text, outer })
     }
 
     /// The class the serialized `signature` names, among the classes of the active module.
@@ -420,14 +486,69 @@ fn most_specific_candidate(
 }
 
 /// The serialized signatures of the direct supertypes of a class.
-fn supertype_signatures(arena: &KlibIrArena, class: &KlibIrClass) -> Vec<KlibIrSignature> {
+/// The mangled text of the declaration a local class is declared in, and the type parameters of
+/// the declarations around that text's declaration, innermost first: entry `c - 1` lists those of
+/// the type-parameter container `c` of the mangler.
+struct Enclosing {
+    text: String,
+    outer: Vec<Vec<KlibIrSignature>>,
+}
+
+impl Enclosing {
+    fn outer_counts(&self) -> Vec<usize> {
+        self.outer.iter().map(Vec::len).collect()
+    }
+
+    /// The types the type parameters of the declarations around the local class stand for.
+    fn bindings(&self) -> Bindings {
+        let mut bound = Bindings::default();
+        for (position, parameters) in self.outer.iter().enumerate() {
+            for (index, signature) in parameters.iter().enumerate() {
+                bound.insert(
+                    signature.clone(),
+                    enclosing_function::MangledType::outer_parameter(outer_parameter_id(
+                        position + 1,
+                        index,
+                    )),
+                );
+            }
+        }
+        bound
+    }
+}
+
+/// The direct supertypes of `class` with the types their type parameters stand for there, `bound`
+/// naming what the type parameters `class` sees stand for.
+fn supertype_bindings(
+    arena: &KlibIrArena,
+    class: &KlibIrClass,
+    bound: &Bindings,
+    hierarchy: &LocalHierarchy<'_>,
+) -> Vec<(KlibIrSignature, Bindings)> {
     class
         .supertypes
         .iter()
         .rev()
-        .filter_map(|&supertype| match arena.ty(supertype) {
-            KlibIrType::Simple { classifier, .. } => Some(classifier.signature.clone()),
-            _ => None,
+        .filter_map(|&supertype| {
+            let KlibIrType::Simple {
+                classifier,
+                arguments,
+                ..
+            } = arena.ty(supertype)
+            else {
+                return None;
+            };
+            let mut stands_for = Bindings::default();
+            if let Some((_, owner)) = hierarchy.class_of(&classifier.signature) {
+                for (parameter, argument) in owner.type_parameters.iter().zip(arguments) {
+                    // An argument that cannot be modeled leaves its parameter unbound, so a member
+                    // naming it is reported as unmodeled.
+                    if let Ok(modeled) = model_argument(arena, argument, bound) {
+                        stands_for.insert(parameter.base.symbol.signature.clone(), modeled);
+                    }
+                }
+            }
+            Some((classifier.signature.clone(), stands_for))
         })
         .collect()
 }
