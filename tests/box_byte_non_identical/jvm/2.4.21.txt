@@ -275,8 +275,6 @@ elvis/genericElvisWithNullLHS.kt
 elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/enumEntriesNameClashes.kt
-enum/kt20651_inlineLambda.kt
-enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/serialization/annotationOnFakeOverride.kt
