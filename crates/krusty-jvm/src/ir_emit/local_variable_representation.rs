@@ -691,8 +691,13 @@ impl Emitter<'_> {
         slot_ty: Ty,
         code: &mut CodeBuilder,
     ) {
-        let pending =
-            self.emit_initializer_value(declaration, initializer, named, slot_ty, true, code);
+        let pending = if self.copied_operand_binding == Some(declaration) {
+            self.emit_initializer_value(declaration, initializer, named, slot_ty, true, code)
+        } else {
+            self.marking_boxed_operand(initializer, |emitter| {
+                emitter.emit_initializer_value(declaration, initializer, named, slot_ty, true, code)
+            })
+        };
         self.narrow_initializer(pending, semantic_ty, slot_ty, code);
     }
 
@@ -1146,10 +1151,49 @@ impl Emitter<'_> {
         physical_arg
     }
 
+    /// Emit `operand` for a consumer that marks its operand's line between evaluating it and
+    /// converting it, as kotlinc's `visitVariable` and its cast do. The box of a value class is
+    /// such a conversion, although it is a call of its own here.
+    pub(super) fn marking_boxed_operand<T>(
+        &mut self,
+        operand: ExprId,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let boxed = self.inserted_box(operand);
+        let outer = std::mem::replace(&mut self.operand_lines.marked_box, boxed);
+        let emitted = emit(self);
+        self.operand_lines.marked_box = outer;
+        emitted
+    }
+
+    /// The value-class box the compiler inserted around `operand`'s value.
+    fn inserted_box(&self, operand: ExprId) -> Option<ExprId> {
+        match self.ir.expr(operand) {
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() => self.inserted_box(*value),
+            IrExpr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), krusty::ir::Callee::Static { name, .. } if name == "box-impl")
+                    && args.len() == 1 =>
+            {
+                Some(operand)
+            }
+            _ => None,
+        }
+    }
+
+    /// Mark the value `call` boxes when its consumer asked for that line.
+    pub(super) fn mark_boxed_operand(&mut self, call: ExprId, code: &mut CodeBuilder) {
+        if self.operand_lines.marked_box == Some(call) {
+            self.mark_initializer_start(call, code);
+        }
+    }
+
     /// Mark `initializer`'s start line before variable narrowing/boxing. In-place expansions mark
     /// after their operands during evaluation, so their post-evaluation narrowing mark still fires
     /// here. The store re-marks a safe-call chain's start on its innermost selector.
-    fn mark_initializer_start(&mut self, initializer: ExprId, code: &mut CodeBuilder) {
+    pub(super) fn mark_initializer_start(&mut self, initializer: ExprId, code: &mut CodeBuilder) {
         let mut candidate = initializer;
         loop {
             let anchor = self
@@ -1159,15 +1203,17 @@ impl Emitter<'_> {
                 code.mark_line(line);
                 return;
             }
-            let IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                arg,
-                ..
-            } = *self.ir.expr(candidate)
-            else {
-                return;
+            candidate = match self.ir.expr(candidate) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => *arg,
+                IrExpr::Call { args, .. } if self.inserted_box(candidate) == Some(candidate) => {
+                    args[0]
+                }
+                _ => return,
             };
-            candidate = arg;
         }
     }
 

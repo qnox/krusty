@@ -6,6 +6,7 @@
 //!     `checkcast` or non-null check.
 //!   * A boxed value class written-cast to itself (`x as X`) or upcast (`x as I`, `x as Any`)
 //!     likewise keeps its existing box without emitting a redundant `checkNotNull` / `checkcast`.
+//!   * A value class upcast and then cast back to itself (`x as Any as X`) is its box.
 //!   * Cross-value-class casts (`a: A as B`), safe casts (`as?`), `is` checks, and downcasts keep
 //!     their type operations over a boxed operand.
 
@@ -13,7 +14,7 @@ use super::{erase, is_ref, nullable_is_boxed, BoxOp, Repr, ReprCtx, Under};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::kotlin_version::Quirk;
-use krusty::types::Ty;
+use krusty::types::{Ty, TypeName};
 
 /// Read-only context needed to record value-class type-operation rewrites for one body.
 pub(super) struct Context<'a> {
@@ -60,6 +61,16 @@ pub(super) fn record(context: &Context<'_>, id: ExprId, outcomes: &mut Outcomes<
         .obj_internal()
         .filter(|fq| under.contains_key(fq));
     let cast_or_non_null = matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull);
+    // kotlinc keeps no null check on a nullable box cast to a non-null supertype, or back from one
+    // ([`Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull`]); fixed, the cast keeps the
+    // check that rejects a `null`.
+    let drops_null_check = |operand_nullable: bool| {
+        type_operand.is_nullable()
+            || !operand_nullable
+            || ir
+                .reference
+                .has(Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull)
+    };
     match repr.repr(*arg) {
         Repr::Unboxed(x) => {
             let to_self = target_vc == Some(x);
@@ -78,19 +89,22 @@ pub(super) fn record(context: &Context<'_>, id: ExprId, outcomes: &mut Outcomes<
             }
         }
         Repr::Boxed(_) => {
-            // kotlinc keeps no null check on a nullable box cast to a non-null supertype
-            // ([`Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull`]); fixed, the cast keeps
-            // the check that rejects a `null`.
-            let drops_null_check = type_operand.is_nullable()
-                || !ir.logical_type(*arg).is_some_and(|ty| ty.is_nullable())
-                || ir
-                    .reference
-                    .has(Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull);
-            if statically_satisfied && cast_or_non_null && drops_null_check {
+            if statically_satisfied
+                && cast_or_non_null
+                && drops_null_check(is_nullable_value(ir, *arg))
+            {
                 outcomes.strip.push((id, *arg));
             }
         }
-        Repr::NotVc => {}
+        Repr::NotVc => {
+            if cast_or_non_null && ir.written_casts.contains(&id) {
+                if let Some(upcast) = upcast_value_class(ir, repr, *arg) {
+                    if target_vc == Some(upcast.class) && drops_null_check(upcast.nullable) {
+                        outcomes.strip.push((id, *arg));
+                    }
+                }
+            }
+        }
     }
     if let Some(fq) = target_vc.filter(|fq| {
         cast_or_non_null
@@ -100,6 +114,46 @@ pub(super) fn record(context: &Context<'_>, id: ExprId, outcomes: &mut Outcomes<
     }) {
         outcomes.retarget.push((id, erase(&under[&fq], under)));
     }
+}
+
+fn is_nullable_value(ir: &IrFile, id: ExprId) -> bool {
+    ir.logical_type(id).is_some_and(|ty| ty.is_nullable())
+}
+
+/// A value-class value beneath written upcasts.
+struct UpcastValue {
+    class: TypeName,
+    /// Whether a `null` can come out of the upcasts: the value and every one of them allow it.
+    nullable: bool,
+}
+
+/// The value class of the value beneath the written upcasts `id` starts with. Those casts are only
+/// a box, so a cast back to that class has no class left to check.
+fn upcast_value_class(ir: &IrFile, repr: &ReprCtx<'_>, id: ExprId) -> Option<UpcastValue> {
+    let IrExpr::TypeOp {
+        op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+        arg,
+        type_operand,
+        upcast: true,
+        ..
+    } = &ir.exprs[id as usize]
+    else {
+        return None;
+    };
+    if !ir.written_casts.contains(&id) {
+        return None;
+    }
+    let value = match repr.repr(*arg) {
+        Repr::Unboxed(class) | Repr::Boxed(class) => UpcastValue {
+            class,
+            nullable: is_nullable_value(ir, *arg),
+        },
+        Repr::NotVc => upcast_value_class(ir, repr, *arg)?,
+    };
+    Some(UpcastValue {
+        nullable: value.nullable && type_operand.is_nullable(),
+        ..value
+    })
 }
 
 #[cfg(test)]
@@ -147,6 +201,13 @@ mod tests {
             Ty::obj_name(other_vc),
         ));
         ir.written_casts.insert(cross_vc);
+        // The upcast is only the box, so the cast back has nothing left to check.
+        let back = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::CastNonNull,
+            upcast_any,
+            Ty::obj_name(ic),
+        ));
+        ir.written_casts.insert(back);
         let implicit_self = ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, arg, Ty::obj_name(ic)));
         // A written cast the checker did not prove (a nullable operand over `Any`) keeps its check.
         let unproven_any = ir.add_expr(IrExpr::type_op(
@@ -192,6 +253,7 @@ mod tests {
             self_cast,
             upcast_iface,
             upcast_any,
+            back,
             downcast,
             cross_vc,
             implicit_self,
@@ -202,7 +264,12 @@ mod tests {
 
         assert_eq!(
             strip,
-            vec![(self_cast, arg), (upcast_iface, arg), (upcast_any, arg)]
+            vec![
+                (self_cast, arg),
+                (upcast_iface, arg),
+                (upcast_any, arg),
+                (back, upcast_any)
+            ]
         );
         assert!(ops.is_empty());
         assert!(retarget.is_empty());
