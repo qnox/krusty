@@ -203,8 +203,9 @@ impl PluginRuntime for HandoffRuntime<'_> {
     fn lambda(
         &mut self,
         ir: &mut IrFile,
-        lambda: PluginLambda,
+        mut lambda: PluginLambda,
     ) -> Result<(ExprId, u32), &'static str> {
+        order_captures_by_first_use(ir, &mut lambda);
         let origin = ir
             .fir_origins
             .get(&lambda.at)
@@ -226,9 +227,9 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 )
             })
             .collect();
-        if let Some(invocation) = lambda.expand {
-            release_expanded_lambda_name(ir, invocation);
-        }
+        let released = lambda
+            .expand
+            .and_then(|invocation| release_expanded_lambda_name(ir, invocation));
         let function = declare_synthesized_lambda(
             ir,
             SynthesizedLambdaDeclaration {
@@ -247,6 +248,9 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 },
             },
         );
+        if let (Some(ordinal), Some(origin)) = (released, ir.lambda_origins.get_mut(&function)) {
+            origin.implementation_ordinal = ordinal;
+        }
         for &(capture, element) in &lambda.shared {
             ir.shared_capture_parameters
                 .insert((function, capture), element);
@@ -287,6 +291,9 @@ impl PluginRuntime for HandoffRuntime<'_> {
             },
         )
         .map_err(|_| "this lambda")?;
+        // The lambda's method is declared where the call is, which is what gives its parameters
+        // their local-variable rows.
+        ir.function_position_mut(function).decl_line = line;
         ir.set_logical_type(expression, Ty::fun(Vec::new(), lambda.result));
         ir.copy_position(lambda.at, expression);
         if let Some(line) = line {
@@ -310,4 +317,51 @@ impl PluginRuntime for HandoffRuntime<'_> {
             creator_field_type: fact.creator_field_type,
         })
     }
+}
+
+/// Order `lambda`'s captures as its body first reads them, which is the order kotlinc passes what
+/// a lambda captures. The body names a capture by its position, so the reads are renumbered.
+fn order_captures_by_first_use(ir: &mut IrFile, lambda: &mut PluginLambda) {
+    let count = lambda.captures.len() as u32;
+    let mut reads = Vec::new();
+    let mut order = Vec::new();
+    let mut pending = vec![lambda.body];
+    while let Some(expression) = pending.pop() {
+        match &ir.exprs[expression as usize] {
+            &IrExpr::GetValue(value) if value < count => {
+                reads.push((expression, value));
+                if !order.contains(&value) {
+                    order.push(value);
+                }
+            }
+            // A nested literal's own body numbers its own values.
+            IrExpr::Lambda { captures, .. } => pending.extend(captures.iter().rev()),
+            _ => {
+                let start = pending.len();
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+                pending[start..].reverse();
+            }
+        }
+    }
+    order.extend(
+        (0..count)
+            .filter(|value| !order.contains(value))
+            .collect::<Vec<_>>(),
+    );
+    let position = |value: u32| {
+        order
+            .iter()
+            .position(|&ordered| ordered == value)
+            .expect("every capture is ordered") as u32
+    };
+    for (expression, value) in reads {
+        ir.exprs[expression as usize] = IrExpr::GetValue(position(value));
+    }
+    for (capture, _) in &mut lambda.shared {
+        *capture = position(*capture);
+    }
+    lambda.captures = order
+        .iter()
+        .map(|&value| lambda.captures[value as usize].clone())
+        .collect();
 }

@@ -494,3 +494,62 @@ fun box(): String {
     let result = common::run_box(&classes, &box_class, &classpath);
     assert_eq!(result.as_deref(), Some("OK"));
 }
+
+/// A dependency's assert function that is not inline, so the message lambda is a method of its own.
+const NOT_INLINE: &str = r#"
+import demo.checked
+
+fun total(count: Int) {
+    checked(count == 3)
+}
+
+fun worded(count: Int) {
+    checked(count == 3) { "count was $count" }
+}
+"#;
+
+#[test]
+fn a_function_that_is_not_inline_is_rewritten_to_the_bytes_the_plugin_writes() {
+    let library = common::kotlinc_library(
+        r#"
+package demo
+
+fun checked(condition: Boolean) {
+    if (!condition) throw IllegalStateException("no diagram")
+}
+
+fun checked(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+"#,
+    )
+    .expect("the reference compiler");
+    let classpath = vec![library, common::stdlib_jar()];
+    let plugin =
+        super::compiler_plugin_fixture::kotlinc_plugin_jar("power-assert-compiler-plugin.jar");
+    let kotlinc_options = [
+        format!("-Xplugin={}", plugin.display()),
+        "-P".to_string(),
+        format!("plugin:{POWER_ASSERT_PLUGIN_ID}:function=demo.checked"),
+    ];
+    let reference = common::compare_with_kotlinc_plugin(
+        "Main",
+        NOT_INLINE,
+        "MainKt",
+        &classpath,
+        "1.8",
+        &kotlinc_options,
+    )
+    .expect("the reference compiler");
+    let classes =
+        compile_with_rewrite_of(NOT_INLINE, classpath, &["demo.checked"]).expect("krusty compiles");
+    let written = classes
+        .iter()
+        .find(|(name, _)| name == "MainKt")
+        .map(|(_, bytes)| bytes);
+    assert!(
+        written == Some(&reference.reference_bytes),
+        "MainKt must be byte-identical to kotlinc's:\n{}",
+        reference.reference
+    );
+}

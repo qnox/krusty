@@ -299,18 +299,21 @@ fn transform_call(
     let enclosing = site.enclosing;
     // The call written here states the overload's declared parameters on its own node.
     let declared_parameters = [Ty::Boolean, message_type];
+    // What invoking a written message answers, which decides how it is appended.
+    let message_result = match message_type.kind() {
+        TyKind::Fun(FnSig { ret, .. }) => *ret,
+        _ => Ty::String,
+    };
     let paths = {
         let mut finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
             let values = extraction.values.clone();
-            let mut captures = values
-                .iter()
-                .enumerate()
-                .map(|(ordinal, &(local, ty))| (local, ty, format!("tmp{ordinal}_Explain")))
-                .collect::<Vec<_>>();
+            let mut captures = values.clone();
             let mut shared = Vec::new();
             let prefix = written
                 .as_mut()
-                .map(|written| written.invocation(extraction.ir, &mut captures, &mut shared))
+                .map(|written| {
+                    written.invocation(extraction.ir, &mut captures, &mut shared, message_result)
+                })
                 .transpose()?;
             let expand = match written {
                 Some(Message::Literal { .. }) => prefix,
@@ -406,6 +409,7 @@ impl Message {
         ir: &mut IrFile,
         captures: &mut Vec<(u32, Ty, String)>,
         shared: &mut Vec<(u32, Ty)>,
+        ret: Ty,
     ) -> Result<ExprId, &'static str> {
         let func = match self {
             Message::Local(local, ty) => {
@@ -433,7 +437,7 @@ impl Message {
             func,
             args: Vec::new(),
             params: Vec::new(),
-            ret: Ty::obj("kotlin/Any"),
+            ret,
             owner: None,
         }))
     }
@@ -443,6 +447,8 @@ impl Message {
 /// as the local itself, or a stored capture or enclosing instance reached from `this`.
 struct CapturedRead {
     value: ExprId,
+    /// The captured declaration's source name, if it has one.
+    name: Option<String>,
     local: u32,
     local_ty: Ty,
     /// The type the captured shared cell holds, when the capture is a cell of a reassigned local.
@@ -468,6 +474,10 @@ fn captured_reads(ir: &IrFile, lambda: ExprId) -> Result<Vec<CapturedRead>, &'st
                 read_root(ir, value, ty).ok_or("a message that captures this value")?;
             Ok(CapturedRead {
                 value,
+                name: ir
+                    .function_parameter_identities(impl_fn)
+                    .and_then(|identities| identities.get(parameter))
+                    .and_then(|identity| identity.source_name.clone()),
                 local,
                 local_ty,
                 shared: ir
@@ -527,11 +537,12 @@ fn capture_through_parameters(
         .map(|captured| {
             let parameter = captures.len() as u32;
             shared.extend(captured.shared.map(|element| (parameter, element)));
-            captures.push((
-                captured.local,
-                captured.local_ty,
-                format!("message{parameter}"),
-            ));
+            // The literal's own lambda names what it captured as the source does.
+            let name = captured
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("message{parameter}"));
+            captures.push((captured.local, captured.local_ty, name));
             read_from(ir, captured.value, parameter)
         })
         .collect();
