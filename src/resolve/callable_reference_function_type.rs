@@ -59,29 +59,44 @@ impl<'a> Checker<'a> {
         let TyKind::Fun(signature) = function.kind() else {
             return None;
         };
-        let declared = member.declared_params.as_deref()?;
+        let declared = member.declared_params.as_deref().unwrap_or_default();
         if declared.len() != member.params.len() {
             return None;
         }
-        let bindings = self.member_receiver_type_bindings(receiver, member);
-        let first = usize::from(unbound);
-        let mut changed = false;
-        let mut params = signature.params.clone();
-        for (index, declared) in declared.iter().enumerate() {
-            let slot = params.get_mut(first + index)?;
-            let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = declared.kind() else {
-                continue;
-            };
-            if let Some(star) = bindings.get(name.as_str()) {
-                if let TyKind::StarProjection(bound) = star.kind() {
-                    if *slot == Ty::Nothing {
-                        *slot = bound;
-                        changed = true;
-                    }
-                }
-            }
+        // The receiver's projected arguments are captured, the declaration is read through the
+        // captures, and each parameter and the result publish them: a parameter `T` takes `Any?`,
+        // an `Inv<T>` takes `Inv<out Any?>`, an `In<T>` takes `In<Nothing>`.
+        let source = self.fed_source();
+        let captured =
+            receiver_capture::projection_capture::CallCaptures::new(&source).operand(receiver);
+        if captured == receiver {
+            return None;
         }
-        changed.then(|| signature.with_components(params, signature.ret))
+        let bindings = self.member_receiver_type_bindings(captured, member);
+        let formals = bindings.keys().cloned().collect::<Vec<_>>();
+        let publish = |declared: Ty, checked: Ty| {
+            let applied = crate::types::ty_subst_formals(declared, &formals, &bindings);
+            if applied.mentions_capture() {
+                applied.approximate_published_captures(&|classifier, index| {
+                    crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
+                })
+            } else {
+                checked
+            }
+        };
+        let first = usize::from(unbound);
+        let mut params = signature.params.clone();
+        for (index, &declared) in declared.iter().enumerate() {
+            let slot = params.get_mut(first + index)?;
+            *slot = publish(declared, *slot);
+        }
+        // A source member keeps its declared result as its unerased physical one.
+        let ret = publish(
+            member.declared_ret.unwrap_or(member.physical_ret),
+            signature.ret,
+        );
+        (params != signature.params || ret != signature.ret)
+            .then(|| signature.with_components(params, ret))
     }
 
     /// The referenced callable's own function type, not the type a previous expected
