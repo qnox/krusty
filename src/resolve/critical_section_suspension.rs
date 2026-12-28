@@ -291,7 +291,21 @@ impl Checker<'_> {
     }
 
     fn report_suspension_point(&mut self, call: ExprId, rule: DiagnosticName) {
+        // An operator convention is reported at its operator, a call at what names the callee.
+        let operator = self.file.operator_token_spans.get(&call.0).copied();
         let span = match self.file.expr(call) {
+            _ if operator.is_some() => operator.expect("checked above"),
+            Expr::Binary { operator_span, .. } => *operator_span,
+            Expr::Unary { .. }
+            | Expr::RangeTo { .. }
+            | Expr::InRange { .. }
+            | Expr::Index { .. }
+            | Expr::IncDec { prefix: true, .. } => self.span(call),
+            // A postfix `++` or `--` closes its expression.
+            Expr::IncDec { prefix: false, .. } => {
+                let span = self.span(call);
+                crate::diag::Span::new(span.hi.saturating_sub(2), span.hi)
+            }
             Expr::Call { callee, .. } => match self.file.expr(*callee) {
                 Expr::Member { name, .. } => self.member_name_span(*callee, name),
                 _ => self.span(*callee),

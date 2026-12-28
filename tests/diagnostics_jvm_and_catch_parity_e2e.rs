@@ -474,6 +474,43 @@ class Holder {
         member()
     }
 }
+
+@RestrictsSuspension
+class Ops {
+    suspend operator fun invoke() {}
+    suspend operator fun plus(x: Int): Ops = this
+    suspend operator fun unaryMinus(): Ops = this
+    suspend operator fun not(): Ops = this
+    suspend operator fun get(x: Int): Int = x
+    suspend operator fun contains(x: Int): Boolean = true
+    suspend operator fun compareTo(x: Int): Int = 0
+    suspend operator fun rangeTo(x: Int): IntRange = 0..x
+    suspend operator fun inc(): Ops = this
+}
+
+suspend fun Ops.ownOperators() {
+    this()
+    val a = this + 1
+    val b = -this
+    val c = !this
+    val d = this[1]
+    val e = 1 in this
+    val f = this < 1
+    val g = this..2
+}
+
+suspend fun Ops.foreignOperators(o: Ops) {
+    o()
+    val a = o + 1
+    val b = -o
+    val c = !o
+    val d = o[1]
+    val e = 1 in o
+    val f = o < 1
+    val g = o..2
+    var h = o
+    val i = h++
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -482,5 +519,5 @@ class Holder {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 17);
+    assert_eq!(krusty_errors.len(), 26);
 }
