@@ -24,7 +24,6 @@ copyright or SPDX line, or a `Third-party:` marker, and its path is missing from
 | Kotlin compiler (kotlinc) ports and mirrors | `src/jvm/jvm_class_map.rs`, `src/jvm/method_node.rs`, `src/jvm/bytecode_passes/**`, `src/jvm/inliner/**`, `crates/krusty-jvm/src/ir_emit/frame_map.rs` | Apache 2.0 | no |
 | Kotlin/Native platform definitions (`.def` files of `posix`, `iconv`, `linux`), from which `scripts/platform-libraries.sh` builds the platform-library klibs that ship in the compiler archives | `scripts/platform-libraries.sh` | Apache 2.0 | yes |
 | Kotlin compiler box tests | `tests/box_data/` (see `tests/box_data/PROVENANCE.md`) | Apache 2.0 | no |
-| Kotlin compiler box tests kept as named regressions | the files listed in `tests/BOX_REGRESSIONS_PROVENANCE.md`, under `tests/box_regressions/` and `src/fir/body_check/local_class_tests/fixtures/` | Apache 2.0 | no |
 | Kotlin/Wasm standard library `Double.toString` and `Float.toString` (`Number2String.kt`), based on AssemblyScript's `util/number.ts` | `crates/krusty-wasm/src/runtime/floating_strings.rs` | Apache 2.0 (Kotlin), Apache 2.0 (AssemblyScript) | no; emitted into Wasm modules built for Kotlin releases before 2.5 |
 | CityHash64 1.1, as the Kotlin compiler's `CityHash.kt` carries it | `src/metadata/id_signature/city_hash.rs` | MIT (Google), Apache 2.0 (Kotlin) | no |
 | LLVM compiler headers | `crates/krusty-native/src/cinterop/include/` | Apache 2.0 with LLVM Exceptions | no |
@@ -283,8 +282,7 @@ The files were rewritten in C and Rust, so they are modified from the originals.
 (`libraries/stdlib/wasm/internal/kotlin/wasm/internal/Number2String.kt`, JetBrains/kotlin v2.4.21),
 which is based on the AssemblyScript standard library (`std/assembly/util/number.ts`, copyright
 the AssemblyScript authors, Apache License 2.0). `city_hash.rs` follows the compiler's
-`CityHash.kt`. The box tests named in `tests/BOX_REGRESSIONS_PROVENANCE.md` are copies or near copies
-of cases under `compiler/testData/codegen/box/`.
+`CityHash.kt`.
 
 The Kotlin repository carries this NOTICE file (`license/NOTICE.txt`), reproduced as section 4(d)
 of the Apache License asks:

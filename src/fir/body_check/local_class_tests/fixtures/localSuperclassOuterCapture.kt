@@ -1,10 +1,10 @@
-open class C(val f: () -> String)
+open class Source(val compute: () -> String)
 
-class B(val x: String) {
-    fun foo(): C {
-        class A : C({x}) {}
-        return A()
+class Greeting(val word: String) {
+    fun deferred(): Source {
+        class Deferred : Source({ word })
+        return Deferred()
     }
 }
 
-fun box() = B("OK").foo().f()
+fun box() = Greeting("OK").deferred().compute()

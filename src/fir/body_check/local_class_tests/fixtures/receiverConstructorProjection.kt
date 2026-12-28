@@ -1,19 +1,19 @@
 // WITH_STDLIB
 
-class Environment(
-    val fieldAccessedInsideChild: Int,
-    val how: Environment.() -> Unit
+class Recipe(
+    val servings: Int,
+    val steps: Recipe.() -> Unit
 )
+
 fun box(): String {
-    Environment(
-        3,
+    Recipe(
+        2,
         {
-            class Child {
-                val a = fieldAccessedInsideChild
+            class Portion {
+                val size = servings
             }
-            class Parent {
-                val children: List<Child> =
-                    (0..4).map { Child() }
+            class Table {
+                val portions: List<Portion> = (1..3).map { Portion() }
             }
         }
     )

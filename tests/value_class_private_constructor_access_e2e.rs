@@ -37,6 +37,6 @@ fn a_private_constructor_over_a_value_class_names_its_erased_init() {
     common::assert_classes_identical_to_kotlinc(
         "PrivateOuterConstructor",
         &common::portable_sources::for_jvm(PRIVATE_OUTER_CONSTRUCTOR),
-        &["Outer", "Outer$Nested"],
+        &["Session", "Session$Opener"],
     );
 }

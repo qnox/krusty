@@ -773,8 +773,8 @@ fn a_local_constructor_in_a_lambda_captures_the_method_parameter_beside_outer_st
     );
 }
 
-// Common FIR source/lifetime contracts. The whole official range/map input already has runtime
-// coverage under extensionFunctions/kt23675.kt in the shared versioned corpus inventory.
+// Common FIR source/lifetime contracts. The upstream corpus runs the range/map shape on every
+// backend, as extensionFunctions/kt23675.kt in the shared versioned corpus inventory.
 fn checked_receiver_constructor_bodies(source: &str) -> (ResolvedModuleIndex, Vec<FirBody>) {
     let inputs =
         [crate::source::SourceInput::kotlin(source).with_file_stem("ReceiverConstruction")];
@@ -967,7 +967,7 @@ fn an_inner_same_typed_receiver_keeps_its_own_constructor_source() {
 
 #[test]
 fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
-    // The complete official corpus case retains its runtime coverage under
+    // The upstream corpus runs this shape on every backend, as
     // closures/captureInSuperConstructorCall/kt4174.kt.
     let source = include_str!("fixtures/localSuperclassOuterCapture.kt");
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("LocalOuterCapture")];
@@ -1008,12 +1008,12 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
                 .classifier_identity(**local)
                 .expect("local classifier")
         ),
-        Some(vec![crate::types::type_name("C")])
+        Some(vec![crate::types::type_name("Source")])
     );
     let [capture] = captures.as_ref() else {
         panic!("one enclosing-class capture: {captures:?}")
     };
-    let outer = crate::types::type_name("B");
+    let outer = crate::types::type_name("Greeting");
     let (transient, _) = prepared
         .active
         .class(&prepared.file, **local)

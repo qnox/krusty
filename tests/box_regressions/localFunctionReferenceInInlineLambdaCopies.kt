@@ -1,15 +1,13 @@
-private fun combine(indexToString: (Int) -> String): String {
-    return indexToString(0) + indexToString(1)
+// A reference to a local function that captures a local, written inside an inline lambda and
+// passed on as a function value.
+private fun joinFirstThree(at: (Int) -> String): String = at(0) + at(1) + at(2)
+
+private fun spell(): String = run {
+    val letters = arrayOf("O", "", "K")
+
+    fun letterAt(index: Int) = letters[index]
+
+    return@run joinFirstThree(::letterAt)
 }
 
-private fun test(): String = run {
-    val strings = arrayOf("O", "K")
-
-    fun indexToString(index: Int) = strings[index]
-
-    return@run combine(::indexToString)
-}
-
-fun box(): String {
-    return test()
-}
+fun box(): String = spell()

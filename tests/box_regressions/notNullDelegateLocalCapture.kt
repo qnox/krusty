@@ -1,10 +1,18 @@
-// A local notNull-delegated variable, captured by an object that reads it after it was written.
-import kotlin.properties.Delegates.notNull
+// A local variable delegated to `Delegates.notNull` is captured by a lambda that an anonymous
+// object holds. Reading it before it is assigned throws; afterwards the lambda sees the value.
+import kotlin.properties.Delegates
+
 fun box(): String {
-    var bunny by notNull<String>()
-    val obj = object {
-        val getBunny = { bunny }
+    var answer by Delegates.notNull<String>()
+    val reader = object {
+        val read = { answer }
     }
-    bunny = "OK"
-    return obj.getBunny()
+    val early = try {
+        reader.read()
+    } catch (e: IllegalStateException) {
+        "unset"
+    }
+    if (early != "unset") return "Fail: read before assignment gave $early"
+    answer = "OK"
+    return reader.read()
 }

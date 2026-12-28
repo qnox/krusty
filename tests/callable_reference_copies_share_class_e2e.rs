@@ -75,10 +75,10 @@ fn a_copy_of_a_local_function_reference_reads_nothing_from_the_adapter() {
         names,
         [
             "LocalFunctionReferenceInInlineLambdaCopiesKt",
-            "LocalFunctionReferenceInInlineLambdaCopiesKt$test$1$1",
+            "LocalFunctionReferenceInInlineLambdaCopiesKt$spell$1$1",
         ]
     );
-    let class = "LocalFunctionReferenceInInlineLambdaCopiesKt$test$1$1";
+    let class = "LocalFunctionReferenceInInlineLambdaCopiesKt$spell$1$1";
     common::byte_diff_against_kotlinc_cp(LOCAL_STEM, LOCAL_PROGRAM, class, &[common::stdlib_jar()])
         .expect("reference kotlinc is provisioned")
         .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
