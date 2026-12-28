@@ -191,9 +191,9 @@ fn wrapper(primitive: &str) -> Option<(&'static str, &'static str)> {
 fn method(op: u8, owner: &str, name: &str, desc: &str) -> Node {
     Node::Insn(Insn::Method {
         op,
-        owner: owner.to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     })
 }
@@ -229,7 +229,7 @@ fn coerce_from_object(out: &mut MethodNode, desc: &str, value_class: Option<&Val
     if let Some(ValueClassCoercion { class, nullable }) = value_class {
         out.nodes.push(Node::Insn(Insn::Type {
             op: CHECKCAST,
-            class: class.clone(),
+            class: class.clone().into(),
         }));
         push_null_preserving(
             out,
@@ -247,7 +247,7 @@ fn coerce_from_object(out: &mut MethodNode, desc: &str, value_class: Option<&Val
         out.nodes.extend([
             Node::Insn(Insn::Type {
                 op: CHECKCAST,
-                class: class.to_string(),
+                class: class.to_string().into(),
             }),
             method(
                 INVOKEVIRTUAL,
@@ -263,7 +263,7 @@ fn coerce_from_object(out: &mut MethodNode, desc: &str, value_class: Option<&Val
     }
     out.nodes.push(Node::Insn(Insn::Type {
         op: CHECKCAST,
-        class: descriptors::internal_name(desc).to_string(),
+        class: descriptors::internal_name(desc).to_string().into(),
     }));
 }
 
@@ -286,9 +286,9 @@ fn coerce_to_object(out: &mut MethodNode, desc: &str, value_class: Option<&Value
     if desc == "V" {
         out.nodes.push(Node::Insn(Insn::Field {
             op: GETSTATIC,
-            owner: "kotlin/Unit".to_string(),
-            name: "INSTANCE".to_string(),
-            desc: "Lkotlin/Unit;".to_string(),
+            owner: "kotlin/Unit".to_string().into(),
+            name: "INSTANCE".to_string().into(),
+            desc: "Lkotlin/Unit;".to_string().into(),
         }));
         return;
     }

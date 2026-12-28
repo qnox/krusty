@@ -563,7 +563,10 @@ impl SymbolTable {
                 .runtime_requirements(self.session.module_name()),
         )
         .with_overloads(
-            &*self.libraries,
+            [
+                &crate::module_symbols::ModuleSymbols::new(&self),
+                &*self.libraries,
+            ],
             &self
                 .native_plugins
                 .runtime_overload_requirements(self.session.module_name()),

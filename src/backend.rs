@@ -81,8 +81,8 @@ pub use entry::{Entry, BOX_RESULT_FRAME};
 
 pub use module_facts::{
     AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
-    BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor, EnumEntriesAccessor,
-    UndeterminedType,
+    BackendModuleFacts, CStructValueLayout, CheckedBackendClassifiers, DependencyImplementor,
+    EnumEntriesAccessor, UndeterminedType,
 };
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
@@ -285,10 +285,13 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) {
         match decline {
-            CommonIrPreparationError::Suspend(declined) => diags.error(
-                crate::diag::Span::new(0, 0),
-                self.capability_decline(declined.construct()),
-            ),
+            CommonIrPreparationError::Suspend(declined) => {
+                let mut message = self.capability_decline(declined.construct());
+                if let Some(function) = declined.function() {
+                    message.push_str(&format!(", in the function `{function}`"));
+                }
+                diags.error(crate::diag::Span::new(0, 0), message)
+            }
             CommonIrPreparationError::Decline(construct) => diags.error(
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(construct),
@@ -373,6 +376,16 @@ pub trait Backend: Sync {
     /// dispatch receiver, as a source call of it is; its KLIB body reads a class layout the target
     /// object does not have and is never lowered.
     fn represents_dependency_classifier(&self, _classifier: DependencyClassifier) -> bool {
+        false
+    }
+
+    /// Whether the target leaves this member of a classifier it represents to the library: the
+    /// target answers a member of such a classifier at its receiver only where it names the exact
+    /// declaration, so every other member runs its serialized body as a function of its receiver.
+    fn leaves_represented_member_to_library(
+        &self,
+        _declaration: DependencyCallableSignature<'_>,
+    ) -> bool {
         false
     }
 

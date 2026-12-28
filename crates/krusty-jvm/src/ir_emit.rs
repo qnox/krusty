@@ -144,7 +144,7 @@ mod lambda_body_scope;
 mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
-mod lambda_rescue;
+mod lambda_liveness;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
 mod lambda_class_lookup;
 mod local_updates;
@@ -676,16 +676,8 @@ fn attach_synth_nullability(
     // The USER annotations written on the primary-constructor parameters, per source parameter
     // (the same slots `ctor_params` above describes).
     if constructor_accessors::primary_parameters_keep_annotations(ir, c) {
-        let user: Vec<krusty::ir::DeclarationAnnotations> = source_parameters
-            .iter()
-            .map(|parameter| {
-                parameter
-                    .annotations
-                    .cloned()
-                    .unwrap_or_else(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
-            })
-            .collect();
-        cw.set_method_param_annotations("<init>", &ctor_desc, &user);
+        let user = primary_constructor_parameters::annotation_slots(c, &source_parameters);
+        cw.set_annotable_method_param_annotations("<init>", &ctor_desc, &user);
     }
     // Data-class synthesized methods: `copy` returns the class (`@NotNull`), `toString` returns
     // `String` (`@NotNull`), `equals`' `other` param is `@Nullable`, and a reference-typed `componentN`
@@ -940,56 +932,9 @@ fn emit_all_with_class_meta_impl(
         ..opts.clone()
     };
     env.access_plan.members.install(env.run);
-    let lambda_rescue::DiscoveredLambdas {
-        first,
-        used,
-        rescued,
-        machines_to_build,
-    } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
+    lambda_liveness::emit_live(ir, env.run, || {
         emit_pass(ir, facade, env, metadata, opts, class_meta)
-    })?;
-    // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
-    // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
-    // accessor must not leave a dead `$lambda` method behind. NB single iteration: an indy inside a
-    // dead lambda still marks its inner lambda used, so a nested-dead chain keeps the inner method —
-    // rare, and conservative.
-    // An anonymous function's impl is reached by an `invokestatic` the SPLICE emits, never by an
-    // `invokedynamic` — discovery would otherwise read it as dead and drop the method the splice calls.
-    let spliced_as_a_call = splice_called_impls(ir);
-    let function_reference_targets: krusty::fx_hash::HashSet<u32> = ir
-        .classes
-        .iter()
-        .filter_map(|class| class.func_ref.as_ref())
-        .filter_map(|reference| function_reference_target(ir, reference))
-        .collect();
-    let dead: krusty::fx_hash::HashSet<u32> = ir
-        .lambda_own_params_from
-        .keys()
-        .filter(|&&fid| {
-            !used.contains(&fid)
-                && !spliced_as_a_call.contains(&fid)
-                && !function_reference_targets.contains(&fid)
-                && !ir.inline_only_fns.contains(&fid)
-                && ir
-                    .functions
-                    .get(fid as usize)
-                    .is_some_and(|f| f.dispatch_receiver.is_none())
-        })
-        .copied()
-        .collect();
-    // A coroutine machine the emission owns is built on the second pass, from what the first one
-    // learned about the post-splice frame: those functions need the re-emit whether or not any
-    // lambda turned out dead.
-    if dead.is_empty() && !machines_to_build {
-        return Some(first);
-    }
-    drop(first);
-    env.run.dead_lambdas.borrow_mut().clone_from(&dead);
-    env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
-    // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
-    // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
-    // when the dead impls were its only members).
-    emit_pass(ir, facade, env, metadata, opts, class_meta)
+    })
 }
 
 fn emit_pass(
@@ -1699,7 +1644,7 @@ fn emit_class(
     let c = &ir.classes[class_id as usize];
     assert_determined_member_signatures(ir, c);
     if c.is_enum {
-        return emit_enum_class(ir, c, facade, env, opts);
+        return emit_enum_class(ir, class_id, facade, env, opts);
     }
     if let Some(iface) = &c.annotation_impl_of {
         return emit_annotation_impl_class(ir, c, *iface, facade, env, opts);
@@ -2120,7 +2065,13 @@ fn emit_class(
                 }
             }
             let ctor_param_fields = primary_ctor_parameter_fields(c, param_tys.len());
-            let start = e.ctor_prologue(c, &superclass, &value_tys, &mut ctor, &mut ctor_lines);
+            let start = e.ctor_prologue(
+                c,
+                &superclass,
+                &value_tys,
+                &mut ctor,
+                (&mut ctor_lines, &mut ctor_restored_lines),
+            );
             primary_ctor_debug = Some((ctor_desc.clone(), start));
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
@@ -2128,8 +2079,11 @@ fn emit_class(
             // A named object's remaining initializers run in `<clinit>`; only its delegates are
             // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let initializer_rest =
-                e.emit_interface_delegation_initializers(class_id, &mut ctor, &mut ctor_lines);
+            let initializer_rest = e.emit_interface_delegation_initializers(
+                class_id,
+                &mut ctor,
+                (&mut ctor_lines, &mut ctor_restored_lines),
+            );
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
@@ -2137,30 +2091,14 @@ fn emit_class(
             // SKIPPED when `explicit_param_stores` is set — a desugared class already stores them via
             // explicit `SetField`s at the head of `init_body`; auto-storing too would double-store.
             if !c.explicit_param_stores {
-                for (i, t) in value_tys.iter().enumerate() {
-                    if let Some(field_i) = ctor_param_fields.get(i).copied().flatten() {
-                        // Fields already stored before `super(…)` are not stored again here. The cutoff
-                        // is semantic constructor metadata, independent of their physical ABI names.
-                        if !c
-                            .pre_super_param_fields
-                            .iter()
-                            .any(|&(_, pre_super_field)| pre_super_field as usize == field_i)
-                        {
-                            // kotlinc maps this field store to the parameter's own source line —
-                            // capture the pc where it starts.
-                            let pc = ctor.bytes.len() as u16;
-                            if let Some(line) = property_line(ir, c, field_i as u32) {
-                                ctor_lines.push((pc, line));
-                            }
-                            ctor.aload(0);
-                            load(*t, e.slots[&(i as u32 + 1)].0, &mut ctor);
-                            let physical_name = instance_field_jvm_name(ir, env.run, c, field_i);
-                            let fref =
-                                e.cw.fieldref(&fq_name, &physical_name, &type_descriptor(*t));
-                            ctor.putfield(fref, slot_words(*t) as i32);
-                        }
-                    }
-                }
+                e.store_parameter_fields(
+                    c,
+                    &fq_name,
+                    &ctor_param_fields,
+                    &value_tys,
+                    (&mut ctor, &mut ctor_lines),
+                    env.run,
+                );
             }
             if !initializer_rest.is_empty() {
                 let marks_before = ctor.line_marks().len();
@@ -2173,12 +2111,8 @@ fn emit_class(
                 e.record_locals = false;
                 let lines = (&mut ctor_lines, &mut ctor_restored_lines);
                 initializer_lines::record_initializer_lines(&ctor, marks_before, lines);
-                init_locals.extend(ctor.named_local_entries().iter().filter_map(
-                    |&(start, length, slot, ref name, ref desc)| {
-                        length.map(|length| (start, length, slot, name.clone(), desc.clone()))
-                    },
-                ));
             }
+            init_locals.extend(constructor_initialization::sized_local_entries(&ctor));
             if let Some(init_body) = initializer {
                 init_diverges = e.discarding_diverges(init_body);
             }
@@ -2773,11 +2707,12 @@ fn emit_interface_class(
 /// `<clinit>` that constructs the entries and fills `$VALUES`, and synthetic `values()`/`valueOf`.
 fn emit_enum_class(
     ir: &IrFile,
-    c: &krusty::ir::IrClass,
+    class_id: krusty::ir::ClassId,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> Vec<u8> {
+    let c = &ir.classes[class_id as usize];
     const ACC_ENUM: u16 = 0x4000;
     const ACC_SYNTHETIC: u16 = 0x1000;
     let fq = c.fq_name();
@@ -2815,7 +2750,7 @@ fn emit_enum_class(
     let owner = c.fq_name();
     let primary_constructor = enum_primary_constructor::EnumPrimaryConstructor::new(
         ir,
-        c,
+        class_id,
         env,
         facade,
         &owner,
@@ -2936,12 +2871,8 @@ fn emit_enum_class(
         byte_parity: false,
         owner_prefix: &OwnerConstructorPrefix::enum_class(),
     };
-    let enum_members = source_ordered_members(ir, c, None, Some(env.super_accessors))
-        .into_iter()
-        .filter(|member| {
-            !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
-        })
-        .collect::<Vec<_>>();
+    let (enum_members, delegated_members) =
+        member_schedule::enum_source_members(ir, c, &schedule, env);
     let overload_sites = jvm_overloads::sites(&enum_members);
     for member in enum_members {
         emit_scheduled_member(&declared_members, member, &mut cw);
@@ -3088,6 +3019,9 @@ fn emit_enum_class(
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
     emit_members(&mut cw, &schedule.frontend_generated);
+    for member in delegated_members {
+        emit_scheduled_member(&declared_members, member, &mut cw);
+    }
     // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
     emit_default_impls_forwarders(ir, c, &mut cw, env);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.

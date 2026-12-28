@@ -594,6 +594,16 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The getter of the class property whose backing field is `field`, for a body that reads the
+    /// field of a class this unit does not materialize. A linker that knows none says so.
+    fn field_getter(
+        &mut self,
+        _function: &KlibIrSymbol,
+        _field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        None
+    }
+
     /// Proves that `classifier` is a dependency object, whose value a body may read, and
     /// materializes it in `ir` when its instance is the linker's to create.
     fn singleton(&mut self, ir: &mut IrFile, classifier: TypeName) -> Lowered<()>;
@@ -1261,11 +1271,13 @@ impl<'a> BodyLowering<'a> {
             }
             // A composite is a block that opens no scope: the variables it declares stay visible
             // after it. A body's locals are declared by their symbols, so the block lowers as a
-            // block does.
-            KlibIrExprKind::Composite {
-                statements,
-                origin: None,
-            } => {
+            // block does. A destructuring declaration is one: its temporary and the variables it
+            // binds are plain declarations in order.
+            KlibIrExprKind::Composite { statements, origin }
+                if origin
+                    .as_deref()
+                    .is_none_or(|origin| origin == "DESTRUCTURING_DECLARATION") =>
+            {
                 self.ty(expression, "composite block")?;
                 return self.block(statements);
             }
