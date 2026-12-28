@@ -191,7 +191,11 @@ impl BodyLowering<'_, '_, '_> {
         }
         let id = self.file.import_signature(&symbol, signature)?;
         let mut registers: Vec<Value> = Vec::new();
-        self.foreign_call(&mut |body| {
+        let waits = !self
+            .file
+            .non_blocking_c_functions
+            .contains::<str>(symbol.as_ref());
+        self.foreign_call(waits, &mut |body| {
             let func_ref = body.func_ref(id);
             let call = body.builder.ins().call(func_ref, &values);
             registers = body.builder.inst_results(call).to_vec();

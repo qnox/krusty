@@ -309,3 +309,136 @@ fn two_libraries_that_define_a_static_helper_of_one_name_link_into_one_program()
     );
     assert_eq!(run(&work.join("app.kexe")), expected);
 }
+
+/// One helper that only computes and one that calls into the C library, each called from a
+/// function of its own so the code of each call can be read apart.
+const HAND_OFF_DEFINITION: &str = "\
+package = handoff
+---
+extern int getpid(void);
+int add_one(int x) { return x + 1; }
+int current_pid(void) { return getpid(); }
+";
+
+const HAND_OFF_PROGRAM: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import handoff.add_one
+import handoff.current_pid
+
+fun computes(x: Int): Int = add_one(x)
+
+fun reaches_the_c_library(): Int = current_pid()
+
+fun main() {
+    println(computes(41))
+    println(reaches_the_c_library() > 0)
+}
+";
+
+/// The program lets other threads take the mutator lock around a call into C only when the
+/// callee can wait: the helper that computes is called in place, the one that calls `getpid` is
+/// bracketed by `kt_native_enter` and `kt_native_leave`.
+#[test]
+fn a_call_of_a_helper_that_cannot_wait_keeps_the_mutator_lock() {
+    let on_linux_x64 = krusty_native::NativeTarget::host().is_some_and(|target| {
+        target.konan_name() == Some("linux_x64") && krusty_native::can_link(target)
+    });
+    if !on_linux_x64 || c_compiler().is_none() {
+        return;
+    }
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return;
+    }
+    let Ok(disassembler) = which_objdump() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let work = &scratch.0;
+    let definition = work.join("handoff.def");
+    std::fs::write(&definition, HAND_OFF_DEFINITION).expect("write the definition");
+    let include = work.join("include");
+    std::fs::create_dir_all(&include).expect("create the include directory");
+    let library =
+        common::kotlin_native_cinterop(&definition, &include, &[], &work.join("handoff-klib"));
+    let main = work.join("main.kt");
+    std::fs::write(&main, HAND_OFF_PROGRAM).expect("write the program");
+    let compiled = Command::new(common::krusty_binary())
+        .env("KRUSTY_NATIVE_SYMBOL_TABLE", "1")
+        .args(["kotlinc-native", "-l"])
+        .arg(&library)
+        .arg("-o")
+        .arg(work.join("app"))
+        .arg(&main)
+        .output()
+        .expect("run krusty kotlinc-native");
+    assert_eq!(
+        (
+            compiled.status.code(),
+            String::from_utf8_lossy(&compiled.stderr).into_owned()
+        ),
+        (Some(0), String::new()),
+        "krusty compiles and links the program"
+    );
+    assert_eq!(run(&work.join("app.kexe")), "42\ntrue\n");
+    let listing = Command::new(disassembler)
+        .arg("-d")
+        .arg(work.join("app.kexe"))
+        .output()
+        .expect("disassemble the program");
+    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+    // The function the program wrote calls the module's function that holds the call into C, so
+    // the calls of both are read.
+    let direct_calls = |function: &str| -> Vec<String> {
+        let mut inside = false;
+        let mut found = Vec::new();
+        for line in listing.lines() {
+            if line.ends_with(">:") {
+                inside = line.ends_with(&format!("<{function}>:"));
+            } else if inside && line.contains("call") {
+                found.push(
+                    line.rsplit('<')
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches('>')
+                        .to_owned(),
+                );
+            }
+        }
+        found
+    };
+    let calls = |function: &str| -> Vec<String> {
+        let mut all = direct_calls(function);
+        for callee in direct_calls(function) {
+            if callee.starts_with("kt_mod_app_") {
+                all.extend(direct_calls(&callee));
+            }
+        }
+        all
+    };
+    // Each C function is reached through its address, so the call into C and the `kt_native_enter`
+    // and `kt_native_leave` around it all show as calls through a register.
+    let through_a_register = |function: &str| {
+        calls(function)
+            .iter()
+            .filter(|callee| callee.contains('\t') && callee.contains("call"))
+            .count()
+    };
+    assert_eq!(
+        (
+            through_a_register("computes__Int"),
+            through_a_register("reaches_the_c_library"),
+        ),
+        (1, 3),
+        "the helper that computes is called in place, the one that calls the C library is \
+         bracketed by the hand-off of the lock"
+    );
+}
+
+fn which_objdump() -> Result<&'static str, ()> {
+    Command::new("objdump")
+        .arg("--version")
+        .output()
+        .map(|_| "objdump")
+        .map_err(|_| ())
+}

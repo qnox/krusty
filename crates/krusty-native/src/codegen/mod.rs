@@ -97,6 +97,9 @@ pub struct CraneliftBackend {
     verify: bool,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
+    /// The C functions of the program's interop libraries that never wait: a call of one keeps
+    /// the mutator lock.
+    non_blocking_c_functions: krusty::fx_hash::HashSet<String>,
     #[cfg(feature = "test-support")]
     driver_exports: Option<driver_entries::DriverExports>,
 }
@@ -108,6 +111,7 @@ impl CraneliftBackend {
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
             separate_actualization: None,
+            non_blocking_c_functions: Default::default(),
             #[cfg(feature = "test-support")]
             driver_exports: None,
         }
@@ -120,6 +124,16 @@ impl CraneliftBackend {
         actualization: krusty::backend::fragment_actualization::SeparateActualization,
     ) -> Self {
         self.separate_actualization = Some(actualization);
+        self
+    }
+
+    /// Name the C functions whose call needs no hand-off of the mutator lock, because the
+    /// function runs to its return without waiting for another thread or calling out.
+    pub fn with_non_blocking_c_functions(
+        mut self,
+        symbols: krusty::fx_hash::HashSet<String>,
+    ) -> Self {
+        self.non_blocking_c_functions = symbols;
         self
     }
 
@@ -954,6 +968,7 @@ impl Backend for CraneliftBackend {
                 class_model,
                 class_slots,
                 extended,
+                non_blocking_c_functions: &self.non_blocking_c_functions,
                 #[cfg(feature = "test-support")]
                 driver_entries: self
                     .driver_exports

@@ -328,6 +328,11 @@ pub fn compile_native(
             if let Some(actualization) = separate_actualization {
                 backend = backend.with_separate_actualization(actualization);
             }
+            backend = backend.with_non_blocking_c_functions(
+                stubs
+                    .non_blocking_symbols()
+                    .map_err(|error| failed(format!("link: {error}")))?,
+            );
             krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         NativeProduct::Library { .. } => {

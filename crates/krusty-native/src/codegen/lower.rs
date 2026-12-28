@@ -247,6 +247,9 @@ pub struct FileInput<'a> {
     >,
     /// The classes of this file another file of the module extends.
     pub extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
+    /// The C functions a call of which keeps the mutator lock (see
+    /// [`super::CraneliftBackend::with_non_blocking_c_functions`]).
+    pub non_blocking_c_functions: &'a krusty::fx_hash::HashSet<String>,
 }
 
 pub(in crate::codegen) use module_abi::planned_class_slots;
@@ -287,6 +290,7 @@ pub fn lower_file(
         class_model,
         class_slots,
         extended,
+        non_blocking_c_functions,
     } = input;
     if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
         program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
@@ -344,6 +348,7 @@ pub fn lower_file(
         slot_plan,
         module_facts,
         laid_out,
+        non_blocking_c_functions,
         extended,
         class_slots,
         exported,
@@ -586,6 +591,8 @@ struct FileLowering<'a> {
     module_facts: &'a krusty::backend::BackendModuleFacts,
     /// The classes earlier files of the source module laid out.
     laid_out: &'a LaidOutClasses,
+    /// The C functions a call of which keeps the mutator lock.
+    non_blocking_c_functions: &'a krusty::fx_hash::HashSet<String>,
     class_descriptors: Vec<(krusty::backend::KlibClassIdentity, String)>,
     value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
     /// The classes of this file another file of the module extends.
