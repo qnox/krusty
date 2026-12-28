@@ -8,7 +8,7 @@
 //! checked call to a dependency: no owner, physical name or descriptor crosses the boundary.
 
 use crate::ir::ExternalCallableId;
-use crate::ir::{ExprId, IrFile};
+use crate::ir::{Callee, DeclarationId, ExprId, IrFile, SourceFileId};
 use crate::types::{ClassifierDeclarationKind, ResolvedAnnotation, Ty, TypeName};
 
 /// A runtime function a plugin's generated code calls.
@@ -70,6 +70,28 @@ pub struct RuntimeOverloads {
     pub name: String,
 }
 
+/// One overload of a [`RuntimeOverloads`] function, declared by a dependency or by the compiled
+/// module itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeOverload {
+    pub declaration: OverloadDeclaration,
+    /// Its declared parameters and result.
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub inline: bool,
+}
+
+/// The identity of a [`RuntimeOverload`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverloadDeclaration {
+    Dependency(ExternalCallableId),
+    Module {
+        declaration: DeclarationId,
+        /// The one source that sees a private function.
+        private_to: Option<SourceFileId>,
+    },
+}
+
 /// The requirements a plugin's binding code asks for, recorded by running that code against a
 /// runtime that answers every request. A plugin declares its requirements this way so the list can
 /// never drift from the functions its binding selects.
@@ -96,11 +118,17 @@ pub fn record_requirements(
 
         fn appended_parameters(&mut self, _target: ExternalCallableId, _appended: Vec<Ty>) {}
 
-        fn overloads(&self, _package: TypeName, _name: &str) -> Vec<BoundRuntimeFunction> {
+        fn overloads(&self, _package: TypeName, _name: &str) -> Vec<RuntimeOverload> {
             Vec::new()
         }
 
-        fn record_overload_call(&mut self, _overload: &BoundRuntimeFunction) {}
+        fn call_overload(
+            &mut self,
+            _ir: &mut IrFile,
+            _overload: &RuntimeOverload,
+        ) -> Result<Callee, &'static str> {
+            unreachable!("no overload is offered here")
+        }
 
         fn lambda(
             &mut self,
@@ -145,11 +173,16 @@ pub trait PluginRuntime {
     /// declared arguments. The target checks them against the compiled declaration.
     fn appended_parameters(&mut self, target: ExternalCallableId, appended: Vec<Ty>);
 
-    /// The overloads of a function an enabled plugin asked for with [`RuntimeOverloads`].
-    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction>;
+    /// The overloads of a function an enabled plugin asked for with [`RuntimeOverloads`] that a
+    /// call in this file may name.
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<RuntimeOverload>;
 
-    /// Record that the plugin's generated code calls `overload`, one of [`Self::overloads`].
-    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction);
+    /// The callee of a call of `overload` written in this file.
+    fn call_overload(
+        &mut self,
+        ir: &mut IrFile,
+        overload: &RuntimeOverload,
+    ) -> Result<Callee, &'static str>;
 
     /// The lambda expression over `lambda`, carrying the facts a source literal carries, and its
     /// implementation function.

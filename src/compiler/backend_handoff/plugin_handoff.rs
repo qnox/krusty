@@ -2,20 +2,25 @@
 //! came from, the declarations its calls selected, and the runtime declarations the plugin's
 //! generated code calls, selected among the declarations resolution froze for them.
 
+use super::module_functions;
 use crate::backend::{BackendClassifierSource, CheckedBackendCallables};
 use crate::diag::Span;
-use crate::fir::{ExternalCallableId, ExternalPropertyId, OriginStore, SourceFileId};
+use crate::fir::{
+    ExternalCallableId, ExternalPropertyId, OriginStore, ResolvedModuleIndex, SourceFileId,
+};
 use crate::fir_lower::{
     captured_value_parameter_identity, declare_synthesized_lambda, expand_synthesized_invocation,
     finish_synthesized_lambda, release_expanded_lambda_name, SynthesizedLambdaBody,
     SynthesizedLambdaDeclaration,
 };
 use crate::ir::{
-    ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
+    Callee, ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
     IrModuleSource,
 };
+use crate::plugins::module_functions::ModuleCallee;
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, PluginClassifier, PluginLambda, PluginRuntime, RuntimeFunction,
+    BoundRuntimeFunction, OverloadDeclaration, PluginClassifier, PluginLambda, PluginRuntime,
+    RuntimeFunction, RuntimeOverload,
 };
 use crate::plugins::{CheckedSourceFacts, DependencyCallableShape, DependencyDeclaration};
 use crate::resolve::PluginRuntimeInventory;
@@ -26,6 +31,7 @@ pub(super) struct HandoffSourceFacts<'a> {
     pub(super) source: SourceFileId,
     pub(super) origins: &'a OriginStore,
     pub(super) callables: &'a CheckedBackendCallables,
+    pub(super) index: &'a ResolvedModuleIndex,
     pub(super) parameters: &'a [(Span, Ty)],
 }
 
@@ -83,6 +89,10 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
         })
     }
 
+    fn module_callee(&self, ir: &IrFile, expression: ExprId) -> Option<ModuleCallee<'_>> {
+        module_functions::callee(self.index, ir, expression)
+    }
+
     fn dependency_shape(&self, callable: ExternalCallableId) -> Option<DependencyCallableShape> {
         let fact = self.callables.callable(callable)?;
         Some(DependencyCallableShape {
@@ -105,6 +115,7 @@ pub(super) struct HandoffRuntime<'a> {
     runtime: &'a PluginRuntimeInventory,
     /// The classifiers of the module and its dependencies, as the backend receives them.
     classifiers: &'a dyn BackendClassifierSource,
+    index: &'a ResolvedModuleIndex,
     /// Each selected declaration, with the parameters the selecting plugin's transform appends.
     bound: Vec<(ExternalCallableId, Box<[Ty]>)>,
     source: SourceFileId,
@@ -115,6 +126,7 @@ impl<'a> HandoffRuntime<'a> {
     pub(super) fn new(
         runtime: &'a PluginRuntimeInventory,
         classifiers: &'a dyn BackendClassifierSource,
+        index: &'a ResolvedModuleIndex,
         source: SourceFileId,
     ) -> Self {
         Self {
@@ -122,6 +134,7 @@ impl<'a> HandoffRuntime<'a> {
             lambdas: 0,
             runtime,
             classifiers,
+            index,
             bound: Vec::new(),
         }
     }
@@ -144,12 +157,47 @@ impl PluginRuntime for HandoffRuntime<'_> {
         self.bound.push((target, appended.into_boxed_slice()));
     }
 
-    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
-        self.runtime.overloads(package, name)
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<RuntimeOverload> {
+        let mut overloads = self.runtime.overloads(package, name);
+        overloads.retain(|overload| {
+            !matches!(overload.declaration, OverloadDeclaration::Module {
+                private_to: Some(owner),
+                ..
+            } if owner != self.source)
+        });
+        overloads
     }
 
-    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction) {
-        self.bound.push((overload.target, Box::default()));
+    fn call_overload(
+        &mut self,
+        ir: &mut IrFile,
+        overload: &RuntimeOverload,
+    ) -> Result<Callee, &'static str> {
+        match overload.declaration {
+            OverloadDeclaration::Dependency(identity) => {
+                self.bound.push((identity, Box::default()));
+                Ok(Callee::External {
+                    target: identity,
+                    default_provider: None,
+                    params: overload.params.clone(),
+                    ret: overload.ret,
+                    substitutions: Vec::new(),
+                    defaults: Vec::new(),
+                    extension_receiver_parameter: None,
+                    operator: None,
+                    delegated_forwarder: None,
+                })
+            }
+            // A dependency's inline function is left for the backend to inline; the module's own
+            // needs its template, which a call written here does not name yet.
+            OverloadDeclaration::Module { .. } if overload.inline => {
+                Err("an inline function of this module")
+            }
+            OverloadDeclaration::Module { declaration, .. } => {
+                module_functions::call(self.index, ir, declaration)
+                    .ok_or("a function of this module that cannot be called here")
+            }
+        }
     }
 
     fn lambda(

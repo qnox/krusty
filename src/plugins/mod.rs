@@ -22,6 +22,7 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
+pub mod module_functions;
 pub mod parcelize;
 pub mod plugin_order;
 pub mod powerassert;
@@ -1118,6 +1119,12 @@ pub trait CheckedSourceFacts {
         &self,
         operation: &crate::ir::IrCheckedOperation,
     ) -> Option<DependencyGetter>;
+    /// The module function the call at `expression` selected, when it selected one.
+    fn module_callee(
+        &self,
+        ir: &IrFile,
+        expression: crate::ir::ExprId,
+    ) -> Option<module_functions::ModuleCallee<'_>>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,

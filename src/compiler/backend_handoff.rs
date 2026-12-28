@@ -14,6 +14,7 @@ use crate::fir::SourceFileId;
 use crate::resolve::PassTwoSymbols;
 
 mod annotation_defaults;
+mod module_functions;
 mod plugin_handoff;
 
 pub(super) use annotation_defaults::SourceAnnotationDefaults;
@@ -27,6 +28,8 @@ pub(super) struct ModuleEmission<'a> {
     pub stems: &'a [String],
     /// Where each checked node came from, for a backend to place what it reports.
     pub origins: &'a crate::fir::OriginStore,
+    /// The module's declarations, for plugins that rewrite calls of its functions.
+    pub index: &'a crate::fir::ResolvedModuleIndex,
     pub source_annotation_defaults: Option<&'a SourceAnnotationDefaults>,
     /// Actual typealias identities that a common source spelled as expects before realization.
     pub common_expect_aliases: Option<&'a crate::fx_hash::HashSet<crate::types::TypeName>>,
@@ -140,8 +143,12 @@ pub(super) fn checked_ir_file<'a>(
         .unwrap_or_default();
     let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
     parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
-    let mut runtime =
-        plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers, source);
+    let mut runtime = plugin_handoff::HandoffRuntime::new(
+        symbols.plugin_runtime(),
+        &classifiers,
+        module.index,
+        source,
+    );
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
         symbols.native_plugins(),
@@ -154,6 +161,7 @@ pub(super) fn checked_ir_file<'a>(
                 source,
                 origins: module.origins,
                 callables: &callables,
+                index: module.index,
                 parameters: &parameters,
             },
         },
