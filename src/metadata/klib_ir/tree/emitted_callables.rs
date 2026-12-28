@@ -8,22 +8,20 @@ use crate::fx_hash::HashSet;
 /// operation instead of an edge to the declaration they name. The policy is common lowering's;
 /// the arena only walks.
 #[derive(Clone, Copy)]
-pub(crate) struct EmittedCallForms {
-    pub(crate) closure: fn(&KlibIrArena, &KlibIrExpr) -> Option<KlibIrFunctionId>,
+pub struct EmittedCallForms {
+    pub closure: fn(&KlibIrArena, &KlibIrExpr) -> Option<KlibIrFunctionId>,
     /// The calls inside an expression that the form the expression is realizes without their
     /// declarations, such as an array `for` loop's iterator protocol.
-    pub(crate) folded_calls: fn(&KlibIrArena, &KlibIrExpr) -> Vec<KlibIrExprId>,
+    pub folded_calls: fn(&KlibIrArena, &KlibIrExpr) -> Vec<KlibIrExprId>,
     /// The declaration a call is realized as a call of in place of the one it names, such as the
     /// array content extension a data class array member operator lowers to.
-    pub(crate) implied_callee: fn(&KlibIrArena, &KlibIrExpr) -> Option<&'static KlibIrSymbol>,
+    pub implied_callee: fn(&KlibIrArena, &KlibIrExpr) -> Option<&'static KlibIrSymbol>,
     /// The functional interface a closure is converted to, when its serialized form is a closure
     /// of the interface's type rather than a `SAM_CONVERSION` of a function value.
-    pub(crate) converted_closure:
-        for<'a> fn(&'a KlibIrArena, &KlibIrExpr) -> Option<&'a KlibIrSymbol>,
+    pub converted_closure: for<'a> fn(&'a KlibIrArena, &KlibIrExpr) -> Option<&'a KlibIrSymbol>,
     /// The accessors a property reference reads and writes its property through, which it
     /// reaches without calling them in the body that takes it.
-    pub(crate) reflected_accessors:
-        for<'a> fn(&'a KlibIrArena, &'a KlibIrExpr) -> Vec<&'a KlibIrSymbol>,
+    pub reflected_accessors: for<'a> fn(&'a KlibIrArena, &'a KlibIrExpr) -> Vec<&'a KlibIrSymbol>,
 }
 
 /// What the bodies reached from a set of roots emit: their calls, and the objects and enum
@@ -41,7 +39,7 @@ struct EmittedWalk<'a> {
 
 /// What a type argument of a call in an emitted body is.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum KlibTypeArgument<'a> {
+pub enum KlibTypeArgument<'a> {
     /// A class, whatever its own type arguments.
     Class(&'a KlibIrSymbol),
     /// The `index`th type parameter of the function holding the call.
@@ -90,17 +88,14 @@ impl KlibIrArena {
         roots
     }
 
-    pub(crate) fn statement_expression_roots(
-        &self,
-        statements: &[KlibIrStatement],
-    ) -> Vec<KlibIrExprId> {
+    pub fn statement_expression_roots(&self, statements: &[KlibIrStatement]) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
         push_executable_statements(self, statements, &mut roots);
         roots
     }
 
     /// Class initialization owns these roots; it uses the same reached-closure policy as bodies.
-    pub(crate) fn emitted_callable_symbols_from(
+    pub fn emitted_callable_symbols_from(
         &self,
         roots: Vec<KlibIrExprId>,
         forms: EmittedCallForms,
@@ -119,7 +114,7 @@ impl KlibIrArena {
 
     /// The objects whose values the bodies reached from `roots` read, through the closures
     /// `forms` lowers with them. A support unit creates each such object's instance.
-    pub(crate) fn emitted_object_symbols_from(
+    pub fn emitted_object_symbols_from(
         &self,
         roots: Vec<KlibIrExprId>,
         forms: EmittedCallForms,

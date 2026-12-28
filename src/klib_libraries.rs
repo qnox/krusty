@@ -17,11 +17,14 @@ mod classifier_signatures;
 mod collection_roles;
 mod compiled_entries;
 mod declaration_bodies;
-#[cfg(test)]
-pub(crate) use declaration_bodies::tests::parameter_default_errors::malformed_override;
+#[cfg(any(test, feature = "test-support"))]
+pub use declaration_bodies::fixtures::malformed_override;
 mod declaration_signatures;
 mod direct_c_calls;
 mod external_identities;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "klib_libraries/tests/fixtures.rs"]
+pub mod fixtures;
 mod inventory;
 mod lookup;
 pub(crate) mod parameter_defaults;
@@ -44,10 +47,10 @@ use crate::types::TypeName;
 
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
-pub(crate) use declaration_bodies::FileLocalFunctionKind;
-pub(crate) use declaration_bodies::{
-    member_signature, EmittedBody, EmittedRootsReach, EmittedTypeArgument, KlibCalleeOrigin,
-    LocatedClass, LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
+pub use declaration_bodies::FileLocalFunctionKind;
+pub use declaration_bodies::{
+    member_signature, AmbiguousDeclaration, EmittedBody, EmittedRootsReach, EmittedTypeArgument,
+    KlibCalleeOrigin, LocatedClass, LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
 };
 pub use declaration_bodies::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,
@@ -56,9 +59,10 @@ pub use declaration_signatures::KlibLibraryError;
 pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
 };
-pub(crate) use target_intrinsics::{
-    ir_string_annotation, is_native_memory_access_ir, is_runtime_entry_ir, names_annotation,
-    runtime_entry_symbol, runtime_export_symbol, wasm_import,
+pub(crate) use target_intrinsics::names_annotation;
+pub use target_intrinsics::{
+    ir_string_annotation, is_native_memory_access_ir, is_runtime_entry_ir, runtime_entry_symbol,
+    runtime_export_symbol, wasm_import,
 };
 pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
 
@@ -254,8 +258,8 @@ impl KlibLibraries {
     /// Build one named in-memory KLIB provider. Test and compiler-owned synthetic libraries use
     /// this when their callable identities must join serialized bodies exactly as an archive's
     /// manifest `unique_name` would.
-    #[cfg(test)]
-    pub(crate) fn from_named_packages(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_named_packages(
         module: &str,
         packages: Vec<(Vec<String>, KotlinPackage)>,
     ) -> Result<Self, KlibLibraryError> {

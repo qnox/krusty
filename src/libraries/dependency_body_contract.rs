@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 /// Compilation-assigned authority of one archive in the dependency-body producer graph.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum DependencyBodyProviderRole {
+pub enum DependencyBodyProviderRole {
     Dependency,
     Friend,
     PlatformNative,
@@ -24,7 +24,7 @@ pub(crate) enum DependencyBodyProviderRole {
 /// identity in the explicit contract. Metadata-only archives are included because their producer
 /// edges can change which body provider is reachable.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) struct DependencyBodyProviderSnapshot {
+pub struct DependencyBodyProviderSnapshot {
     archive: PathBuf,
     unique_name: String,
     abi_version: Option<String>,
@@ -35,7 +35,7 @@ pub(crate) struct DependencyBodyProviderSnapshot {
 }
 
 impl DependencyBodyProviderSnapshot {
-    pub(crate) fn new(
+    pub fn new(
         archive: PathBuf,
         unique_name: &str,
         abi_version: Option<&str>,
@@ -67,7 +67,7 @@ pub struct DependencyBodySnapshot {
 }
 
 impl DependencyBodySnapshot {
-    pub(crate) fn new(mut providers: Vec<DependencyBodyProviderSnapshot>) -> Self {
+    pub fn new(mut providers: Vec<DependencyBodyProviderSnapshot>) -> Self {
         providers.sort_unstable();
         Self {
             providers: providers.into_boxed_slice(),
@@ -113,16 +113,16 @@ impl<'a> DependencyBodyFacts<'a> {
         }
     }
 
-    pub(crate) fn bodies(self) -> &'a crate::klib_libraries::KlibDeclarationBodies {
+    pub fn bodies(self) -> &'a crate::klib_libraries::KlibDeclarationBodies {
         self.bodies
     }
 
     /// The prepared-inline copies, the only bodies a call of an inline function expands from.
-    pub(crate) fn inline_bodies(self) -> &'a crate::klib_libraries::KlibDeclarationBodies {
+    pub fn inline_bodies(self) -> &'a crate::klib_libraries::KlibDeclarationBodies {
         self.inline_bodies
     }
 
-    pub(crate) fn first_stage_inline_source(
+    pub fn first_stage_inline_source(
         self,
         identity: &super::KlibDependencyCallable,
     ) -> Option<(
@@ -151,15 +151,15 @@ impl<'a> DependencyBodyFacts<'a> {
         Some((self.inline_bodies, source.clone()))
     }
 
-    pub(crate) fn references(self) -> &'a crate::klib_libraries::KlibReferenceBindings {
+    pub fn references(self) -> &'a crate::klib_libraries::KlibReferenceBindings {
         self.references
     }
 
-    pub(crate) fn intrinsics(self) -> &'a crate::klib_libraries::KlibIntrinsicFacts {
+    pub fn intrinsics(self) -> &'a crate::klib_libraries::KlibIntrinsicFacts {
         self.intrinsics
     }
 
-    pub(crate) fn snapshot(self) -> Option<&'a DependencyBodySnapshot> {
+    pub fn snapshot(self) -> Option<&'a DependencyBodySnapshot> {
         self.snapshot
     }
 }

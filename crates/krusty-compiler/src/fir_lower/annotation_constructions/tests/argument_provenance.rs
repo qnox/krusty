@@ -5,12 +5,14 @@ use crate::types::type_name;
 #[test]
 fn closed_default_replay_preserves_written_order_and_omitted_members() {
     let ir = crate::fir_lower::tests::lower_single_source_with_jvm_stdlib(
-        include_str!("../../../../tests/fixtures/annotation_default_provenance/ClosedDefaults.kt"),
+        include_str!(
+            "../../../../../../tests/fixtures/annotation_default_provenance/ClosedDefaults.kt"
+        ),
         "ClosedDefaults",
     );
     let inner = type_name("Inner");
     let expected = include_str!(
-        "../../../../tests/fixtures/annotation_default_provenance/inner.annotation.hex"
+        "../../../../../../tests/fixtures/annotation_default_provenance/inner.annotation.hex"
     )
     .trim();
     assert!(!ir.annotation_constructions.iter().any(|(expression, construction)| {
@@ -31,7 +33,7 @@ fn closed_default_replay_preserves_written_order_and_omitted_members() {
                 panic!("closed annotation default must remain a complete element value");
             };
             let expected_strings = include_str!(
-                "../../../../tests/fixtures/annotation_default_provenance/strings.txt"
+                "../../../../../../tests/fixtures/annotation_default_provenance/strings.txt"
             )
             .lines()
             .map(str::to_owned)

@@ -730,7 +730,7 @@ pub(crate) mod fixture {
     impl Fixture {
         pub(crate) fn open() -> Self {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/klib_signatures/signatures.klib");
+                .join("../../tests/fixtures/klib_signatures/signatures.klib");
             let archive = KlibArchive::open(&path).expect("the signature fixture KLIB opens");
             Fixture(
                 archive

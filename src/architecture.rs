@@ -96,7 +96,7 @@ mod tests {
         // The classifier view and the other contracts it re-exports are declared below this stage,
         // in `classifier_facts` and the common contract model.
         assert_allowed_crate_modules(
-            "src/backend.rs",
+            "crates/krusty-compiler/src/backend.rs",
             &[
                 "classifier_facts",
                 "compilation_target",
@@ -108,7 +108,7 @@ mod tests {
             ],
         );
         assert_allowed_crate_modules_in_tree(
-            "src/backend",
+            "crates/krusty-compiler/src/backend",
             &[
                 "classifier_facts",
                 // A dependency declaration's contract is the common contract model.
@@ -127,14 +127,20 @@ mod tests {
         // The class tables every backend lays its objects out from read only the checked IR: no
         // provider, no frontend state, and nothing about any one target's representation, which
         // each backend answers through `Representation`.
-        assert_allowed_crate_modules_in_tree("src/backend/class_tables", &["fir", "ir", "types"]);
-        assert_allowed_crate_modules("src/backend/class_tables.rs", &["fir", "ir", "types"]);
+        assert_allowed_crate_modules_in_tree(
+            "crates/krusty-compiler/src/backend/class_tables",
+            &["fir", "ir", "types"],
+        );
+        assert_allowed_crate_modules(
+            "crates/krusty-compiler/src/backend/class_tables.rs",
+            &["fir", "ir", "types"],
+        );
     }
 
     #[test]
     fn compiler_driver_uses_only_frontend_and_backend_contracts() {
         assert_allowed_crate_modules(
-            "src/compiler.rs",
+            "crates/krusty-compiler/src/compiler.rs",
             &[
                 "ast",
                 "backend",
@@ -482,14 +488,14 @@ mod tests {
 
     #[test]
     fn representation_backends_do_not_call_the_symbol_resolver() {
-        let mut paths = rust_files_under("src/backend");
+        let mut paths = rust_files_under("crates/krusty-compiler/src/backend");
         let jvm_provider = source_path("src/jvm/jvm_libraries");
         paths.extend(
             jvm_backend_files()
                 .into_iter()
                 .filter(|path| !path.starts_with(&jvm_provider)),
         );
-        paths.extend(rust_files_under("src/js"));
+        paths.extend(rust_files_under("crates/krusty-compiler/src/js"));
         // These code generators live in workspace crates rather than the compiler crate, so the
         // module dependency budgets below do not catch a direct path back into resolver APIs.
         // Keep the same checked-facts boundary across every representation backend.
@@ -523,7 +529,7 @@ mod tests {
 
     #[test]
     fn source_backend_handoff_uses_checker_builtin_implementation_facts() {
-        let path = source_path("src/compiler/backend_handoff.rs");
+        let path = source_path("crates/krusty-compiler/src/compiler/backend_handoff.rs");
         let text = fs::read_to_string(&path).expect("read source backend handoff");
         assert!(text.contains("record_checked"));
         for forbidden in ["SymbolResolver", "symbol_resolver::", "resolve_symbol("] {
@@ -533,7 +539,7 @@ mod tests {
             );
         }
 
-        let checker = source_path("src/compiler/builtin_implementations.rs");
+        let checker = source_path("crates/krusty-compiler/src/compiler/builtin_implementations.rs");
         let text = fs::read_to_string(&checker).expect("read checked builtin fact finalizer");
         assert!(!text.contains("symbol_source"));
         assert!(!text.contains("for_checked_external_members"));
@@ -543,7 +549,7 @@ mod tests {
 
     #[test]
     fn klib_support_bodies_carry_checked_builtin_implementation_facts() {
-        let path = source_path("src/compiler/dependency_body_emission.rs");
+        let path = source_path("crates/krusty-compiler/src/compiler/dependency_body_emission.rs");
         let text = fs::read_to_string(&path).expect("read KLIB body handoff");
         assert!(text.contains("record_checked"));
         assert!(!text.contains("record_dependency_support"));
@@ -559,7 +565,7 @@ mod tests {
             );
         }
 
-        let handoff = source_path("src/compiler/backend_handoff.rs");
+        let handoff = source_path("crates/krusty-compiler/src/compiler/backend_handoff.rs");
         let text = fs::read_to_string(&handoff).expect("read checked backend handoff");
         let checked_facts = text
             .find("record_checked_klib_dependency_facts(")
@@ -572,7 +578,9 @@ mod tests {
             "KLIB body facts must be stored before checked callable completeness is enforced"
         );
 
-        let roots = source_path("src/compiler/dependency_body_emission/emitted_roots.rs");
+        let roots = source_path(
+            "crates/krusty-compiler/src/compiler/dependency_body_emission/emitted_roots.rs",
+        );
         let text = fs::read_to_string(&roots).expect("read KLIB emitted roots");
         for forbidden in [
             "SymbolResolver",
@@ -586,16 +594,16 @@ mod tests {
             );
         }
 
-        let checked = source_path("src/backend/dependency_facts.rs");
+        let checked = source_path("crates/krusty-compiler/src/backend/dependency_facts.rs");
         let text = fs::read_to_string(&checked).expect("read checked KLIB dependency facts");
         assert!(text.contains("klib_type_hierarchy"));
         assert!(text.contains("crate::ir::CheckedKlibDependencyFacts"));
         assert!(!text.contains("crate::fir::CheckedKlibDependencyFacts"));
-        let lowerer = source_path("src/klib_lowering/callee_facts.rs");
+        let lowerer = source_path("crates/krusty-compiler/src/klib_lowering/callee_facts.rs");
         let text = fs::read_to_string(&lowerer).expect("read checked KLIB lowerer facts");
         assert!(text.contains("crate::ir::CheckedKlibDependencyFacts"));
         assert!(!text.contains("crate::fir::CheckedKlibDependencyFacts"));
-        let checker = source_path("src/compiler/checked_klib_bodies.rs");
+        let checker = source_path("crates/krusty-compiler/src/compiler/checked_klib_bodies.rs");
         let text = fs::read_to_string(&checker).expect("read KLIB body hierarchy checker");
         assert!(text.contains("type_facts::freeze"));
     }
@@ -741,7 +749,8 @@ mod tests {
 
     #[test]
     fn plugin_runtime_binding_uses_provider_declarations() {
-        let path = source_path("src/compiler/backend_handoff/plugin_handoff.rs");
+        let path =
+            source_path("crates/krusty-compiler/src/compiler/backend_handoff/plugin_handoff.rs");
         let text = fs::read_to_string(&path).expect("read plugin runtime handoff");
         for forbidden in ["SymbolResolver", "symbol_resolver::", "resolve_symbol("] {
             assert!(
@@ -976,18 +985,21 @@ mod tests {
 
     #[test]
     fn js_facade_has_no_crate_dependencies() {
-        assert_allowed_crate_modules("src/js/mod.rs", &[]);
+        assert_allowed_crate_modules("crates/krusty-compiler/src/js/mod.rs", &[]);
     }
 
     #[test]
     fn js_emitter_uses_only_ir_contract_dependencies() {
-        assert_allowed_crate_modules("src/js/emit.rs", &["ir", "kt_string", "types"]);
+        assert_allowed_crate_modules(
+            "crates/krusty-compiler/src/js/emit.rs",
+            &["ir", "kt_string", "types"],
+        );
     }
 
     #[test]
     fn js_backend_adapter_uses_only_common_backend_dependencies() {
         assert_allowed_crate_modules(
-            "src/js/backend.rs",
+            "crates/krusty-compiler/src/js/backend.rs",
             &[
                 "backend",
                 "compilation_target",
@@ -1103,10 +1115,12 @@ mod tests {
         ];
         let mut test_allowed = allowed.to_vec();
         test_allowed.push("symbol_resolver");
-        assert_allowed_crate_modules("src/klib_lowering.rs", &test_allowed);
-        for path in rust_files_under("src/klib_lowering") {
+        assert_allowed_crate_modules("crates/krusty-compiler/src/klib_lowering.rs", &test_allowed);
+        for path in rust_files_under("crates/krusty-compiler/src/klib_lowering") {
             let test_module = path.file_name() == Some(std::ffi::OsStr::new("tests.rs"))
-                || path.starts_with(source_path("src/klib_lowering/tests"));
+                || path.starts_with(source_path(
+                    "crates/krusty-compiler/src/klib_lowering/tests",
+                ));
             if test_module {
                 assert_allowed_crate_modules_in_file(&path, &test_allowed);
             } else {
@@ -1146,7 +1160,7 @@ mod tests {
         // `value_classes` is the traversal every backend shares; what this file adds is the KLIB
         // backends' policy.
         assert_allowed_crate_modules(
-            "src/backend/value_classes.rs",
+            "crates/krusty-compiler/src/backend/value_classes.rs",
             &["ir", "types", "value_classes"],
         );
     }
@@ -1262,12 +1276,15 @@ mod tests {
 
     #[test]
     fn fir_lower_facade_uses_only_common_lowering_dependencies() {
-        assert_allowed_crate_modules("src/fir_lower/mod.rs", &["fir", "ir", "types"]);
+        assert_allowed_crate_modules(
+            "crates/krusty-compiler/src/fir_lower/mod.rs",
+            &["fir", "ir", "types"],
+        );
     }
 
     #[test]
     fn checked_fir_lowering_uses_only_closed_semantic_handoff_dependencies() {
-        for path in rust_files_under("src/fir_lower") {
+        for path in rust_files_under("crates/krusty-compiler/src/fir_lower") {
             if is_test_module(&path) {
                 continue;
             }
@@ -1304,7 +1321,7 @@ mod tests {
 
     #[test]
     fn checked_fir_lowering_has_no_symbol_selection_entry_points() {
-        for path in rust_files_under("src/fir_lower") {
+        for path in rust_files_under("crates/krusty-compiler/src/fir_lower") {
             if is_test_module(&path) {
                 continue;
             }
@@ -1338,7 +1355,7 @@ mod tests {
 
     #[test]
     fn checked_fir_lowering_does_not_format_jvm_inline_debug_names() {
-        for path in rust_files_under("src/fir_lower") {
+        for path in rust_files_under("crates/krusty-compiler/src/fir_lower") {
             let text = fs::read_to_string(&path).expect("read checked FIR lowerer");
             for forbidden in ["$iv", "_u24"] {
                 assert!(
@@ -1352,7 +1369,7 @@ mod tests {
 
     #[test]
     fn checked_fir_lowering_does_not_invent_parameter_spellings() {
-        for path in rust_files_under("src/fir_lower") {
+        for path in rust_files_under("crates/krusty-compiler/src/fir_lower") {
             let text = fs::read_to_string(&path).expect("read checked FIR lowerer");
             for forbidden in [
                 "format!(\"$capture",
@@ -1465,8 +1482,8 @@ mod tests {
             "plugin_types",
             "types",
         ];
-        assert_allowed_crate_modules("src/plugin_ir.rs", &allowed);
-        assert_allowed_crate_modules_in_tree("src/plugin_ir", &allowed);
+        assert_allowed_crate_modules("crates/krusty-compiler/src/plugin_ir.rs", &allowed);
+        assert_allowed_crate_modules_in_tree("crates/krusty-compiler/src/plugin_ir", &allowed);
     }
 
     #[test]
@@ -1489,8 +1506,11 @@ mod tests {
             "symbol_source",
             "types",
         ];
-        assert_allowed_crate_modules("src/plugin_ir_apply.rs", &allowed);
-        assert_allowed_crate_modules_in_tree("src/plugin_ir_apply", &allowed);
+        assert_allowed_crate_modules("crates/krusty-compiler/src/plugin_ir_apply.rs", &allowed);
+        assert_allowed_crate_modules_in_tree(
+            "crates/krusty-compiler/src/plugin_ir_apply",
+            &allowed,
+        );
     }
 
     #[test]
@@ -1666,7 +1686,7 @@ mod tests {
     /// A file in a backend crate under `crates/` is checked for what it uses of this crate; its
     /// own crate's modules are that crate's business.
     fn assert_allowed_crate_modules(relative: &str, allowed: &[&str]) {
-        if relative.starts_with("crates/") {
+        if relative.starts_with("crates/") && !relative.starts_with("crates/krusty-compiler/") {
             assert_allowed_external_crate_modules_in_file(&source_path(relative), allowed);
         } else {
             assert_allowed_crate_modules_in_file(&source_path(relative), allowed);

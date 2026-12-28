@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
+use super::super::fixtures::native_stdlib;
 use super::super::shared_trees::SharedTrees;
-use super::analysis::native_stdlib;
 use super::implementation_inventory::implementation_inventory;
 use crate::klib::KlibArchive;
 use crate::libraries::{InlineKind, KlibDeclarationSignature};

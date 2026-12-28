@@ -42,13 +42,17 @@ pub(super) type ClassSiteQuestion = (usize, ClassScope, ClassQuery);
 /// The library and class a lookup selects.
 pub(super) type ClassSiteAnswer = Result<Option<(usize, ClassAt)>, ()>;
 
+/// Two libraries serialize one declaration the walk reaches, so it names no single one.
+#[derive(Debug, Eq, PartialEq)]
+pub struct AmbiguousDeclaration;
+
 impl KlibDeclarationBodies {
     /// The public member the file-local fake override `signature` of `module` stands for: a
     /// member a class private to its file inherits from a public superclass, which is a call of
     /// that provider member. `Ok(None)` when `signature` is no fake override, inherits no single
     /// declaration, or inherits one the library keeps private to its file. A walk that cannot
     /// read the hierarchy is an error, not one of those answers.
-    pub(crate) fn module_inherited_public_member(
+    pub fn module_inherited_public_member(
         &self,
         module: &str,
         signature: &KlibIrSignature,
@@ -184,7 +188,7 @@ impl KlibDeclarationBodies {
 
     /// The declarations a serialized override edge of a body in `body_module` overrides: the
     /// declaration it names, or those a fake override it names inherits.
-    pub(crate) fn overridden_declarations(
+    pub fn overridden_declarations(
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,
@@ -214,7 +218,7 @@ impl KlibDeclarationBodies {
     /// The declarations an override edge of a body in `body_module` overrides, as
     /// [`Self::overridden_declarations`], and every declaration those override in turn:
     /// `EmptyList.isEmpty` overrides `List.isEmpty` and, through it, `Collection.isEmpty`.
-    pub(crate) fn overridden_closure(
+    pub fn overridden_closure(
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,
@@ -261,13 +265,15 @@ impl KlibDeclarationBodies {
     /// kotlinc's fake-override builder does, the member each other direct supertype of the
     /// class (`supertypes`) declares with the same signature, which the class's member
     /// overrides although the serialized overridden symbols name only one declaration.
-    pub(crate) fn inherited_declarations(
+    pub fn inherited_declarations(
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,
         supertypes: &[KlibPublicIdSignature],
-    ) -> Result<Vec<KlibDependencyCallable>, ()> {
-        let mut found = self.inherited(body_module, declaration)?;
+    ) -> Result<Vec<KlibDependencyCallable>, AmbiguousDeclaration> {
+        let mut found = self
+            .inherited(body_module, declaration)
+            .map_err(|()| AmbiguousDeclaration)?;
         for supertype in supertypes {
             let Some(member) = as_member_of(declaration, supertype) else {
                 continue;
@@ -275,21 +281,25 @@ impl KlibDeclarationBodies {
             if member == *declaration {
                 continue;
             }
-            for inherited in self.inherited(body_module, &member)? {
+            for inherited in self
+                .inherited(body_module, &member)
+                .map_err(|()| AmbiguousDeclaration)?
+            {
                 if !found.contains(&inherited) {
                     found.push(inherited);
                 }
             }
         }
         // Each of them overrides the declarations it redeclares in turn.
-        self.extend_overridden_closure(&mut found).map_err(|_| ())?;
+        self.extend_overridden_closure(&mut found)
+            .map_err(|_| AmbiguousDeclaration)?;
         Ok(found)
     }
 
     /// The nearest declaration the function `identity` overrides that declares a default, when
     /// `identity` itself is an override: a call leaving such a parameter out reaches the default
     /// through that declaration, while the override stays the selected callee.
-    pub(crate) fn inherited_defaults_supplier(
+    pub fn inherited_defaults_supplier(
         &self,
         identity: &KlibDependencyCallable,
     ) -> Result<Option<KlibPublicIdSignature>, &'static str> {
@@ -520,7 +530,7 @@ impl KlibDeclarationBodies {
     /// subclass of `AbstractMutableList` implements `List.isEmpty`, which it reaches only through
     /// `MutableList`, with `AbstractCollection.isEmpty`. An interface default that nothing else
     /// declares implements itself: `CombinedContext` implements `CoroutineContext.plus` with it.
-    pub(crate) fn inherited_implementations(
+    pub fn inherited_implementations(
         &self,
         body_module: &str,
         arena: &KlibIrArena,
@@ -775,7 +785,7 @@ impl KlibDeclarationBodies {
     /// [`Self::inherited_implementations`] of the class serialized at `signature` in the producer
     /// graph rooted at `body_module`; a class private to its file is one `body_module` itself
     /// serializes.
-    pub(crate) fn inherited_implementations_of(
+    pub fn inherited_implementations_of(
         &self,
         body_module: &str,
         signature: &KlibIrSignature,
@@ -828,7 +838,7 @@ impl KlibDeclarationBodies {
     /// The getter of the property of `function`'s own class whose backing field is `field`, for a
     /// body of `module` that reads the field of a class the unit does not materialize. The
     /// serialized field names no owner, so the class is the one declaring the body's function.
-    pub(crate) fn module_property_getter_of_field(
+    pub fn module_property_getter_of_field(
         &self,
         module: &str,
         function: &KlibIrSymbol,
@@ -934,7 +944,7 @@ impl KlibDeclarationBodies {
     /// producer graph that serializes the class. A class private to its file is declared under a
     /// file-wrapped signature no member signature names, so the class is the one of the member's
     /// own arena that lists the serialized member.
-    pub(crate) fn declaring_class_constructors(
+    pub fn declaring_class_constructors(
         &self,
         identity: &KlibDependencyCallable,
     ) -> Vec<KlibDependencyCallable> {
@@ -944,7 +954,7 @@ impl KlibDeclarationBodies {
     /// The members with a body of the class private to its file that declares the member
     /// `identity`, each linked as its constructors are: the class is lowered whole, so every
     /// member it carries is emitted with it.
-    pub(crate) fn declaring_class_members(
+    pub fn declaring_class_members(
         &self,
         identity: &KlibDependencyCallable,
     ) -> Vec<KlibDependencyCallable> {
@@ -1118,7 +1128,7 @@ fn class_signature<'a>(
 
 /// The declaration a member function or property accessor symbol names. Only these take part
 /// in dispatch: a file-private declaration is never a member.
-pub(crate) fn member_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationSignature> {
+pub fn member_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationSignature> {
     match signature {
         KlibIrSignature::Public(signature) => {
             Some(KlibDeclarationSignature::Public(signature.clone()))

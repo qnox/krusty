@@ -19,7 +19,7 @@ impl ResolvedModuleIndex {
     /// `Parcelable.writeToParcel`. A `companion { … }` member's extension receiver is a
     /// name-resolution coordinate, never a value, and is left out. `None` when the callable has no
     /// published header or its receiver position is out of range.
-    pub(crate) fn callable_carriers(&self, callable: CallableId) -> Option<(Vec<Ty>, Ty)> {
+    pub fn callable_carriers(&self, callable: CallableId) -> Option<(Vec<Ty>, Ty)> {
         let header = self.callable(callable)?;
         let flags = self.declaration_header(header.declaration)?.flags;
         let signature = self.signature(header.declaration)?;

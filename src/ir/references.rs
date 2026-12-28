@@ -272,7 +272,7 @@ impl IrCallableReference {
     /// The reference's expected Java function input can be platform-flexible even when the
     /// selected Kotlin declaration requires a non-null value. Keep that contract in the
     /// generated adapter's signature without strengthening explicitly nullable inputs.
-    pub(crate) fn apply_adapter_target_type(input: &mut Ty, target: Ty) {
+    pub fn apply_adapter_target_type(input: &mut Ty, target: Ty) {
         if matches!(input.kind(), TyKind::PlatformNullable(_)) && !target.upper_bound_admits_null()
         {
             *input = input.platform_lower_bound();
@@ -281,7 +281,7 @@ impl IrCallableReference {
 
     /// A whole-vararg array input keeps the selected declaration's array type. The adapter's
     /// invocation type and the checked argument plan stay independent of this input refinement.
-    pub(crate) fn apply_vararg_adapter_target_type(input: &mut Ty, target: Ty, whole_array: bool) {
+    pub fn apply_vararg_adapter_target_type(input: &mut Ty, target: Ty, whole_array: bool) {
         if whole_array && input.non_null().is_reference_array() && target.is_reference_array() {
             *input = target;
         } else {
@@ -290,7 +290,7 @@ impl IrCallableReference {
     }
 
     /// Whether this adapter converts an ordinary function value to a suspend function value.
-    pub(crate) fn adds_suspension_to_value(&self) -> bool {
+    pub fn adds_suspension_to_value(&self) -> bool {
         matches!(self.target, IrCallableReferenceTarget::FunctionValueConversion { .. })
             && self.declaration_parameters.first().is_some_and(|source| {
                 matches!(source.non_null().kind(), TyKind::Fun(signature) if !signature.suspend)
@@ -399,7 +399,7 @@ impl IrCallableReference {
 
 impl IrFile {
     /// Whether a callable reference spreads an array supplied whole to its vararg slot.
-    pub(crate) fn callable_reference_spreads_whole_vararg_input(&self) -> bool {
+    pub fn callable_reference_spreads_whole_vararg_input(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::CallableReferenceSpreadsWholeVarargInput)
     }
@@ -408,7 +408,7 @@ impl IrFile {
     /// its target and adaptation. Kotlin `Unit` is `void` only at a declared-call boundary; a
     /// `FunctionN.invoke` result is a value and therefore returns the `kotlin.Unit` singleton after
     /// discarding the selected callable's result.
-    pub(crate) fn callable_reference_adapter_body(
+    pub fn callable_reference_adapter_body(
         &mut self,
         value: ExprId,
         selected_result: crate::types::Ty,

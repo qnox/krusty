@@ -11,9 +11,7 @@ type CheckedParameterTypes = crate::fx_hash::HashMap<crate::diag::Span, crate::t
 /// Source parameter facts from checking a retained fragment, consumed by the owning source's
 /// plugin handoff. No AST or body-checking state follows them into Pass 2.
 #[derive(Debug, Default)]
-pub(crate) struct RetainedCheckedParameters(
-    crate::fx_hash::HashMap<SourceFileId, CheckedParameterTypes>,
-);
+pub struct RetainedCheckedParameters(crate::fx_hash::HashMap<SourceFileId, CheckedParameterTypes>);
 
 impl RetainedCheckedParameters {
     pub(crate) fn record(
@@ -27,7 +25,7 @@ impl RetainedCheckedParameters {
         }
     }
 
-    pub(crate) fn take(&mut self, source: SourceFileId) -> CheckedParameterTypes {
+    pub fn take(&mut self, source: SourceFileId) -> CheckedParameterTypes {
         self.0.remove(&source).unwrap_or_default()
     }
 
@@ -64,7 +62,7 @@ impl RetainedCheckedParameters {
 /// callables it meets inside its own bodies: no other file can name them.
 #[derive(Debug, Default)]
 pub struct InlineBodyStore {
-    pub(crate) checked_parameters: RetainedCheckedParameters,
+    pub checked_parameters: RetainedCheckedParameters,
     /// The bodies Pass 1 retained, shared by every fork.
     bodies: Shared<InlineBodies>,
     /// Whether this store is one source file's fork, whose insertions stay in `local_bodies`.
@@ -93,7 +91,7 @@ type InlineBodies = std::collections::BTreeMap<CallableId, FirBody>;
 /// need it even when the declaration body is reparsed later.
 #[derive(Debug, Default)]
 pub struct DefaultArgumentStore {
-    pub(crate) checked_parameters: RetainedCheckedParameters,
+    pub checked_parameters: RetainedCheckedParameters,
     bodies: std::collections::BTreeMap<CallableId, Vec<FirBody>>,
     builtin_implementations: Shared<
         crate::fx_hash::HashMap<
@@ -106,7 +104,7 @@ pub struct DefaultArgumentStore {
 impl InlineBodyStore {
     /// The store `source` checks its bodies with: every body retained so far, the checked
     /// parameter facts of `source`, and room for what its own bodies retain.
-    pub(crate) fn fork_for_source(&self, source: SourceFileId) -> Self {
+    pub fn fork_for_source(&self, source: SourceFileId) -> Self {
         assert!(
             self.local_bodies.is_empty(),
             "a source file's fork is not forked again"
@@ -143,7 +141,7 @@ impl InlineBodyStore {
         merge_builtin_implementations(&mut self.builtin_implementations, facts)
     }
 
-    pub(crate) fn builtin_implementations(
+    pub fn builtin_implementations(
         &self,
     ) -> &crate::fx_hash::HashMap<
         crate::fir::ExternalCallableId,
@@ -219,7 +217,7 @@ impl InlineBodyStore {
     }
 
     /// The retained inline callables that the checked defaults declared in `source` call.
-    pub(crate) fn default_dependencies_for_source<'a>(
+    pub fn default_dependencies_for_source<'a>(
         &'a self,
         index: &'a ResolvedModuleIndex,
         source: SourceFileId,
@@ -234,11 +232,11 @@ impl InlineBodyStore {
             .flat_map(|(_, dependencies)| dependencies.iter().copied())
     }
 
-    pub(crate) fn default_bodies_mut(&mut self) -> impl Iterator<Item = &mut FirBody> {
+    pub fn default_bodies_mut(&mut self) -> impl Iterator<Item = &mut FirBody> {
         self.defaults.values_mut().flatten()
     }
 
-    pub(crate) fn defaults(&self, callable: CallableId) -> Option<&[FirBody]> {
+    pub fn defaults(&self, callable: CallableId) -> Option<&[FirBody]> {
         self.defaults.get(&callable).map(Vec::as_slice)
     }
 
@@ -253,7 +251,7 @@ impl InlineBodyStore {
             .attach_inline_nested_declaration_body(body);
     }
 
-    pub(crate) fn retained_bodies_for_source<'a>(
+    pub fn retained_bodies_for_source<'a>(
         &'a self,
         index: &'a ResolvedModuleIndex,
         source: SourceFileId,
@@ -311,7 +309,7 @@ impl DefaultArgumentStore {
     /// Divide the store among the module's `sources`: each source file gets the checked defaults
     /// its own declarations own, which is all its lowering consumes. The builtin facts Pass 1
     /// recorded are shared by every part.
-    pub(crate) fn split_by_source(
+    pub fn split_by_source(
         mut self,
         index: &ResolvedModuleIndex,
         sources: usize,
@@ -351,7 +349,7 @@ impl DefaultArgumentStore {
         merge_builtin_implementations(&mut self.builtin_implementations, facts)
     }
 
-    pub(crate) fn builtin_implementations(
+    pub fn builtin_implementations(
         &self,
     ) -> &crate::fx_hash::HashMap<
         crate::fir::ExternalCallableId,
@@ -360,11 +358,11 @@ impl DefaultArgumentStore {
         &self.builtin_implementations
     }
 
-    pub(crate) fn default_bodies_mut(&mut self) -> impl Iterator<Item = &mut FirBody> {
+    pub fn default_bodies_mut(&mut self) -> impl Iterator<Item = &mut FirBody> {
         self.bodies.values_mut().flatten()
     }
 
-    pub(crate) fn bodies(&self, callable: CallableId) -> impl Iterator<Item = &FirBody> {
+    pub fn bodies(&self, callable: CallableId) -> impl Iterator<Item = &FirBody> {
         self.bodies.get(&callable).into_iter().flatten()
     }
 
@@ -406,7 +404,7 @@ impl DefaultArgumentStore {
     /// Remove the checked defaults in `source` whose callable is ready for the consuming phase.
     /// Defaults whose body-local owner is still incomplete stay retained for the later Pass-2
     /// publication boundary.
-    pub(crate) fn take_for_source_matching(
+    pub fn take_for_source_matching(
         &mut self,
         index: &ResolvedModuleIndex,
         source: SourceFileId,
@@ -436,7 +434,7 @@ impl DefaultArgumentStore {
             .collect()
     }
 
-    pub(crate) fn retained_bodies_for_source<'a>(
+    pub fn retained_bodies_for_source<'a>(
         &'a self,
         index: &'a ResolvedModuleIndex,
         source: SourceFileId,

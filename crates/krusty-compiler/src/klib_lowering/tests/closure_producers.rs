@@ -5,7 +5,7 @@ use crate::ir::{IrCapturingCallable, IrParameterRole};
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 use crate::libraries::ExternalCallableRealization;
 
-const LIBRARY: &str = include_str!("../../../tests/fixtures/klib_closure_frames/Library.kt");
+const LIBRARY: &str = include_str!("../../../../../tests/fixtures/klib_closure_frames/Library.kt");
 
 fn assert_frames(ir: &IrFile, capturer: IrCapturingCallable) {
     let frames = ir

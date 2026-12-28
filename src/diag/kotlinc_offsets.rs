@@ -5,19 +5,19 @@
 //! them here.
 
 /// The text kotlinc reads from a file whose text is `text`.
-pub(crate) fn kotlinc_text(text: &str) -> String {
+pub fn kotlinc_text(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// The offset in [`kotlinc_text`], in UTF-16 units, of every UTF-8 byte offset of one file's text.
-pub(crate) struct Utf16Offsets {
+pub struct Utf16Offsets {
     units: Vec<u32>,
     /// The offset in UTF-16 units where each line of kotlinc's text starts; line 0 at 0.
     line_starts: Vec<u32>,
 }
 
 impl Utf16Offsets {
-    pub(crate) fn new(text: &str) -> Self {
+    pub fn new(text: &str) -> Self {
         let mut offsets = Vec::with_capacity(text.len() + 1);
         let mut line_starts = vec![0];
         let mut units = 0u32;
@@ -42,7 +42,7 @@ impl Utf16Offsets {
     }
 
     /// The UTF-16 offset in kotlinc's text of the UTF-8 byte offset `byte`.
-    pub(crate) fn unit(&self, byte: u32) -> u32 {
+    pub fn unit(&self, byte: u32) -> u32 {
         self.units[byte as usize]
     }
 
@@ -52,7 +52,7 @@ impl Utf16Offsets {
     }
 
     /// The zero-based line of an offset already expressed in kotlinc's UTF-16 units.
-    pub(crate) fn line_for_unit(&self, unit: u32) -> u32 {
+    pub fn line_for_unit(&self, unit: u32) -> u32 {
         (self.line_starts.partition_point(|&start| start <= unit) - 1) as u32
     }
 }

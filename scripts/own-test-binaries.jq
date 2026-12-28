@@ -14,6 +14,7 @@ select(.reason == "compiler-artifact" and .profile.test == true and .executable 
       or ($package | package_is("krusty-test-support")) then
     $artifact.executable
   elif (($package | package_is("krusty-cli")) or ($package | package_is("krusty-jvm"))
+      or ($package | package_is("krusty-compiler"))
       or ($package | package_is("krusty-native"))
       or ($package | package_is("krusty-wasm")))
       and $kind == "lib" then

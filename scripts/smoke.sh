@@ -119,7 +119,7 @@ select_lanes() {
       crates/krusty-jvm/* | src/jvm/* | tests/box_expected_failures/jvm*) jvm=1 ;;
       crates/krusty-native/* | tests/box_expected_failures/native* | tests/klib_uncovered_implementations/native/*) native=1 ;;
       crates/krusty-wasm/* | tests/box_expected_failures/wasm*) wasm=1 ;;
-      src/klib_lowering/* | src/klib/*) native=1 wasm=1 ;;
+      crates/krusty-compiler/src/klib_lowering/* | src/klib/*) native=1 wasm=1 ;;
       *.md | docs/* | scripts/smoke.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
       src/* | crates/* | tests/* | scripts/* | build.rs | Cargo.toml | Cargo.lock | .cargo/* | justfile)
         jvm=1 native=1 wasm=1 ;;
@@ -288,7 +288,7 @@ done < <(changed 'tests/box_regressions/*.kt' 'tests/box_regressions/**/*.kt')
 
 # One cargo invocation builds every binary the remaining steps run. Separate invocations per
 # package rebuild the krusty library under each package's feature set; one invocation unifies them.
-libs=(krusty krusty-native krusty-wasm krusty-jvm)
+libs=(krusty krusty-compiler krusty-native krusty-wasm krusty-jvm)
 build=(--lib)
 for package in "${libs[@]}"; do build+=(-p "$package"); done
 [ -z "$lanes" ] || build+=(--test conformance)

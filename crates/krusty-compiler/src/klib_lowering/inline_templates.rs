@@ -961,7 +961,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
             .callees
             .declarations
             .inherited_declarations(self.module, &signature, declared_supertypes)
-            .map_err(|()| ambiguous())?;
+            .map_err(|_| ambiguous())?;
         match self.callees.references.get(self.module, &signature) {
             KlibReferenceOrigin::Exact(binding) if !identities.contains(&binding.declaration) => {
                 identities.push(binding.declaration)

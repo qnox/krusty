@@ -12,11 +12,7 @@ impl KlibDeclarationBodies {
     /// from the class it inherits it from, since no subclass can override it there. A property
     /// another module declares, a `var`, a custom or delegated getter, and an overridable
     /// property of an open class do not qualify.
-    pub(crate) fn module_stable_property_getter(
-        &self,
-        module: &str,
-        signature: &KlibIrSignature,
-    ) -> bool {
+    pub fn module_stable_property_getter(&self, module: &str, signature: &KlibIrSignature) -> bool {
         if let Some((arena, class)) = self.module_class_declaring(module, signature) {
             return class.members.iter().any(|member| {
                 let KlibIrMember::Property(property) = member else {

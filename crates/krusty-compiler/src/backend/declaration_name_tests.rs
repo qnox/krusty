@@ -3,7 +3,7 @@
 
 use crate::features::Session;
 use crate::libraries::ClassifierDeclarationKey as Key;
-use crate::symbol_source::declaration_names_tests::{record, top_name};
+use crate::symbol_source::name_records::{record, top_name};
 use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache, SymbolSource};
 use crate::types::{type_name, ClassifierDeclarationName};
 

@@ -11,7 +11,7 @@ fn official_bound_extension_reference_wrappers_bind_the_declared_receiver() {
     let work = ProducerDirectory::new();
     let source = work.0.join("BoundReferences.kt");
     let modules = crate::conformance::split_modules(include_str!(
-        "../../../../tests/box_regressions/multimodule/boundExtensionReferences.kt"
+        "../../../../../../tests/box_regressions/multimodule/boundExtensionReferences.kt"
     ))
     .expect("the complete bound-reference module graph");
     let [library_module, consumer_module] = modules.as_slice() else {

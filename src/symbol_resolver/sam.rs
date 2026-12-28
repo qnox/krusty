@@ -27,59 +27,59 @@ pub enum SamMethodDeclaration {
 #[derive(Clone, Debug)]
 pub struct SamSignature {
     pub(crate) internal: TypeName,
-    pub(crate) method: String,
+    pub method: String,
     /// The selected abstract method itself. `None` only for a provider member published without a
     /// declaration identity, which a consumer that needs the identity must reject.
-    pub(crate) declaration: Option<SamMethodDeclaration>,
+    pub declaration: Option<SamMethodDeclaration>,
     /// Call-site-specialized logical method shape used to type the converted function.
-    pub(crate) params: Vec<Ty>,
+    pub params: Vec<Ty>,
     /// Per parameter, whether it is an enhanced input the target's own type arguments wrote
     /// (`Consumer<@NonNull String>`): a lambda binds that argument rigidly. An enhanced input that
     /// only the method's own occurrence of a type variable made flexible stays flexible.
     pub(crate) rigid_inputs: Vec<bool>,
     /// Parameters whose specialization came through a contravariant use-site capture. This is a
     /// source-type fact: targets decide whether and how that capture changes a physical adapter.
-    pub(crate) contravariant_params: Vec<bool>,
-    pub(crate) ret: Ty,
+    pub contravariant_params: Vec<bool>,
+    pub ret: Ty,
     /// Declaration shape used by backend realization. Class parameters remain open here.
-    pub(crate) declared_params: Vec<Ty>,
-    pub(crate) declared_ret: Ty,
+    pub declared_params: Vec<Ty>,
+    pub declared_ret: Ty,
     /// The method as a member of the interface itself: every supertype argument applied, the
     /// interface's own type parameters open. It is the shape a class implementing the interface
     /// writes its method with, whatever instantiation a call site names. `Child` over
     /// `Parent<Int>` implements `apply(Int): Int` even though `Parent` declares `apply(T): T`.
-    pub(crate) interface_params: Vec<Ty>,
-    pub(crate) interface_ret: Ty,
-    pub(crate) context_count: usize,
-    pub(crate) has_receiver: bool,
-    pub(crate) suspend: bool,
-    pub(crate) requires_object_dispatch: bool,
+    pub interface_params: Vec<Ty>,
+    pub interface_ret: Ty,
+    pub context_count: usize,
+    pub has_receiver: bool,
+    pub suspend: bool,
+    pub requires_object_dispatch: bool,
     /// The distinct own results of the declarations the method overrides, at any depth, before the
     /// call specializes them: a type parameter the call binds to `Int` stays that type parameter.
     /// A target realizes its result and bridge descriptors from these.
-    pub(crate) overridden_results: Vec<Ty>,
-    pub(crate) dispatch_methods: Vec<SamMethodFrame>,
-    pub(crate) default_methods: Vec<SamMethodFrame>,
+    pub overridden_results: Vec<Ty>,
+    pub dispatch_methods: Vec<SamMethodFrame>,
+    pub default_methods: Vec<SamMethodFrame>,
     /// The interface is a Kotlin declaration, not a Java one.
-    pub(crate) kotlin_interface: bool,
+    pub kotlin_interface: bool,
     /// The converted type applies an intersection type as an argument. Recorded when the call
     /// containing the conversion completes, once its type variables are solved.
-    pub(crate) intersection_argument: bool,
+    pub intersection_argument: bool,
     /// The specializable Java result was a flexible variable before method enhancement.
     pub(crate) java_result_variable_enhanced: bool,
     /// Provider-normalized semantic identities parallel to `declared_params`.
-    pub(crate) parameter_identities: Box<[crate::fir::ResolvedParameterIdentity]>,
+    pub parameter_identities: Box<[crate::fir::ResolvedParameterIdentity]>,
     /// The interface's own type parameters, in declaration order, with every declared upper bound
     /// and whether that bound is an interface type. `declared_params` and `declared_ret` name them.
-    pub(crate) type_parameters: Vec<SamTypeParameter>,
+    pub type_parameters: Vec<SamTypeParameter>,
 }
 
 /// One checked declaration in a SAM dispatch family or an effective default slot.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SamMethodFrame {
-    pub(crate) declaration: Option<SamMethodDeclaration>,
-    pub(crate) parameters: Vec<Ty>,
-    pub(crate) result: Ty,
+pub struct SamMethodFrame {
+    pub declaration: Option<SamMethodDeclaration>,
+    pub parameters: Vec<Ty>,
+    pub result: Ty,
 }
 
 impl SamMethodFrame {
@@ -94,10 +94,10 @@ impl SamMethodFrame {
 
 /// One type parameter the functional interface declares.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SamTypeParameter {
-    pub(crate) name: String,
+pub struct SamTypeParameter {
+    pub name: String,
     /// Each declared upper bound, and whether it is an interface type.
-    pub(crate) bounds: Vec<(Ty, bool)>,
+    pub bounds: Vec<(Ty, bool)>,
 }
 
 /// One inherited declaration of an abstract-method candidate.
@@ -218,10 +218,7 @@ pub(crate) fn function_shape(source: &dyn SymbolSource, target: Ty) -> Option<Ty
     Some(semantic_sam_signature(source, target)?.function_shape())
 }
 
-pub(crate) fn semantic_sam_signature(
-    source: &dyn SymbolSource,
-    target: Ty,
-) -> Option<SamSignature> {
+pub fn semantic_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<SamSignature> {
     let mut signature = specialized_sam_signature(source, target)?;
     signature.rigid_inputs = vec![false; signature.params.len()];
     let classifier = source.classifier(signature.internal)?;

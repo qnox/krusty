@@ -12,7 +12,7 @@ use crate::types::{type_name, Ty};
 
 /// The one constructor of `kotlin.native.internal.KTypeProjectionList` taking exactly an `IntArray`
 /// and an `Array<KType?>`, or `None` when the platform declares no single one.
-pub(crate) fn selected(source: &dyn SymbolSource) -> Option<IrRuntimeConstruction> {
+pub fn selected(source: &dyn SymbolSource) -> Option<IrRuntimeConstruction> {
     let (namespace, name) =
         SymbolNamespace::classifier_key(type_name("kotlin/native/internal/KTypeProjectionList"));
     let record = source.classifier_symbols(namespace, name);

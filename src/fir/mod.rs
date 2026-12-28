@@ -7,11 +7,11 @@ mod active_source;
 mod annotation_constructor_defaults;
 mod body;
 mod body_check;
-#[cfg(test)]
-pub(crate) use body_check::test_support as body_check_test_support;
-pub(crate) use body_check::{
-    is_string_plus_call, is_string_plus_extension_callable, ExternalParameterSignature,
-    ExternalReceiverParameter,
+pub(crate) use body_check::is_string_plus_call;
+#[cfg(any(test, feature = "test-support"))]
+pub use body_check::test_support as body_check_test_support;
+pub use body_check::{
+    is_string_plus_extension_callable, ExternalParameterSignature, ExternalReceiverParameter,
 };
 mod body_work;
 mod builtin_implementation;
@@ -28,7 +28,7 @@ mod entry_point;
 mod enum_entries;
 mod enum_entries_factory;
 mod field_layout;
-pub(crate) use field_layout::property_stores_field;
+pub use field_layout::property_stores_field;
 pub(crate) mod header;
 mod identities;
 mod inherited_defaults;
@@ -58,7 +58,7 @@ mod source_map;
 mod type_parameters;
 
 pub(crate) use crate::types::GeneratedClassifierPurpose;
-pub(crate) use active_source::*;
+pub use active_source::*;
 pub(crate) use annotation_constructor_defaults::publish_checked_annotation_defaults;
 pub use body::value_parameters::FirValueParameterName;
 pub use body::*;
@@ -86,12 +86,11 @@ pub use interface_delegation::*;
 pub use local_callables::BodyLocalCallableDeclarationId;
 pub use local_class_capture::*;
 pub use local_class_names::*;
+pub use local_delegated_properties::FirLocalDelegateDispatchParameter;
 pub use local_delegated_properties::LocalDelegatedPropertyId;
-pub(crate) use local_delegated_properties::{
-    FirLocalDelegateDispatchParameter, FirLocalDelegatePlan, LocalDelegateBinding,
-};
+pub(crate) use local_delegated_properties::{FirLocalDelegatePlan, LocalDelegateBinding};
 pub use member_slots::*;
-pub(crate) use module_symbols::*;
+pub use module_symbols::*;
 pub use overrides::*;
 pub use parameters::*;
 pub use retained_bodies::*;

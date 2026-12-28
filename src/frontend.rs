@@ -8,7 +8,7 @@ use crate::diag::{DiagSink, Severity, Span};
 use crate::features::{LangFeatures, Session};
 pub use crate::fir::DeclarationId as FrontendDeclarationId;
 pub use crate::lexer::{NameToken as FrontendNameToken, NameTokenKind as FrontendNameTokenKind};
-pub(crate) use crate::libraries::SemanticPlatform as FrontendPlatform;
+pub use crate::libraries::SemanticPlatform as FrontendPlatform;
 use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::plugins::registry::NativePlugins;
 use crate::script_definitions::ScriptDefinition;
@@ -31,7 +31,7 @@ mod local_function_names;
 mod modifier_containing_declarations;
 mod modifier_pairs;
 mod no_expect_for_actual;
-pub(crate) mod pass_two;
+pub mod pass_two;
 mod plugin_declarations;
 mod published_declarations;
 mod published_overrides;
@@ -41,8 +41,8 @@ mod underscore_type_usage;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
-#[cfg(test)]
-pub(crate) use crate::resolve::collect_signatures;
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::resolve::collect_signatures;
 pub use crate::resolve::ClassFlags as FrontendClassFlags;
 pub(crate) use crate::resolve::ClassSig as FrontendClassSig;
 pub(crate) use crate::resolve::DeclaredPropertySig as FrontendDeclaredPropertySig;
@@ -61,7 +61,7 @@ pub use crate::spelling::{
     DeclaredSpellings as FrontendDeclaredSpellings, Spelled as FrontendSpelled,
 };
 pub use census::{check_frontend_only, FrontendCensus, FrontendFailure, FrontendStage};
-pub(crate) use diagnostic_recovery::recover_pass_two_diagnostics;
+pub use diagnostic_recovery::recover_pass_two_diagnostics;
 
 /// Analysis result for a jointly compiled source set.
 ///
@@ -76,7 +76,7 @@ pub struct SourceSetAnalysis {
     pub types: Vec<Option<FrontendTypeInfo>>,
     parse_errors: Vec<bool>,
     pub(crate) reparse_sources: ReparseSources,
-    pub(crate) streamed: Option<StreamedPassState>,
+    pub streamed: Option<StreamedPassState>,
 }
 
 impl SourceSetAnalysis {
@@ -135,10 +135,10 @@ impl SourceSetAnalysis {
 pub struct StreamingSourceSetAnalysis {
     /// The platform whose rules the source set was checked under; only a backend for the same
     /// platform may consume it.
-    pub(crate) target: CompilationTarget,
-    pub(crate) symbols: crate::resolve::PassTwoSymbols,
-    pub(crate) reparse_sources: ReparseSources,
-    pub(crate) streamed: Option<StreamedPassState>,
+    pub target: CompilationTarget,
+    pub symbols: crate::resolve::PassTwoSymbols,
+    pub reparse_sources: ReparseSources,
+    pub streamed: Option<StreamedPassState>,
 }
 
 impl StreamingSourceSetAnalysis {
@@ -214,7 +214,7 @@ impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
 
 /// Owned source input used only to materialize one active Pass-2 file. It is compilation
 /// orchestration state, not part of [`crate::fir::FrontendModule`], and cannot retain an AST.
-pub(crate) struct ReparseSource {
+pub struct ReparseSource {
     kind: SourceKind,
     is_common: bool,
     fragment: Option<crate::source::SourceFragment>,
@@ -231,13 +231,13 @@ pub(crate) struct ReparseSource {
 
 /// The sources Pass 2 reparses, with the session they compile in. A source's own directives are
 /// applied when it is reparsed, so no source holds a copy of the module's features.
-pub(crate) struct ReparseSources {
+pub struct ReparseSources {
     session: Session,
     sources: Vec<ReparseSource>,
 }
 
 impl ReparseSources {
-    pub(crate) fn new(session: Session) -> Self {
+    pub fn new(session: Session) -> Self {
         ReparseSources {
             session,
             sources: Vec::new(),
@@ -245,12 +245,12 @@ impl ReparseSources {
     }
 
     /// The compilation these sources belong to.
-    pub(crate) fn session(&self) -> &Session {
+    pub fn session(&self) -> &Session {
         &self.session
     }
 
     /// The module's features, before any source's directives.
-    pub(crate) fn features(&self) -> &LangFeatures {
+    pub fn features(&self) -> &LangFeatures {
         self.session.features()
     }
 }
@@ -264,7 +264,7 @@ impl std::ops::Deref for ReparseSources {
 }
 
 impl ReparseSource {
-    pub(crate) fn visit_declaration_units(
+    pub fn visit_declaration_units(
         &self,
         module_features: &LangFeatures,
         diags: &mut DiagSink,
@@ -318,19 +318,19 @@ impl ReparseSource {
     }
 
     /// The file's whole text.
-    pub(crate) fn text(&self) -> &str {
+    pub fn text(&self) -> &str {
         &self.text
     }
 
-    pub(crate) fn is_common(&self) -> bool {
+    pub fn is_common(&self) -> bool {
         self.is_common
     }
 
-    pub(crate) fn is_java(&self) -> bool {
+    pub fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
     }
 
-    pub(crate) fn source_line_count(&self) -> u32 {
+    pub fn source_line_count(&self) -> u32 {
         crate::diag::line_breaks::line_count(&self.text)
     }
 
@@ -370,7 +370,7 @@ impl ReparseSource {
 
 /// Connected stable-identity product of Pass 1. It is kept beside the legacy AST result only while
 /// callers migrate; none of its fields can retain syntax or a temporary signature graph.
-pub(crate) struct StreamedPassState {
+pub struct StreamedPassState {
     pub module: crate::fir::FrontendModule,
     pub diagnostic_recovery: bool,
 }
@@ -400,7 +400,7 @@ impl StreamedPassState {
     /// Same-parse adapter for focused FIR unit tests. Production discovers bodies only inside the
     /// bounded Pass-2 callback; tests that intentionally retain a whole AST can enumerate that live
     /// syntax without recreating the removed cross-pass body queue.
-    pub(crate) fn ordinary_body_work(
+    pub fn ordinary_body_work(
         &self,
         file: &File,
         source: crate::fir::SourceFileId,

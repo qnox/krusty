@@ -7,7 +7,7 @@ license = "Apache-2.0"
 repository = "https://github.com/qnox/krusty"
 
 [dependencies]
-krusty = { path = "../.." }
+krusty = { package = "krusty-compiler", path = "../krusty-compiler" }
 
 [dev-dependencies]
-krusty = { path = "../..", features = ["test-support"] }
+krusty = { package = "krusty-compiler", path = "../krusty-compiler", features = ["test-support"] }

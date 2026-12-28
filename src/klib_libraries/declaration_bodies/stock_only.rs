@@ -46,7 +46,7 @@ impl KlibDeclarationBodies {
 
     /// The replacement module, reachable from `body_module`, whose replaced library alone declares
     /// `declaration`.
-    pub(crate) fn stock_only_declarer(
+    pub fn stock_only_declarer(
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,

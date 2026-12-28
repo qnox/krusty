@@ -4,7 +4,7 @@ use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 
 const LIBRARY: &str =
-    include_str!("../../../tests/fixtures/klib_private_class_constructors/Library.kt");
+    include_str!("../../../../../tests/fixtures/klib_private_class_constructors/Library.kt");
 
 /// The library the producer builds from [`LIBRARY`], opened with the Native stdlib.
 fn private_class_library(
@@ -298,13 +298,17 @@ fn a_member_a_file_private_class_inherits_from_another_library_links_to_its_decl
     let provider = produce(
         "provider",
         "Provider.kt",
-        include_str!("../../../tests/fixtures/klib_private_class_inherited_provider/Provider.kt"),
+        include_str!(
+            "../../../../../tests/fixtures/klib_private_class_inherited_provider/Provider.kt"
+        ),
         None,
     );
     let library = produce(
         "library",
         "Library.kt",
-        include_str!("../../../tests/fixtures/klib_private_class_inherited_provider/Library.kt"),
+        include_str!(
+            "../../../../../tests/fixtures/klib_private_class_inherited_provider/Library.kt"
+        ),
         Some(&provider),
     );
     let libraries = KlibLibraries::open(&[

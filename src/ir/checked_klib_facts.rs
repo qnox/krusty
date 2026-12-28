@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// Declaration facts of one selected dependency graph, separate from executable body roots.
 #[derive(Debug, Default)]
-pub(crate) struct CheckedKlibDependencyFacts {
+pub struct CheckedKlibDependencyFacts {
     builtin_implementations:
         HashMap<crate::fir::ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
     member_edges: HashMap<crate::libraries::KlibDependencyCallable, CheckedMemberCallEdge>,
@@ -22,12 +22,12 @@ pub(crate) struct CheckedKlibDependencyFacts {
     /// `entries` body, which Kotlin builds from the enum's `values()` on every target.
     enum_entries_factory: Option<crate::libraries::KlibDependencyCallable>,
     /// Owning tests observe exact constructor reachability without reimplementing the graph walk.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     reached_constructors: crate::fx_hash::HashSet<crate::libraries::KlibDependencyCallable>,
 }
 
 impl CheckedKlibDependencyFacts {
-    pub(crate) fn new(
+    pub fn new(
         builtin_implementations: HashMap<
             crate::fir::ExternalCallableId,
             Box<[crate::fir::BuiltinImplementation]>,
@@ -41,12 +41,12 @@ impl CheckedKlibDependencyFacts {
             type_hierarchy,
             sam_declarations: HashMap::default(),
             enum_entries_factory: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             reached_constructors: crate::fx_hash::HashSet::default(),
         }
     }
 
-    pub(crate) fn with_sam_declarations(
+    pub fn with_sam_declarations(
         mut self,
         declarations: HashMap<super::KlibSamKey, super::CheckedKlibSamDeclaration>,
     ) -> Self {
@@ -54,7 +54,7 @@ impl CheckedKlibDependencyFacts {
         self
     }
 
-    pub(crate) fn with_enum_entries_factory(
+    pub fn with_enum_entries_factory(
         mut self,
         factory: Option<crate::libraries::KlibDependencyCallable>,
     ) -> Self {
@@ -62,42 +62,42 @@ impl CheckedKlibDependencyFacts {
         self
     }
 
-    pub(crate) fn enum_entries_factory(&self) -> Option<&crate::libraries::KlibDependencyCallable> {
+    pub fn enum_entries_factory(&self) -> Option<&crate::libraries::KlibDependencyCallable> {
         self.enum_entries_factory.as_ref()
     }
 
-    pub(crate) fn sam_declarations(
+    pub fn sam_declarations(
         &self,
     ) -> &HashMap<super::KlibSamKey, super::CheckedKlibSamDeclaration> {
         &self.sam_declarations
     }
 
-    pub(crate) fn builtin_implementations(
+    pub fn builtin_implementations(
         &self,
     ) -> &HashMap<crate::fir::ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>> {
         &self.builtin_implementations
     }
 
-    pub(crate) fn member_edges(
+    pub fn member_edges(
         &self,
     ) -> &HashMap<crate::libraries::KlibDependencyCallable, CheckedMemberCallEdge> {
         &self.member_edges
     }
 
-    pub(crate) fn type_hierarchy(&self) -> Option<&CheckedKlibTypeFacts> {
+    pub fn type_hierarchy(&self) -> Option<&CheckedKlibTypeFacts> {
         self.type_hierarchy.as_ref()
     }
 
-    #[cfg(test)]
-    pub(crate) fn record_reached_constructor(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_reached_constructor(
         &mut self,
         identity: crate::libraries::KlibDependencyCallable,
     ) {
         self.reached_constructors.insert(identity);
     }
 
-    #[cfg(test)]
-    pub(crate) fn reached_constructors(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reached_constructors(
         &self,
     ) -> &crate::fx_hash::HashSet<crate::libraries::KlibDependencyCallable> {
         &self.reached_constructors
@@ -106,7 +106,7 @@ impl CheckedKlibDependencyFacts {
 
 /// Provider-normalized class facts reachable from the serialized types a checker selected.
 #[derive(Clone, Default)]
-pub(crate) struct CheckedKlibTypeFacts {
+pub struct CheckedKlibTypeFacts {
     classifiers: HashMap<TypeName, Arc<LibraryType>>,
     actualized_expects: HashMap<TypeName, TypeName>,
     flexible_upper_bounds: HashMap<TypeName, TypeName>,
@@ -114,7 +114,7 @@ pub(crate) struct CheckedKlibTypeFacts {
 }
 
 impl CheckedKlibTypeFacts {
-    pub(crate) fn from_records(
+    pub fn from_records(
         classifiers: HashMap<TypeName, Arc<LibraryType>>,
         actualized_expects: HashMap<TypeName, TypeName>,
         flexible_upper_bounds: HashMap<TypeName, TypeName>,

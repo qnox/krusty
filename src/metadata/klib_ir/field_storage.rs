@@ -3,9 +3,9 @@
 use super::tree::{KlibIrField, KlibIrProperty};
 use crate::types::Visibility;
 
-pub(crate) struct InstanceStorageFlags {
-    pub(crate) is_final: bool,
-    pub(crate) visibility: Visibility,
+pub struct InstanceStorageFlags {
+    pub is_final: bool,
+    pub visibility: Visibility,
 }
 
 /// HAS_ANNOTATIONS (0), VISIBILITY (1..3), then IS_FINAL (4), EXTERNAL (5), STATIC (6). This is
@@ -13,13 +13,13 @@ pub(crate) struct InstanceStorageFlags {
 const STATIC: u64 = 1 << 6;
 
 impl KlibIrField {
-    pub(crate) fn instance_storage_flags(&self) -> Option<InstanceStorageFlags> {
+    pub fn instance_storage_flags(&self) -> Option<InstanceStorageFlags> {
         storage_flags(self.base.flags)
     }
 
     /// The flags of a static field, such as a top-level property's backing field. An external
     /// field or an unknown flag has none.
-    pub(crate) fn static_storage_flags(&self) -> Option<InstanceStorageFlags> {
+    pub fn static_storage_flags(&self) -> Option<InstanceStorageFlags> {
         let flags = self.base.flags;
         if flags & STATIC == 0 {
             return None;
@@ -31,7 +31,7 @@ impl KlibIrField {
 impl KlibIrProperty {
     /// Whether the property is `lateinit`: its backing field starts unset, and a read of it
     /// before the first write throws.
-    pub(crate) fn is_lateinit(&self) -> bool {
+    pub fn is_lateinit(&self) -> bool {
         // A serialized property's flag word has the layout of Kotlin metadata's property flags.
         self.base.flags & crate::metadata::property_flags::IS_LATEINIT != 0
     }

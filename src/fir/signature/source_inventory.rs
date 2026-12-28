@@ -6,7 +6,7 @@ use super::{
 };
 
 impl ResolvedModuleIndex {
-    pub(crate) fn source_inventory(&self, source: SourceFileId) -> &[DeclarationId] {
+    pub fn source_inventory(&self, source: SourceFileId) -> &[DeclarationId] {
         self.source_inventory
             .get(&source)
             .map(Box::as_ref)

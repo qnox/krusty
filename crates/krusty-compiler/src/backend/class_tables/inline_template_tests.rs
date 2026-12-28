@@ -1,7 +1,7 @@
 //! What the module classes know of a dependency superclass before any body is read.
 
 use crate::diag::DiagSink;
-use crate::klib_libraries::tests::analysis::native_stdlib;
+use crate::klib_libraries::fixtures::native_stdlib;
 
 /// The object literal `Delegates.observable` expands to extends `ObservableProperty`, a class no
 /// named class of the module extends. Pass 1 freezes its dispatch shape from the inline templates

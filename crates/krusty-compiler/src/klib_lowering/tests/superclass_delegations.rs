@@ -6,7 +6,7 @@ use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 
 const LIBRARY: &str =
-    include_str!("../../../tests/fixtures/klib_superclass_delegations/Library.kt");
+    include_str!("../../../../../tests/fixtures/klib_superclass_delegations/Library.kt");
 
 fn delegations_of(libraries: &KlibLibraries, function: &str) -> Vec<(Vec<String>, Vec<String>)> {
     let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), function);

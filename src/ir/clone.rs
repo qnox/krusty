@@ -30,7 +30,7 @@ pub fn clone_expression_dags(
 /// Clone the wrapping nodes around any original property roots whose copies already exist.
 /// The identity map records only newly cloned nodes, so specialization need not repeat on a root
 /// it already rewrote.
-pub(crate) fn clone_expression_dag_reusing(
+pub fn clone_expression_dag_reusing(
     ir: &mut IrFile,
     root: ExprId,
     reused: &[(ExprId, ExprId)],
@@ -88,7 +88,7 @@ fn clone_expression_dags_reusing(
 /// the next identity and the next implementation, class-mode and generated-class ordinals in its
 /// own context, and an implementation that is emitted gets a method of its own beside the
 /// original's.
-pub(crate) fn clone_expression_with_own_lambdas(ir: &mut IrFile, root: ExprId) -> ExprId {
+pub fn clone_expression_with_own_lambdas(ir: &mut IrFile, root: ExprId) -> ExprId {
     let (copy, cloned) = clone_expression_dag(ir, root);
     give_copied_lambdas_their_own_identity(ir, &cloned, &mut CopiedLambdas::default());
     copy
@@ -547,7 +547,7 @@ fn copied_lifting_position(
 /// Relocate one operation to a structurally identical expression with remapped direct operands.
 /// Source/value facts are copied to the replacement while operation-owned selection facts follow
 /// the new operation identity and are retired from the old expression slot.
-pub(crate) fn relocate_with_operands(
+pub fn relocate_with_operands(
     ir: &mut IrFile,
     source: ExprId,
     map: impl FnMut(ExprId) -> ExprId,
@@ -566,8 +566,8 @@ pub(crate) fn relocate_with_operands(
 /// one parent also changes the other parent without putting its prerequisites in scope. Keeping the
 /// root identity lets callers preserve function-body and side-table ownership while all mutable
 /// descendants become a tree.
-#[cfg(test)]
-pub(crate) fn make_expression_children_unique(ir: &mut IrFile, root: ExprId) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn make_expression_children_unique(ir: &mut IrFile, root: ExprId) {
     let _ = make_expression_children_unique_tracked(ir, root);
 }
 
@@ -615,10 +615,7 @@ fn remap_argument(argument: &mut IrCheckedArgument, map: &mut impl FnMut(ExprId)
 
 /// Rewrite every direct child identity. Exhaustive by design: adding an `IrExpr` shape must update
 /// both this function and `for_each_child` before the compiler builds.
-pub(crate) fn remap_direct_children(
-    expression: &mut IrExpr,
-    mut map: impl FnMut(ExprId) -> ExprId,
-) {
+pub fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) -> ExprId) {
     match expression {
         IrExpr::Checked(operation) => match &mut **operation {
             IrCheckedOperation::Call {
@@ -940,7 +937,7 @@ pub(crate) fn remap_direct_children(
 /// the facade slot, and the inline-declaration sets. Target realization tables stay empty so a
 /// later backend pass records the copy itself. `specialization` is the expansion that created the
 /// copy. Classes that already list `source` are read from [`IrFile::class_method_owners`].
-pub(crate) fn clone_function_implementation(
+pub fn clone_function_implementation(
     ir: &mut IrFile,
     source: FunId,
     shape: IrFunction,
@@ -973,7 +970,7 @@ pub(crate) fn clone_function_implementation(
 
 /// Copy one class method without attaching it to the source class or recording it as a specialized
 /// lambda. The caller publishes it on the class copy.
-pub(crate) fn clone_class_method(
+pub fn clone_class_method(
     ir: &mut IrFile,
     source: FunId,
     shape: IrFunction,

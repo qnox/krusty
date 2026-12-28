@@ -4,7 +4,7 @@ use super::ResolvedModuleIndex;
 
 impl ResolvedModuleIndex {
     /// Move everything published so far behind shared handles, so [`Self::fork`] copies nothing.
-    pub(crate) fn freeze(&mut self) {
+    pub fn freeze(&mut self) {
         self.source_orders.freeze();
         self.declaration_headers.freeze();
         self.body_local_ownership.freeze();
@@ -34,7 +34,7 @@ impl ResolvedModuleIndex {
 
     /// This frozen index with an empty local layer. Declarations published into the fork are
     /// seen through the fork only; the frozen index and its other forks never change.
-    pub(crate) fn fork(&self) -> Self {
+    pub fn fork(&self) -> Self {
         Self {
             declarations: self.declarations.fork(),
             source_inventory: self.source_inventory.fork(),

@@ -551,7 +551,7 @@ fn call_is(
         )
 }
 
-pub(super) fn class_name<'a>(instruction: &Insn, source_cp: &'a [C], op: u8) -> Option<&'a str> {
+pub fn class_name<'a>(instruction: &Insn, source_cp: &'a [C], op: u8) -> Option<&'a str> {
     let Insn::Plain {
         op: actual,
         operands,

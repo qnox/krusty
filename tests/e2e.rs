@@ -6,6 +6,9 @@
 //! adding a test file needs no edit here. Only shared support and the few suites without the
 //! suffix are declared by hand below.
 
+// The whole compiler under one name: this package's library and the stages above the checker.
+extern crate krusty_compiler as krusty;
+
 krusty_test_modules::declare_test_modules!("_e2e.rs");
 
 mod failure_evidence;

@@ -12,10 +12,10 @@
 //! indexed when the tree that holds it is decoded.
 
 use super::symbols::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::tree::{KlibIrClassId, KlibIrFunctionId, KlibIrMember};
 use super::tree_decoding::{FileTables, Msg};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::KlibIrDeclarationTree;
 use super::KlibIrDecodeError;
 use crate::metadata::semantic::declaration_visibility;
@@ -271,7 +271,7 @@ struct EntryFacts {
 // ---- reading a decoded tree -----------------------------------------------------------------
 
 /// The facts of a tree that is already decoded.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn of_tree(tree: &KlibIrDeclarationTree) -> TreeFacts {
     let mut facts = TreeFacts {
         root: RootFact::Other,
@@ -335,7 +335,7 @@ pub(super) fn of_tree(tree: &KlibIrDeclarationTree) -> TreeFacts {
     facts
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn class_facts(
     tree: &KlibIrDeclarationTree,
     facts: &mut TreeFacts,

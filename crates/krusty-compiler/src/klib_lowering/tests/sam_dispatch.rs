@@ -4,7 +4,7 @@ use super::*;
 use crate::backend::CheckedBackendCallables;
 use crate::ir::{IrSamMethod, IrSamTarget};
 
-const LIBRARY: &str = include_str!("../../../tests/fixtures/klib_sam_dispatch/Library.kt");
+const LIBRARY: &str = include_str!("../../../../../tests/fixtures/klib_sam_dispatch/Library.kt");
 
 fn method(libraries: &KlibLibraries, owner: &str, name: &str) -> crate::fir::ExternalCallableId {
     let owner = libraries.classifier(type_name(owner)).unwrap();

@@ -83,7 +83,7 @@ fn a_serialized_caller_authenticates_the_external_getter_and_method_it_names() {
 
 fn host_fixture() -> KlibLibraries {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external/host.klib");
     KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap()
 }
 
@@ -169,7 +169,7 @@ fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
 #[test]
 fn a_serialized_caller_authenticates_each_global_function_it_calls() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external_function/host.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let mut operations = Vec::new();
@@ -368,7 +368,7 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
 #[test]
 fn a_serialized_caller_authenticates_each_file_private_external_it_calls() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external_function/host.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let mut declarations = Vec::new();
@@ -444,7 +444,7 @@ fn a_serialized_caller_authenticates_each_file_private_external_it_calls() {
 #[test]
 fn a_serialized_caller_authenticates_nullable_scalar_operands_and_results() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external_function/host.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let mut declarations = Vec::new();
@@ -539,7 +539,7 @@ fn a_serialized_caller_authenticates_nullable_scalar_operands_and_results() {
 #[test]
 fn a_serialized_callback_authenticates_its_reference_components() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external_function/host.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let emitted = fixture_body(&libraries, "referenceCallback");
@@ -585,7 +585,7 @@ fn a_serialized_callback_authenticates_its_reference_components() {
 #[test]
 fn a_serialized_callback_authenticates_its_function_components() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external_function/host.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let emitted = fixture_body(&libraries, "composed");
@@ -638,7 +638,7 @@ fn a_serialized_callback_authenticates_its_function_components() {
 #[test]
 fn an_external_returning_a_function_authenticates_its_function_result() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external_function/host.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let emitted = fixture_body(&libraries, "functionResult");
@@ -761,7 +761,7 @@ fn fixture_body(libraries: &KlibLibraries, name: &str) -> Arc<EmittedBody> {
 
 fn external_class_fixture() -> KlibLibraries {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_class/host.klib");
+        .join("../../tests/fixtures/klib_wasm_js_external_class/host.klib");
     // `JsAny` is the Wasm stdlib's external class, so the fixture's `JsAny?` result resolves.
     let stdlib =
         crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::WasmJs)

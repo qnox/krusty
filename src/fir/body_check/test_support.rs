@@ -1,7 +1,9 @@
 use crate::ast::{Decl, FunBody};
 use crate::diag::DiagSink;
 use crate::features::LangFeatures;
-use crate::libraries::{EmptySymbolSource, SemanticPlatform};
+#[cfg(test)]
+use crate::libraries::EmptySymbolSource;
+use crate::libraries::SemanticPlatform;
 use crate::source::SourceInput;
 
 use super::*;
@@ -40,7 +42,7 @@ impl crate::symbol_source::SymbolSource for SingletonExtensionSource {
 
 impl SemanticPlatform for SingletonExtensionSource {}
 
-pub(crate) fn singleton_extension_source() -> Box<dyn SemanticPlatform> {
+pub fn singleton_extension_source() -> Box<dyn SemanticPlatform> {
     let singleton = Ty::obj("Token");
     let mut callable = crate::libraries::LibraryCallable::library(
         "dependency/ExtensionsKt",
@@ -60,6 +62,7 @@ pub(crate) fn singleton_extension_source() -> Box<dyn SemanticPlatform> {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn root_external_function_source() -> Box<dyn SemanticPlatform> {
     let mut callable =
         crate::libraries::LibraryCallable::library("", "read", vec![Ty::Int], Ty::Int, Ty::Int, "");
@@ -209,6 +212,7 @@ pub(crate) fn prepare_fir_source(
 }
 
 impl PreparedFirSource {
+    #[cfg(test)]
     pub(crate) fn check_all_bodies(
         &mut self,
         sink: &mut impl CheckedBodySink,
@@ -234,6 +238,7 @@ impl PreparedFirSource {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn checked_function_body(
     source: &str,
     function_name: &str,
@@ -241,6 +246,7 @@ pub(crate) fn checked_function_body(
     checked_function_body_with_platform(source, function_name, Box::new(EmptySymbolSource))
 }
 
+#[cfg(test)]
 pub(crate) fn checked_source_set_function_body(
     sources: &[&str],
     source_index: usize,
@@ -261,7 +267,7 @@ pub(crate) fn checked_source_set_function_body(
     .expect("body must build checked FIR")
 }
 
-pub(crate) fn checked_function_body_with_platform(
+pub fn checked_function_body_with_platform(
     source: &str,
     function_name: &str,
     platform: Box<dyn SemanticPlatform>,
@@ -274,6 +280,7 @@ pub(crate) fn checked_function_body_with_platform(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn checked_function_body_with_features(
     source: &str,
     function_name: &str,
@@ -454,7 +461,7 @@ pub(crate) fn try_checked_source_set_function_body_rewriting(
     Ok((body, prepared.index))
 }
 
-pub(crate) fn root_expression(body: &FirBody) -> FirExprId {
+pub fn root_expression(body: &FirBody) -> FirExprId {
     let FirStatementKind::Expression(root) = body
         .statement(body.roots()[0])
         .expect("root statement")
@@ -465,7 +472,7 @@ pub(crate) fn root_expression(body: &FirBody) -> FirExprId {
     root
 }
 
-pub(crate) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
+pub fn jvm_semantics() -> Box<dyn SemanticPlatform> {
     Box::new(
         crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
@@ -476,7 +483,7 @@ pub(crate) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
     )
 }
 
-pub(crate) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
+pub fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
     let mut classpath = crate::toolchain::classpath_jars_for("// WITH_STDLIB\n// WITH_REFLECT");
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         classpath.push(jdk);
@@ -489,7 +496,7 @@ pub(crate) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
     )
 }
 
-pub(crate) fn production_analysis(
+pub fn production_analysis(
     source: &str,
     diagnostics: &mut crate::diag::DiagSink,
 ) -> crate::frontend::SourceSetAnalysis {
@@ -515,11 +522,11 @@ pub(crate) fn production_analysis(
     )
 }
 
-pub(crate) const DELEGATE: &str = "class Delegate(val value: String) {\n\
+pub const DELEGATE: &str = "class Delegate(val value: String) {\n\
                             operator fun getValue(owner: Any?, property: Any?): String = value\n\
                         }\n";
 
-pub(crate) fn expressions(body: &FirBody) -> impl Iterator<Item = &FirExpr> {
+pub fn expressions(body: &FirBody) -> impl Iterator<Item = &FirExpr> {
     (0..body.expression_count()).filter_map(|raw| {
         body.expr(FirExprId::from_raw(
             u32::try_from(raw).expect("too many FIR expressions"),
@@ -527,7 +534,7 @@ pub(crate) fn expressions(body: &FirBody) -> impl Iterator<Item = &FirExpr> {
     })
 }
 
-pub(crate) fn local_delegate_access_plans(body: &FirBody) -> Vec<LocalDelegatedPropertyId> {
+pub fn local_delegate_access_plans(body: &FirBody) -> Vec<LocalDelegatedPropertyId> {
     let mut accesses = Vec::new();
     for expression in expressions(body) {
         match &expression.kind {

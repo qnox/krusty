@@ -747,9 +747,10 @@ fn a_declined_library_does_not_keep_another_librarys_class() {
     assert_eq!(stored_constant(unit.ir(), "beta"), 9);
 }
 
-const LIBRARY: &str = include_str!("../../../tests/fixtures/klib_same_library_class/Library.kt");
+const LIBRARY: &str =
+    include_str!("../../../../../tests/fixtures/klib_same_library_class/Library.kt");
 const INTERFACE_DISPATCH: &str =
-    include_str!("../../../tests/box_regressions/sameLibraryInterfaceDispatch.kt");
+    include_str!("../../../../../tests/box_regressions/sameLibraryInterfaceDispatch.kt");
 const APPLIED_INTERFACE: &str = "\
 package fixture
 interface View<T> {

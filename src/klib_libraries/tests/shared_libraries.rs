@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
+use super::super::fixtures::native_stdlib;
 use super::super::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
-use super::analysis::native_stdlib;
 
 #[test]
 fn the_same_inputs_share_one_build_and_another_role_builds_its_own() {

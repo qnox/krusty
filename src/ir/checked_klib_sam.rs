@@ -8,16 +8,16 @@ use crate::libraries::{
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use std::sync::Arc;
 
-pub(crate) type KlibSamKey = (String, KlibPublicIdSignature);
+pub type KlibSamKey = (String, KlibPublicIdSignature);
 
 /// The classifier and abstract-method contract are frozen together before backend entry.
 #[derive(Clone)]
-pub(crate) struct CheckedKlibSamDeclaration {
-    pub(crate) classifier: Arc<LibraryType>,
-    pub(crate) target: IrSamTarget,
+pub struct CheckedKlibSamDeclaration {
+    pub classifier: Arc<LibraryType>,
+    pub target: IrSamTarget,
     /// The declarations a lambda converted to this interface may name as the one it overrides:
     /// the selected method and the methods of its dispatch frames.
-    pub(crate) overridable: Box<[KlibDependencyCallable]>,
+    pub overridable: Box<[KlibDependencyCallable]>,
 }
 
 impl std::fmt::Debug for CheckedKlibSamDeclaration {
@@ -34,7 +34,7 @@ impl std::fmt::Debug for CheckedKlibSamDeclaration {
 impl CheckedKlibSamDeclaration {
     /// Apply the selected declaration using only its frozen classifier facts.
     /// This performs no member or hierarchy selection.
-    pub(crate) fn applied(&self, applied: crate::types::Ty) -> Option<IrSamTarget> {
+    pub fn applied(&self, applied: crate::types::Ty) -> Option<IrSamTarget> {
         if applied.obj_internal()? != self.target.classifier
             || applied.type_args().len() != self.classifier.type_params().len()
         {

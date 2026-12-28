@@ -1849,7 +1849,7 @@ impl FirBody {
         self.lexical_class_owner = owner;
     }
 
-    pub(crate) const fn lexical_class_owner(&self) -> Option<DeclarationId> {
+    pub const fn lexical_class_owner(&self) -> Option<DeclarationId> {
         self.lexical_class_owner
     }
 
@@ -1861,7 +1861,7 @@ impl FirBody {
         self.constructor_capture_parameter_count = count;
     }
 
-    pub(crate) const fn constructor_capture_parameter_count(&self) -> u32 {
+    pub const fn constructor_capture_parameter_count(&self) -> u32 {
         self.constructor_capture_parameter_count
     }
 
@@ -1873,7 +1873,7 @@ impl FirBody {
         self.constructor_context_parameter_count = count;
     }
 
-    pub(crate) const fn constructor_context_parameter_count(&self) -> u32 {
+    pub const fn constructor_context_parameter_count(&self) -> u32 {
         self.constructor_context_parameter_count
     }
 
@@ -1981,7 +1981,7 @@ impl FirBody {
         self.local_delegate_plans.push(plan);
     }
 
-    pub(crate) fn local_delegate_plans(&self) -> &[FirLocalDelegatePlan] {
+    pub fn local_delegate_plans(&self) -> &[FirLocalDelegatePlan] {
         &self.local_delegate_plans
     }
 
@@ -2064,7 +2064,7 @@ impl FirBody {
         self.inline_expansion_modes = modes;
     }
 
-    pub(crate) fn inline_parameter_contract(
+    pub fn inline_parameter_contract(
         &self,
     ) -> (
         &[crate::types::InlineParameterModifier],
@@ -2081,7 +2081,7 @@ impl FirBody {
     }
 
     /// The bound values of this body's `Splice`-mode inline parameters.
-    pub(crate) fn spliced_inline_parameters(&self) -> &[LocalValueId] {
+    pub fn spliced_inline_parameters(&self) -> &[LocalValueId] {
         &self.spliced_inline_parameters
     }
 
@@ -2090,7 +2090,7 @@ impl FirBody {
     }
 
     /// Whether `value` is the bound value of a parameter this body declares `crossinline`.
-    pub(crate) fn is_crossinline_parameter(&self, value: LocalValueId) -> bool {
+    pub fn is_crossinline_parameter(&self, value: LocalValueId) -> bool {
         self.crossinline_parameters.contains(&value)
     }
 
@@ -2531,7 +2531,7 @@ impl FirBody {
         self.postfix_updates.insert(block);
     }
 
-    pub(crate) fn is_postfix_update(&self, block: FirExprId) -> bool {
+    pub fn is_postfix_update(&self, block: FirExprId) -> bool {
         self.postfix_updates.contains(&block)
     }
 
@@ -2539,7 +2539,7 @@ impl FirBody {
         self.implicit_context_arguments.insert(value);
     }
 
-    pub(crate) fn is_implicit_context_argument(&self, value: FirExprId) -> bool {
+    pub fn is_implicit_context_argument(&self, value: FirExprId) -> bool {
         self.implicit_context_arguments.contains(&value)
     }
 
@@ -2547,7 +2547,7 @@ impl FirBody {
         self.receiver_ordered_context_arguments.insert(value);
     }
 
-    pub(crate) fn is_receiver_ordered_context_argument(&self, value: FirExprId) -> bool {
+    pub fn is_receiver_ordered_context_argument(&self, value: FirExprId) -> bool {
         self.receiver_ordered_context_arguments.contains(&value)
     }
 
@@ -2591,7 +2591,7 @@ impl FirBody {
 
     /// The superclass operands this anonymous constructor takes from its construction site. Each
     /// one is a constructor parameter that no source value names.
-    pub(crate) fn forwarded_super_argument_count(&self) -> u32 {
+    pub fn forwarded_super_argument_count(&self) -> u32 {
         let slots = self
             .expressions
             .iter()
@@ -2661,11 +2661,11 @@ impl FirBody {
         self.inline_nested_declaration_bodies.push(body);
     }
 
-    pub(crate) fn inline_nested_declaration_bodies(&self) -> &[FirBody] {
+    pub fn inline_nested_declaration_bodies(&self) -> &[FirBody] {
         &self.inline_nested_declaration_bodies
     }
 
-    pub(crate) fn collect_inline_local_declarations(
+    pub fn collect_inline_local_declarations(
         &self,
         declarations: &mut crate::fx_hash::HashSet<DeclarationId>,
     ) {
@@ -2696,7 +2696,7 @@ impl FirBody {
         }
     }
 
-    pub(crate) fn collect_referenced_module_callables(
+    pub fn collect_referenced_module_callables(
         &self,
         callables: &mut crate::fx_hash::HashSet<CallableId>,
     ) {

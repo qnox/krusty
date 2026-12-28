@@ -87,7 +87,7 @@ impl SelectedBuiltinOperatorAccess {
         .filter(|access| access.dispatch_receiver.is_some())
     }
 
-    pub(super) fn selected(call: &ResolvedCall) -> Option<Self> {
+    pub fn selected(call: &ResolvedCall) -> Option<Self> {
         let class_of = |ty: Ty| ty.non_null().kotlin_class_internal();
         Some(match call {
             ResolvedCall::Member(selected) => Self {

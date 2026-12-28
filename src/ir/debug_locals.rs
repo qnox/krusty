@@ -18,7 +18,7 @@ impl IrFile {
     }
 
     /// The anonymous context argument a spliced literal's local binds.
-    pub(crate) fn inline_context_parameter(
+    pub fn inline_context_parameter(
         &self,
         implementation: FunId,
         parameter: u32,
@@ -311,7 +311,7 @@ pub struct IrCatchBinding {
 }
 
 impl IrCatchBinding {
-    pub(crate) fn source(name: String) -> Self {
+    pub fn source(name: String) -> Self {
         Self {
             name: IrCatchName::Source(name),
             provenance: None,
@@ -319,7 +319,7 @@ impl IrCatchBinding {
     }
 
     /// The binding of `catch (_: E)`, which declares no name.
-    pub(crate) fn unused() -> Self {
+    pub fn unused() -> Self {
         Self {
             name: IrCatchName::Unused,
             provenance: None,
@@ -336,7 +336,7 @@ impl IrCatchBinding {
 
     /// Carry this binding one inline expansion deeper. A binding with no provenance yet is one
     /// this expansion is the first to clone, so it starts at depth one like any copied local.
-    pub(crate) fn nest_inline(&mut self) {
+    pub fn nest_inline(&mut self) {
         self.provenance = Some(self.provenance.map_or_else(
             || IrDebugLocalProvenance::inline_value(IrInlineLocalRole::Value, 1),
             IrDebugLocalProvenance::nested_inline,

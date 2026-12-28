@@ -21,7 +21,7 @@ pub(super) enum ScopeConstructorSelection {
 }
 
 impl ScopeConstructorSelection {
-    pub(super) fn selected(&self) -> Option<&crate::libraries::FunctionInfo> {
+    pub fn selected(&self) -> Option<&crate::libraries::FunctionInfo> {
         match self {
             Self::Selected(selected) => Some(selected),
             Self::Ambiguous(_) | Self::Inapplicable => None,

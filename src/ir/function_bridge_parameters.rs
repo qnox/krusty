@@ -25,7 +25,7 @@ pub enum BridgeArgumentCheck {
 impl IrFile {
     /// Freeze the bridge checks after common lowering has installed every function value adapter
     /// and completed its declaration signature. Targets only realize the selected tests.
-    pub(crate) fn record_function_bridge_parameters(
+    pub fn record_function_bridge_parameters(
         &mut self,
         classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
     ) {

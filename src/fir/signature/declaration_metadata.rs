@@ -154,7 +154,7 @@ pub enum NoArgSuperConstructor {
 impl ResolvedModuleIndex {
     /// Executable-local classifier roots own a checked closure environment. Members of such
     /// classifiers inherit LOCAL_CLASS for scheduling, but use their declared member/outer ABI.
-    pub(crate) fn owns_local_capture_environment(&self, declaration: DeclarationId) -> bool {
+    pub fn owns_local_capture_environment(&self, declaration: DeclarationId) -> bool {
         self.declaration_header(declaration).is_some_and(|header| {
             header.kind == DeclarationKind::Classifier
                 && header.flags.has(DeclarationFlags::LOCAL_CLASS)
@@ -232,7 +232,7 @@ impl ResolvedModuleIndex {
     }
 
     /// Whether the active lexical group for this exact local classifier completed publication.
-    pub(crate) fn body_local_owner_complete(&self, declaration: DeclarationId) -> bool {
+    pub fn body_local_owner_complete(&self, declaration: DeclarationId) -> bool {
         self.body_local_ownership.is_complete(declaration)
     }
 
@@ -347,7 +347,7 @@ impl ResolvedModuleIndex {
     /// Whether every stable semantic record required by a declaration header is published.
     /// Source-spelling sidecars are independent metadata and deliberately do not participate in
     /// this lifecycle decision.
-    pub(crate) fn declaration_semantic_header_complete(&self, declaration: DeclarationId) -> bool {
+    pub fn declaration_semantic_header_complete(&self, declaration: DeclarationId) -> bool {
         let Some(anchor) = self.declaration_anchor(declaration) else {
             return false;
         };
@@ -466,7 +466,7 @@ impl ResolvedModuleIndex {
         );
     }
 
-    pub(crate) fn checked_annotation_retention(
+    pub fn checked_annotation_retention(
         &self,
         classifier: TypeName,
     ) -> Option<crate::types::AnnotationRetention> {

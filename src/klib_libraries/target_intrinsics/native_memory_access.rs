@@ -15,7 +15,7 @@ use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 /// `DependencyCallableSignature::native_memory_access` applies to the provider's types: the
 /// owner object and the declared shape, nothing else, so one declaration has one answer in both
 /// views. Only bodyless members reach it (see the class admission that asks).
-pub(crate) fn is_native_memory_access_ir(arena: &KlibIrArena, function: &KlibIrFunction) -> bool {
+pub fn is_native_memory_access_ir(arena: &KlibIrArena, function: &KlibIrFunction) -> bool {
     let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
         return false;
     };

@@ -2375,7 +2375,7 @@ mod tests {
     #[test]
     fn an_unrecorded_member_is_emitted_with_its_class_for_any_caller() {
         let (libraries, holder, other, members) =
-            crate::klib_libraries::tests::unrecorded_members::non_public_member_library();
+            crate::klib_libraries::fixtures::non_public_member_library();
         let bodies = libraries.declaration_bodies();
         assert_ne!(other.classifier, holder.classifier);
         let mut internal = 0;

@@ -244,7 +244,7 @@ fn ubyte_and_ushort_ranges_lower_to_uint_counted_loops() {
         Some(Ty::UInt)
     );
     assert_eq!(Ty::range_counter_type_for(Ty::UByte, Ty::UShort), None);
-    let source = include_str!("../../../tests/box_regressions/narrowUnsignedCountedLoops.kt");
+    let source = include_str!("../../../../../tests/box_regressions/narrowUnsignedCountedLoops.kt");
     let realized =
         crate::fir_lower::single_source_lowering::lower_and_realize_counted_loops_with_jvm_stdlib(
             source,

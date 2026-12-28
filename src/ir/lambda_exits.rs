@@ -65,7 +65,7 @@ impl IrFile {
     /// Whether the inline lambda body `body` leaves the lambda non-locally, recording the fact the
     /// first time it is asked. Every `return` in an inline body is non-local (a local return is
     /// lowered to the body's value); a `break` or `continue` is when its loop is outside `body`.
-    pub(crate) fn record_lambda_exit(&mut self, body: ExprId) -> bool {
+    pub fn record_lambda_exit(&mut self, body: ExprId) -> bool {
         if let Some(&exit) = self.lambda_exits.leaves.get(&body) {
             return !exit.is_local();
         }

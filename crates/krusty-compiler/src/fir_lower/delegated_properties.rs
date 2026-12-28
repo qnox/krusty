@@ -1529,7 +1529,7 @@ mod tests {
     #[test]
     fn a_delegated_property_reference_keeps_its_checked_type() {
         let ir = lower_single_source(
-            include_str!("../../tests/box_regressions/delegateCaptureDiscovery.kt"),
+            include_str!("../../../../tests/box_regressions/delegateCaptureDiscovery.kt"),
             "DelegateCaptureDiscovery",
         );
         let mut found = false;

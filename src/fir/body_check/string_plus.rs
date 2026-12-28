@@ -21,7 +21,7 @@ pub(super) fn is_string_plus_extension(extension: &ResolvedExtensionCall) -> boo
 }
 
 /// Whether `callable` is `kotlin.plus(String?, Any?): String`.
-pub(crate) fn is_string_plus_extension_callable(callable: &LibraryCallable) -> bool {
+pub fn is_string_plus_extension_callable(callable: &LibraryCallable) -> bool {
     callable.declaration_owner == KOTLIN_STRING.parent().map(SemanticCallableOwner::Package)
         && callable.name == "plus"
         && callable.context_count == 0

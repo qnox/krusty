@@ -20,7 +20,7 @@ impl IrFile {
     /// function in place would retarget every call site. An implementation referenced from outside
     /// this walk is cloned once. `detached_impls` records those clones so a later walk of the same
     /// expansion updates them in place instead of cloning again.
-    pub(crate) fn remap_reachable_classifier_identities(
+    pub fn remap_reachable_classifier_identities(
         &mut self,
         names: &HashMap<TypeName, TypeName>,
         roots: impl IntoIterator<Item = ExprId>,
@@ -251,7 +251,7 @@ impl IrFile {
     /// in that copy's own declaration: its fields, properties, override edges, and capture facts. The copy's
     /// bodies are renamed by [`Self::remap_reachable_classifier_identities`]; its declaration was
     /// taken before those nested classes were regenerated, so it still names their declarations.
-    pub(crate) fn remap_copied_class_identities(
+    pub fn remap_copied_class_identities(
         &mut self,
         class: ClassId,
         names: &HashMap<TypeName, TypeName>,

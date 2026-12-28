@@ -16,7 +16,7 @@ use super::{
 /// The checker records this while its receiver tower and local bindings are still available;
 /// common lowering and targets must not reconstruct it from a type or a source spelling.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum FirLocalDelegateDispatchParameter {
+pub enum FirLocalDelegateDispatchParameter {
     ImplicitReceiver(FirCapturedReceiver),
     ContextValue(Box<str>),
 }
@@ -49,24 +49,24 @@ pub(crate) struct LocalDelegateBinding {
 /// target helper or physical representation; a backend may realize the selected conventions in
 /// the form appropriate for its target.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct FirLocalDelegatePlan {
+pub struct FirLocalDelegatePlan {
     /// Stable declaration identity used by every access, including accesses in nested callable
     /// bodies that share this plan. Body-local vector positions are not semantic identities.
-    pub(crate) declaration: LocalDelegatedPropertyId,
-    pub(crate) storage_name: Box<str>,
+    pub declaration: LocalDelegatedPropertyId,
+    pub storage_name: Box<str>,
     /// The local value holding the delegate, declared by the property's statement.
-    pub(crate) storage: super::header::LocalValueId,
-    pub(crate) storage_type: ResolvedTy,
-    pub(crate) property_type: ResolvedTy,
+    pub storage: super::header::LocalValueId,
+    pub storage_type: ResolvedTy,
+    pub property_type: ResolvedTy,
     /// A checked reference carrying this property's stable declaration identity and source order.
     /// Lowering gives every convention operand its own IR node rather than sharing this use.
-    pub(crate) reference: FirExprId,
-    pub(crate) get_value: FirDelegateCall,
-    pub(crate) get_value_dispatch: Option<FirLocalDelegateDispatchParameter>,
-    pub(crate) set_value: Option<FirDelegateCall>,
-    pub(crate) set_value_dispatch: Option<FirLocalDelegateDispatchParameter>,
-    pub(crate) accessor_sites: Box<[FirLiftingSite]>,
-    pub(crate) line: u32,
+    pub reference: FirExprId,
+    pub get_value: FirDelegateCall,
+    pub get_value_dispatch: Option<FirLocalDelegateDispatchParameter>,
+    pub set_value: Option<FirDelegateCall>,
+    pub set_value_dispatch: Option<FirLocalDelegateDispatchParameter>,
+    pub accessor_sites: Box<[FirLiftingSite]>,
+    pub line: u32,
 }
 
 /// Declaration identity of one local delegated property.
@@ -81,7 +81,7 @@ pub struct LocalDelegatedPropertyId {
 }
 
 impl LocalDelegatedPropertyId {
-    pub(crate) const fn new(owner: BodyOwnerId, ordinal: u32) -> Self {
+    pub const fn new(owner: BodyOwnerId, ordinal: u32) -> Self {
         Self { owner, ordinal }
     }
 

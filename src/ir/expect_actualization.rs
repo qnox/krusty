@@ -8,7 +8,7 @@ use crate::fx_hash::HashMap;
 use crate::types::TypeName;
 
 /// The physical identities for expect classifiers and classifiers nested in them.
-pub(crate) fn actualized_classifier_identities<'a>(
+pub fn actualized_classifier_identities<'a>(
     expects: &'a HashMap<TypeName, TypeName>,
     nested_expects: &HashMap<TypeName, TypeName>,
 ) -> Cow<'a, HashMap<TypeName, TypeName>> {
@@ -24,7 +24,7 @@ impl super::IrFile {
     /// Name the classifier `expects` maps each actualized expect class to, keeping the expect class
     /// as the abbreviation of every declared occurrence, and the classifier `nested_expects` maps
     /// each classifier nested in one to. The class records must already be built.
-    pub(crate) fn actualize_expects(
+    pub fn actualize_expects(
         &mut self,
         expects: &HashMap<TypeName, TypeName>,
         nested_expects: &HashMap<TypeName, TypeName>,

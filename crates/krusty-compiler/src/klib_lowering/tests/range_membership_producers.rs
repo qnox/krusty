@@ -3,7 +3,8 @@
 use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 
-const LIBRARY: &str = include_str!("../../../tests/fixtures/klib_range_membership/Library.kt");
+const LIBRARY: &str =
+    include_str!("../../../../../tests/fixtures/klib_range_membership/Library.kt");
 
 /// `value in 0L..10L` over an `Int` value calls the stdlib's `LongRange.contains(Int)`
 /// extension. The body is its ordinary calls, frozen by the checked dependency graph like any

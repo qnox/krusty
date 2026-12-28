@@ -24,7 +24,7 @@ use std::collections::HashMap;
 /// The runtime function each requirement selected among the provider's declarations, or why none
 /// could be.
 #[derive(Default)]
-pub(crate) struct PluginRuntimeInventory {
+pub struct PluginRuntimeInventory {
     selected: HashMap<RuntimeRequirement, Result<BoundRuntimeFunction, String>>,
     overloads: HashMap<RuntimeOverloads, Vec<RuntimeOverload>>,
 }
@@ -68,7 +68,7 @@ impl PluginRuntimeInventory {
     }
 
     /// The overloads frozen for `package.name`.
-    pub(crate) fn overloads(&self, package: TypeName, name: &str) -> Vec<RuntimeOverload> {
+    pub fn overloads(&self, package: TypeName, name: &str) -> Vec<RuntimeOverload> {
         self.overloads
             .get(&RuntimeOverloads {
                 package,
@@ -79,10 +79,7 @@ impl PluginRuntimeInventory {
     }
 
     /// The selection frozen for a plugin's runtime contract.
-    pub(crate) fn select(
-        &self,
-        function: &RuntimeFunction,
-    ) -> Result<BoundRuntimeFunction, String> {
+    pub fn select(&self, function: &RuntimeFunction) -> Result<BoundRuntimeFunction, String> {
         self.selected
             .get(&function.requirement())
             .cloned()

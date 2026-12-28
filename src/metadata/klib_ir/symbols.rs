@@ -126,11 +126,7 @@ pub(super) struct SignatureTable<'a> {
 
 impl<'a> SignatureTable<'a> {
     #[cfg(test)]
-    pub(super) fn new(
-        file: u32,
-        entries: impl Into<EntryTable<'a>>,
-        strings: &'a [String],
-    ) -> Self {
+    pub fn new(file: u32, entries: impl Into<EntryTable<'a>>, strings: &'a [String]) -> Self {
         Self::with_component(
             file,
             entries.into(),

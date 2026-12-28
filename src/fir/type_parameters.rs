@@ -201,7 +201,7 @@ impl ResolvedModuleIndex {
     }
 
     /// Validate a declaration's complete generic contract before publishing any of it.
-    pub(crate) fn publish_type_parameters_atomically<I, B>(
+    pub fn publish_type_parameters_atomically<I, B>(
         &mut self,
         declaration: DeclarationId,
         parameters: I,
@@ -461,10 +461,7 @@ impl ResolvedModuleIndex {
             .collect()
     }
 
-    pub(crate) fn type_parameter_by_semantic_name(
-        &self,
-        semantic_name: &str,
-    ) -> Option<TypeParameterId> {
+    pub fn type_parameter_by_semantic_name(&self, semantic_name: &str) -> Option<TypeParameterId> {
         self.type_parameter_headers.iter().find_map(|parameter| {
             (self.type_parameter_semantic_name(parameter.id) == Some(semantic_name))
                 .then_some(parameter.id)
@@ -482,7 +479,7 @@ impl ResolvedModuleIndex {
     /// Bind a selected declaration's normalized type-variable identity to its stable parameter.
     /// The declaration and its lexical owners form one scope tower: callable parameters shadow
     /// enclosing classifier/function parameters, while an unrelated declaration never participates.
-    pub(crate) fn type_parameter_in_declaration_scope(
+    pub fn type_parameter_in_declaration_scope(
         &self,
         declaration: DeclarationId,
         semantic_name: &str,

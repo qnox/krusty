@@ -50,7 +50,7 @@ impl KlibDeclarationBodies {
 
     /// The function its own library serializes under the file-local `identity`: a member of a
     /// class private to the library, a local function, or a local class's constructor.
-    pub(crate) fn file_local_function(
+    pub fn file_local_function(
         &self,
         identity: &KlibDependencyCallable,
     ) -> Option<&KlibIrFunction> {
@@ -66,7 +66,7 @@ impl KlibDeclarationBodies {
     /// The function `identity` names when it is a member a class private to its library file
     /// declares directly, linked as a file-local declaration of that library. A constructor is
     /// not one.
-    pub(crate) fn private_class_member(
+    pub fn private_class_member(
         &self,
         identity: &KlibDependencyCallable,
     ) -> Option<&KlibIrFunction> {
@@ -81,10 +81,7 @@ impl KlibDeclarationBodies {
     /// Whether `identity` is an abstract member of a class private to its library file. Such a
     /// class is lowered whole by the unit, so the member is a slot of its own dispatch table, which
     /// every call of it dispatches through; no provider declares it.
-    pub(crate) fn is_abstract_member_of_local_class(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> bool {
+    pub fn is_abstract_member_of_local_class(&self, identity: &KlibDependencyCallable) -> bool {
         self.private_class_member(identity).is_some_and(|function| {
             function.body.is_none()
                 && crate::metadata::semantic::declaration_modality(function.base.flags)

@@ -94,7 +94,7 @@ impl KlibCompiledFunctionParameters {
         }
     }
 
-    pub(crate) fn authenticates<'a>(
+    pub fn authenticates<'a>(
         &self,
         arena: &KlibIrArena,
         parameters: impl ExactSizeIterator<Item = &'a KlibIrParameter>,
@@ -114,7 +114,7 @@ impl KlibCompiledFunctionParameters {
             })
     }
 
-    pub(crate) fn rewrites_parameter(&self, index: usize) -> bool {
+    pub fn rewrites_parameter(&self, index: usize) -> bool {
         match self.rewritten_parameters {
             RewrittenParameters::None => false,
             RewrittenParameters::SetterValue => index.checked_add(1) == Some(self.declared_count()),
@@ -122,31 +122,25 @@ impl KlibCompiledFunctionParameters {
         }
     }
 
-    pub(crate) fn rewrites_result(&self) -> bool {
+    pub fn rewrites_result(&self) -> bool {
         self.result.is_some()
     }
 
-    pub(crate) fn authenticates_result(
-        &self,
-        arena: &KlibIrArena,
-        function: &KlibIrFunction,
-    ) -> bool {
+    pub fn authenticates_result(&self, arena: &KlibIrArena, function: &KlibIrFunction) -> bool {
         self.result
             .as_ref()
             .is_none_or(|result| *result == KlibIrSignatureType::read(arena, function.return_type))
     }
 
-    pub(crate) fn declared_count(&self) -> usize {
+    pub fn declared_count(&self) -> usize {
         self.types.len() - self.appended_names.len()
     }
 
-    pub(crate) fn appended_count(&self) -> usize {
+    pub fn appended_count(&self) -> usize {
         self.appended_names.len()
     }
 
-    pub(crate) fn appended_identities(
-        &self,
-    ) -> impl Iterator<Item = ResolvedParameterIdentity> + '_ {
+    pub fn appended_identities(&self) -> impl Iterator<Item = ResolvedParameterIdentity> + '_ {
         self.appended_names
             .iter()
             .map(|name| ResolvedParameterIdentity::ProducerValue(name.as_str().into()))

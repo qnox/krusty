@@ -10,7 +10,7 @@ fn official_generic_property_and_parameter_smart_casts_lower_under_their_null_te
     std::fs::write(
         &source,
         include_str!(
-            "../../../../tests/box_regressions/multimodule/DependencyBodySmartCastsGenericValue.kt"
+            "../../../../../../tests/box_regressions/multimodule/DependencyBodySmartCastsGenericValue.kt"
         )
         .split("// MODULE: main(lib)")
         .next()

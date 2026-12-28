@@ -253,7 +253,7 @@ impl StableDeclarationAnchor {
     /// The checked capture ordinal a capture-storage property's anchor addresses (see
     /// [`DeclarationAnchor::capture_storage_sibling`]): the position of its capture in the class's
     /// constructor capture prefix.
-    pub(crate) fn capture_storage_ordinal(&self) -> usize {
+    pub fn capture_storage_ordinal(&self) -> usize {
         (u32::MAX - self.sibling) as usize
     }
 }

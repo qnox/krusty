@@ -4,11 +4,12 @@
 use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 
-const LIBRARY: &str = include_str!("../../../tests/fixtures/klib_selected_sam/Library.kt");
+const LIBRARY: &str = include_str!("../../../../../tests/fixtures/klib_selected_sam/Library.kt");
 /// The same conversions with bodies that call nothing, so the test needs no declaration facts
 /// beyond the SAM selection.
-const NATIVE_LIBRARY: &str = include_str!("../../../tests/fixtures/klib_native_sam/Library.kt");
-const NATIVE_OTHER: &str = include_str!("../../../tests/fixtures/klib_native_sam/Other.kt");
+const NATIVE_LIBRARY: &str =
+    include_str!("../../../../../tests/fixtures/klib_native_sam/Library.kt");
+const NATIVE_OTHER: &str = include_str!("../../../../../tests/fixtures/klib_native_sam/Other.kt");
 
 fn assert_sam_frames(ir: &IrFile, method: crate::fir::ExternalCallableId, count: usize) {
     let targets = ir

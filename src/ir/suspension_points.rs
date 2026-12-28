@@ -47,7 +47,7 @@ pub struct IrIntrinsicSuspensionPoint {
 impl IrFile {
     /// Build the checked invocation that enters a `suspendCoroutineUninterceptedOrReturn` block.
     /// The same source operation is used by FIR lowering and selected KLIB inline templates.
-    pub(crate) fn invoke_with_current_continuation(&mut self, block: ExprId) -> Option<ExprId> {
+    pub fn invoke_with_current_continuation(&mut self, block: ExprId) -> Option<ExprId> {
         let IrExpr::Lambda {
             impl_fn,
             captures,
@@ -76,7 +76,7 @@ impl IrFile {
     }
 
     /// Record the selected logical result of the atomic continuation-block invocation.
-    pub(crate) fn mark_unintercepted_suspension(
+    pub fn mark_unintercepted_suspension(
         &mut self,
         invocation: ExprId,
         result: Ty,

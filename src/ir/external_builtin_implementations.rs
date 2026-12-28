@@ -5,7 +5,7 @@ use crate::ir::IrFile;
 
 impl IrFile {
     /// Carry one checked unit's builtin implementation facts into this common-IR file.
-    pub(crate) fn record_external_builtin_implementations(
+    pub fn record_external_builtin_implementations(
         &mut self,
         implementations: &crate::fx_hash::HashMap<ExternalCallableId, Box<[BuiltinImplementation]>>,
     ) -> Result<(), ExternalCallableId> {

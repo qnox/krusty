@@ -40,7 +40,7 @@ phase_end provision
 # Cargo has no way to leave a target out of `--tests`, so the integration targets of the other
 # packages are named one by one, from the manifests. Rendered rustc diagnostics are only in Cargo's
 # JSON stream, so a failed build replays them to stderr.
-own_packages=(krusty krusty-jvm krusty-native krusty-wasm krusty-cli krusty-lsp krusty-toolchain krusty-download krusty-test-support)
+own_packages=(krusty krusty-compiler krusty-jvm krusty-native krusty-wasm krusty-cli krusty-lsp krusty-toolchain krusty-download krusty-test-support)
 integration_tests=()
 while IFS= read -r name; do
   integration_tests+=(--test "$name")

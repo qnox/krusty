@@ -54,7 +54,7 @@ pub(crate) fn fir_constant_to_library_const(value: FirConstant, ty: Ty) -> Optio
 }
 
 /// Increment or decrement a builtin numeric constant at its declared width.
-pub(crate) fn numeric_step(value: &FirConstant, ty: Ty, delta: i8) -> Option<FirConstant> {
+pub fn numeric_step(value: &FirConstant, ty: Ty, delta: i8) -> Option<FirConstant> {
     Some(match (value, ty.non_null()) {
         (FirConstant::Char(value), Ty::Char) => {
             FirConstant::Char(value.wrapping_add_signed(i16::from(delta)))
@@ -92,7 +92,7 @@ pub(crate) fn numeric_step(value: &FirConstant, ty: Ty, delta: i8) -> Option<Fir
 /// Convert a value through an annotated numeric declaration. Unsigned sources retain their
 /// magnitude, integral results wrap at the target width, and floating inputs to unsigned
 /// integers truncate and saturate (NaN becomes zero).
-pub(crate) fn convert_intrinsic_numeric(
+pub fn convert_intrinsic_numeric(
     value: &FirConstant,
     source: Ty,
     target: Ty,
@@ -122,7 +122,7 @@ fn floating_to_unsigned(value: f64, target: Ty) -> Option<i128> {
 }
 
 /// Wrap a signed or unsigned integer to the declared type's checked FIR representation.
-pub(crate) fn wrap_integral_constant(value: i128, ty: Ty) -> Option<FirConstant> {
+pub fn wrap_integral_constant(value: i128, ty: Ty) -> Option<FirConstant> {
     Some(match ty {
         Ty::Byte => FirConstant::Int(i64::from(value as i8)),
         Ty::Short => FirConstant::Int(i64::from(value as i16)),
@@ -177,7 +177,7 @@ pub fn constant_string_length(value: &FirConstant) -> Option<i64> {
 /// infinity and equal to itself), unlike the relational operators; `false` is below `true`; a
 /// mixed pair is compared in the wider floating type of the declaration (`Int.compareTo(Float)`
 /// converts the `Int` to a `Float`, so `16777217.compareTo(16777216f)` is zero).
-pub(crate) fn scalar_compare_to(
+pub fn scalar_compare_to(
     lhs: &FirConstant,
     lhs_ty: Ty,
     rhs: &FirConstant,
@@ -238,7 +238,7 @@ pub(crate) fn scalar_compare_to(
 
 /// Evaluate a builtin [`ConstNumericOperation`] on two constant operands, wrapped to `result`.
 /// A division by zero returns `None`.
-pub(crate) fn evaluate_const_numeric(
+pub fn evaluate_const_numeric(
     operation: ConstNumericOperation,
     receiver: (&FirConstant, Ty),
     other: (&FirConstant, Ty),
@@ -304,7 +304,7 @@ fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> 
 }
 
 /// Evaluate a unary [`ConstNumericOperation`] (`inv`) on one constant operand, wrapped to `result`.
-pub(crate) fn evaluate_const_numeric_unary(
+pub fn evaluate_const_numeric_unary(
     operation: ConstNumericOperation,
     receiver: (&FirConstant, Ty),
     result: Ty,
@@ -321,10 +321,7 @@ pub(crate) fn evaluate_const_numeric_unary(
 /// `Any.equals` on a builtin constant value: boxed equality semantics. Values of different types
 /// are unequal (`1.equals(1L)`), floating values compare canonical bits (`NaN` equals itself, `0.0`
 /// does not equal `-0.0`), unsigned values compare at their declared width, and no value equals `null`.
-pub(crate) fn constant_value_equals(
-    receiver: (&FirConstant, Ty),
-    other: (&FirConstant, Ty),
-) -> bool {
+pub fn constant_value_equals(receiver: (&FirConstant, Ty), other: (&FirConstant, Ty)) -> bool {
     let receiver_ty = receiver.1.non_null().canonical_semantic();
     let other_ty = other.1.non_null().canonical_semantic();
     if matches!(other.0, FirConstant::Null) || receiver_ty != other_ty {
@@ -415,7 +412,7 @@ fn floating(value: &FirConstant, ty: Ty) -> Option<f64> {
 
 /// `String.compareTo` is Java's: the first differing UTF-16 unit's difference, else the length
 /// difference.
-pub(crate) fn string_compare_to(lhs: &KtString, rhs: &KtString) -> Option<i64> {
+pub fn string_compare_to(lhs: &KtString, rhs: &KtString) -> Option<i64> {
     match lhs.units().zip(rhs.units()).find(|(lhs, rhs)| lhs != rhs) {
         Some((lhs, rhs)) => Some(i64::from(lhs) - i64::from(rhs)),
         None => Some(i64::try_from(lhs.len_utf16()).ok()? - i64::try_from(rhs.len_utf16()).ok()?),

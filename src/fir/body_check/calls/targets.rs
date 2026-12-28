@@ -85,7 +85,7 @@ impl SelectedOperatorTarget {
 /// How a selected external callable's parameter and inline-modifier slices represent an extension
 /// receiver at the boundary between selection and checked FIR/backend lowering.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ExternalReceiverParameter<'a> {
+pub enum ExternalReceiverParameter<'a> {
     /// Non-extension callables whose declared parameters and inline modifiers already match.
     None,
     /// Top-level or companion extensions whose declared parameters already contain the receiver at
@@ -105,9 +105,9 @@ pub(crate) enum ExternalReceiverParameter<'a> {
 
 /// Aligned declared parameter types and inline modifiers for one selected external call target.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ExternalParameterSignature {
-    pub(crate) declared_parameters: Option<Vec<Ty>>,
-    pub(crate) inline_modifiers: Vec<crate::types::InlineParameterModifier>,
+pub struct ExternalParameterSignature {
+    pub declared_parameters: Option<Vec<Ty>>,
+    pub inline_modifiers: Vec<crate::types::InlineParameterModifier>,
 }
 
 /// Resolved declared parameter types and boxed inline modifiers for a checked external call target.
@@ -120,7 +120,7 @@ impl ExternalParameterSignature {
     /// Align declared parameter types and inline modifiers for one selected external call target,
     /// returning an error if a callable's modifier or declared-parameter list fails to cover its
     /// receiver slot.
-    pub(crate) fn from_selected(
+    pub fn from_selected(
         declared_params: Option<&[Ty]>,
         inline: crate::libraries::InlineKind,
         inline_modifiers: &[crate::types::InlineParameterModifier],

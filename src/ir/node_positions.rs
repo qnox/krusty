@@ -17,7 +17,7 @@ use super::{ExprId, IrFile};
 
 impl IrFile {
     /// Whether this release gives an indexed update the source range of its enclosing block.
-    pub(crate) fn splices_indexed_update_into_enclosing_block(&self) -> bool {
+    pub fn splices_indexed_update_into_enclosing_block(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::IndexedUpdateSplicesIntoEnclosingBlock)
     }
@@ -147,7 +147,7 @@ impl IrFile {
 
     /// Settle `expression` with no position, whatever it carried: a node moved into code kotlinc
     /// generates without offsets.
-    pub(crate) fn clear_position(&mut self, expression: ExprId) {
+    pub fn clear_position(&mut self, expression: ExprId) {
         let position = self.positions.settle(expression);
         position.start_line = None;
         position.source_line = None;
@@ -174,7 +174,7 @@ impl IrFile {
     /// with, as fir2ir builds an implicit conversion of a value, and a temporary holding it, at
     /// that value's offsets. A value nothing settled yet (an implicit receiver) leaves them for
     /// the expression that contains it to stamp.
-    pub(crate) fn settle_positions_of(&mut self, nodes: Range<usize>, value: ExprId) {
+    pub fn settle_positions_of(&mut self, nodes: Range<usize>, value: ExprId) {
         if self.positions.is_settled(value) {
             let position = self.positions.get(value);
             self.settle_positions(nodes, position);

@@ -82,7 +82,7 @@ pub(super) fn relocate_expression_facts(ir: &mut IrFile, source: ExprId, target:
 
 /// Remove facts owned by the exhaustive expression-copy classification when an arena suffix is
 /// rolled back. Declaration-owned records remain untouched.
-pub(crate) fn truncate_expression_facts(ir: &mut IrFile, first: ExprId) {
+pub fn truncate_expression_facts(ir: &mut IrFile, first: ExprId) {
     expression_facts(ir, first, first, ExpressionFactAction::Truncate(first));
 }
 
@@ -598,7 +598,7 @@ fn inherit_declaration_argument_boundaries(
 
 /// A call whose supplied operands were replaced in place, in order (`previous[i]` by
 /// `replaced[i]`), keeps each declaration argument boundary on the operand now in its position.
-pub(crate) fn rebind_declaration_argument_boundaries(
+pub fn rebind_declaration_argument_boundaries(
     ir: &mut IrFile,
     call: ExprId,
     previous: &[ExprId],

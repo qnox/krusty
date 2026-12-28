@@ -977,7 +977,7 @@ pub(super) struct AppliedSourceAlias {
 
 impl AppliedSourceAlias {
     /// The alias a scope-tower selection carried, applied to the call's explicit type arguments.
-    pub(super) fn selected(
+    pub fn selected(
         alias: Option<&crate::libraries::AliasExpansion>,
         explicit_type_arguments: &[Ty],
     ) -> Option<Self> {

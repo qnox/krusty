@@ -329,7 +329,7 @@ pub fn check_and_dispatch_body_in_session(
 
 /// Pass-2 entry point. Syntax is obtained only from the fresh parser binding stream, never from a
 /// stable source range retained by Pass 1.
-pub(crate) fn check_and_dispatch_active_body_in_session(
+pub fn check_and_dispatch_active_body_in_session(
     unit: BodyCheckUnit<'_>,
     active: &ActiveSourceDeclarations,
     work: BodyWorkItem,

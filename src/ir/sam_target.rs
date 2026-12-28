@@ -4,7 +4,7 @@ use crate::types::{Ty, TypeName};
 
 impl super::IrFile {
     /// Whether a SAM literal implements the method directly in the selected release.
-    pub(crate) fn sam_uses_direct_lambda(&self, conversion: &crate::fir::FirSamConversion) -> bool {
+    pub fn sam_uses_direct_lambda(&self, conversion: &crate::fir::FirSamConversion) -> bool {
         !conversion.contravariant_parameters.contains(&true)
             || self
                 .reference
@@ -14,10 +14,7 @@ impl super::IrFile {
 
     /// kotlinc adapts a function value for a contravariantly projected slot, except where the
     /// slot's type parameter declares an upper bound: that literal is compiled as a class of its own.
-    pub(crate) fn sam_projection_is_class(
-        &self,
-        conversion: &crate::fir::FirSamConversion,
-    ) -> bool {
+    pub fn sam_projection_is_class(&self, conversion: &crate::fir::FirSamConversion) -> bool {
         let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
         conversion
             .contravariant_parameters
@@ -174,7 +171,7 @@ pub struct IrSamTypeParameter {
 
 impl IrSamTypeParameter {
     /// The checked conversion's type parameter, carried into common IR.
-    pub(crate) fn lowered(parameter: &crate::fir::FirSamTypeParameter) -> Self {
+    pub fn lowered(parameter: &crate::fir::FirSamTypeParameter) -> Self {
         Self {
             name: parameter.name.to_string(),
             bounds: parameter

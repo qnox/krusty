@@ -14,7 +14,7 @@ pub type ExternalOverriddenDeclarations =
 
 impl IrFile {
     /// Join one checked call's overridden declarations into its selected declaration's record.
-    pub(crate) fn record_external_overridden_declarations(
+    pub fn record_external_overridden_declarations(
         &mut self,
         declaration: ExternalCallableId,
         overridden: &[OverriddenDeclaration],

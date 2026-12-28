@@ -194,7 +194,7 @@ fn a_compiled_constructor_authenticates_the_provider_paired_callback_type() {
     use crate::metadata::klib_ir::read_declaration_trees;
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compose/composable_constructor.klib");
+        .join("../../tests/fixtures/klib_compose/composable_constructor.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path.clone())]).unwrap();
     let class = libraries
         .klib_body_class_contract(type_name("fixture/compose/Holder"))
@@ -682,7 +682,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
 #[test]
 fn a_constructor_authenticates_with_its_widened_serialized_parameters() {
     let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compose/composable_constructor.klib");
+        .join("../../tests/fixtures/klib_compose/composable_constructor.klib");
     let libraries =
         KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::dependency(library)])
             .expect("the fixture opens");

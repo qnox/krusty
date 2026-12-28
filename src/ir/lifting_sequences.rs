@@ -87,7 +87,7 @@ impl super::IrFile {
     /// lifted callable itself, and before the callables of `following`, those written after the
     /// call in that body. A declaration that lifts nothing has no sequence to join, and the lambda
     /// keeps the name its origin gives it.
-    pub(crate) fn place_generated_call_lambda(
+    pub fn place_generated_call_lambda(
         &mut self,
         enclosing: super::FunId,
         following: &[super::FunId],
@@ -192,7 +192,7 @@ impl super::IrFile {
     /// that order: kotlinc names `$lambda$N` after the call's parameters, not the order named
     /// arguments were written in. They trade the source orders they already hold, so the lambdas
     /// around them keep their numbers. Lambdas that do not share one numbering scope are left.
-    pub(crate) fn number_lambdas_in_parameter_order(&mut self, implementations: &[super::FunId]) {
+    pub fn number_lambdas_in_parameter_order(&mut self, implementations: &[super::FunId]) {
         let mut places = Vec::with_capacity(implementations.len());
         for implementation in implementations {
             let Some((sequence, site)) = self.lifted_functions.get(implementation) else {
@@ -272,7 +272,7 @@ impl super::IrFile {
     /// Drop an immediately-invoked synchronous source lambda from its lifting sequence and flatten
     /// anything nested inside it directly into its enclosing scope, matching kotlinc's
     /// direct-invocation inlining before `LocalDeclarationsLowering`.
-    pub(crate) fn flatten_inlined_immediate_lambda(&mut self, implementation: super::FunId) {
+    pub fn flatten_inlined_immediate_lambda(&mut self, implementation: super::FunId) {
         let Some((sequence, site)) = self.lifted_functions.remove(&implementation) else {
             return;
         };

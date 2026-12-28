@@ -5,7 +5,7 @@ use crate::ir::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 use crate::metadata::class_builder::ClassMemberOrder;
-use crate::metadata::class_declarations::tests::generated_function;
+use crate::metadata::class_declarations::fixtures::generated_function;
 use crate::metadata::class_declarations::{add_target_generated_functions, record_all};
 use crate::types::{type_name, Ty, Visibility};
 

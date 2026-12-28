@@ -21,7 +21,7 @@ use crate::metadata::klib_ir::KlibIrSignature;
 use std::sync::Arc;
 
 mod emitted_callables;
-pub(crate) use emitted_callables::{EmittedCallForms, KlibTypeArgument};
+pub use emitted_callables::{EmittedCallForms, KlibTypeArgument};
 mod lexical_values;
 
 macro_rules! arena_id {
@@ -82,7 +82,7 @@ impl KlibIrArena {
     }
 
     /// The class of this arena that declares `class` as a member.
-    pub(crate) fn enclosing_class(&self, class: &KlibIrClass) -> Option<&KlibIrClass> {
+    pub fn enclosing_class(&self, class: &KlibIrClass) -> Option<&KlibIrClass> {
         self.classes.iter().find(|candidate| {
             candidate.members.iter().any(|member| {
                 matches!(member, KlibIrMember::Class(id) if std::ptr::eq(self.class(*id), class))
@@ -111,7 +111,7 @@ impl KlibIrArena {
     }
 
     /// Classifier signatures named by this arena's serialized type table.
-    pub(crate) fn classifier_signatures_in_types(&self) -> impl Iterator<Item = &KlibIrSignature> {
+    pub fn classifier_signatures_in_types(&self) -> impl Iterator<Item = &KlibIrSignature> {
         self.types.iter().filter_map(|ty| match ty {
             KlibIrType::Simple { classifier, .. } => Some(&classifier.signature),
             KlibIrType::DefinitelyNotNull(_)
@@ -121,7 +121,7 @@ impl KlibIrArena {
     }
 
     /// Whether a class or function of this arena declares the type parameter `symbol`.
-    pub(crate) fn declares_type_parameter(&self, symbol: &KlibIrSymbol) -> bool {
+    pub fn declares_type_parameter(&self, symbol: &KlibIrSymbol) -> bool {
         self.classes
             .iter()
             .flat_map(|class| &class.type_parameters)
@@ -149,7 +149,7 @@ impl KlibIrArena {
     /// Serialized call identities reachable from exactly `function`'s body. Nested declarations
     /// share their top-level declaration's arena but are not part of the enclosing function's
     /// expression graph, so their bodies are deliberately not traversed.
-    pub(crate) fn call_symbols_in_body<'a>(
+    pub fn call_symbols_in_body<'a>(
         &'a self,
         function: &'a KlibIrFunction,
     ) -> impl Iterator<Item = &'a KlibIrSymbol> {
@@ -261,7 +261,7 @@ impl KlibIrArena {
 
     /// The loops of `function`'s body that a `break` names, including one in a lambda the body
     /// passes to an inline function.
-    pub(crate) fn broken_loops(&self, function: &KlibIrFunction) -> crate::fx_hash::HashSet<u32> {
+    pub fn broken_loops(&self, function: &KlibIrFunction) -> crate::fx_hash::HashSet<u32> {
         let mut pending = Vec::new();
         let mut broken = crate::fx_hash::HashSet::default();
         let mut bodies = vec![function];
@@ -288,11 +288,7 @@ impl KlibIrArena {
 
     /// The number of `return`s naming `target` among `statements` and the expressions nested in
     /// them.
-    pub(crate) fn returns_to(
-        &self,
-        statements: &[KlibIrStatement],
-        target: &KlibIrSymbol,
-    ) -> usize {
+    pub fn returns_to(&self, statements: &[KlibIrStatement], target: &KlibIrSymbol) -> usize {
         let mut pending = Vec::new();
         push_statement_expressions(self, statements, &mut pending);
         let mut count = 0;
@@ -309,11 +305,7 @@ impl KlibIrArena {
 
     /// Whether exactly `function`'s body reads `symbol` as a value. Nested declarations share the
     /// arena but are not part of the function's expression graph, matching `call_symbols_in_body`.
-    pub(crate) fn body_reads_value(
-        &self,
-        function: &KlibIrFunction,
-        symbol: &KlibIrSymbol,
-    ) -> bool {
+    pub fn body_reads_value(&self, function: &KlibIrFunction, symbol: &KlibIrSymbol) -> bool {
         let mut pending = Vec::new();
         if let Some(KlibIrBody::Block(statements)) = &function.body {
             push_statement_expressions(self, statements, &mut pending);
@@ -403,7 +395,7 @@ impl KlibIrArena {
     /// arguments before it: none for a plain call, or the variables a reordered delegation's block
     /// (`ARGUMENTS_REORDERING_FOR_CALL`) declares ahead of the call that ends it. `None` for any
     /// other expression, or a block holding anything else before the call.
-    pub(crate) fn delegation(
+    pub fn delegation(
         &self,
         expression: KlibIrExprId,
     ) -> Option<(&[KlibIrStatement], &KlibIrMemberAccess)> {
@@ -505,7 +497,7 @@ impl KlibIrArena {
 
     /// Only the field and anonymous-initializer expressions run by class initialization. Ordinary
     /// member/accessor bodies and their defaults are separate callable declarations.
-    pub(crate) fn class_initializer_roots(&self, class: &KlibIrClass) -> Vec<KlibIrExprId> {
+    pub fn class_initializer_roots(&self, class: &KlibIrClass) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
         for member in &class.members {
             self.push_member_initializer_roots(member, &mut roots);
@@ -1038,7 +1030,7 @@ impl KlibIrParameter {
     /// The `crossinline`/`noinline` modifier the declaration wrote. A serialized value parameter's
     /// IrFlags store IS_CROSSINLINE at bit 2 and IS_NOINLINE at bit 3: the serialized IR layout,
     /// not metadata.proto's value-parameter flags.
-    pub(crate) fn inline_modifier(&self) -> crate::types::InlineParameterModifier {
+    pub fn inline_modifier(&self) -> crate::types::InlineParameterModifier {
         if self.base.flags & (1 << 2) != 0 {
             crate::types::InlineParameterModifier::Crossinline
         } else if self.base.flags & (1 << 3) != 0 {
@@ -1059,11 +1051,11 @@ pub struct KlibIrTypeParameter {
 impl KlibIrTypeParameter {
     /// IrFlags stores HAS_ANNOTATIONS at bit 0, VARIANCE at bits 1..3, then IS_REIFIED.
     /// This is the serialized IR layout, not metadata.proto's separate reified field.
-    pub(crate) fn is_reified(&self) -> bool {
+    pub fn is_reified(&self) -> bool {
         self.base.flags & (1 << 3) != 0
     }
 
-    pub(crate) fn variance(&self) -> Option<KlibIrVariance> {
+    pub fn variance(&self) -> Option<KlibIrVariance> {
         match (self.base.flags >> 1) & 3 {
             0 => Some(KlibIrVariance::In),
             1 => Some(KlibIrVariance::Out),
@@ -1119,7 +1111,7 @@ impl KlibIrFunction {
             .any(|parameter| parameter.default_value.is_some())
     }
 
-    pub(crate) fn is_primary_constructor(&self) -> bool {
+    pub fn is_primary_constructor(&self) -> bool {
         const PRIMARY: u64 = 1 << 15;
         self.constructor && self.base.flags & PRIMARY != 0
     }

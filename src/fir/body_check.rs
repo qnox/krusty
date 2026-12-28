@@ -91,11 +91,12 @@ mod reified_call_tests;
 mod returns;
 mod safe_index;
 mod string_plus;
-pub(crate) use string_plus::{is_string_plus_call, is_string_plus_extension_callable};
+pub(crate) use string_plus::is_string_plus_call;
+pub use string_plus::is_string_plus_extension_callable;
 #[cfg(test)]
 mod sub_int_comparison_tests;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod try_expressions;
 mod type_materialization;
 #[cfg(test)]
@@ -107,8 +108,8 @@ mod when_expressions;
 mod when_sam_tests;
 mod with_index;
 
-pub(crate) use calls::{ExternalParameterSignature, ExternalReceiverParameter};
-pub(crate) use driver::check_and_dispatch_active_body_in_session;
+pub use calls::{ExternalParameterSignature, ExternalReceiverParameter};
+pub use driver::check_and_dispatch_active_body_in_session;
 pub(crate) use driver::check_and_dispatch_signature_defaults_in_session;
 pub use driver::{
     check_and_dispatch_body, check_and_dispatch_body_in_session,

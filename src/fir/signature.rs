@@ -1632,8 +1632,8 @@ impl ResolvedModuleIndex {
 
     /// Same-parse test adapter for a generated child of a body-local classifier. Production Pass 2
     /// carries capture storage directly in checked FIR and never grows the finalized module index.
-    #[cfg(test)]
-    pub(crate) fn intern_checked_local_declaration(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn intern_checked_local_declaration(
         &mut self,
         anchor: crate::fir::DeclarationAnchor,
         header: ResolvedDeclarationHeader,
@@ -1872,14 +1872,14 @@ impl ResolvedModuleIndex {
     }
 
     /// Every source that anchors a declaration, in source order.
-    pub(crate) fn declaring_sources(&self) -> Vec<SourceFileId> {
+    pub fn declaring_sources(&self) -> Vec<SourceFileId> {
         self.declarations.sources()
     }
 
     /// Every declaration anchored in `source`, in declaration-id order, including headerless
     /// ancestry nodes the parser stream does not inventory. Per-file lowering reads this instead
     /// of scanning the module.
-    pub(crate) fn declarations_in_source(&self, source: SourceFileId) -> &[DeclarationId] {
+    pub fn declarations_in_source(&self, source: SourceFileId) -> &[DeclarationId] {
         self.declarations.in_source(source)
     }
 
@@ -1908,7 +1908,7 @@ impl ResolvedModuleIndex {
     }
 
     /// Each source's fragment and the multiplatform actualization facts keyed by source.
-    pub(crate) fn source_fragments(&self) -> &crate::source::SourceFragments {
+    pub fn source_fragments(&self) -> &crate::source::SourceFragments {
         &self.source_fragments
     }
 
@@ -2058,7 +2058,7 @@ impl ResolvedModuleIndex {
         );
     }
 
-    pub(crate) fn annotation_retention(
+    pub fn annotation_retention(
         &self,
         classifier: TypeName,
     ) -> Option<crate::types::AnnotationRetention> {
@@ -2522,7 +2522,7 @@ impl ResolvedModuleIndex {
         assert!(self.suppressed_generated_callables.insert(declaration));
     }
 
-    pub(crate) fn is_suppressed_generated_callable(&self, declaration: DeclarationId) -> bool {
+    pub fn is_suppressed_generated_callable(&self, declaration: DeclarationId) -> bool {
         self.suppressed_generated_callables.contains(&declaration)
     }
 
@@ -2543,7 +2543,7 @@ impl ResolvedModuleIndex {
             .map(AsRef::as_ref)
     }
 
-    pub(crate) fn declarations_named(&self, name: &str) -> &[DeclarationId] {
+    pub fn declarations_named(&self, name: &str) -> &[DeclarationId] {
         self.declaration_name_ids
             .get(name)
             .and_then(|name| self.declarations_by_name.get(name))

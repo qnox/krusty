@@ -9,7 +9,7 @@ use super::KlibIrSymbol;
 /// A type in a compiled declaration's signature. Classifier and annotation constructor
 /// identities survive re-decoding the declaration into a different arena.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct KlibIrSignatureType(Type);
+pub struct KlibIrSignatureType(Type);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Type {
@@ -31,7 +31,7 @@ enum Argument {
 }
 
 impl KlibIrSignatureType {
-    pub(crate) fn read(arena: &KlibIrArena, id: KlibIrTypeId) -> Self {
+    pub fn read(arena: &KlibIrArena, id: KlibIrTypeId) -> Self {
         Self(match arena.ty(id) {
             KlibIrType::Simple {
                 classifier,

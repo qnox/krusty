@@ -2608,18 +2608,21 @@ mod tests {
     fn common_lowering_leaves_jvm_storage_choices_to_backend() {
         let root = &workspace_root();
         let mut offenders = Vec::new();
-        visit(&root.join("src/fir_lower"), &mut |path, text| {
-            for forbidden in [
-                "lower_companion_properties",
-                "mark_jvm_companion_hoisted_static",
-                "jvm_default",
-                "fieldInitializerOptimization",
-            ] {
-                if text.contains(forbidden) {
-                    offenders.push(format!("{}: {forbidden}", path.display()));
+        visit(
+            &root.join("crates/krusty-compiler/src/fir_lower"),
+            &mut |path, text| {
+                for forbidden in [
+                    "lower_companion_properties",
+                    "mark_jvm_companion_hoisted_static",
+                    "jvm_default",
+                    "fieldInitializerOptimization",
+                ] {
+                    if text.contains(forbidden) {
+                        offenders.push(format!("{}: {forbidden}", path.display()));
+                    }
                 }
-            }
-        });
+            },
+        );
         assert!(
             offenders.is_empty(),
             "common lowering must leave JVM storage choices to the backend:\n{}",
@@ -2631,13 +2634,16 @@ mod tests {
     fn common_lowering_leaves_bridge_barriers_to_backends() {
         let root = &workspace_root();
         let mut offenders = Vec::new();
-        visit(&root.join("src/fir_lower"), &mut |path, text| {
-            for (line, source) in text.lines().enumerate() {
-                if source.contains("barrier_plan") && !source.contains("barrier_plan: None") {
-                    offenders.push(format!("{}:{}: {source}", path.display(), line + 1));
+        visit(
+            &root.join("crates/krusty-compiler/src/fir_lower"),
+            &mut |path, text| {
+                for (line, source) in text.lines().enumerate() {
+                    if source.contains("barrier_plan") && !source.contains("barrier_plan: None") {
+                        offenders.push(format!("{}:{}: {source}", path.display(), line + 1));
+                    }
                 }
-            }
-        });
+            },
+        );
         assert!(
             offenders.is_empty(),
             "checked FIR lowering must not assign backend bridge barriers:\n{}",

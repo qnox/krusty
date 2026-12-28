@@ -96,7 +96,7 @@ impl FirBody {
         self.foldable_temporaries.insert(value);
     }
 
-    pub(crate) fn is_foldable_temporary(&self, value: LocalValueId) -> bool {
+    pub fn is_foldable_temporary(&self, value: LocalValueId) -> bool {
         self.foldable_temporaries.contains(&value)
     }
 }

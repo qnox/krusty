@@ -1,7 +1,7 @@
 //! A declaration's position among external declarations does not depend on which was published first.
 
+use super::super::fixtures::target_stdlib;
 use super::super::KlibLibraries;
-use super::analysis::target_stdlib;
 use crate::libraries::ExternalDeclarationOrder;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::type_name;

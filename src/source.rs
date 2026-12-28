@@ -282,7 +282,7 @@ impl SourceFragments {
     /// actualizing it: a platform source does, and types the classifier as the alias's target.
     /// A common source types it as its own classifier.
     /// Whether an `actual typealias` actualizes the `expect` classifier `identity`.
-    pub(crate) fn is_aliased_expect(&self, identity: crate::types::TypeName) -> bool {
+    pub fn is_aliased_expect(&self, identity: crate::types::TypeName) -> bool {
         self.aliased_expects.contains(&identity)
     }
 
@@ -298,7 +298,7 @@ impl SourceFragments {
 
     /// Whether `declaration` is a top-level `expect` that an `actual` replaces wherever the
     /// `actual` is seen: the two are one declaration, not two overloads.
-    pub(crate) fn is_replaced_expect(&self, declaration: crate::fir::DeclarationId) -> bool {
+    pub fn is_replaced_expect(&self, declaration: crate::fir::DeclarationId) -> bool {
         self.replaced_expects.contains_key(&declaration)
     }
 
@@ -322,7 +322,7 @@ impl SourceFragments {
     }
 
     /// The `actual` replacing the `expect` `declaration` a common source bound, when it is one.
-    pub(crate) fn replacing_actual(
+    pub fn replacing_actual(
         &self,
         declaration: crate::fir::DeclarationId,
     ) -> Option<crate::fir::DeclarationId> {
@@ -340,9 +340,7 @@ impl SourceFragments {
     }
 
     /// The platform declarations paired by actualization, including source type aliases.
-    pub(crate) fn actual_declarations(
-        &self,
-    ) -> impl Iterator<Item = crate::fir::DeclarationId> + '_ {
+    pub fn actual_declarations(&self) -> impl Iterator<Item = crate::fir::DeclarationId> + '_ {
         self.actualized_declarations.values().copied()
     }
 

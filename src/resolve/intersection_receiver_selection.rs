@@ -47,11 +47,7 @@ pub(super) struct IndexedGetThroughIntersection {
 }
 
 impl IndexedGetThroughIntersection {
-    pub(super) fn selected(
-        selected: crate::libraries::FunctionInfo,
-        receiver: Ty,
-        ret: Ty,
-    ) -> Self {
+    pub fn selected(selected: crate::libraries::FunctionInfo, receiver: Ty, ret: Ty) -> Self {
         Self {
             selected,
             receiver,

@@ -61,7 +61,7 @@ use symbol_table::{
     TopLevelPropertySelection, VisibilitySuppressions,
 };
 pub use symbol_table::{ExtPropSig, ResolvedPropertyAccess, SourcePropertySig, SymbolTable};
-pub(crate) use symbol_table::{
+pub use symbol_table::{
     MissingContextParameter, MissingContextParameters, PassTwoSymbols, PluginRuntimeInventory,
 };
 mod class_signature;
@@ -84,17 +84,17 @@ use class_signature::{
 pub use class_signature::{ClassFlags, ClassSig, DeclaredPropertySig, GenericMethod, MethodMap};
 mod abstract_obligations;
 mod argument_parameter_mapping;
-pub(crate) mod builtin_implementation;
+pub mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
-#[cfg(test)]
-pub(crate) use coroutine_runtime::selected as selected_coroutine_runtime;
-pub(crate) mod enum_entries_factory;
+#[cfg(any(test, feature = "test-support"))]
+pub use coroutine_runtime::selected as selected_coroutine_runtime;
+pub mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;
 pub mod ktype_selection;
-pub(crate) mod number_runtime;
-pub(crate) mod range_runtime;
+pub mod number_runtime;
+pub mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -143,9 +143,10 @@ mod selected_member_use;
 pub(crate) use actualization_names::actualization_type_bindings;
 #[cfg(test)]
 pub(crate) use actualization_names::resolve_actualization_classifier_for_test;
-pub(crate) use builtin_implementation::{
-    published_override_facts, record_default_provider as record_builtin_default_provider,
-    record_member as record_builtin_member, record_override_edges, RepresentedOverrides,
+pub(crate) use builtin_implementation::{published_override_facts, record_override_edges};
+pub use builtin_implementation::{
+    record_default_provider as record_builtin_default_provider,
+    record_member as record_builtin_member, RepresentedOverrides,
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
 pub(crate) use checked_constant_publication::publish_checked_compile_time_constants;
@@ -507,8 +508,8 @@ use signature_collection::{
     TopLevelFunctionConflictDecl, TopLevelFunctionConflictDeclaration, TopLevelFunctionConflictKey,
     TopLevelFunctionConflictRegistration,
 };
-#[cfg(test)]
-pub(crate) use signature_collection::{collect_signatures, collect_signatures_with_cp};
+#[cfg(any(test, feature = "test-support"))]
+pub use signature_collection::{collect_signatures, collect_signatures_with_cp};
 pub(crate) use signature_collection::{
     collect_signatures_with_cp_and_plugins, collect_signatures_with_cp_headers_and_local_contexts,
     PassOneHeaders,
@@ -617,7 +618,7 @@ use sam_constructors::{explicit_sam_application, select_sam_constructor};
 pub(crate) use serialization_generated_members::resolve as resolve_serialization_generated_member_statuses;
 use stable_path::StablePathRead;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use streaming_signature_bridge::publish_checked_local_signatures;
+pub use streaming_signature_bridge::publish_checked_local_signatures;
 use streaming_signature_bridge::*;
 pub(crate) use streaming_signature_bridge::{
     extract_source_contract_candidates, finalize_streamed_top_level_conflicts,
@@ -1463,7 +1464,7 @@ pub struct TypeInfo {
     pub resolved_calls: HashMap<ExprId, ResolvedCall>,
     /// Builtin override implementations selected for external members in this checked unit.
     /// Common lowering carries these facts into IR; backend handoff does not reopen the hierarchy.
-    pub(crate) builtin_implementations: builtin_implementation::Facts,
+    pub builtin_implementations: builtin_implementation::Facts,
     /// The exact semantic receiver selected for an unqualified member access through the implicit-receiver
     /// stack. This is deliberately separate from [`Self::resolved_calls`]: the selected callable says
     /// what to invoke, while this map says which runtime object supplies its dispatch/extension
@@ -2163,7 +2164,7 @@ impl TypeInfo {
     }
 
     /// The checked parameter type at each named declaration or lambda parameter in this unit.
-    pub(crate) fn checked_parameter_types<'a>(
+    pub fn checked_parameter_types<'a>(
         &'a self,
         file: &'a File,
     ) -> impl Iterator<Item = (Span, Ty)> + 'a {

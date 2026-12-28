@@ -183,11 +183,11 @@ impl KlibBodyCompanionReceiver {
         }
     }
 
-    pub(crate) fn classifier(&self) -> TypeName {
+    pub fn classifier(&self) -> TypeName {
         self.classifier
     }
 
-    pub(crate) fn identity(&self) -> &crate::fir::ResolvedParameterIdentity {
+    pub fn identity(&self) -> &crate::fir::ResolvedParameterIdentity {
         &self.identity
     }
 }
@@ -262,32 +262,32 @@ pub struct KlibBodyCallable<'a> {
 }
 
 /// The declared shape of a selected callable that its KLIB body is lowered against.
-pub(crate) struct KlibBodyCallableShape<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) kind: ExternalCallableKind,
-    pub(crate) visibility: crate::types::Visibility,
-    pub(crate) semantic_role: Option<crate::types::SemanticCallRole>,
-    pub(crate) params: &'a [Ty],
-    pub(crate) ret: Ty,
-    pub(crate) parameter_identities: &'a [crate::fir::ResolvedParameterIdentity],
-    pub(crate) context_count: usize,
-    pub(crate) vararg_index: Option<usize>,
-    pub(crate) parameter_defaults: Option<super::ParamFlags>,
-    pub(crate) generic_signature: Option<&'a super::GenericSig>,
-    pub(crate) type_parameters: &'a [Ty],
-    pub(crate) reified_type_parameter_ordinals: &'a [u32],
-    pub(crate) inline_modifiers: &'a [crate::types::InlineParameterModifier],
-    pub(crate) compiler_intrinsic: Option<CompilerIntrinsic>,
-    pub(crate) range_construction: Option<crate::fir::FirRangeOperation>,
-    pub(crate) declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
-    pub(crate) compiled_parameters: Option<&'a super::KlibCompiledFunctionParameters>,
-    pub(crate) class_contract: Option<&'a super::KlibBodyClassContract>,
-    pub(crate) accessor: Option<&'a super::KlibBodyAccessor>,
-    pub(crate) contract: Option<&'a crate::contracts::Contract>,
+pub struct KlibBodyCallableShape<'a> {
+    pub name: &'a str,
+    pub kind: ExternalCallableKind,
+    pub visibility: crate::types::Visibility,
+    pub semantic_role: Option<crate::types::SemanticCallRole>,
+    pub params: &'a [Ty],
+    pub ret: Ty,
+    pub parameter_identities: &'a [crate::fir::ResolvedParameterIdentity],
+    pub context_count: usize,
+    pub vararg_index: Option<usize>,
+    pub parameter_defaults: Option<super::ParamFlags>,
+    pub generic_signature: Option<&'a super::GenericSig>,
+    pub type_parameters: &'a [Ty],
+    pub reified_type_parameter_ordinals: &'a [u32],
+    pub inline_modifiers: &'a [crate::types::InlineParameterModifier],
+    pub compiler_intrinsic: Option<CompilerIntrinsic>,
+    pub range_construction: Option<crate::fir::FirRangeOperation>,
+    pub declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
+    pub compiled_parameters: Option<&'a super::KlibCompiledFunctionParameters>,
+    pub class_contract: Option<&'a super::KlibBodyClassContract>,
+    pub accessor: Option<&'a super::KlibBodyAccessor>,
+    pub contract: Option<&'a crate::contracts::Contract>,
 }
 
 impl<'a> KlibBodyCallable<'a> {
-    pub(crate) fn new(
+    pub fn new(
         shape: KlibBodyCallableShape<'a>,
         singleton: Option<SingletonDispatch>,
         companion_receiver: Option<&'a KlibBodyCompanionReceiver>,
@@ -347,35 +347,35 @@ impl<'a> KlibBodyCallable<'a> {
         })
     }
 
-    pub(crate) fn name(self) -> &'a str {
+    pub fn name(self) -> &'a str {
         self.name
     }
 
-    pub(crate) fn is_top_level(self) -> bool {
+    pub fn is_top_level(self) -> bool {
         matches!(
             self.kind,
             ExternalCallableKind::TopLevel | ExternalCallableKind::Extension
         )
     }
 
-    pub(crate) fn is_member(self) -> bool {
+    pub fn is_member(self) -> bool {
         self.kind == ExternalCallableKind::Member
     }
 
-    pub(crate) fn kind(self) -> ExternalCallableKind {
+    pub fn kind(self) -> ExternalCallableKind {
         self.kind
     }
 
-    pub(crate) fn visibility(self) -> crate::types::Visibility {
+    pub fn visibility(self) -> crate::types::Visibility {
         self.visibility
     }
 
-    pub(crate) fn semantic_role(self) -> Option<crate::types::SemanticCallRole> {
+    pub fn semantic_role(self) -> Option<crate::types::SemanticCallRole> {
         self.semantic_role
     }
 
     /// The serialized enum declaration whose instances this implicit enum member reads.
-    pub(crate) fn implicit_enum_instance_class(
+    pub fn implicit_enum_instance_class(
         self,
         source: &dyn crate::symbol_source::SymbolSource,
     ) -> Option<super::KlibBodyClassContract> {
@@ -423,13 +423,13 @@ impl<'a> KlibBodyCallable<'a> {
     /// contract promises non-null once a call returns normally. A top-level declaration's operands
     /// are its extension receiver, if any, then its value parameters; a member's or a
     /// context-taking declaration's layout is not read from here, so it names none.
-    pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+    pub fn non_null_after_return(self) -> Vec<usize> {
         self.operand_positions(crate::contracts::Contract::non_null_after_return)
     }
 
     /// The positions of the boolean operands the contract promises are true once a call returns
     /// normally (`returns() implies value`), laid out as [`Self::non_null_after_return`] does.
-    pub(crate) fn true_after_return(self) -> Vec<usize> {
+    pub fn true_after_return(self) -> Vec<usize> {
         self.operand_positions(crate::contracts::Contract::true_after_return)
     }
 
@@ -457,75 +457,75 @@ impl<'a> KlibBodyCallable<'a> {
             .collect()
     }
 
-    pub(crate) fn params(self) -> &'a [Ty] {
+    pub fn params(self) -> &'a [Ty] {
         self.params
     }
 
-    pub(crate) fn compiled_parameters(self) -> Option<&'a super::KlibCompiledFunctionParameters> {
+    pub fn compiled_parameters(self) -> Option<&'a super::KlibCompiledFunctionParameters> {
         self.compiled_parameters
     }
 
-    pub(crate) fn ret(self) -> Ty {
+    pub fn ret(self) -> Ty {
         self.ret
     }
 
-    pub(crate) fn generic_signature(self) -> Option<&'a super::GenericSig> {
+    pub fn generic_signature(self) -> Option<&'a super::GenericSig> {
         self.generic_signature
     }
 
-    pub(crate) fn type_parameters(self) -> &'a [Ty] {
+    pub fn type_parameters(self) -> &'a [Ty] {
         self.type_parameters
     }
 
-    pub(crate) fn reified_type_parameter_ordinals(self) -> &'a [u32] {
+    pub fn reified_type_parameter_ordinals(self) -> &'a [u32] {
         self.reified_type_parameter_ordinals
     }
 
-    pub(crate) fn inline_modifiers(self) -> &'a [crate::types::InlineParameterModifier] {
+    pub fn inline_modifiers(self) -> &'a [crate::types::InlineParameterModifier] {
         self.inline_modifiers
     }
 
-    pub(crate) fn parameter_identities(self) -> &'a [crate::fir::ResolvedParameterIdentity] {
+    pub fn parameter_identities(self) -> &'a [crate::fir::ResolvedParameterIdentity] {
         self.parameter_identities
     }
 
-    pub(crate) fn context_count(self) -> usize {
+    pub fn context_count(self) -> usize {
         self.context_count
     }
 
-    pub(crate) fn vararg_index(self) -> Option<usize> {
+    pub fn vararg_index(self) -> Option<usize> {
         self.vararg_index
     }
 
-    pub(crate) fn parameter_defaults(self) -> Option<super::ParamFlags> {
+    pub fn parameter_defaults(self) -> Option<super::ParamFlags> {
         self.parameter_defaults
     }
 
-    pub(crate) fn compiler_intrinsic(self) -> Option<CompilerIntrinsic> {
+    pub fn compiler_intrinsic(self) -> Option<CompilerIntrinsic> {
         self.compiler_intrinsic
     }
 
-    pub(crate) fn range_construction(self) -> Option<crate::fir::FirRangeOperation> {
+    pub fn range_construction(self) -> Option<crate::fir::FirRangeOperation> {
         self.range_construction
     }
 
-    pub(crate) fn singleton_dispatch(self) -> Option<Ty> {
+    pub fn singleton_dispatch(self) -> Option<Ty> {
         self.singleton_dispatch
     }
 
-    pub(crate) fn declaration_modifiers(self) -> Option<super::KlibBodyDeclarationModifiers> {
+    pub fn declaration_modifiers(self) -> Option<super::KlibBodyDeclarationModifiers> {
         self.declaration_modifiers
     }
 
-    pub(crate) fn class_contract(self) -> Option<&'a super::KlibBodyClassContract> {
+    pub fn class_contract(self) -> Option<&'a super::KlibBodyClassContract> {
         self.class_contract
     }
 
-    pub(crate) fn accessor(self) -> Option<&'a super::KlibBodyAccessor> {
+    pub fn accessor(self) -> Option<&'a super::KlibBodyAccessor> {
         self.accessor
     }
 
-    pub(crate) fn singleton_classifier(self) -> Option<TypeName> {
+    pub fn singleton_classifier(self) -> Option<TypeName> {
         self.singleton_classifier
     }
 
@@ -559,10 +559,7 @@ impl<'a> KlibBodyCallable<'a> {
     /// This edge with its accessor facet as `accessor` numbers its property: every provider
     /// numbers the properties it declares itself, so one program's support names each property
     /// in the numbering of the provider it lowers with.
-    pub(crate) fn with_accessor<'b>(
-        self,
-        accessor: &'b super::KlibBodyAccessor,
-    ) -> KlibBodyCallable<'b>
+    pub fn with_accessor<'b>(self, accessor: &'b super::KlibBodyAccessor) -> KlibBodyCallable<'b>
     where
         'a: 'b,
     {
@@ -572,7 +569,7 @@ impl<'a> KlibBodyCallable<'a> {
         }
     }
 
-    pub(crate) fn same_declaration_contract(self, other: Self) -> bool {
+    pub fn same_declaration_contract(self, other: Self) -> bool {
         self.accessor == other.accessor
             && self.name == other.name
             && self.kind == other.kind
@@ -597,12 +594,12 @@ impl<'a> KlibBodyCallable<'a> {
             && self.identity == other.identity
     }
 
-    pub(crate) fn companion_receiver(self) -> Option<&'a KlibBodyCompanionReceiver> {
+    pub fn companion_receiver(self) -> Option<&'a KlibBodyCompanionReceiver> {
         self.companion_receiver
     }
 
     /// The declared signature a target recognizes its own runtime's declarations by.
-    pub(crate) fn declared_signature(self) -> Option<super::DependencyCallableSignature<'a>> {
+    pub fn declared_signature(self) -> Option<super::DependencyCallableSignature<'a>> {
         Some(super::DependencyCallableSignature {
             owner: self.declaration_owner?,
             name: self.name,
@@ -613,15 +610,15 @@ impl<'a> KlibBodyCallable<'a> {
         })
     }
 
-    pub(crate) fn declaration_owner(self) -> Option<crate::types::SemanticCallableOwner> {
+    pub fn declaration_owner(self) -> Option<crate::types::SemanticCallableOwner> {
         self.declaration_owner
     }
 
-    pub(crate) fn signature(self) -> &'a KlibDeclarationSignature {
+    pub fn signature(self) -> &'a KlibDeclarationSignature {
         &self.identity.declaration
     }
 
-    pub(crate) fn identity(self) -> &'a KlibDependencyCallable {
+    pub fn identity(self) -> &'a KlibDependencyCallable {
         self.identity
     }
 }

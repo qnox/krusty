@@ -592,7 +592,7 @@ fn normalize_suspend_member_signature(signature: &mut crate::libraries::GenericS
 
 /// All exact declarations in one classifier slot, including HIDDEN-deprecated callables used by
 /// override matching. This is a declaration-model query, not a call-candidate query.
-pub(crate) fn declared_member_declarations(
+pub fn declared_member_declarations(
     source: &dyn SymbolSource,
     receiver: Ty,
     name: &str,
@@ -731,11 +731,7 @@ impl super::SymbolResolver<'_> {
     }
 }
 
-pub(crate) fn members_in_hierarchy(
-    source: &dyn SymbolSource,
-    receiver: Ty,
-    name: &str,
-) -> Callables {
+pub fn members_in_hierarchy(source: &dyn SymbolSource, receiver: Ty, name: &str) -> Callables {
     owned_family(members_in_hierarchy_shared(source, receiver, name))
 }
 
@@ -751,7 +747,7 @@ pub(crate) fn members_in_hierarchy_shared(
 
 /// All declarations in an applied receiver hierarchy, including HIDDEN-deprecated callables.
 /// Override validation consumes declaration semantics rather than the call-candidate view.
-pub(crate) fn member_declarations_in_hierarchy(
+pub fn member_declarations_in_hierarchy(
     source: &dyn SymbolSource,
     receiver: Ty,
     name: &str,

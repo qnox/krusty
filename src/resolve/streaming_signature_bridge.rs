@@ -83,7 +83,7 @@ use header_star_bounds::{compact_header_star_bounds, compact_header_value_parame
 
 use crate::symbol_resolver::MappedTopLevelSelection;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use local_signatures::publish_checked_local_signatures;
+pub use local_signatures::publish_checked_local_signatures;
 #[cfg(test)]
 pub(crate) use local_signatures::publish_checked_local_signatures_in_active_root;
 #[cfg(test)]

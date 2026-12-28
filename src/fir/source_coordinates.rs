@@ -40,7 +40,7 @@ impl ResolvedModuleIndex {
         );
     }
 
-    pub(crate) fn callable_signature_span(&self, declaration: DeclarationId) -> Option<Span> {
+    pub fn callable_signature_span(&self, declaration: DeclarationId) -> Option<Span> {
         self.callable_origins.signatures.get(&declaration).copied()
     }
 

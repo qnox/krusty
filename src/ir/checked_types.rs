@@ -170,7 +170,7 @@ impl IrFile {
         self.add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, false)
     }
 
-    pub(crate) fn add_checked_arithmetic(
+    pub fn add_checked_arithmetic(
         &mut self,
         op: IrBinOp,
         lhs: ExprId,

@@ -15,7 +15,7 @@ enum ErasedBound {
     Function(ClassifierRole),
 }
 
-pub(crate) fn same_erased_upper_bound(source: &dyn SymbolSource, operand: Ty, target: Ty) -> bool {
+pub fn same_erased_upper_bound(source: &dyn SymbolSource, operand: Ty, target: Ty) -> bool {
     same_erased_bounds(operand, target, |name| {
         source.classifier(name).and_then(|ty| ty.classifier_role())
     })

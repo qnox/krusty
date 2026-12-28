@@ -115,22 +115,23 @@ pub(crate) use hierarchy_projection::{
 };
 use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
+pub use member_hierarchy::declared_member_declarations;
 pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
     bound_inner_classifier_in_source, bound_inner_constructor_candidates,
-    checked_function_result_refines, declared_member_callables, declared_member_declarations,
+    checked_function_result_refines, declared_member_callables,
     extension_overrides_receiver_parameter, function_declaration_identity,
     function_input_shapes_match, function_override_input_slots_match, function_result_refines,
     imported_object_member_symbols, inherited_nested_classifier_name,
     inherited_nested_classifier_path, inherited_override_inputs, inherited_override_result,
-    inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
-    member_declarations_in_hierarchy, member_is_inheritable, member_is_inherited_by,
-    members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
+    inherits_nested_classifiers_through, lexical_enclosing_classifier_names, member_is_inheritable,
+    member_is_inherited_by, nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
     property_override_input_slots_match, specialize_member_function, supertype_preorder,
     BoundInnerConstructorContext, InheritedNestedClassifier, InheritedNestedClassifierPath,
     InnerAliasOuterApplication, OverrideInputShape,
 };
+pub use member_hierarchy::{member_declarations_in_hierarchy, members_in_hierarchy};
 #[cfg(test)]
 use member_specialization::bind_member_return;
 pub(crate) use member_specialization::{
@@ -168,9 +169,8 @@ pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
     Symbol,
 };
-pub(crate) use sam::{
-    function_shape, semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature,
-};
+pub(crate) use sam::{function_shape, SamSignature};
+pub use sam::{semantic_sam_signature, SamMethodDeclaration, SamMethodFrame};
 use scope_level_callables::{
     callables_from_symbols, fn_in_scope, level_functions, level_properties, owning_scope_level,
     symbols_in_function_scope, tagged_symbol_levels_in_function_scope, FunctionScopeRef,
@@ -186,7 +186,7 @@ pub(crate) type GSigBinds = crate::types::TyParamBindings;
 /// [`crate::assignable::TypeOracle`] over a federated [`SymbolSource`] (module ∪ classpath): the class
 /// hierarchy walk the one assignability relation needs. Kotlin-name supertypes, no JVM canonicalization —
 /// source-type space, as `ReceiverMro` uses.
-pub(crate) struct SourceOracle<'a>(pub &'a dyn SymbolSource);
+pub struct SourceOracle<'a>(pub &'a dyn SymbolSource);
 
 impl crate::assignable::TypeOracle for SourceOracle<'_> {
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {

@@ -9,7 +9,7 @@ use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
 mod tests;
 
 /// The dependency declarations coroutine lowering may need for this compilation.
-pub(crate) fn selected(source: &dyn SymbolSource) -> Option<IrCoroutineRuntime> {
+pub fn selected(source: &dyn SymbolSource) -> Option<IrCoroutineRuntime> {
     let intrinsics = source.symbols(
         SymbolNamespace::Package(type_name("kotlin/coroutines/intrinsics")),
         "COROUTINE_SUSPENDED",

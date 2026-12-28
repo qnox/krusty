@@ -54,10 +54,7 @@ impl ConstructorReceiverFrame {
         Self { receivers }
     }
 
-    pub(super) fn selected(
-        &self,
-        receiver: ImplicitReceiver,
-    ) -> Option<ConstructorReceiverProjection> {
+    pub fn selected(&self, receiver: ImplicitReceiver) -> Option<ConstructorReceiverProjection> {
         self.receivers.get(&receiver.receiver_role?).cloned()
     }
 }

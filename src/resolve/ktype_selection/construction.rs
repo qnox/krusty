@@ -9,7 +9,7 @@ use crate::libraries::FnKind;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
-pub(crate) fn selected(source: &dyn SymbolSource) -> Option<KTypeConstruction> {
+pub fn selected(source: &dyn SymbolSource) -> Option<KTypeConstruction> {
     let projection_ty = Ty::obj("kotlin/reflect/KTypeProjection");
     let ktype_ty = Ty::obj("kotlin/reflect/KType");
     let projections = Ty::obj_args("kotlin/collections/List", &[projection_ty]);

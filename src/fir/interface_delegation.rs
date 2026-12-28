@@ -339,7 +339,7 @@ impl ResolvedDelegatedFunction {
     /// declaration's written aliases are already published on the index. An external declaration
     /// is a dependency member and has no source spelling in this module, so only a parameter
     /// enhancement mark is recorded for it.
-    pub(crate) fn forwarder_spellings(
+    pub fn forwarder_spellings(
         &self,
         index: &super::ResolvedModuleIndex,
     ) -> Option<crate::spelling::DeclaredSpellings> {
@@ -378,7 +378,7 @@ impl super::FirBody {
         self.interface_delegate_calls.push(calls);
     }
 
-    pub(crate) fn interface_delegate_calls(&self) -> &[FirInterfaceDelegateCalls] {
+    pub fn interface_delegate_calls(&self) -> &[FirInterfaceDelegateCalls] {
         &self.interface_delegate_calls
     }
 }

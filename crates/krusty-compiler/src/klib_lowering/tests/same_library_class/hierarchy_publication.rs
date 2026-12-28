@@ -6,7 +6,7 @@ use crate::types::type_name;
 
 const LIBRARY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/klib_materialized_hierarchy/Library.kt"
+    "/../../tests/fixtures/klib_materialized_hierarchy/Library.kt"
 ));
 
 #[test]

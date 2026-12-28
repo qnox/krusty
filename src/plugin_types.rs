@@ -14,16 +14,16 @@ use crate::types::{builtin_semantic, type_name_child, Ty, TyKind, TypeName};
 /// order, plus those of each enclosing class, innermost first, when encoding its member. A module
 /// function's body names none.
 #[derive(Clone, Copy)]
-pub(crate) struct TypeParameters<'a> {
-    pub(crate) callable: &'a [crate::types::TyParamName],
-    pub(crate) classes: &'a [(TypeName, &'a [String])],
+pub struct TypeParameters<'a> {
+    pub callable: &'a [crate::types::TyParamName],
+    pub classes: &'a [(TypeName, &'a [String])],
     /// Those of them whose declared bound admits null. A use of one with a non-null bound is
     /// written `T & Any`.
-    pub(crate) admitting_null: &'a [String],
+    pub admitting_null: &'a [String],
 }
 
 impl TypeParameters<'_> {
-    pub(crate) const NONE: TypeParameters<'static> = TypeParameters {
+    pub const NONE: TypeParameters<'static> = TypeParameters {
         callable: &[],
         classes: &[],
         admitting_null: &[],
@@ -31,7 +31,7 @@ impl TypeParameters<'_> {
 }
 
 /// `ty` as a [`TypeIdentity`], or what it is when the plugin IR cannot spell it yet.
-pub(crate) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIdentity, String> {
+pub fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIdentity, String> {
     let (ty, nullable) = match ty.kind() {
         TyKind::Nullable(inner) => (inner, true),
         // The type of the `null` literal is `Nothing?`.
@@ -157,7 +157,7 @@ fn kotlin_class(name: &str) -> Classifier {
 }
 
 /// `name`'s package and its classes from the outermost in, walked through the name tree.
-pub(crate) fn class_name(name: TypeName) -> ClassName {
+pub fn class_name(name: TypeName) -> ClassName {
     let mut classes = Vec::new();
     let mut class = name;
     while let Some(owner) = class.nested_owner() {
@@ -173,7 +173,7 @@ pub(crate) fn class_name(name: TypeName) -> ClassName {
 }
 
 /// `package`'s dot-separated segments interned from [`TypeName::ROOT`] without rendering.
-pub(crate) fn package_type_name(package: &str) -> Result<TypeName, String> {
+pub fn package_type_name(package: &str) -> Result<TypeName, String> {
     if package.is_empty() {
         return Ok(TypeName::ROOT);
     }
@@ -188,7 +188,7 @@ pub(crate) fn package_type_name(package: &str) -> Result<TypeName, String> {
 }
 
 /// `class`'s classifier identity interned via package and nested-class steps without rendering.
-pub(crate) fn classifier_type_name(class: &ClassName) -> Result<TypeName, String> {
+pub fn classifier_type_name(class: &ClassName) -> Result<TypeName, String> {
     let package = package_type_name(&class.package)?;
     let Some((outer, nested)) = class.classes.split_first() else {
         return Err("a classifier identity without a class name".into());
@@ -209,7 +209,7 @@ pub(crate) fn classifier_type_name(class: &ClassName) -> Result<TypeName, String
 /// Decodes `identity` back into a semantic [`Ty`], refusing annotations and unresolved type
 /// parameters. Star projections use the target parameter's declared bound from `platform` when
 /// its classifier is known.
-pub(crate) fn ty_from_identity(
+pub fn ty_from_identity(
     identity: &TypeIdentity,
     platform: &dyn SemanticPlatform,
 ) -> Result<Ty, String> {
@@ -287,7 +287,7 @@ fn type_argument_from_identity(
 }
 
 /// A package's dot-separated name, empty for the root package.
-pub(crate) fn package_name(package: TypeName) -> String {
+pub fn package_name(package: TypeName) -> String {
     let mut segments = Vec::new();
     let mut current = package;
     while current != TypeName::ROOT {

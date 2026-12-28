@@ -57,13 +57,13 @@ impl AnnotationArgumentProvenance {
         Self::checked(parameter_count, Some(written), omitted)
     }
 
-    pub(crate) fn omits(&self, parameter: u32) -> bool {
+    pub fn omits(&self, parameter: u32) -> bool {
         self.omitted.contains(&parameter)
     }
 
     /// Project declaration ordinals into the compact, declaration-ordered emitted value list.
     /// The outer option rejects an inconsistent shape or a metadata index overflow.
-    pub(crate) fn applied_order(&self, parameter_count: usize) -> Option<Option<Box<[u16]>>> {
+    pub fn applied_order(&self, parameter_count: usize) -> Option<Option<Box<[u16]>>> {
         if usize::try_from(self.parameter_count).ok()? != parameter_count {
             return None;
         }

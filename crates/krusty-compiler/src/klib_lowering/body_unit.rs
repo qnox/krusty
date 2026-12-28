@@ -1744,7 +1744,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .sources
             .bodies
             .inherited_declarations(&self.active_module, &signature, declared_supertypes)
-            .map_err(|()| {
+            .map_err(|_| {
                 KlibBodyDeclineReason::SignatureMismatch(
                     "two libraries serialize one overridden declaration".to_owned(),
                 )

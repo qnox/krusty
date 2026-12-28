@@ -6,7 +6,7 @@ use crate::compilation_target::CompilationTarget;
 use crate::ir::{
     IrCheckedOperation, IrCoroutineRuntime, IrExpr, IrFile, IrFunction, IrPropertyDispatch,
 };
-use crate::klib_libraries::tests::assert_provider_identity;
+use crate::klib_libraries::fixtures::assert_provider_identity;
 use crate::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 use crate::libraries::ExternalCallableKind;
 use crate::resolve::selected_coroutine_runtime as selected;

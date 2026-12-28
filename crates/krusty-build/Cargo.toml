@@ -15,7 +15,7 @@ license = "Apache-2.0"
 # model would add `roxmltree`, `url`, `fs2` and `sha2` to the shipped compiler binary. Keeping the
 # graph/cache/abi core on std alone shows that half of the crate never needs them; only the build
 # providers (Gradle/Maven/BSP/JPS), which are not here yet, raise the question at all.
-krusty = { path = "../.." }
+krusty = { package = "krusty-compiler", path = "../krusty-compiler" }
 krusty-artifacts = { path = "../krusty-artifacts", features = ["file-digests"] }
 
 [lib]

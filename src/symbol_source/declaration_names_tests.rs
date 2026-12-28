@@ -1,42 +1,7 @@
+use super::name_records::{record, top_name};
 use super::*;
 use crate::libraries::ClassifierDeclarationKey as Key;
 use crate::types::{type_name, ClassifierDeclarationName};
-use std::cell::Cell;
-
-pub(crate) struct NameRecord {
-    pub(crate) identity: TypeName,
-    pub(crate) name: Option<ClassifierDeclarationName>,
-    pub(crate) probes: Cell<usize>,
-}
-
-impl SymbolSource for NameRecord {
-    fn classifier_declaration_name(
-        &self,
-        declaration: Key,
-    ) -> Option<Option<ClassifierDeclarationName>> {
-        self.probes.set(self.probes.get() + 1);
-        (declaration == Key::Ordinary(self.identity)).then(|| self.name.clone())
-    }
-
-    fn symbols(&self, _: SymbolNamespace, _: &str) -> std::sync::Arc<ResolvedSymbols> {
-        panic!("a bound declaration-name query must not reopen source-name lookup")
-    }
-}
-
-pub(crate) fn record(name: Option<ClassifierDeclarationName>) -> NameRecord {
-    NameRecord {
-        identity: type_name("name_query/Literal$Name"),
-        name,
-        probes: Cell::new(0),
-    }
-}
-
-pub(crate) fn top_name() -> ClassifierDeclarationName {
-    ClassifierDeclarationName::TopLevel {
-        package: type_name("name_query"),
-        name: "Literal$Name".into(),
-    }
-}
 
 #[test]
 fn declaration_name_query_preserves_selected_unknown_before_a_known_later_record() {

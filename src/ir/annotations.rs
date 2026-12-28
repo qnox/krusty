@@ -215,7 +215,7 @@ impl DeclarationAnnotations {
 
     /// Whether Kotlin metadata reports `HAS_ANNOTATIONS`. SOURCE provenance can require
     /// a target carrier without making the source declaration annotated in metadata.
-    pub(crate) fn declares_metadata_annotations(&self) -> bool {
+    pub fn declares_metadata_annotations(&self) -> bool {
         self.retained.len() > self.lowered || self.erased_optional_expectations
     }
 
@@ -237,7 +237,7 @@ impl DeclarationAnnotations {
             || self.source_applications.contains(&annotation)
     }
 
-    pub(crate) fn with_suppressed_source_application(mut self, retained: bool) -> Self {
+    pub fn with_suppressed_source_application(mut self, retained: bool) -> Self {
         self.suppressed_source_application = retained;
         self
     }

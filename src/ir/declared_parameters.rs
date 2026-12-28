@@ -63,7 +63,7 @@ impl IrDeclaredParameters {
     }
 
     /// The lengths of the per-parameter lists that are recorded (non-empty).
-    pub(crate) fn recorded_lengths(&self) -> impl Iterator<Item = usize> {
+    pub fn recorded_lengths(&self) -> impl Iterator<Item = usize> {
         [
             self.nullable.len(),
             self.annotations.len(),
@@ -75,7 +75,7 @@ impl IrDeclaredParameters {
 
     /// The facts of `count` parameters starting at `start`: the recorded values, or the defaults
     /// for a list that is not recorded.
-    pub(crate) fn parameter_range(&self, start: usize, count: usize) -> IrParameterFacts {
+    pub fn parameter_range(&self, start: usize, count: usize) -> IrParameterFacts {
         fn range<T: Clone + Default>(values: &[T], start: usize, count: usize) -> Vec<T> {
             if values.is_empty() {
                 vec![T::default(); count]
@@ -93,7 +93,7 @@ impl IrDeclaredParameters {
     /// Replace parameter `parameter` of every recorded list with `replacement`'s values, for each
     /// `(parameter, replacement)` pair. The pairs are in ascending parameter order, and every
     /// recorded list must be parallel to the `old_arity` parameters the function had before.
-    pub(crate) fn splice_parameters(
+    pub fn splice_parameters(
         &mut self,
         replacements: &[(usize, IrParameterFacts)],
         old_arity: usize,
@@ -132,7 +132,7 @@ impl IrDeclaredParameters {
 /// The per-parameter facts of a run of parameters, cut from one function's [`IrDeclaredParameters`]
 /// to be spliced into another's.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct IrParameterFacts {
+pub struct IrParameterFacts {
     nullable: Vec<bool>,
     annotations: Vec<DeclarationAnnotations>,
     no_infer: Vec<bool>,
@@ -192,7 +192,7 @@ impl IrFile {
 
     /// Forget the declared parameter facts of every function from `first` on, which a rollback
     /// discards.
-    pub(crate) fn truncate_declared_parameters(&mut self, first: FunId) {
+    pub fn truncate_declared_parameters(&mut self, first: FunId) {
         self.declared_parameters.functions.truncate(first as usize);
     }
 }

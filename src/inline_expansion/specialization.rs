@@ -17,7 +17,7 @@ use crate::types::{ty_subst_keep_unbound, Ty, TyKind};
 /// names another classifier when it is fixed (`as T`, `is Array<T>`). A class's type arguments
 /// (`as Listener<E>`) are erased from the check, so a closure that only coerces to such a type
 /// executes no reified operation and kotlinc does not regenerate it.
-pub(crate) fn type_operation_reifies(type_operand: Ty, bindings: &HashMap<String, Ty>) -> bool {
+pub fn type_operation_reifies(type_operand: Ty, bindings: &HashMap<String, Ty>) -> bool {
     let mut checked = type_operand.non_null();
     while let Some(element) = checked.array_elem() {
         checked = element.non_null();
@@ -28,7 +28,7 @@ pub(crate) fn type_operation_reifies(type_operand: Ty, bindings: &HashMap<String
 /// Specialize one expression copied across an inline boundary. A local delegated-property access
 /// keeps the checker-selected declaration plan: kotlinc's local-delegate helper remains the erased
 /// declaration helper and is reused (or rehomed by the JVM) across call-site substitutions.
-pub(crate) fn specialize_inline_copy(
+pub fn specialize_inline_copy(
     ir: &mut crate::ir::IrFile,
     expression: ExprId,
     bindings: &HashMap<String, Ty>,
@@ -369,7 +369,7 @@ fn specialize_intrinsic(operation: &mut IrIntrinsic, runtime: &HashMap<String, T
 
 /// The type an intrinsic executes on, which inline specialization substitutes from the call's
 /// runtime bindings. A copy of a closure must exist wherever substituting it would change it.
-pub(crate) fn intrinsic_type_operand(mut operation: IrIntrinsic) -> Option<Ty> {
+pub fn intrinsic_type_operand(mut operation: IrIntrinsic) -> Option<Ty> {
     intrinsic_type_operand_mut(&mut operation).copied()
 }
 

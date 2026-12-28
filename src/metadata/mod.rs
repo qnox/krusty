@@ -15,7 +15,7 @@ pub mod classifier_applications;
 pub(crate) mod classifier_inventory;
 pub(crate) mod contract_decoder;
 pub mod declaration_approximation;
-pub(crate) mod declaration_flags;
+pub mod declaration_flags;
 pub mod declaration_records;
 pub mod decode;
 pub mod encoding;
@@ -49,7 +49,7 @@ pub(crate) mod constructor_flags {
 /// include the declaration's two-bit MEMBER_KIND after MODALITY, so property-specific bits must not be
 /// copied from the shorter Function/Class prefix. Keeping the raw schema facts here prevents the JVM
 /// decoder, class encoder, and package encoder from drifting into separate numeric interpretations.
-pub(crate) mod function_flags {
+pub mod function_flags {
     /// Visibility occupies bits 1-3; PRIVATE is 1.
     pub const VISIBILITY_MASK: u64 = 0b1110;
     pub const VISIBILITY_PRIVATE: u64 = 1 << 1;
@@ -71,7 +71,7 @@ pub(crate) mod function_flags {
 
 pub(crate) mod property_read_stability;
 
-pub(crate) mod property_flags {
+pub mod property_flags {
     /// Public, final property with a default getter; protobuf omits field 11 at this value.
     pub const DEFAULT: u64 = 518;
     pub const VISIBILITY_MASK: u64 = 0b1110;

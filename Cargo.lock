@@ -821,6 +821,7 @@ dependencies = [
  "dhat",
  "flate2",
  "krusty-cli",
+ "krusty-compiler",
  "krusty-core",
  "krusty-download",
  "krusty-jvm",
@@ -853,8 +854,8 @@ version = "0.0.1"
 name = "krusty-build"
 version = "0.0.1"
 dependencies = [
- "krusty",
  "krusty-artifacts",
+ "krusty-compiler",
  "krusty-native",
  "krusty-test-support",
  "libc",
@@ -866,8 +867,8 @@ dependencies = [
 name = "krusty-cli"
 version = "0.0.1"
 dependencies = [
- "krusty",
  "krusty-build",
+ "krusty-compiler",
  "krusty-core",
  "krusty-jvm",
  "krusty-native",
@@ -879,6 +880,16 @@ dependencies = [
  "serde",
  "serde_json",
  "zip",
+]
+
+[[package]]
+name = "krusty-compiler"
+version = "0.0.1"
+dependencies = [
+ "krusty",
+ "krusty-plugin-api",
+ "krusty-test-support",
+ "stacker",
 ]
 
 [[package]]
@@ -897,7 +908,7 @@ version = "0.0.1"
 name = "krusty-jvm"
 version = "0.0.1"
 dependencies = [
- "krusty",
+ "krusty-compiler",
  "unicode-general-category",
 ]
 
@@ -907,8 +918,8 @@ version = "0.0.1"
 dependencies = [
  "dhat",
  "fs2",
- "krusty",
  "krusty-cli",
+ "krusty-compiler",
  "pprof",
  "roxmltree",
  "serde",
@@ -926,7 +937,7 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-module",
  "cranelift-object",
- "krusty",
+ "krusty-compiler",
  "object 0.41.0",
  "target-lexicon",
 ]
@@ -1005,7 +1016,7 @@ dependencies = [
 name = "krusty-wasm"
 version = "0.0.1"
 dependencies = [
- "krusty",
+ "krusty-compiler",
 ]
 
 [[package]]

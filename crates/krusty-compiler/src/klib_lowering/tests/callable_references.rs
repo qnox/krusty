@@ -178,12 +178,12 @@ fn official_references_preserve_raw_prepared_identity_and_refusal_rollback() {
     let negative = work.0.join("Declines.kt");
     std::fs::write(
         &positive,
-        include_str!("../../../tests/fixtures/klib_closure_frames/TopLevelReferences.kt"),
+        include_str!("../../../../../tests/fixtures/klib_closure_frames/TopLevelReferences.kt"),
     )
     .unwrap();
     std::fs::write(
         &negative,
-        include_str!("../../../tests/fixtures/klib_closure_frames/ReferenceDeclines.kt"),
+        include_str!("../../../../../tests/fixtures/klib_closure_frames/ReferenceDeclines.kt"),
     )
     .unwrap();
     let library = work.0.join("references");
@@ -459,7 +459,7 @@ fn private_generic_reference_requires_the_same_invocation_and_reflection_target(
             &[(
                 "Producer.kt",
                 include_str!(
-                    "../../../tests/fixtures/klib_legacy_private_generic_reference/Producer.kt"
+                    "../../../../../tests/fixtures/klib_legacy_private_generic_reference/Producer.kt"
                 ),
             )],
         )

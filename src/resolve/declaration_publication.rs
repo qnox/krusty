@@ -1526,10 +1526,7 @@ impl Checker<'_> {
 
 impl TypeInfo {
     /// Metadata facts for the inferred result owned by `declaration`, if that result needs any.
-    pub(crate) fn inferred_declaration_publication(
-        &self,
-        declaration: DeclarationId,
-    ) -> Option<&Spelled> {
+    pub fn inferred_declaration_publication(&self, declaration: DeclarationId) -> Option<&Spelled> {
         self.inferred_declaration_publications
             .results
             .get(&declaration)

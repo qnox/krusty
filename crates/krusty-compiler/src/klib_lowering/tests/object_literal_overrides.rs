@@ -9,7 +9,8 @@ use crate::ir::{Callee, ExprId, IrExpr};
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 use crate::symbol_source::SymbolSource;
 
-const LIBRARY: &str = include_str!("../../../tests/fixtures/klib_object_overrides/Library.kt");
+const LIBRARY: &str =
+    include_str!("../../../../../tests/fixtures/klib_object_overrides/Library.kt");
 
 #[test]
 fn two_interface_object_records_each_declaring_owner() {

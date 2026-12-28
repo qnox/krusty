@@ -3,7 +3,7 @@
 
 use crate::ir::{IrDataClassMemberRole, IrFile};
 
-pub(crate) fn declaration_visibility_bits(visibility: crate::types::Visibility) -> u64 {
+pub fn declaration_visibility_bits(visibility: crate::types::Visibility) -> u64 {
     match visibility {
         crate::types::Visibility::Internal => 0,
         crate::types::Visibility::Private => 1,
@@ -15,7 +15,7 @@ pub(crate) fn declaration_visibility_bits(visibility: crate::types::Visibility) 
     }
 }
 
-pub(crate) fn class_flags(ir: &IrFile, c: &crate::ir::IrClass) -> u64 {
+pub fn class_flags(ir: &IrFile, c: &crate::ir::IrClass) -> u64 {
     // Visibility bits: INTERNAL=0, PRIVATE=1, PROTECTED=2, PUBLIC=3 — an `internal class` must
     // record explicit 0 so a consumer enforces the module boundary; synthesized classes without a
     // recorded visibility stay public.
@@ -77,7 +77,7 @@ pub(crate) fn class_flags(ir: &IrFile, c: &crate::ir::IrClass) -> u64 {
 /// isOperator | bit9 isInfix.
 /// Used for a class's REAL declared members and its interface-delegation forwarders; the
 /// data/value-class synthesized sets keep their own (already kotlinc-verified) constants.
-pub(crate) fn function_flags(ir: &IrFile, fid: u32, f: &crate::ir::IrFunction) -> u64 {
+pub fn function_flags(ir: &IrFile, fid: u32, f: &crate::ir::IrFunction) -> u64 {
     let visibility = declaration_visibility_bits(ir.method_visibility(fid));
     let modality: u64 = if f.body.is_none() {
         2 // abstract (an interface method or an `abstract fun`)

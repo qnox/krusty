@@ -11,7 +11,7 @@ use crate::types::{type_name, Visibility};
 #[test]
 fn a_serialized_only_singleton_uses_its_declared_public_constructor() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compiled_property/compiledProperty.klib");
+        .join("../../tests/fixtures/klib_compiled_property/compiledProperty.klib");
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let classifier = type_name("fixture/compiledproperty/ComposableSingletons$SlotsKt");

@@ -123,7 +123,7 @@ fn enum_entry_initialization_retains_the_selected_entry_owner() {
     use crate::ir::IrClassDeclarationContext as Context;
 
     let ir = lower_single_source(
-        include_str!("../../../tests/box_regressions/deepInnerClassInEnumEntryClass2.kt"),
+        include_str!("../../../../../tests/box_regressions/deepInnerClassInEnumEntryClass2.kt"),
         "DeepEnumEntryContext",
     );
     let entry = ir.classes.iter().find(|class| class.is_enum_entry).unwrap();
@@ -144,7 +144,7 @@ fn enum_entry_initialization_retains_the_selected_entry_owner() {
 #[test]
 fn selected_enum_properties_apply_their_registered_entry_receiver() {
     let ir = lower_single_source_with_jvm_stdlib(
-        include_str!("../../../tests/box_regressions/enumEntryReceiverFunctionProperty.kt"),
+        include_str!("../../../../../tests/box_regressions/enumEntryReceiverFunctionProperty.kt"),
         "EnumEntryReceiverFunctionProperty",
     );
     let entries = ir

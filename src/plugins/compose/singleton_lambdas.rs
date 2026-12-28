@@ -163,7 +163,7 @@ pub(super) fn memoize(
 }
 
 /// The file's generated singleton object has a named top-level declaration.
-pub(crate) fn singletons_class(singletons: TypeName) -> crate::ir::IrClass {
+pub fn singletons_class(singletons: TypeName) -> crate::ir::IrClass {
     let mut class = crate::plugins::synthetic_class_name(singletons);
     class.is_object = true;
     class.is_compiler_generated = true;

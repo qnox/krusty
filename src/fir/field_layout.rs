@@ -8,7 +8,7 @@ use super::DeclarationFlags;
 
 /// Whether a property declared with `property` flags in a classifier with `owner` flags stores a
 /// backing field of its own.
-pub(crate) fn property_stores_field(owner: DeclarationFlags, property: DeclarationFlags) -> bool {
+pub fn property_stores_field(owner: DeclarationFlags, property: DeclarationFlags) -> bool {
     !owner.has(DeclarationFlags::INTERFACE)
         && !property.has(DeclarationFlags::DELEGATED)
         && (property.has(DeclarationFlags::PROPERTY_PARAMETER)

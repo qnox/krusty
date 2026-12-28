@@ -6,7 +6,7 @@ use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 
 /// The portable program's library module, which the consumer module's `box` calls.
-const PROGRAM: &str = include_str!("../../../tests/box_regressions/librarySuperCallRoots.kt");
+const PROGRAM: &str = include_str!("../../../../../tests/box_regressions/librarySuperCallRoots.kt");
 
 fn super_callables_of(libraries: &KlibLibraries, function: &str) -> Vec<Vec<String>> {
     let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), function);

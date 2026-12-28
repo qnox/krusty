@@ -61,7 +61,7 @@ impl KlibPublicIdSignature {
     /// Append this signature's identity bytes in an injective encoding: the package and
     /// declaration segments, each list and string length-prefixed, then the member id and mask.
     /// A backend that joins declarations across modules compares these bytes, never a spelling.
-    pub(crate) fn write_identity(&self, bytes: &mut Vec<u8>) {
+    pub fn write_identity(&self, bytes: &mut Vec<u8>) {
         for segments in [self.package().segments(), self.declaration().segments()] {
             bytes.extend_from_slice(&(segments.len() as u32).to_le_bytes());
             for segment in segments {
@@ -114,7 +114,7 @@ impl KlibPublicIdSignature {
     /// This member's exact identity as a member of `class`: the same member segment, member id
     /// and mask under the class's paths. kotlinc's member ids hash the member's own mangled
     /// signature, never its owner, so an inherited member keeps them in every class.
-    pub(crate) fn as_member_of(&self, class: &Self) -> Option<Self> {
+    pub fn as_member_of(&self, class: &Self) -> Option<Self> {
         let member = self.declaration.segments().last()?;
         let mut declaration = class.declaration.segments().to_vec();
         declaration.push(member.clone());
@@ -138,7 +138,7 @@ impl KlibPublicIdSignature {
     /// The function `name` that this class declares, identified by its mangled signature as
     /// kotlinc writes it (`invoke(1:0;1:1){}`). The mask is that of a declaration that is not
     /// `expect`.
-    pub(crate) fn member_function(&self, name: &str, mangled: &str) -> Self {
+    pub fn member_function(&self, name: &str, mangled: &str) -> Self {
         let mut declaration = self.declaration.segments().to_vec();
         declaration.push(name.to_owned());
         Self {
@@ -172,7 +172,7 @@ impl KlibPublicIdSignature {
     /// KLIB serialized IR names classifier types by the same structural package/declaration paths
     /// as metadata. This conversion stays at that serialization boundary and walks the interned
     /// nesting relation; it never renders a name and parses it back for lookup.
-    pub(crate) fn classifier(classifier: crate::types::TypeName) -> Self {
+    pub fn classifier(classifier: crate::types::TypeName) -> Self {
         let classes = checked_types::kotlin_class_path(classifier)
             .into_iter()
             .map(str::to_owned)
@@ -193,7 +193,7 @@ impl KlibPublicIdSignature {
 
     /// The identity of the entry `name` of the enum class `classifier`: the class's paths with the
     /// entry's name appended, and neither a member id nor a mask, as kotlinc serializes it.
-    pub(crate) fn enum_entry(classifier: crate::types::TypeName, name: &str) -> Self {
+    pub fn enum_entry(classifier: crate::types::TypeName, name: &str) -> Self {
         let class = Self::classifier(classifier);
         let mut declaration = class.declaration.segments().to_vec();
         declaration.push(name.to_owned());
@@ -238,7 +238,7 @@ impl KlibPublicIdSignature {
     /// the ABI member id, and the semantic mask participate. Compiler-owned roles may therefore be
     /// attached to a trusted KLIB declaration without granting the role to another declaration that
     /// merely has the same name or source signature.
-    pub(crate) fn matches_exact(
+    pub fn matches_exact(
         &self,
         package: &[&str],
         declaration: &[&str],
@@ -272,12 +272,7 @@ pub struct KlibAccessorIdSignature {
 }
 
 impl KlibAccessorIdSignature {
-    pub(crate) fn new(
-        property: KlibPublicIdSignature,
-        name: String,
-        member_id: u64,
-        mask: u64,
-    ) -> Self {
+    pub fn new(property: KlibPublicIdSignature, name: String, member_id: u64, mask: u64) -> Self {
         Self {
             property,
             name: name.into(),
@@ -302,7 +297,7 @@ impl KlibAccessorIdSignature {
 
     /// This accessor's exact identity as a member of `class`, whose property keeps its member id:
     /// see [`KlibPublicIdSignature::as_member_of`].
-    pub(crate) fn as_member_of(&self, class: &KlibPublicIdSignature) -> Option<Self> {
+    pub fn as_member_of(&self, class: &KlibPublicIdSignature) -> Option<Self> {
         Some(Self {
             property: self.property.as_member_of(class)?,
             name: self.name.clone(),

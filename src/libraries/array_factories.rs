@@ -42,7 +42,7 @@ pub(crate) fn kotlin_array_factory_kind(name: &str) -> Option<ArrayFactoryKind> 
 }
 
 /// The symbol a serialized primitive-array literal names when it materializes its vararg.
-pub(crate) fn primitive_klib_array_factory_signature(array: Ty) -> Option<KlibPublicIdSignature> {
+pub fn primitive_klib_array_factory_signature(array: Ty) -> Option<KlibPublicIdSignature> {
     let class = array.obj_internal()?;
     if array.is_reference_array() || !class.package_matches("kotlin") || array.is_unsigned_array() {
         return None;
@@ -54,7 +54,7 @@ pub(crate) fn primitive_klib_array_factory_signature(array: Ty) -> Option<KlibPu
     klib_array_factory_signature(&name, &KotlinType::class(class.render()), Vec::new())
 }
 
-pub(crate) fn klib_array_factory_signature<'a>(
+pub fn klib_array_factory_signature<'a>(
     name: &str,
     vararg: &'a KotlinType,
     type_parameters: Vec<TypeParameterShape<'a, KotlinType>>,

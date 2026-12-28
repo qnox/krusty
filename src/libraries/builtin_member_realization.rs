@@ -219,7 +219,7 @@ fn primitive_unary_operation(
 }
 
 /// Whether the declaration is `Boolean.not()`.
-pub(crate) fn is_boolean_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub fn is_boolean_not(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     facts.owner.matches("kotlin/Boolean")
         && facts.name == "not"
         && facts.is_operator
@@ -263,7 +263,7 @@ fn primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerInt
 
 /// Whether the declaration is a builtin scalar `compareTo` operator over two numeric, two `Char`
 /// or two `Boolean` values.
-pub(crate) fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     if facts.name != "compareTo"
         || !facts.is_operator
         || facts.params.len() != 1
@@ -284,15 +284,15 @@ pub(crate) fn is_primitive_compare(facts: &BuiltinMemberDeclaration<'_>) -> bool
 /// Exact operand and lowering facts for a builtin primitive binary operator (`plus`, `minus`,
 /// `times`, `div`, `rem`, bitwise binary, or shift).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PrimitiveBinarySignature {
-    pub(crate) operation: crate::fir::FirBinaryOperation,
-    pub(crate) zero_divisor: Option<super::ZeroDivisorCheck>,
-    pub(crate) lhs_target: Ty,
-    pub(crate) rhs_target: Ty,
+pub struct PrimitiveBinarySignature {
+    pub operation: crate::fir::FirBinaryOperation,
+    pub zero_divisor: Option<super::ZeroDivisorCheck>,
+    pub lhs_target: Ty,
+    pub rhs_target: Ty,
 }
 
 /// Exact signature recognition for builtin primitive binary operators and bitwise/shift infixes.
-pub(crate) fn primitive_binary_signature(
+pub fn primitive_binary_signature(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<PrimitiveBinarySignature> {
     if let Some(intrinsic) = primitive_binary_operation(facts) {
@@ -329,7 +329,7 @@ pub(crate) fn primitive_binary_signature(
 
 /// Exact signature recognition for builtin scalar unary operators (`unaryPlus`, `unaryMinus`,
 /// and `inv`).
-pub(crate) fn primitive_unary_call(
+pub fn primitive_unary_call(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<crate::fir::FirUnaryOperation> {
     if let Some(unary) = primitive_unary_operation(facts) {
@@ -342,7 +342,7 @@ pub(crate) fn primitive_unary_call(
 }
 
 /// Whether `facts` is the exact `kotlin.String.plus(Any?): String` member declaration.
-pub(crate) fn is_string_plus_member_declaration(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub fn is_string_plus_member_declaration(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     facts.owner.matches("kotlin/String")
         && facts.name == "plus"
         && facts.is_operator
@@ -746,7 +746,7 @@ fn array_access(facts: &BuiltinMemberDeclaration<'_>) -> Option<CompilerIntrinsi
 
 /// Whether the declaration is a scalar primitive conversion (`toByte`..`toChar`) or unsigned
 /// carrier conversion (`UInt.toInt`, `ULong.toLong`).
-pub(crate) fn is_numeric_conversion(facts: &BuiltinMemberDeclaration<'_>) -> bool {
+pub fn is_numeric_conversion(facts: &BuiltinMemberDeclaration<'_>) -> bool {
     let scalar_conversion = facts.params.is_empty()
         && owner_scalar(facts.owner).is_some_and(|scalar| scalar != Scalar::Boolean)
         && conversion_result(facts.name) == Some(facts.ret);

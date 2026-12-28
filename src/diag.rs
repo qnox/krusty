@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use crate::types::TypeName;
 
-pub(crate) mod kotlinc_offsets;
+pub mod kotlinc_offsets;
 pub(crate) mod line_breaks;
 pub mod names;
 
@@ -269,7 +269,7 @@ impl DiagSink {
     /// An empty sink for source file `file` of this module. It reports that the compilation has
     /// errors whenever this one does now, so a file is checked the same whether its diagnostics
     /// land here directly or are taken over with [`Self::absorb`].
-    pub(crate) fn for_source(&self, file: u32) -> DiagSink {
+    pub fn for_source(&self, file: u32) -> DiagSink {
         DiagSink {
             current_file: file,
             earlier_errors: self.has_errors(),
@@ -279,7 +279,7 @@ impl DiagSink {
 
     /// Take over everything `source` has reported since it was split off or last absorbed, in
     /// report order, and leave it empty and aware of the errors the module now has.
-    pub(crate) fn absorb(&mut self, source: &mut DiagSink) {
+    pub fn absorb(&mut self, source: &mut DiagSink) {
         self.diags.append(&mut source.diags);
         for diagnostic in source.module_diagnostics.drain(..) {
             if !self.module_diagnostics.contains(&diagnostic) {
@@ -650,7 +650,7 @@ impl DiagSink {
         self.collapse_duplicates_from(0);
     }
 
-    pub(crate) fn collapse_duplicates_from(&mut self, start: usize) {
+    pub fn collapse_duplicates_from(&mut self, start: usize) {
         let start = start.min(self.diags.len());
         let mut tail = self.diags.split_off(start);
         let mut seen =
@@ -691,7 +691,7 @@ impl DiagSink {
     /// Restore source order after diagnostics from multiple semantic phases have been merged.
     /// Kotlinc orders diagnostics at the same range by factory name. If a factory has no name yet,
     /// keep the range's existing order. Actualization diagnostics keep their later-phase order.
-    pub(crate) fn sort_source_order(&mut self) {
+    pub fn sort_source_order(&mut self) {
         let source_key = |diagnostic: &Diagnostic| match diagnostic.kind {
             DiagnosticKind::Actualization => (1, 0, 0, 0),
             _ => (0, diagnostic.file, diagnostic.span.lo, diagnostic.span.hi),

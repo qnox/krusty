@@ -223,8 +223,8 @@ impl KlibIrModuleTrees {
     }
 
     /// Index trees built by hand, as opening indexes the trees it reads.
-    #[cfg(test)]
-    pub(crate) fn from_trees(trees: Vec<KlibIrDeclarationTree>) -> Result<Self, KlibIrDecodeError> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_trees(trees: Vec<KlibIrDeclarationTree>) -> Result<Self, KlibIrDecodeError> {
         let mut module = Self::default();
         for tree in trees {
             module.slots.push(TreeSlot {
@@ -240,8 +240,8 @@ impl KlibIrModuleTrees {
     }
 
     /// The decoded trees themselves, to rebuild a module from rewritten copies.
-    #[cfg(test)]
-    pub(crate) fn into_trees(self) -> Vec<KlibIrDeclarationTree> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn into_trees(self) -> Vec<KlibIrDeclarationTree> {
         self.slots
             .into_iter()
             .map(|slot| {

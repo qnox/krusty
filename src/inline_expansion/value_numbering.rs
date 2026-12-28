@@ -6,7 +6,7 @@ use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile, IrWhenOrigin};
 
 /// The value indices `expression` declares, reads or writes.
-pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
+pub fn value_indices(expression: &IrExpr) -> Vec<u32> {
     match expression {
         IrExpr::GetValue(index)
         | IrExpr::SetValue { var: index, .. }
@@ -26,7 +26,7 @@ pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
 }
 
 /// Add `root` and every expression below it to `marked`.
-pub(crate) fn mark_subtree(ir: &crate::ir::IrFile, root: ExprId, marked: &mut HashSet<ExprId>) {
+pub fn mark_subtree(ir: &crate::ir::IrFile, root: ExprId, marked: &mut HashSet<ExprId>) {
     let mut pending = vec![root];
     while let Some(expression) = pending.pop() {
         if !marked.insert(expression) {
@@ -56,7 +56,7 @@ fn rebase_index(
 /// Renumber the values `expression` names from the inline function's numbering into its
 /// caller's: parameter `i` to `operands[i]`, and each local after the parameters to the slot
 /// `local_slot` assigns it.
-pub(crate) fn rebase_values(
+pub fn rebase_values(
     expression: &mut IrExpr,
     parameter_count: u32,
     operands: &[Option<u32>],
@@ -93,7 +93,7 @@ pub(crate) fn rebase_values(
 /// Captures and lambda parameters map to already-evaluated outer slots; lambda-local slots are
 /// packed above the enclosing body's current temporary high-water mark. Nested lambda bodies retain
 /// their own numbering, while their capture operands are remapped with the surrounding expression.
-pub(crate) fn rehome_inline_body_values(
+pub fn rehome_inline_body_values(
     ir: &mut IrFile,
     root: ExprId,
     formal_slots: &[u32],
