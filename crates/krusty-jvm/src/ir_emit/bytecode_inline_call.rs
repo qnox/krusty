@@ -1313,7 +1313,7 @@ impl Emitter<'_> {
             code.save_inline_stack_prefix();
         }
         let started_live = code.can_fall_through();
-        self.write_inlined_node(&inlined, placement, code);
+        let left_by_lambda = self.write_inlined_node(&inlined, placement, code);
         for argument in reified.classes.values() {
             if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
                 argument
@@ -1337,9 +1337,9 @@ impl Emitter<'_> {
         if let Some(line) = call_mark.filter(|_| {
             started_live
                 && !code.can_fall_through()
-                && self.value_ty(call_expression) == Ty::Nothing
+                && (left_by_lambda || self.value_ty(call_expression) == Ty::Nothing)
         }) {
-            code.line_after_inlined_bottom(restores_line, line);
+            code.line_after_inlined_exit(restores_line, line);
         } else {
             code.line_after_inline(restores_line);
         }
@@ -1916,7 +1916,7 @@ impl Emitter<'_> {
         inlined: &MethodNode,
         mut placement: InlinePlacement<'_>,
         code: &mut CodeBuilder,
-    ) {
+    ) -> bool {
         let shapes = stack_shapes(inlined).expect("an inlined body's stack was already followed");
         let baseline = code.stack_height();
         let labels: Vec<Label> = (0..inlined.label_count())
@@ -1951,6 +1951,8 @@ impl Emitter<'_> {
         let mut finally_gap_start = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
+        // A lambda left the inlined body by a non-local `return`, `break` or `continue`.
+        let mut left_by_lambda = false;
         let baseline_snapshot = code.stack_snapshot();
         let under = |brackets: &[bool]| {
             if brackets.contains(&true) {
@@ -2009,6 +2011,7 @@ impl Emitter<'_> {
                 // `finally` blocks between here and the loop.
                 Node::Insn(_) if inliner::is_non_local_return_marker(node) => {
                     code.forget_line();
+                    left_by_lambda = true;
                     let mark = self.frame.mark();
                     self.frame.reserve_through(inlined.locals_top());
                     let leaves =
@@ -2097,7 +2100,7 @@ impl Emitter<'_> {
         code.set_kept_dead_lines(prev_kept_dead_lines);
         code.ensure_locals(top_local);
         if !self.record_locals {
-            return;
+            return left_by_lambda;
         }
         let mut resumed = Vec::new();
         for local in &inlined.local_variables {
@@ -2142,6 +2145,7 @@ impl Emitter<'_> {
         for (start, _, length, slot, name, desc) in resumed {
             code.add_local_entry(start, length, slot, &name, &desc);
         }
+        left_by_lambda
     }
 
     fn write_inlined_instruction(&mut self, insn: &Insn, labels: &[Label], code: &mut CodeBuilder) {
