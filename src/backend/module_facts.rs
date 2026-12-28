@@ -1008,6 +1008,19 @@ impl BackendModuleFacts {
         self
     }
 
+    /// Type each class member by the signature a compiler plugin's transform left its function
+    /// with in `ir`, one file of the module.
+    pub fn record_transformed_signatures(&mut self, ir: &crate::ir::IrFile) {
+        for (&callable, &function) in &ir.checked_callable_functions {
+            if !ir.plugin_extended_signatures.contains(&function) {
+                continue;
+            }
+            let declaration = &ir.functions[function as usize];
+            self.classes
+                .set_transformed_signature(callable, &declaration.params, declaration.ret);
+        }
+    }
+
     /// The dispatch shape of every named class of the module, when the target asked for it.
     pub fn classes(&self) -> &super::class_tables::module_classes::ModuleClasses {
         &self.classes
