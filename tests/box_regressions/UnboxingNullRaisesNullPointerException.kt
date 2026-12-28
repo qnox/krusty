@@ -1,6 +1,6 @@
 // WITH_STDLIB
-// Unboxing reads a box's value in place, and a null still raises the NullPointerException `!!` and
-// a nullable-to-primitive cast raise, which an enclosing handler catches; a present box yields its
+// Unboxing reads a box's value in place, and a null still raises the NullPointerException `!!`
+// raises, which an enclosing handler catches; a cast of a null fails too. A present box yields its
 // value for every built-in primitive.
 
 fun <T> hold(value: T): T = value
@@ -10,6 +10,17 @@ fun npe(block: () -> Unit): Boolean =
         block()
         false
     } catch (e: NullPointerException) {
+        true
+    }
+
+// A cast of a null is a ClassCastException on Wasm and a NullPointerException elsewhere.
+fun nullCastFails(block: () -> Unit): Boolean =
+    try {
+        block()
+        false
+    } catch (e: NullPointerException) {
+        true
+    } catch (e: ClassCastException) {
         true
     }
 
@@ -49,7 +60,7 @@ fun box(): String {
     if (!npe { nd!! }) return "null Double did not raise"
 
     val any: Any? = hold<Any?>(null)
-    if (!npe { val x = any as Int; if (x == 0) return@npe }) return "null cast to Int did not raise"
+    if (!nullCastFails { val x = any as Int; if (x == 0) return@nullCastFails }) return "null cast to Int did not raise"
     var after = 0
     try {
         after = ni!! + 1
