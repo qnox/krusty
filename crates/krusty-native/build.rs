@@ -93,10 +93,61 @@ const HEADERS: &[&str] = &[
 ];
 
 fn main() {
+    if let Err(error) = publish_generator_identity() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     if let Err(error) = prebuild_runtime() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+/// Publishes `KRUSTY_PLATFORM_GENERATOR`, which names what makes krusty's platform libraries: the
+/// interop library generator (`src/cinterop`, which also records the C library's link facts) and
+/// the script that drives it. A library made by another generator is not the one this krusty would
+/// make, so each carries this value and a reader refuses a library whose value differs.
+fn publish_generator_identity() -> Result<(), String> {
+    let script = Path::new("../../scripts/platform-libraries.sh");
+    let mut files = Vec::new();
+    collect_files(Path::new("src/cinterop"), &mut files)?;
+    files.push(script.to_path_buf());
+    files.sort();
+    // FNV-1a over each file's path and bytes: this detects a changed generator, nothing more.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut absorb = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for file in &files {
+        println!("cargo:rerun-if-changed={}", file.display());
+        let contents = std::fs::read(file)
+            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+        absorb(file.to_string_lossy().as_bytes());
+        absorb(&contents);
+    }
+    println!("cargo:rerun-if-changed=src/cinterop");
+    println!("cargo:rustc-env=KRUSTY_PLATFORM_GENERATOR={hash:016x}");
+    Ok(())
+}
+
+/// Every file below `directory`, which is read in a fixed order by the caller's sort.
+fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = std::fs::read_dir(directory)
+        .map_err(|error| format!("cannot read {}: {error}", directory.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("cannot read {}: {error}", directory.display()))?
+            .path();
+        if path.is_dir() {
+            collect_files(&path, files)?;
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(())
 }
 
 fn prebuild_runtime() -> Result<(), String> {

@@ -403,6 +403,10 @@ unchanged.
   so a user's build needs no Kotlin/Native distribution. `KRUSTY_PLATFORM_LIBRARIES` names another
   directory of the same layout. A release and target krusty makes libraries for, with no such
   directory to be found, is an error naming where it looked, never the stock library instead.
+  The directory records beside the libraries what made them (`<release>/.generator`, a digest of
+  `src/cinterop` and the script, which `krusty cinterop -Xgenerator-identity` prints); a krusty with
+  another digest refuses them and says to run `just platform-libraries <release>` again, since
+  libraries kept from an older krusty can lack what a link needs now.
 
 ## The compiler command
 

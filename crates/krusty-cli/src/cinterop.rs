@@ -29,6 +29,8 @@ Options:
     -Xstock-only-signatures -> for a replacement of a Kotlin/Native platform library, the file of the
         signatures only the replaced library declares, as `klib dump-metadata-signatures` lists them
         (krusty's own) { String }
+    -Xgenerator-identity -> print what makes krusty's platform libraries and exit; `just
+        platform-libraries` records it beside them
     -help, -h -> Usage info
 ";
 
@@ -36,6 +38,8 @@ Options:
 #[derive(Debug, PartialEq, Eq)]
 pub enum Invocation {
     Help,
+    /// `-Xgenerator-identity`: print [`krusty_native::GENERATOR`].
+    GeneratorIdentity,
     Build(Box<CinteropOptions>),
 }
 
@@ -69,6 +73,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
         };
         match name {
             "-help" | "-h" => return Ok(Invocation::Help),
+            "-Xgenerator-identity" => return Ok(Invocation::GeneratorIdentity),
             "-def" => def = Some(PathBuf::from(value()?)),
             "-header" => headers.push(value()?),
             "-pkg" => package = Some(value()?),
@@ -210,5 +215,9 @@ mod tests {
             Err("option -def needs a value".to_string())
         );
         assert_eq!(parse(&arguments("-h")), Ok(Invocation::Help));
+        assert_eq!(
+            parse(&arguments("-Xgenerator-identity")),
+            Ok(Invocation::GeneratorIdentity)
+        );
     }
 }

@@ -364,13 +364,18 @@ platform-libraries VERSION=`just max-version`:
     out="$PWD/target/cache/platform-libraries"
     stamp="$out/{{VERSION}}/.made"
     digest="$(cat "$krusty" scripts/platform-libraries.sh | sha256sum | cut -d' ' -f1)"
-    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$digest" ]; then
+    # What makes the libraries, recorded beside them: a reader refuses libraries recorded with
+    # another generator, so a stamp that predates the record is made again too.
+    generator="$("$krusty" cinterop -Xgenerator-identity)"
+    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$digest" ] \
+        && [ "$(cat "$out/{{VERSION}}/.generator" 2>/dev/null)" = "$generator" ]; then
       echo "$out/{{VERSION}}"
       exit 0
     fi
     root="$(just kotlin-native "{{VERSION}}")"
     rm -rf "$out/{{VERSION}}"
     KRUSTY_LANGUAGE_VERSION="{{VERSION}}" scripts/platform-libraries.sh make "{{VERSION}}" "$krusty" "$root" "$out" >&2
+    echo "$generator" > "$out/{{VERSION}}/.generator"
     echo "$digest" > "$stamp"
     echo "$out/{{VERSION}}"
 

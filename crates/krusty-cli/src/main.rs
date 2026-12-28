@@ -292,6 +292,9 @@ fn run_kotlinc_native(arguments: &[String]) {
 fn run_cinterop(arguments: &[String]) {
     match krusty_cli::cinterop::parse(arguments) {
         Ok(krusty_cli::cinterop::Invocation::Help) => println!("{}", krusty_cli::cinterop::HELP),
+        Ok(krusty_cli::cinterop::Invocation::GeneratorIdentity) => {
+            println!("{}", krusty_native::GENERATOR)
+        }
         Ok(krusty_cli::cinterop::Invocation::Build(options)) => {
             if let Err(error) = krusty_native::cinterop::build_interop_library(&options) {
                 eprintln!("error: {error}");

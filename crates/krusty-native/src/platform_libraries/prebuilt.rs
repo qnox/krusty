@@ -62,6 +62,31 @@ fn default_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// The file beside a release's libraries that records what made them.
+const GENERATOR_FILE: &str = ".generator";
+
+/// Refuses the libraries of `directory` (`<root>/<release>/<target>`) unless they were made by the
+/// generator this krusty carries: libraries kept from an older krusty can lack what a link needs
+/// now, and that surfaces far from its cause as an unrelated undefined symbol.
+fn check_generator(directory: &Path, release: &str) -> Result<(), PlatformLibrariesError> {
+    let recorded = directory
+        .parent()
+        .map(|release_directory| release_directory.join(GENERATOR_FILE))
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    let recorded = recorded.as_deref().map(str::trim);
+    if recorded == Some(super::GENERATOR) {
+        return Ok(());
+    }
+    Err(PlatformLibrariesError::Unreadable(format!(
+        "krusty's platform libraries for Kotlin {release} in {} were made by a different krusty \
+         (generator {}, this krusty's is {}); run `just platform-libraries {release}` in a \
+         checkout to make them again",
+        directory.display(),
+        recorded.unwrap_or("not recorded"),
+        super::GENERATOR
+    )))
+}
+
 /// The `.klib` files of the first of `roots` that holds `<release>/<target>`, sorted by name.
 fn libraries_in(
     roots: &[PathBuf],
@@ -90,6 +115,7 @@ fn libraries_in(
             directory.display()
         ))
     };
+    check_generator(&directory, release)?;
     let mut libraries = Vec::new();
     for entry in std::fs::read_dir(&directory).map_err(unreadable)? {
         let path = entry.map_err(unreadable)?.path();
@@ -124,9 +150,20 @@ mod tests {
         directory
     }
 
+    /// Records that `release`'s libraries below `root` were made by this krusty's generator.
+    fn stamp(root: &Path, release: &str) {
+        std::fs::create_dir_all(root.join(release)).expect("create the release directory");
+        std::fs::write(
+            root.join(release).join(GENERATOR_FILE),
+            format!("{}\n", super::super::GENERATOR),
+        )
+        .expect("record the generator");
+    }
+
     #[test]
     fn the_libraries_of_the_exact_release_and_target_are_listed_by_name() {
         let root = scratch("listed");
+        stamp(&root, "2.4.21");
         let wanted = root.join("2.4.21").join("linux_x64");
         std::fs::create_dir_all(&wanted).expect("create the directory");
         std::fs::create_dir_all(root.join("2.5.0").join("linux_x64")).expect("another release");
@@ -159,10 +196,52 @@ mod tests {
     #[test]
     fn a_directory_without_a_klib_is_an_error() {
         let root = scratch("empty");
+        stamp(&root, "2.4.21");
         std::fs::create_dir_all(root.join("2.4.21").join("linux_x64")).expect("create");
         let error = libraries_in(std::slice::from_ref(&root), "2.4.21", "linux_x64")
             .expect_err("no library");
         assert!(error.to_string().contains("holds no .klib"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn libraries_made_by_another_generator_are_refused_with_the_command_that_makes_them() {
+        let root = scratch("foreign");
+        let directory = root.join("2.4.21").join("linux_x64");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        std::fs::write(directory.join("a.klib"), b"a").expect("write a library");
+        std::fs::write(
+            root.join("2.4.21").join(GENERATOR_FILE),
+            "0123456789abcdef\n",
+        )
+        .expect("record another generator");
+        let error = libraries_in(std::slice::from_ref(&root), "2.4.21", "linux_x64")
+            .expect_err("another generator made these");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "krusty's platform libraries for Kotlin 2.4.21 in {} were made by a different \
+                 krusty (generator 0123456789abcdef, this krusty's is {}); run `just \
+                 platform-libraries 2.4.21` in a checkout to make them again",
+                directory.display(),
+                super::super::GENERATOR
+            )
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn libraries_that_record_no_generator_are_refused() {
+        let root = scratch("unrecorded");
+        let directory = root.join("2.4.21").join("linux_x64");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        std::fs::write(directory.join("a.klib"), b"a").expect("write a library");
+        let error = libraries_in(std::slice::from_ref(&root), "2.4.21", "linux_x64")
+            .expect_err("nothing records the generator");
+        assert!(
+            error.to_string().contains("generator not recorded"),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
