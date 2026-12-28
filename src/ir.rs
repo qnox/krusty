@@ -100,6 +100,7 @@ pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
+mod read_operands;
 pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
 mod interface_delegation;
 pub use interface_delegation::IrInterfaceDelegationOrigin;
