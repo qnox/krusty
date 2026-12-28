@@ -5,8 +5,9 @@
 //! declared expected type does not accept `null`. The recorded positions become
 //! `Intrinsics.checkNotNullExpressionValue` on the JVM.
 
-use super::{Checker, CheckerScope, TypeInfo};
-use crate::ast::{Expr, ExprId};
+use super::{Checker, CheckerScope, ResolvedPropertyAccess, TypeInfo};
+use crate::ast::{Expr, ExprId, Stmt, StmtId};
+use crate::libraries::PropertyInfo;
 use crate::symbol_resolver::ResolvedMember;
 use crate::types::{Ty, TyKind};
 
@@ -160,6 +161,61 @@ impl Checker<'_> {
         {
             self.guard_platform_value(applied, receiver, PlatformNarrowing::Argument);
         }
+    }
+
+    /// Publish the selected extension property read `expression` after guarding its explicit
+    /// receiver against the receiver parameter its getter declares.
+    pub(super) fn record_guarded_extension_property_get(
+        &mut self,
+        expression: crate::ast::ExprId,
+        access: Box<ResolvedPropertyAccess>,
+    ) {
+        if let Expr::Member { receiver, .. } = *self.file.expr(expression) {
+            let getter = &access.property.getter;
+            let declared = getter
+                .generic_sig
+                .as_ref()
+                .and_then(|signature| signature.receiver);
+            if let Some(applied) = access.property.receiver {
+                self.narrow_extension_receiver(expression, receiver, declared, applied);
+            }
+        }
+        self.record_extension_property_get(expression, access);
+    }
+
+    /// Guard the explicit receiver of the extension property write `stmt` against the receiver
+    /// parameter the setter `declared`, as it is `applied`. A safe write has tested the receiver.
+    pub(super) fn narrow_extension_write_receiver(
+        &mut self,
+        stmt: StmtId,
+        declared: Option<Ty>,
+        applied: Ty,
+    ) {
+        let Stmt::AssignMember {
+            receiver,
+            safe: false,
+            ..
+        } = *self.file.stmt(stmt)
+        else {
+            return;
+        };
+        self.narrow_extension_receiver(receiver, receiver, declared, applied);
+    }
+
+    /// [`Self::narrow_extension_write_receiver`] for a top-level extension property's setter.
+    pub(super) fn narrow_extension_property_write_receiver(
+        &mut self,
+        stmt: StmtId,
+        property: &PropertyInfo,
+    ) {
+        let (Some(setter), Some(applied)) = (property.setter.as_ref(), property.receiver) else {
+            return;
+        };
+        let declared = setter
+            .generic_sig
+            .as_ref()
+            .and_then(|signature| signature.receiver);
+        self.narrow_extension_write_receiver(stmt, declared, applied);
     }
 
     /// A member extension's explicit receiver is the argument of its extension receiver

@@ -201,6 +201,15 @@ impl super::Checker<'_> {
         property: MemberExtensionProperty,
     ) {
         self.record_flexible_member_extension_property(expression, &property);
+        if let crate::ast::Expr::Member { receiver, .. } = *self.file.expr(expression) {
+            let declared = Some(property.declared_receiver);
+            self.narrow_extension_receiver(
+                expression,
+                receiver,
+                declared,
+                property.declared_receiver,
+            );
+        }
         self.mark_extension_receiver_used(expression, property.dispatch_receiver);
         self.mark_context_extension_receiver_used(scope, expression, &property.context_args);
         let type_arguments = self.selected_member_extension_type_arguments(&property);
