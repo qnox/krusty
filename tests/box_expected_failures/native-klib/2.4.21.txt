@@ -71,7 +71,6 @@ inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerNested/passingOuterRef.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/innerClassInEnumEntryClass.kt

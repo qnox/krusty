@@ -450,7 +450,7 @@ impl BodyLowering<'_, '_, '_> {
     /// before the exception check, so a C function that blocks, or calls back into Kotlin on this
     /// or another thread, does not hold every other thread of the program (`kt_native_enter` and
     /// `kt_native_leave`, which also keep this frame's references roots while it is away).
-    fn foreign_call(
+    pub(super) fn foreign_call(
         &mut self,
         call: &mut dyn FnMut(&mut Self) -> Result<Inst, Unsupported>,
     ) -> Result<Option<Value>, Unsupported> {

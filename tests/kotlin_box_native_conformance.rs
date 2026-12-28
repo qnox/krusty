@@ -21,6 +21,8 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/inherited_interface_defaults.rs"]
+mod inherited_interface_defaults;
 #[path = "kotlin_box_native_conformance/overrides.rs"]
 mod overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
@@ -29,6 +31,8 @@ mod projected_library_types;
 mod safepoint_polls;
 #[path = "kotlin_box_native_conformance/thread_allocation_leases.rs"]
 mod thread_allocation_leases;
+#[path = "kotlin_box_native_conformance/starred_receiver_calls.rs"]
+mod starred_receiver_calls;
 
 // Every other file of `tests/kotlin_box_native_conformance/` is a module here: build.rs declares
 // the ones this file does not declare itself, so a new one is a new file and no line of this one.
