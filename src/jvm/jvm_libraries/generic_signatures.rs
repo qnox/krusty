@@ -6,7 +6,9 @@
 //! function's pre-CPS result, and a class's parameters with their bounds.
 
 use super::collection_canonicalization::canonicalize_jvm_collections;
-use super::java_nullability::{java_qualified_type, java_type_nullability, qualify_formal_bound};
+use super::java_nullability::{
+    java_qualified_result, java_qualified_type, java_type_nullability, qualify_formal_bound,
+};
 use super::java_nullness_scope::JavaNullnessScope;
 use super::signature_parser::{
     ordinary_application, parse_qualified_formals, parse_type_with, ClassApplication, ClassSegment,
@@ -659,7 +661,7 @@ impl JvmLibraries {
                 scope,
             );
         }
-        generic.ret = java_qualified_type(
+        generic.ret = java_qualified_result(
             java_collection_return_lower_bound(generic.ret),
             return_nullability,
             &argument_qualifiers.result,

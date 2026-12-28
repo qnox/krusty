@@ -739,3 +739,51 @@ fun keepBoxed(other: Other) { other.useBoxed(other.boxedValue()) }
         compared.reference,
     );
 }
+
+#[test]
+fn jspecify_marked_type_variable_result_stays_flexible_like_kotlinc() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "Checks.java",
+            "package sample;\n\
+             @org.jspecify.annotations.NullMarked public final class Checks {\n\
+                 public static <T extends Throwable> T thrown(Class<T> type, Runnable body) {\n\
+                     return type.cast(new RuntimeException());\n\
+                 }\n\
+                 public static String name() { return \"n\"; }\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Checks
+
+fun thrown(): RuntimeException = Checks.thrown(RuntimeException::class.java) { }
+
+fun thrownByBlock(body: Runnable): RuntimeException = Checks.thrown(RuntimeException::class.java, body)
+
+fun name(): String = Checks.name()
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "MarkedVariable",
+        source,
+        "MarkedVariableKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin facade");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "a null-marked variable result must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}

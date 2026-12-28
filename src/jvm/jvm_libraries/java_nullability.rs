@@ -43,8 +43,13 @@ impl super::JvmLibraries {
         method: &super::super::classreader::MethodSig,
         scope: JavaNullnessScope,
     ) {
-        let qualify = |ty, nullability, qualifiers: &[TypeArgumentQualifier]| {
-            let ty = java_qualified_type(
+        let qualify = |ty, nullability, qualifiers: &[TypeArgumentQualifier], result: bool| {
+            let qualified = if result {
+                java_qualified_result
+            } else {
+                java_qualified_type
+            };
+            let ty = qualified(
                 super::return_types::java_collection_return_lower_bound(ty),
                 nullability,
                 qualifiers,
@@ -62,9 +67,29 @@ impl super::JvmLibraries {
                 *parameter,
                 method.parameter_nullability.get(index).copied().flatten(),
                 qualifiers.parameters.get(index).map_or(&[], Vec::as_slice),
+                false,
             );
         }
-        *ret = qualify(*ret, method.return_nullability, &qualifiers.result);
+        *ret = qualify(*ret, method.return_nullability, &qualifiers.result, true);
+    }
+}
+
+/// A Java member's result type. kotlinc keeps an unannotated bare type variable result flexible
+/// (`T!`) in a null-marked scope, so a platform value check still guards it at the call, where
+/// every other unannotated null-marked reference result is rigid.
+pub(super) fn java_qualified_result(
+    ty: Ty,
+    nullability: Option<JavaNullability>,
+    qualifiers: &[TypeArgumentQualifier],
+    scope: JavaNullnessScope,
+) -> Ty {
+    let bare_variable =
+        scope == JavaNullnessScope::Marked && nullability.is_none() && ty.non_null().is_ty_param();
+    let qualified = java_qualified_type(ty, nullability, qualifiers, scope);
+    if bare_variable {
+        apply_java_nullability(qualified, None)
+    } else {
+        qualified
     }
 }
 
