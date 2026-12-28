@@ -109,6 +109,17 @@ impl KeyPath<'_> {
         java_string_hash(&self.lambda_path(lambda, callee, sibling, argument))
     }
 
+    /// The key of a composable lambda a function returns: kotlinc enters no scope between the
+    /// function and the lambda, so its path is the lambda's signature under the function's.
+    pub(super) fn returned_lambda_key(&self, lambda: &str) -> i32 {
+        java_string_hash(&self.returned_lambda_path(lambda))
+    }
+
+    /// The path `returned_lambda_key` hashes, which the declarations in the lambda extend.
+    pub(super) fn returned_lambda_path(&self, lambda: &str) -> String {
+        format!("fun-{lambda}/{}", self.path())
+    }
+
     /// The path `lambda_key` hashes, which the declarations in the lambda extend.
     pub(super) fn lambda_path(
         &self,
@@ -165,6 +176,23 @@ mod tests {
         assert_eq!(
             card.lambda_key("$anonymous$()Unit", "Box", 1, 0),
             -1215453532
+        );
+    }
+
+    /// Keys kotlinc 2.5.0's Compose plugin gave the lambda `makeContent(text: String):
+    /// @Composable () -> Unit = { Mark(text) }` returns, in a file of the root package.
+    #[test]
+    fn a_returned_lambda_is_keyed_under_its_function() {
+        let make_content = KeyPath {
+            signature: "makeContent(String)ComposableFunction0",
+            package: "",
+            file_name: "Lib.kt",
+            within: None,
+            class: None,
+        };
+        assert_eq!(
+            make_content.returned_lambda_key("$anonymous$()Unit"),
+            2051144105
         );
     }
 
