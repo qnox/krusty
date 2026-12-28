@@ -1383,7 +1383,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             values.push(value);
         }
-        let object = self.allocate(descriptor, instance_size)?;
+        let object = if self.stack_objects.contains(&site) {
+            self.allocate_in_frame(descriptor, instance_size)
+        } else {
+            self.allocate(descriptor, instance_size)?
+        };
         for (value, offset) in values.into_iter().zip(&storage.offsets) {
             self.builder
                 .ins()

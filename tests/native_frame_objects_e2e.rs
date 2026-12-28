@@ -437,3 +437,34 @@ fn captured_var_cells_held_across_suspensions_keep_their_meaning() {
         "MachineCells",
     );
 }
+
+#[test]
+fn a_lambda_passed_to_a_call_that_never_keeps_it_is_not_allocated() {
+    let functions = "fun twice(f: () -> Int): Int = f() + f()\n\
+         var kept: (() -> Int)? = null\n\
+         fun keep(f: () -> Int): Int { kept = f; return f() }\n";
+    let Some(local) = klib_route_allocations(
+        &format!("{functions}fun use(n: Int): Int = twice {{ n + 1 }}\nfun box() = \"OK\"\n"),
+        "LambdaStaysLocal",
+    ) else {
+        return;
+    };
+    let escaping = klib_route_allocations(
+        &format!("{functions}fun use(n: Int): Int = keep {{ n + 1 }}\nfun box() = \"OK\"\n"),
+        "LambdaEscapes",
+    )
+    .expect("the host target was found a moment ago");
+    assert_eq!(
+        escaping,
+        local + 1,
+        "a lambda the callee never keeps must not be allocated"
+    );
+}
+
+#[test]
+fn lambda_arguments_the_callee_does_not_keep_still_behave() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/LambdaArgumentsTheCalleeDoesNotKeep.kt"),
+        "StackLambdas",
+    );
+}

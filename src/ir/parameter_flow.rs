@@ -252,6 +252,17 @@ impl Sites {
                 escape: Escape::IntoResult,
                 ..ParamFlow::NOTHING
             },
+            // Calling a function value runs its body with the arguments and keeps nothing of it,
+            // unless the value is a class of its own that implements the function type: such a
+            // class is not one a consumer may place by this fact (see `frame_class`).
+            IrExpr::InvokeFunction { func, args, .. }
+                if *func == value && !args.contains(&value) =>
+            {
+                ParamFlow {
+                    read: true,
+                    ..ParamFlow::NOTHING
+                }
+            }
             IrExpr::Call {
                 callee,
                 dispatch_receiver: None,

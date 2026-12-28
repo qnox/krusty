@@ -1158,7 +1158,12 @@ impl<'a> FileLowering<'a> {
                     lowering.stack_objects =
                         lowering.stack_constructions(&locals, &lowering.frame_objects);
                 }
-                match initialized_enum {
+                // A lambda handed straight to a call is not held by any local, so a suspend
+                // function's own frame is not what keeps it; the call it is an argument of
+                // ends before the function can suspend.
+                let lambdas = frame_objects::stack_lambda_arguments(lowering.file.ir, body);
+                lowering.stack_objects.extend(lambdas);
+                                match initialized_enum {
                     Some(class) => lowering
                         .enum_initialization_under_the_lock(class, &mut |lowering| {
                             lowering.statement(body)
