@@ -31618,6 +31618,7 @@ impl<'a> Checker<'a> {
                         &direct_supertypes,
                     );
                     self.check_inherited_function_visibility((d, internal), cl, receiver);
+                    self.check_inherited_property_visibility((d, internal), cl, receiver);
                 }
             }
             // Parser-hoisted classifiers nested inside a local class are separate arena

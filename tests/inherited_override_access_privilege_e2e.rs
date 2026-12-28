@@ -31,6 +31,29 @@ fn a_class_is_reported_for_a_less_visible_implementation_it_inherits() {
 }
 
 #[test]
+fn an_inherited_property_is_compared_at_its_getter() {
+    assert_matches_kotlinc(
+        "interface T { val x: Int }\n\
+         interface TV { var y: Int }\n\
+         open class C { protected val x: Int = 1 }\n\
+         open class CO { protected open val x: Int = 1 }\n\
+         open class CI { internal open val x: Int = 1 }\n\
+         open class CV { protected open var y: Int = 1 }\n\
+         open class CS {\n\
+         \x20   open var y: Int = 1\n\
+         \x20       protected set\n\
+         }\n\
+         class E1 : C(), T\n\
+         class E2 : CO(), T\n\
+         class E3 : CI(), T\n\
+         class E4 : CV(), TV\n\
+         class E5 : CS(), TV\n\
+         abstract class E6 : CO(), T\n\
+         val z: T = object : CO(), T {}\n",
+    );
+}
+
+#[test]
 fn a_visible_or_overridden_implementation_is_accepted() {
     assert_accepted(
         "interface T { fun foo() }\n\
