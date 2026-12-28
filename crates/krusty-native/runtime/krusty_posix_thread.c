@@ -115,6 +115,11 @@ void kt_os_thread_bind(KThread *thread) {
     }
 }
 
+KThread *kt_os_thread_record(void) {
+    KOsThread *block = kt_os_thread_self();
+    return block != NULL ? block->record : NULL;
+}
+
 void kt_os_thread_end(void) {
     KOsThread *self = kt_os_thread_self();
     if (self != &kt_main_os_thread && self->mapping == NULL) {

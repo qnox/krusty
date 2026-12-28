@@ -147,7 +147,7 @@ static void kt_lock(void) {
                                  timing ? KT_SLICE_MICROS : KT_RECLAIM_MICROS);
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
         if (state != 0 && timing) {
-            __atomic_store_n(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_or(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
         }
     }
     if (timing) {
@@ -346,14 +346,20 @@ static void kt_acquire(KThread *thread) {
     kt_lock();
     kt_running = thread;
     thread->released = false;
-    KT_PENDING = thread->pending;
+    /* Where each thread has its own slot it was never given up, and the record's copy is only
+       what the collector read. */
+    if (!kt_parallel) {
+        KT_PENDING = thread->pending;
+    }
     thread->pending = NULL;
 }
 
 /* Stop being the holder. The thread's registers and stack pointer are already recorded. */
 static void kt_release(KThread *thread) {
     thread->pending = KT_PENDING;
-    KT_PENDING = NULL;
+    if (!kt_parallel) {
+        KT_PENDING = NULL;
+    }
     thread->released = true;
     kt_running = NULL;
     kt_unlock();
@@ -438,9 +444,22 @@ int32_t kt_initializer_wait(uintptr_t key) {
    foreign call and takes the lock back after the waiter has had a chance to get it: the lock is not
    fair, and without the pause the thread would often win it again before the waiter ran. */
 #if defined(__linux__)
+static void kt_window_park_at(KThread *thread, uintptr_t sp);
+extern uint32_t kt_world_stopping;
+
 void kt_safepoint_yield(uintptr_t sp) {
+    /* Compiled code that runs in an unlocked window polls the same word, and what it is asked to
+       do there is stop for a collection, not hand the lock over: the thread's own record says
+       which state it is in. */
+    KThread *own = kt_os_thread_record();
+    if (own != NULL && own->released) {
+        if (__atomic_load_n(&kt_world_stopping, __ATOMIC_SEQ_CST) != 0) {
+            kt_window_park_at(own, sp);
+        }
+        return;
+    }
     KThread *thread = kt_running;
-    __atomic_store_n(&kt_safepoint_requested, 0, __ATOMIC_RELAXED);
+    __atomic_fetch_and(&kt_safepoint_requested, ~(uint64_t)1, __ATOMIC_RELAXED);
     if (thread->initializer_depth != 0) {
         return;
     }
@@ -764,8 +783,13 @@ KThread *kt_window_open(void) {
         __atomic_add_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
     }
     __atomic_add_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST);
+    /* The record holds a copy so that the collector sees the exception. Where it is the thread's
+       own slot it stays in place: compiled code that opens the window again after a call that
+       raised still has to find it there. */
     thread->pending = KT_PENDING;
-    KT_PENDING = NULL;
+    if (!kt_parallel) {
+        KT_PENDING = NULL;
+    }
     thread->released = true;
     kt_running = NULL;
     kt_unlock();
@@ -785,6 +809,8 @@ static void kt_window_end_count(void) {
    that caller's frame, which lies above the marker below, so the range from the marker covers them. */
 static void kt_window_park_at(KThread *thread, uintptr_t sp) {
     thread->saved_sp = sp;
+    /* An exception in flight is a root, and the collector reads it from the record. */
+    thread->pending = KT_PENDING;
     kt_window_end_count();
     kt_lock();
     __atomic_add_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST);
@@ -829,8 +855,39 @@ __attribute__((noinline, disable_tail_calls)) void kt_window_close(KThread *thre
     kt_window_leave(thread);
 }
 
+/* A job a worker thread runs is compiled code that polls and takes the lock around every runtime
+   call that needs it, so it runs in a window from the start: the thread holds the lock only where
+   the runtime needs it. Only under `-Xnative-parallel`, whose programs bracket those calls. */
+/* A loop's window: opened unless the thread is already in one (a job's, or an enclosing loop's),
+   in which case it answers NULL and the loop leaves the thread as it is. */
+KThread *kt_window_enter(void) {
+    KThread *own = kt_os_thread_record();
+    if (own != NULL && own->released) {
+        return NULL;
+    }
+    return kt_window_open();
+}
+
+void kt_window_exit(KThread *opened) {
+    /* A failed check or an exception path may have taken the lock back already. */
+    if (opened != NULL && opened->released) {
+        kt_window_close(opened);
+    }
+}
+
+KThread *kt_job_window_open(void) { return kt_parallel ? kt_window_open() : NULL; }
+
+void kt_job_window_close(KThread *window) {
+    /* A call that raised stays locked, so the job may end without its window. */
+    if (window != NULL && window->released) {
+        kt_window_close(window);
+    }
+}
+
 void kt_world_stop(void) {
     __atomic_store_n(&kt_world_stopping, 1, __ATOMIC_SEQ_CST);
+    /* Compiled code in a window that polls the lock's request word sees the stop there too. */
+    __atomic_fetch_or(&kt_safepoint_requested, 2, __ATOMIC_SEQ_CST);
     for (;;) {
         uint32_t open = __atomic_load_n(&kt_open_windows, __ATOMIC_SEQ_CST);
         if (open == 0) {
@@ -840,7 +897,10 @@ void kt_world_stop(void) {
     }
 }
 
-void kt_world_resume(void) { __atomic_store_n(&kt_world_stopping, 0, __ATOMIC_SEQ_CST); }
+void kt_world_resume(void) {
+    __atomic_store_n(&kt_world_stopping, 0, __ATOMIC_SEQ_CST);
+    __atomic_fetch_and(&kt_safepoint_requested, ~(uint64_t)2, __ATOMIC_SEQ_CST);
+}
 #else
 /* No other platform runs a thread outside the lock yet, so there is no world to stop. */
 void kt_world_stop(void) {}

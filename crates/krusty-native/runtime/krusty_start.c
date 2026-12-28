@@ -80,6 +80,7 @@ char **kt_process_environment(void) { return kt_envp; }
 __attribute__((weak)) void kt_os_thread_begin(void) {}
 __attribute__((weak)) void kt_os_thread_end(void) {}
 __attribute__((weak)) void kt_os_thread_bind(KThread *thread) { (void)thread; }
+__attribute__((weak)) KThread *kt_os_thread_record(void) { return NULL; }
 
 /* ---- text from outside ------------------------------------------------------------------------
 

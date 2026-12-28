@@ -54,7 +54,7 @@ impl BodyLowering<'_, '_, '_> {
         if !qualifies {
             return Ok(None);
         }
-        let Some(thread) = self.runtime_call_unchecked("kt_window_open", &[], Ty::Long, &[])?
+        let Some(thread) = self.runtime_call_unchecked("kt_window_enter", &[], Ty::Long, &[])?
         else {
             return Err("a window opened without a thread record".into());
         };
@@ -70,8 +70,7 @@ impl BodyLowering<'_, '_, '_> {
         if let Some(opened) = opened {
             self.window = None;
             if !self.terminated {
-                let thread = self.window_thread(opened)?;
-                self.runtime_call_unchecked("kt_window_close", &[Ty::Long], Ty::Unit, &[thread])?;
+                self.runtime_call_unchecked("kt_window_exit", &[Ty::Long], Ty::Unit, &[opened])?;
             }
         }
         Ok(())

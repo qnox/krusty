@@ -319,7 +319,9 @@ static bool kt_worker_process_one(KWorker *worker) {
     KRef function = Kotlin_native_internal_ref_dereferenceExternalRCRef(operation);
     Kotlin_native_internal_ref_releaseExternalRCRef(operation);
     Kotlin_native_internal_ref_disposeExternalRCRef(operation);
+    KThread *window = kt_job_window_open();
     kt_itf__1_function_0(function);
+    kt_job_window_close(window);
     if (KT_PENDING != NULL) {
         KRef thrown = KT_PENDING;
         kt_clear_pending();
@@ -545,7 +547,9 @@ static void kt_worker_run_execute_job(KWorker *worker, void *operation, void *ar
     KRef input = Kotlin_native_internal_ref_dereferenceExternalRCRef(argument);
     Kotlin_native_internal_ref_disposeExternalRCRef(operation);
     Kotlin_native_internal_ref_disposeExternalRCRef(argument);
+    KThread *window = kt_job_window_open();
     KRef output = kt_itf__1_function_1(function, input);
+    kt_job_window_close(window);
     KRef thrown = KT_PENDING;
     if (thrown != NULL) {
         kt_clear_pending();

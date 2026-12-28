@@ -457,6 +457,7 @@ impl BodyLowering<'_, '_, '_> {
         let enter = self.file.import("kt_native_enter", &[], any())?;
         let leave = self.file.import("kt_native_leave", &[any()], Ty::Unit)?;
         let enter = self.func_ref(enter);
+        let taken = self.window_before("kt_native_enter")?;
         let entered = self.builder.ins().call(enter, &[]);
         let thread = self.builder.inst_results(entered)[0];
         let call = call(self)?;
@@ -464,6 +465,7 @@ impl BodyLowering<'_, '_, '_> {
         let leave = self.func_ref(leave);
         self.builder.ins().call(leave, &[thread]);
         self.check_pending()?;
+        self.window_after(taken)?;
         Ok(result)
     }
 
