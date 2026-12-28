@@ -126,7 +126,7 @@ impl Parser<'_> {
             let name = self.ident_or_error("variable name");
             let name_span = self.declaration_name_span;
             self.expect(TokenKind::Colon, "':'");
-            let ty = self.parse_type();
+            let ty = self.parse_declared_type();
             return self.finish_stmt(
                 Stmt::LocalLateinit {
                     name,

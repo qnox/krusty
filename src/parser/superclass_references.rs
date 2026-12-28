@@ -85,6 +85,11 @@ impl Parser<'_> {
                     let (annotation, arguments) = self.parse_annotation();
                     if let Some(annotation) = annotation {
                         self.record_type_annotation_arguments(annotation.span, arguments);
+                        // A supertype is not a declared type.
+                        self.file.type_annotation_repeat_sites.insert(
+                            annotation.span.lo,
+                            crate::ast::TypeAnnotationRepeatSite::Unchecked,
+                        );
                         supertype_annotations.push(annotation);
                     }
                 }

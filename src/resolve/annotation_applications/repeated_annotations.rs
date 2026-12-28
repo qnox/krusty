@@ -2,7 +2,7 @@
 //! `@Repeatable` only once to each place its applications land.
 
 use super::super::Checker;
-use crate::ast::AnnotationRef;
+use crate::ast::{AnnotationRef, TypeAnnotationRepeatSite};
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::{type_name, PropertyAnnotationSites, TypeName};
@@ -74,6 +74,14 @@ impl RepeatedAnnotations {
     }
 }
 
+/// Where a repetition inside a declared type is reported: the first character of the whole type.
+pub(in crate::resolve) fn within_report_span(site: TypeAnnotationRepeatSite) -> Option<Span> {
+    match site {
+        TypeAnnotationRepeatSite::Within(start) => Some(Span::new(start, start + 1)),
+        TypeAnnotationRepeatSite::Unchecked | TypeAnnotationRepeatSite::Written => None,
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn report_repeated_annotation(
         &mut self,
@@ -83,6 +91,14 @@ impl Checker<'_> {
     ) {
         if self.applied_annotations.repeated.discovering || self.is_repeatable_annotation(internal)
         {
+            return;
+        }
+        let written_on = self
+            .file
+            .type_annotation_repeat_sites
+            .get(&annotation.span.lo)
+            .copied();
+        if written_on == Some(TypeAnnotationRepeatSite::Unchecked) {
             return;
         }
         let list = self
@@ -104,7 +120,10 @@ impl Checker<'_> {
         if repeated.is_empty() || self.suppresses_diagnostic("REPEATED_ANNOTATION") {
             return;
         }
-        for span in repeated {
+        for mut span in repeated {
+            if let Some(site) = written_on.and_then(within_report_span) {
+                span = site;
+            }
             self.diags.error_named(
                 span,
                 crate::diag::names::REPEATED_ANNOTATION,

@@ -5,13 +5,30 @@
 //! the parameter list of an annotated function type.
 
 use super::*;
+use crate::ast::TypeAnnotationRepeatSite;
+
+/// The types written directly inside `ty`.
+fn nested_types(ty: &TypeRef) -> impl Iterator<Item = &TypeRef> {
+    ty.arg
+        .as_deref()
+        .into_iter()
+        .chain(&ty.targs)
+        .chain(ty.fun_params.iter())
+        .chain(
+            ty.qualifier_arguments
+                .iter()
+                .flat_map(|segment| segment.arguments.iter()),
+        )
+}
 
 impl Parser<'_> {
     pub(super) fn parse_leading_type_annotations(&mut self) -> Span {
         let mut annotations = Vec::new();
         while self.at(TokenKind::At) {
             let at = self.tok().span.lo;
-            let list = self.annotation_list_at_cursor();
+            let list = annotations
+                .first()
+                .map_or(at, |first: &AnnotationRef| first.at);
             self.bump(); // '@'
             let (name, annotation_span, name_end) = self.parse_annotation_reference();
             // In a type, whitespace before `(` is significant (kotlinc's
@@ -26,7 +43,14 @@ impl Parser<'_> {
                 let arguments = self.parse_annotation_args();
                 self.record_type_annotation_arguments(annotation_span, arguments);
             }
-            self.continue_annotation_list(list, at, annotation_span);
+            if list != at {
+                self.file
+                    .annotation_list_continuations
+                    .insert(annotation_span.lo, list);
+            }
+            self.file
+                .type_annotation_repeat_sites
+                .insert(annotation_span.lo, TypeAnnotationRepeatSite::Unchecked);
             if !name.is_empty() {
                 let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
                 annotations.push(AnnotationRef {
@@ -46,6 +70,49 @@ impl Parser<'_> {
             self.file.type_annotations.insert(span.lo, annotations);
         }
         span
+    }
+
+    /// Parse the type a declaration declares: a parameter's, property's, variable's or result
+    /// type, or a type alias's target.
+    pub(super) fn parse_declared_type(&mut self) -> TypeRef {
+        let ty = self.parse_type();
+        self.note_declared_type(&ty, true);
+        ty
+    }
+
+    /// kotlinc checks a type annotation for repetition only within a declared type. `written`
+    /// says whether the type's own annotations are part of it.
+    pub(super) fn note_declared_type(&mut self, ty: &TypeRef, written: bool) {
+        let outer = self.file.type_annotations.get(&ty.span.lo);
+        let start = outer
+            .and_then(|annotations| annotations.first())
+            .map_or(ty.span.lo, |first| first.at);
+        if written {
+            self.note_type_annotation_sites(ty.span.lo, TypeAnnotationRepeatSite::Written);
+        }
+        let mut pending = Vec::new();
+        pending.extend(nested_types(ty));
+        while let Some(nested) = pending.pop() {
+            // A grouping can leave a nested type starting where the whole type does.
+            if nested.span.lo != ty.span.lo {
+                self.note_type_annotation_sites(
+                    nested.span.lo,
+                    TypeAnnotationRepeatSite::Within(start),
+                );
+            }
+            pending.extend(nested_types(nested));
+        }
+    }
+
+    fn note_type_annotation_sites(&mut self, type_start: u32, site: TypeAnnotationRepeatSite) {
+        let Some(annotations) = self.file.type_annotations.get(&type_start) else {
+            return;
+        };
+        for annotation in annotations {
+            self.file
+                .type_annotation_repeat_sites
+                .insert(annotation.span.lo, site);
+        }
     }
 
     /// Extend a parsed receiver through its enclosing parentheses, keeping its annotations.

@@ -124,7 +124,7 @@ impl Parser<'_> {
         self.expect(TokenKind::LParen, "'('");
         self.skip_semicolons();
         while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
-            let ty = self.parse_type();
+            let ty = self.parse_declared_type();
             receivers.push(Param {
                 name: "_".to_owned(),
                 name_span: None,

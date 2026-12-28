@@ -44,7 +44,15 @@ pub(crate) fn publish_checked_type_use_annotations(
         // applications it owns may report here.
         let owned_ranges = applications
             .iter()
-            .map(|annotation| Span::new(annotation.at, annotation.application_end))
+            .flat_map(|annotation| {
+                // A repetition inside a declared type is reported where that type starts.
+                let report = file
+                    .type_annotation_repeat_sites
+                    .get(&annotation.span.lo)
+                    .copied()
+                    .and_then(super::annotation_applications::within_report_span);
+                std::iter::once(Span::new(annotation.at, annotation.application_end)).chain(report)
+            })
             .collect::<Vec<_>>();
         let selected = file
             .decls

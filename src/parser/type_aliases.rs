@@ -21,7 +21,7 @@ impl Parser<'_> {
             (Vec::new(), Vec::new())
         };
         self.expect(TokenKind::Eq, "'='");
-        let target = self.parse_type();
+        let target = self.parse_declared_type();
         let end = self.t[self.i.saturating_sub(1)].span;
         let declaration_start = self
             .file

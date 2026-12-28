@@ -14,6 +14,7 @@ use crate::types::PropertyAnnotationSite;
 mod classifier_usage;
 mod java_annotations;
 mod repeated_annotations;
+pub(super) use repeated_annotations::within_report_span;
 
 pub(super) use classifier_usage::{emit_annotation_classifier_uses, CheckedAnnotationUse};
 

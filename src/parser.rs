@@ -1819,7 +1819,7 @@ impl<'a> Parser<'a> {
             params = merged;
         }
         let ret = if self.eat(TokenKind::Colon) {
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };

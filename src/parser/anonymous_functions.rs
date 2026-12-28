@@ -81,7 +81,7 @@ impl Parser<'_> {
             );
             let name = self.ident_or_error("parameter name");
             let ty = if self.eat(TokenKind::Colon) {
-                Some(self.parse_type())
+                Some(self.parse_declared_type())
             } else {
                 None
             };
@@ -108,7 +108,7 @@ impl Parser<'_> {
         // once the lambda ExprId exists. A block body ending in `return` has body type `Nothing`, so the
         // checker relies on this annotation rather than the (diverging) body value.
         let ret_ty = if self.eat(TokenKind::Colon) {
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };

@@ -1580,7 +1580,7 @@ impl Parser<'_> {
                 self.skip_semicolons();
                 self.expect(TokenKind::Colon, "':'");
                 self.skip_semicolons();
-                let ty = self.parse_type();
+                let ty = self.parse_declared_type();
                 self.skip_semicolons();
                 // A trailing comma is allowed (`catch (e: E,)`), matching Kotlin's parameter lists.
                 if self.eat(TokenKind::Comma) {
@@ -1641,7 +1641,7 @@ impl Parser<'_> {
                 let name = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
                 let ty = if self.eat(TokenKind::Colon) {
-                    Some(self.parse_type())
+                    Some(self.parse_declared_type())
                 } else {
                     None
                 };

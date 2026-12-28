@@ -71,7 +71,7 @@ impl Parser<'_> {
         let ty = if self.eat(TokenKind::Colon) {
             // `… (':' NL* type)?` — the type may start on the next line, which is where a formatter
             // puts a long generic one. An explicit `;` still ends the declaration.
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };
@@ -177,7 +177,7 @@ impl Parser<'_> {
             {
                 self.bump();
                 let field_ty = if self.eat(TokenKind::Colon) {
-                    Some(self.parse_type())
+                    Some(self.parse_declared_type())
                 } else {
                     None
                 };
@@ -250,7 +250,9 @@ impl Parser<'_> {
                     accessor_keyword.lo,
                     self.t[self.i.saturating_sub(1)].span.hi,
                 ));
-                getter_ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                getter_ty = self
+                    .eat(TokenKind::Colon)
+                    .then(|| self.parse_declared_type());
                 if self.at(TokenKind::Eq) || self.at(TokenKind::LBrace) {
                     getter = Some(self.parse_accessor_body());
                 } else if had_parens {

@@ -37,6 +37,10 @@ pub(super) fn modality_from_modifiers(modifiers: &[String]) -> crate::ast::Modal
     )
 }
 
+/// The one modifier list every `@file:` annotation of a file belongs to. It ends with them: the
+/// first declaration's modifiers open their own list, whatever lies between.
+const FILE_ANNOTATION_LIST: u32 = u32::MAX;
+
 /// The modifier list of the declaration being parsed, accumulated across its `skip_decl_prefix`
 /// runs (a context clause or `companion` may separate them) until the declaration records it.
 #[derive(Default)]
@@ -150,11 +154,9 @@ impl Parser<'_> {
                 let args = self.parse_annotation_args();
                 let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
                 if !qname.is_empty() {
-                    if list != at {
-                        self.file
-                            .annotation_list_continuations
-                            .insert(annotation_span.lo, list);
-                    }
+                    self.file
+                        .annotation_list_continuations
+                        .insert(annotation_span.lo, FILE_ANNOTATION_LIST);
                     let annotation = AnnotationRef {
                         name: qname,
                         at,
@@ -170,13 +172,18 @@ impl Parser<'_> {
                 }
             }
             self.eat(TokenKind::RBracket);
-            self.annotation_list_ends.insert(self.i, list);
             return (None, Vec::new());
         }
         let (qname, annotation_span, name_end) = self.parse_annotation_reference();
         let args = self.parse_annotation_args();
         let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
-        self.continue_annotation_list(list, at, annotation_span);
+        if target == "file" {
+            self.file
+                .annotation_list_continuations
+                .insert(annotation_span.lo, FILE_ANNOTATION_LIST);
+        } else {
+            self.continue_annotation_list(list, at, annotation_span);
+        }
         if target == "file" && !qname.is_empty() {
             let annotation = AnnotationRef {
                 name: qname.clone(),
