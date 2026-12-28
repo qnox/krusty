@@ -1912,7 +1912,8 @@ pub(crate) fn lower_value_classes(
                 match repr_ctx.unboxed_value_class(*receiver, &callable_under) {
                     Some(receiver_class) if receiver_class == *owner => {
                         let argument = args[0];
-                        let argument_value = value_class_equals_argument(&ir.exprs, argument);
+                        let argument_value =
+                            equality::value_class_equals_argument(&ir.exprs, argument);
                         if repr_ctx.unboxed_value_class(argument_value, &callable_under)
                             == Some(*owner)
                         {
@@ -2754,6 +2755,9 @@ pub(crate) fn lower_value_classes(
                         }
                     }
                 }
+            }
+            if let Some(specialized) = equality::specialize_generated_property(&repr_ctx, id) {
+                equalities.push((id, specialized));
             }
             // `==`/`!=` involving a value class. kotlinc compares two values of the SAME value class by
             // their unboxed underlying (`areEqual`/`icmp` — already correct), but a value class against
@@ -3691,27 +3695,6 @@ fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
         }
     }
     Repr::NotVc
-}
-
-/// The actual value passed to the already-selected `equals(Any?)` declaration. Common IR keeps the
-/// checked widening to `Any?`; JVM value-class realization needs the value underneath when two
-/// unboxed instances can compare their carriers directly.
-fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
-    match &exprs[argument as usize] {
-        IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } if type_operand
-            .non_null()
-            .obj_internal()
-            .is_some_and(|classifier| classifier == krusty::types::wk::any()) =>
-        {
-            *arg
-        }
-        _ => argument,
-    }
 }
 
 fn target(t: &Ty, under: &Under) -> Target {

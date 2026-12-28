@@ -1022,12 +1022,9 @@ impl super::Emitter<'_> {
                         self.emit_value(args[0], code);
                         code.newarray(prim_newarray_atype(*element));
                     }
-                    krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty } => {
+                    krusty::ir::IrIntrinsic::GeneratedPropertyEquals { .. } => {
                         let left = args[0];
                         let right = args[1];
-                        if self.emit_value_class_property_equals(*ty, left, right, code) {
-                            return;
-                        }
                         self.emit_value(left, code);
                         self.box_scalar_operand(self.value_ty(left), code);
                         self.emit_value(right, code);
