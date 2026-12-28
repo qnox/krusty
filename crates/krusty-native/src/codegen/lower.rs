@@ -1023,6 +1023,7 @@ impl<'a> FileLowering<'a> {
                     frame_objects: krusty::fx_hash::HashMap::default(),
                     unboxed_from: krusty::fx_hash::HashMap::default(),
                     frame_iterators: krusty::fx_hash::HashSet::default(),
+                    stack_objects: krusty::fx_hash::HashSet::default(),
                     frame_iterator_site: false,
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
@@ -1141,6 +1142,12 @@ impl<'a> FileLowering<'a> {
                 let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
                 lowering.frame_objects = lowering.frame_constructions(body, &locals);
                 lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
+                // A suspend function's locals live in its continuation across a suspension, and a
+                // pointer into the frame would not survive one.
+                if !lowering.file.ir.suspend_funs.contains(&(index as u32)) {
+                    lowering.stack_objects =
+                        lowering.stack_constructions(&locals, &lowering.frame_objects);
+                }
                 lowering.statement(body)
             },
         );
@@ -1259,6 +1266,8 @@ struct BodyLowering<'a, 'b, 'c> {
     unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
     /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
     frame_iterators: krusty::fx_hash::HashSet<u32>,
+    /// The constructions whose object lives in a stack slot of this frame; see `frame_objects`.
+    stack_objects: krusty::fx_hash::HashSet<u32>,
     /// Whether the interface call being lowered is an `iterator()` call of `frame_iterators`: the
     /// runtime arm of that call builds its iterator in the frame, the arm of a program's own class
     /// answers through its stub as before.
@@ -2176,6 +2185,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .collect();
                 let placement = match self.frame_objects.get(&id) {
                     Some(&local) => frame_objects::Placement::Frame { local },
+                    None if self.stack_objects.contains(&id) => frame_objects::Placement::Stack,
                     None => frame_objects::Placement::Heap,
                 };
                 self.construction(
