@@ -308,6 +308,26 @@ impl CallArgKind {
         matches!(self, Self::Spread(_))
     }
 
+    /// The `candidates` a call with these arguments chooses among. `*array` can only be applied
+    /// in a vararg position, so beside a `vararg` declaration a spread call admits no other. A
+    /// family without one is kept whole, for the caller to report the spread.
+    pub(crate) fn spread_candidates<'f>(
+        args: &[Self],
+        candidates: &'f [crate::libraries::FunctionInfo],
+    ) -> std::borrow::Cow<'f, [crate::libraries::FunctionInfo]> {
+        if !args.iter().any(Self::is_spread)
+            || !candidates.iter().any(|candidate| candidate.call_sig.vararg)
+        {
+            return candidates.into();
+        }
+        candidates
+            .iter()
+            .filter(|candidate| candidate.call_sig.vararg)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into()
+    }
+
     pub(crate) fn is_lambda_literal(&self) -> bool {
         matches!(self, Self::LambdaLiteral(_))
     }
