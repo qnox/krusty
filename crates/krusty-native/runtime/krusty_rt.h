@@ -1045,7 +1045,7 @@ kt_char kt_string_last(KRef self);
 
 /* A string LITERAL, interned: equal literals are ONE object, as Kotlin promises. `slot` is a static
    per distinct text; see the definition for why the root is registered before the allocation. */
-KRef kt_string_literal(const char *bytes, kt_int length, KRef *slot);
+KT_NEVER_THROWS KRef kt_string_literal(const char *bytes, kt_int length, KRef *slot);
 
 /* `Any?.toString()` — also what a string template calls on each interpolated value. */
 KRef kt_to_string(KRef value);
@@ -1383,18 +1383,18 @@ kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
 kt_float  Kotlin_native_int_bits_to_float(kt_int bits);
 kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
-KRef kt_box_byte(kt_byte value);
-KRef kt_box_short(kt_short value);
-KRef kt_box_int(kt_int value);
-KRef kt_box_long(kt_long value);
-KRef kt_box_char(kt_char value);
-KRef kt_box_boolean(kt_boolean value);
-KRef kt_box_float(kt_float value);
-KRef kt_box_double(kt_double value);
-KRef kt_box_ubyte(kt_byte value);
-KRef kt_box_ushort(kt_short value);
-KRef kt_box_uint(kt_int value);
-KRef kt_box_ulong(kt_long value);
+KT_NEVER_THROWS KRef kt_box_byte(kt_byte value);
+KT_NEVER_THROWS KRef kt_box_short(kt_short value);
+KT_NEVER_THROWS KRef kt_box_int(kt_int value);
+KT_NEVER_THROWS KRef kt_box_long(kt_long value);
+KT_NEVER_THROWS KRef kt_box_char(kt_char value);
+KT_NEVER_THROWS KRef kt_box_boolean(kt_boolean value);
+KT_NEVER_THROWS KRef kt_box_float(kt_float value);
+KT_NEVER_THROWS KRef kt_box_double(kt_double value);
+KT_NEVER_THROWS KRef kt_box_ubyte(kt_byte value);
+KT_NEVER_THROWS KRef kt_box_ushort(kt_short value);
+KT_NEVER_THROWS KRef kt_box_uint(kt_int value);
+KT_NEVER_THROWS KRef kt_box_ulong(kt_long value);
 
 kt_byte    kt_unbox_byte(KRef value);
 kt_short   kt_unbox_short(KRef value);
@@ -1532,7 +1532,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
 KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
-kt_boolean kt_has_no_interface_table(KRef object);
+KT_NEVER_THROWS kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */
