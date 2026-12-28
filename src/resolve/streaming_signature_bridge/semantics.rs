@@ -1178,19 +1178,21 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             let argument_names = Self::written_argument_names(arguments);
             if let Some((result, _)) = self.dispatched_member_extension_call(
                 scope,
-                origin,
-                receiver,
-                spelling,
-                super::lookups::SignatureMemberExtensionArguments {
-                    arguments: &argument_kinds,
-                    names: argument_names.as_deref(),
-                    explicit_type_arguments: &resolved_type_arguments,
-                    trailing_lambda,
+                super::super::DispatchedMemberExtension {
+                    origin,
+                    extension_receiver: receiver,
+                    spelling: spelling,
+                    arguments: super::lookups::SignatureMemberExtensionArguments {
+                        arguments: &argument_kinds,
+                        names: argument_names.as_deref(),
+                        explicit_type_arguments: &resolved_type_arguments,
+                        trailing_lambda,
+                    },
+                    constraint: super::super::CallResultConstraint::direct(
+                        expected.map(crate::fir::ResolvedTy::get),
+                    ),
+                    selection: super::super::MemberExtensionSelection::All,
                 },
-                super::super::CallResultConstraint::direct(
-                    expected.map(crate::fir::ResolvedTy::get),
-                ),
-                super::super::MemberExtensionSelection::All,
                 demand,
             )? {
                 return Ok(result);
@@ -3233,17 +3235,19 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     .collect::<Vec<_>>();
                 if let Some((result, declaration)) = self.dispatched_member_extension_call(
                     scope,
-                    origin,
-                    receiver.get(),
-                    spelling,
-                    super::lookups::SignatureMemberExtensionArguments {
-                        arguments: &argument_kinds,
-                        names: argument_names.as_deref(),
-                        explicit_type_arguments: &type_arguments,
-                        trailing_lambda,
+                    super::super::DispatchedMemberExtension {
+                        origin,
+                        extension_receiver: receiver.get(),
+                        spelling,
+                        arguments: super::lookups::SignatureMemberExtensionArguments {
+                            arguments: &argument_kinds,
+                            names: argument_names.as_deref(),
+                            explicit_type_arguments: &type_arguments,
+                            trailing_lambda,
+                        },
+                        constraint: result_constraint,
+                        selection: super::super::MemberExtensionSelection::All,
                     },
-                    result_constraint,
-                    super::super::MemberExtensionSelection::All,
                     demand,
                 )? {
                     return Ok(crate::fir::ResolvedMemberCall {

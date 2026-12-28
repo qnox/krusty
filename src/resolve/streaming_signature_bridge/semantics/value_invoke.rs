@@ -126,16 +126,18 @@ impl ProductionSignatureSemantics<'_> {
             .collect::<Vec<_>>();
         if let Some((result, _)) = self.dispatched_member_extension_call(
             scope,
-            origin,
-            callee.get(),
-            "invoke",
-            super::super::lookups::SignatureMemberExtensionArguments {
-                arguments: &argument_kinds,
-                names: argument_names.as_deref(),
-                ..Default::default()
+            super::super::super::DispatchedMemberExtension {
+                origin,
+                extension_receiver: callee.get(),
+                spelling: "invoke",
+                arguments: super::super::lookups::SignatureMemberExtensionArguments {
+                    arguments: &argument_kinds,
+                    names: argument_names.as_deref(),
+                    ..Default::default()
+                },
+                constraint: super::super::super::CallResultConstraint::None,
+                selection: super::super::super::MemberExtensionSelection::Operators,
             },
-            super::super::super::CallResultConstraint::None,
-            super::super::super::MemberExtensionSelection::Operators,
             demand,
         )? {
             return Ok(crate::fir::InvokeSelection::Selected(result));
