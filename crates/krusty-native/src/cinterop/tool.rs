@@ -182,7 +182,7 @@ pub fn target_sysroot(target: NativeTarget) -> Result<PathBuf, CinteropError> {
 fn build_below_sysroot(
     options: &CinteropOptions,
     sysroot: PathBuf,
-    c_library: Option<ImportLibrary>,
+    c_library: Vec<ImportLibrary>,
 ) -> Result<PathBuf, CinteropError> {
     let def =
         match &options.def {
@@ -333,7 +333,8 @@ mod tests {
         );
         options.def = Some(def);
         options.no_pack = true;
-        let written = build_below_sysroot(&options, sysroot, None).expect("builds the library");
+        let written =
+            build_below_sysroot(&options, sysroot, Vec::new()).expect("builds the library");
         let manifest =
             std::fs::read_to_string(written.join("default/manifest")).expect("the manifest");
         assert!(

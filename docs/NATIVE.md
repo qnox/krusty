@@ -213,6 +213,14 @@ Which programs depend on a C library at run time follows Go and its cgo mode:
   cgo does. Its threads must then start through `pthread_create`, so that libc has per-thread
   state for C code on every thread. The runtime's thread-start entry is the one switch between the
   two modes.
+- **Loading a library at run time** (`dlopen`, `dlsym`, `dlclose`) is a call only a dynamic loader
+  can serve, so a program that reaches one is dynamic too. The trigger is reachability, as for
+  every C library call: the target's C library facts carry `libc.so.6`, `libpthread.so.0` and
+  `libdl.so.2` (glibc 2.19, the oldest the target supports, keeps `dlopen` and `dlsym` in the last
+  two; newer releases keep them as stubs of the same symbols), and the link imports a name from
+  them only when nothing else defines it. A program that never calls them stays static, and
+  `-ldl` alone changes nothing. The library it loads is the program's own business: it is
+  found by the loader at run time.
 - **macOS and Windows** have no stable system-call ABI, so programs there always import
   `libSystem` or `kernel32` dynamically, as Go programs do.
 

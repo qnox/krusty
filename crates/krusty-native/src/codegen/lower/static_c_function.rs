@@ -60,7 +60,13 @@ impl FileLowering<'_> {
         };
         let params = super::super::super::captures::carried_parameters(self.ir, function);
         let ret = self.ir.functions[function as usize].ret;
-        for ty in params.iter().chain([&ret]) {
+        // A `Unit` result is C's `void`: nothing crosses.
+        let returns_unit = ret == Ty::Unit
+            || ret
+                .nominal_classifier()
+                .is_some_and(|name| name.matches("kotlin/Unit"));
+        let crossing = params.iter().chain((!returns_unit).then_some(&ret));
+        for ty in crossing {
             if matches!(self.carrier(*ty), Carrier::Ref)
                 && !ty
                     .non_null()
