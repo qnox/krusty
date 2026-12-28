@@ -221,6 +221,23 @@ impl Checker<'_> {
         policy_depth
     }
 
+    /// Check a typealias's own annotation applications, which run under the declaration policies
+    /// the caller pushed.
+    pub(super) fn check_type_alias_annotation_applications(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        alias: &crate::ast::TypeAliasDecl,
+    ) {
+        for (annotation, arguments) in alias.annotations.iter().zip(&alias.annotation_args) {
+            self.check_non_property_annotation_application(
+                scope,
+                annotation,
+                arguments,
+                AnnotationHostKind::TypeAlias,
+            );
+        }
+    }
+
     pub(super) fn check_type_parameter_annotation_application(
         &mut self,
         scope: &CheckerScope<'_>,

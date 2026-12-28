@@ -48,6 +48,11 @@ pub(super) fn facade_source_ordered_members(
             if let Some(&order) = annotation_markers.get(&function) {
                 return ((order, 2), FacadeMember::Function(function));
             }
+            // kotlinc appends the markers of the file's typealiases after every declared member,
+            // in the order it met the aliases.
+            if ir.is_jvm_type_alias_annotation_marker(function) {
+                return ((u32::MAX - 1, 0), FacadeMember::Function(function));
+            }
             let order = ir
                 .facts(function)
                 .source_order

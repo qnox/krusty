@@ -85,6 +85,8 @@ fn declaration_name_query_jvm_preserves_snapshot_ownership_and_unknown_metadata(
                 expansion_spelling: Default::default(),
                 decl_order: 0,
                 nested: false,
+
+                annotations: Default::default(),
             };
             let (d1, d2) =
                 crate::metadata::builder::build_package(&[], &[], &[alias], (None, &[]), true);

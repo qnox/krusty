@@ -310,6 +310,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         plugin_extended_signatures: _,
         property_annotation_markers: _,
         jvm_package_property_annotation_markers: _,
+        jvm_type_alias_annotation_markers: _,
         public_abi_annotation_implementations: _,
         annotation_element_defaults: _,
         super_constructor_default_arguments: _,

@@ -50,6 +50,8 @@ fn declaration_name_query_klib_keeps_alias_without_a_target_shape() {
                 expansion_spelling: Default::default(),
                 decl_order: 0,
                 nested: false,
+
+                annotations: Default::default(),
             }],
         },
         &[],

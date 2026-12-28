@@ -318,6 +318,17 @@ pub(super) fn publish(
                     visibility: header.visibility,
                     expansion_spelling: alias.expansion_spelling.clone(),
                     source_order,
+                    annotations: crate::ir::DeclarationAnnotations::from_resolved(
+                        index
+                            .declaration_applied_annotations(declaration)
+                            .iter()
+                            .map(|application| {
+                                let retention = index
+                                    .checked_annotation_retention(application.annotation)
+                                    .expect("a checked alias annotation has retention");
+                                (application, retention)
+                            }),
+                    ),
                 });
             }
             DeclarationKind::Classifier

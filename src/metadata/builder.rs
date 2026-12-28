@@ -914,6 +914,9 @@ pub struct TypeAliasMeta {
     pub decl_order: usize,
     /// Declared in a classifier. Nested aliases are a language 2.3 metadata shape.
     pub nested: bool,
+    /// The alias's own checked annotations (`TypeAlias.annotation`, with `HAS_ANNOTATIONS` in its
+    /// flags).
+    pub annotations: crate::metadata::MetadataAnnotations,
 }
 
 /// A declaration's visibility as the flag words' bits 1-3 hold it (before the shift).
@@ -939,8 +942,9 @@ pub(crate) fn type_alias_pb(
 ) -> Pb {
     let mut p = Pb::new();
     let vis = visibility_bits(alias.visibility);
-    if vis != 3 {
-        p.field_varint(1, vis << 1); // TypeAlias.flags = 1 (elided at the public default 6)
+    let flags = (vis << 1) | u64::from(alias.annotations.declares_annotations());
+    if flags != 3 << 1 {
+        p.field_varint(1, flags); // TypeAlias.flags = 1 (elided at the public default 6)
     }
     p.field_varint(2, st.local(&alias.name) as u64); // TypeAlias.name = 2
 
@@ -976,6 +980,12 @@ pub(crate) fn type_alias_pb(
     st.put_type(&mut p, 4, 5, &underlying); // TypeAlias.underlying_type(_id) = 4 / 5
     let expanded = type_pb_declared(st, alias.expansion, &alias.expansion_spelling, &tps);
     st.put_type(&mut p, 6, 7, &expanded); // TypeAlias.expanded_type(_id) = 6 / 7
+                                          // TypeAlias.annotation = 8, interned after the alias's types. It is a core field, so every
+                                          // language level writes it, unlike the declaration annotations `AnnotationsInMetadata` added.
+    let field = AnnotationSite::TypeAlias.field(st.uses_legacy_klib_annotation_fields());
+    for annotation in alias.annotations.records() {
+        p.repeated_message(field, &annotation_pb(st, annotation));
+    }
     requirements.write_definitely_non_null(
         &mut p,
         spelling_contains_definitely_non_null_type(&alias.expansion_spelling),

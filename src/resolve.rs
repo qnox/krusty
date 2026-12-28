@@ -23503,7 +23503,15 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             c.check_declaration_type_parameter_annotations(scope, declaration_start);
         }
     }
-
+    // A typealias has no `Decl` node. The annotation-publication fragment folds the applications
+    // of each selected one here, and the metadata handoff reads them back by declaration identity.
+    if fragment.is_declaration_annotations() && !capture_discovery {
+        for alias in file.type_alias_decls.clone() {
+            if selected_declarations.is_some_and(|selected| selected.contains(&alias.span)) {
+                c.fold_type_alias_annotations(scope, &alias);
+            }
+        }
+    }
     if fragment.is_type_use_annotations() {
         c.check_owned_type_use_annotations(scope, None);
     }
