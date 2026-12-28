@@ -162,12 +162,13 @@ fun t() = f { x -> Any() }\n";
         source,
         &[
             &[
-            "11:11: error: overload resolution ambiguity between candidates:",
-            "fun f(g: (Int) -> Double): Int",
-            "fun f(g: (String) -> Float): Int",
-            "fun <T> f(g: (Nothing) -> T): Int",
+                "11:11: error: overload resolution ambiguity between candidates:",
+                "fun f(g: (Int) -> Double): Int",
+                "fun f(g: (String) -> Float): Int",
+                "fun <T> f(g: (Nothing) -> T): Int",
+            ],
+            &["11:15: error: cannot infer type for value parameter 'x'. Specify it explicitly."],
         ],
-        &["11:15: error: cannot infer type for value parameter 'x'. Specify it explicitly."]],
     );
 }
 
