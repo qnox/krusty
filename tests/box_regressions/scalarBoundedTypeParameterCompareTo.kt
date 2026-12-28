@@ -1,6 +1,6 @@
 // `compareTo` on a receiver typed by a type parameter bounded by a builtin scalar selects that
 // scalar's declaration, so it compares as the declaring scalar.
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Wrapped<T : Int>(val x: T) : Comparable<Wrapped<T>> {
     override fun compareTo(other: Wrapped<T>): Int = x.compareTo(other.x)
 }
