@@ -19,6 +19,7 @@ mod compiled_module_classes;
 mod default_bridge;
 mod lambda_node;
 mod lambda_route;
+mod plugin_markers;
 use lambda_node::{callable_reference_template, LambdaCapture};
 mod regenerated_objects;
 pub(super) use compiled_module_callee::{compile_inline_callees, CompiledInlineCallees};
@@ -329,13 +330,14 @@ impl Emitter<'_> {
                 return InlineCallOutcome::HandledWithError;
             }
         };
+        let with_plugin_markers = self.reified_with_plugin_markers(call_expression, &body, reified);
         let inline_call = ClasspathInlineCall {
             call_expression,
             target: &target,
             args,
             leading_non_argument_operands,
             body: &body,
-            reified,
+            reified: with_plugin_markers.as_ref().unwrap_or(reified),
             defaults: defaults.as_ref(),
         };
         self.inline_call_with_body(&inline_call, base, code)

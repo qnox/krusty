@@ -47,6 +47,13 @@ enum Repoint {
         placeholder: usize,
         argument: String,
     },
+    /// A plugin-defined operation: the placeholder becomes the plugin's `nodes` and the `removed`
+    /// instructions after it (the magic call and the stub the plugin consumes) go.
+    Plugin {
+        placeholder: usize,
+        removed: Vec<usize>,
+        nodes: Vec<Node>,
+    },
     /// A concrete `catch (e: T)`: rewrite every agreeing typed entry of this handler to `class`.
     Catch { class: String },
     /// A concrete enum operation: `placeholder` is replaced by `with`, and `consumed` (the rest of
@@ -239,6 +246,15 @@ pub(super) fn specialize(
                 replacements.push((*placeholder, with.clone()));
                 replacements.push((*consumed, Vec::new()));
             }
+            Repoint::Plugin {
+                placeholder,
+                removed,
+                nodes,
+            } => {
+                erase_marker(&mut replacements, marker);
+                replacements.push((*placeholder, nodes.clone()));
+                replacements.extend(removed.iter().map(|&at| (at, Vec::new())));
+            }
             Repoint::TypeOf {
                 placeholder,
                 argument,
@@ -295,7 +311,9 @@ fn plan(
             pushed_int(node.nodes.get(operation)).ok_or(InlineError::MalformedReifiedMarker)?;
         let argument = loaded_string(node.nodes.get(name_instruction))
             .ok_or(InlineError::MalformedReifiedMarker)?;
-        let repoint = if mode == TYPE_OF_MARKER {
+        let repoint = if let Some(plugin) = plugin_repoint(node, call, mode, argument, arguments)? {
+            plugin
+        } else if mode == TYPE_OF_MARKER {
             let placeholder = call + 1;
             if !matches!(
                 node.nodes.get(placeholder),
@@ -368,6 +386,136 @@ fn plan(
         });
     }
     Ok(markers)
+}
+
+/// One plugin-defined operation a body performs: the marker string it loads and the reified
+/// parameter (`T`, or `T?`) it applies to, so a call site builds code only for operations the
+/// body actually contains.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginMarkerUse {
+    pub marker: String,
+    pub parameter: String,
+}
+
+/// Every plugin-defined operation of `node`.
+pub fn plugin_marker_uses(node: &MethodNode) -> Vec<PluginMarkerUse> {
+    let mut uses = Vec::new();
+    for (call, entry) in node.nodes.iter().enumerate() {
+        let Node::Insn(Insn::Method { owner, name, .. }) = entry else {
+            continue;
+        };
+        if owner != INTRINSICS || name != "reifiedOperationMarker" || call < 2 {
+            continue;
+        }
+        let (
+            Some(TYPE_OF_MARKER),
+            Some(parameter),
+            Some(Node::Insn(Insn::Op(0x01))),
+            Some(marker),
+            Some(Node::Insn(Insn::Method { owner, name, .. })),
+        ) = (
+            pushed_int(node.nodes.get(call - 2)),
+            loaded_string(node.nodes.get(call - 1)),
+            node.nodes.get(call + 1),
+            loaded_string(node.nodes.get(call + 2)),
+            node.nodes.get(call + 3),
+        )
+        else {
+            continue;
+        };
+        if owner == MAGIC_API_INTRINSICS && name == MAGIC_API_CALL {
+            uses.push(PluginMarkerUse {
+                marker: marker.to_owned(),
+                parameter: parameter.to_owned(),
+            });
+        }
+    }
+    uses
+}
+
+const MAGIC_API_INTRINSICS: &str = "kotlin/jvm/internal/MagicApiIntrinsics";
+const MAGIC_API_CALL: &str = "voidMagicApiCall";
+const MAGIC_API_DESCRIPTOR: &str = "(Ljava/lang/Object;)V";
+
+/// The rewrite a plugin supplied for the operation marker at `call`, kotlinc's
+/// `ReifiedTypeInliner.processPlugin`: the marker is followed by the `aconst_null` placeholder, the
+/// plugin's marker string and a call to `MagicApiIntrinsics.voidMagicApiCall`. A marker string no
+/// plugin answers for stays an ordinary `typeOf` marker.
+fn plugin_repoint(
+    node: &MethodNode,
+    call: usize,
+    mode: i32,
+    argument: &str,
+    arguments: &ReifiedArguments,
+) -> Result<Option<Repoint>, InlineError> {
+    if mode != TYPE_OF_MARKER || arguments.plugin_markers.is_empty() {
+        return Ok(None);
+    }
+    let (
+        Some(Node::Insn(Insn::Op(0x01))),
+        Some(key),
+        Some(Node::Insn(Insn::Method {
+            op,
+            owner,
+            name,
+            desc,
+            interface,
+        })),
+    ) = (
+        node.nodes.get(call + 1),
+        loaded_string(node.nodes.get(call + 2)),
+        node.nodes.get(call + 3),
+    )
+    else {
+        return Ok(None);
+    };
+    if *op != INVOKESTATIC
+        || owner != MAGIC_API_INTRINSICS
+        || name != MAGIC_API_CALL
+        || desc != MAGIC_API_DESCRIPTOR
+        || *interface
+    {
+        return Ok(None);
+    }
+    let Some(by_parameter) = arguments.plugin_markers.get(key) else {
+        return Ok(None);
+    };
+    // The plugin planned nothing for this argument (a type it cannot build a serializer for, or a
+    // parameter the host forwards): the body keeps its library `typeOf` form.
+    let Some(rewrite) = by_parameter.get(argument) else {
+        return Ok(None);
+    };
+    let removed = (call + 2..=call + 3 + rewrite.consumed).collect::<Vec<_>>();
+    if call + 3 + rewrite.consumed >= node.nodes.len() {
+        return Err(InlineError::MalformedReifiedMarker);
+    }
+    let slot = if rewrite.reads_loaded_operand {
+        match node.nodes.get(call + 4) {
+            Some(Node::Insn(Insn::Var { op: ALOAD, slot })) => Some(*slot),
+            _ => return Err(InlineError::MalformedReifiedMarker),
+        }
+    } else {
+        None
+    };
+    let nodes = rewrite
+        .nodes
+        .iter()
+        .map(|entry| match (entry, slot) {
+            (
+                Node::Insn(Insn::Var {
+                    op,
+                    slot: crate::jvm::reified_arguments::PLUGIN_OPERAND_SLOT,
+                }),
+                Some(slot),
+            ) => Node::Insn(Insn::Var { op: *op, slot }),
+            _ => entry.clone(),
+        })
+        .collect();
+    Ok(Some(Repoint::Plugin {
+        placeholder: call + 1,
+        removed,
+        nodes,
+    }))
 }
 
 /// Remove the three instructions of a consumed marker, as kotlinc's `processReifyMarker` does.
@@ -679,7 +827,7 @@ fn method(op: u8, owner: &str, name: &str, desc: &str) -> Insn {
 #[cfg(test)]
 mod tests {
     use crate::fx_hash::HashMap;
-    use crate::jvm::reified_arguments::NoEnumEntriesReads;
+    use crate::jvm::reified_arguments::{NoEnumEntriesReads, PluginMarkerRewrite};
 
     use super::*;
     use crate::jvm::method_node::TryCatchBlock;
@@ -903,6 +1051,132 @@ mod tests {
         assert!(matches!(
             node.nodes.as_slice(),
             [Node::Insn(Insn::Ldc(Constant::Class(class)))] if class == "java/lang/String"
+        ));
+    }
+
+    fn plugin_marker_body(key: &str, stub: Vec<Node>) -> MethodNode {
+        let mut node = MethodNode::new(0x0008, "serializer", "()Ljava/lang/Object;");
+        node.nodes = marker("T", TYPE_OF_MARKER);
+        node.nodes.push(Node::Insn(Insn::Op(0x01)));
+        node.nodes
+            .push(Node::Insn(Insn::Ldc(Constant::String(key.into()))));
+        node.nodes.push(Node::Insn(method(
+            INVOKESTATIC,
+            MAGIC_API_INTRINSICS,
+            MAGIC_API_CALL,
+            MAGIC_API_DESCRIPTOR,
+        )));
+        node.nodes.extend(stub);
+        node.nodes.push(Node::Insn(Insn::Op(0xb0)));
+        node
+    }
+
+    fn plugin_arguments(key: &str, rewrite: PluginMarkerRewrite) -> ReifiedArguments {
+        ReifiedArguments {
+            plugin_markers: HashMap::from_iter([(
+                key.to_owned(),
+                HashMap::from_iter([("T".to_owned(), rewrite)]),
+            )]),
+            ..Default::default()
+        }
+    }
+
+    fn live(node: &MethodNode) -> Vec<&Node> {
+        node.nodes
+            .iter()
+            .filter(|entry| !matches!(entry, Node::Insn(Insn::Op(0x00))))
+            .collect()
+    }
+
+    #[test]
+    fn a_plugin_marker_is_replaced_by_the_plugins_code_and_its_stub_call_goes() {
+        let key = "plugin.simple";
+        let stub = vec![Node::Insn(method(
+            INVOKESTATIC,
+            "p/Stub",
+            "serializer",
+            "(Lkotlin/reflect/KType;)Ljava/lang/Object;",
+        ))];
+        let mut node = plugin_marker_body(key, stub);
+        let arguments = plugin_arguments(
+            key,
+            PluginMarkerRewrite {
+                consumed: 1,
+                reads_loaded_operand: false,
+                nodes: vec![Node::Insn(Insn::Field {
+                    op: GETSTATIC,
+                    owner: "p/Serial".into(),
+                    name: "INSTANCE".into(),
+                    desc: "Lp/Serial;".into(),
+                })],
+            },
+        );
+
+        specialize(&mut node, &arguments, &mut NoEnumEntriesReads).expect("rewrites the marker");
+
+        assert!(matches!(
+            live(&node).as_slice(),
+            [
+                Node::Insn(Insn::Field { owner, name, .. }),
+                Node::Insn(Insn::Op(0xb0)),
+            ] if owner == "p/Serial" && name == "INSTANCE"
+        ));
+    }
+
+    #[test]
+    fn a_plugin_rewrite_reads_the_local_its_stub_loaded() {
+        let key = "plugin.withModule";
+        let stub = vec![
+            Node::Insn(Insn::Var { op: ALOAD, slot: 7 }),
+            Node::Insn(Insn::Op(0x5f)),
+            Node::Insn(method(
+                INVOKESTATIC,
+                "p/Stub",
+                "serializer",
+                "(Lp/Module;Lkotlin/reflect/KType;)Ljava/lang/Object;",
+            )),
+        ];
+        let mut node = plugin_marker_body(key, stub);
+        let arguments = plugin_arguments(
+            key,
+            PluginMarkerRewrite {
+                consumed: 3,
+                reads_loaded_operand: true,
+                nodes: vec![Node::Insn(Insn::Var {
+                    op: ALOAD,
+                    slot: crate::jvm::reified_arguments::PLUGIN_OPERAND_SLOT,
+                })],
+            },
+        );
+
+        specialize(&mut node, &arguments, &mut NoEnumEntriesReads).expect("rewrites the marker");
+
+        assert!(matches!(
+            live(&node).as_slice(),
+            [
+                Node::Insn(Insn::Var { op: ALOAD, slot: 7 }),
+                Node::Insn(Insn::Op(0xb0)),
+            ]
+        ));
+    }
+
+    #[test]
+    fn a_marker_string_no_plugin_answers_for_stays_a_type_of_marker() {
+        let mut node = plugin_marker_body("other.simple", Vec::new());
+        let arguments = ReifiedArguments {
+            plugin_markers: HashMap::from_iter([("plugin.simple".to_owned(), HashMap::default())]),
+            type_of: HashMap::from_iter([(
+                "T".to_owned(),
+                vec![TypeOfInsn::LdcClass("java/lang/String".to_owned())],
+            )]),
+            ..Default::default()
+        };
+
+        specialize(&mut node, &arguments, &mut NoEnumEntriesReads).expect("specializes typeOf");
+
+        assert!(matches!(
+            &node.nodes[3],
+            Node::Insn(Insn::Ldc(Constant::Class(class))) if class == "java/lang/String"
         ));
     }
 

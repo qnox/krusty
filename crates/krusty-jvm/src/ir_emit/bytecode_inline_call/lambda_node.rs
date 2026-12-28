@@ -1499,7 +1499,11 @@ impl Emitter<'_> {
         false
     }
 
-    fn read_scratch(&self, scratch: &CodeBuilder, descriptor: &str) -> Option<MethodNode> {
+    pub(super) fn read_scratch(
+        &self,
+        scratch: &CodeBuilder,
+        descriptor: &str,
+    ) -> Option<MethodNode> {
         let code_len = scratch.bytes.len();
         let handlers: Vec<ExcEntry> = scratch
             .resolved_exceptions()

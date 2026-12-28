@@ -12,6 +12,27 @@ pub struct ReifiedArguments {
     pub reference: crate::kotlin_version::ReferenceProfile,
     pub classes: HashMap<String, ReifiedArgument>,
     pub type_of: HashMap<String, Vec<crate::jvm::type_of::TypeOfInsn>>,
+    /// What a plugin replaces its magic-call markers with, by the marker string the body loads and
+    /// then by the reified parameter's name (`T`, or `T?` for the nullable form).
+    pub plugin_markers: HashMap<String, HashMap<String, PluginMarkerRewrite>>,
+}
+
+/// Where a plugin-defined marker's rewrite finds the local its stub call read. The rewrite's nodes
+/// name it with this slot and the inliner substitutes the real one.
+pub const PLUGIN_OPERAND_SLOT: u16 = u16::MAX;
+
+/// One plugin-defined reified operation at one call site. kotlinc's inliner finds
+/// `reifiedOperationMarker; aconst_null; ldc <marker>; MagicApiIntrinsics.voidMagicApiCall` in a
+/// body, asks the plugin that owns the marker string what replaces it, and removes the operation
+/// marker, the placeholder, the magic call and the stub the plugin consumes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginMarkerRewrite {
+    /// The instructions after the magic call the rewrite consumes: the stub call that the plugin's
+    /// code replaces, preceded by whatever the stub reads.
+    pub consumed: usize,
+    /// The first consumed instruction loads a local, which the rewrite's nodes may read back.
+    pub reads_loaded_operand: bool,
+    pub nodes: Vec<crate::jvm::method_node::Node>,
 }
 
 /// The call-site value of one reified type parameter of an inline body.

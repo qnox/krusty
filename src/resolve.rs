@@ -1533,6 +1533,9 @@ pub struct TypeInfo {
     /// Selected argument slots and the declaration-owned default flags of that same mapping.
     /// `None` means the target default-call ABI fills that slot.
     pub resolved_call_arg_slots: HashMap<ExprId, SelectedArgumentCommitment>,
+    /// What each frontend plugin substitutes for its markers in the compiled body of the inline
+    /// dependency function a call selects, planned once the call's reified type arguments are fixed.
+    pub reified_plugin_markers: HashMap<ExprId, Vec<crate::plugins::PluginReifiedMarker>>,
     /// The LITERAL a call site passes for an omitted defaulted parameter, for a dependency callable
     /// whose provider states the default as a constant.
     ///
@@ -22891,6 +22894,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_constant_receivers: HashMap::default(),
         resolved_enum_entries: HashMap::default(),
         resolved_call_arg_slots: HashMap::default(),
+        reified_plugin_markers: selected_external_members::SelectionTable::new(
+            &selected_external_members,
+        ),
         resolved_library_default_literals: HashMap::default(),
         resolved_whole_array_vararg_args: crate::fx_hash::HashSet::default(),
         platform_narrowings: HashMap::default(),
@@ -23793,6 +23799,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_constant_receivers,
         resolved_enum_entries,
         resolved_call_arg_slots,
+        reified_plugin_markers,
         resolved_library_default_literals,
         resolved_whole_array_vararg_args,
         platform_narrowings,
@@ -23823,6 +23830,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         .filter(|call| inferred_expression_intersections.contains_key(call))
         .collect();
     let expr_lowers = expr_lowers.into_entries();
+    let reified_plugin_markers = reified_plugin_markers.into_entries();
     let stmt_lowers = stmt_lowers.into_entries();
     let resolved_calls = resolved_calls.into_entries();
     let resolved_operator_calls = resolved_operator_calls.into_entries();
@@ -23974,6 +23982,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_constant_receivers,
         resolved_enum_entries,
         resolved_call_arg_slots,
+        reified_plugin_markers,
         resolved_library_default_literals,
         resolved_whole_array_vararg_args,
         platform_narrowings,
@@ -24839,6 +24848,9 @@ struct Checker<'a> {
     resolved_constant_receivers: HashMap<ExprId, ExprId>,
     resolved_enum_entries: HashMap<ExprId, ResolvedEnumEntry>,
     resolved_call_arg_slots: HashMap<ExprId, SelectedArgumentCommitment>,
+    /// See [`TypeInfo::reified_plugin_markers`].
+    reified_plugin_markers:
+        selected_external_members::SelectionTable<ExprId, Vec<crate::plugins::PluginReifiedMarker>>,
     /// See [`TypeInfo::resolved_library_default_literals`].
     resolved_library_default_literals:
         HashMap<ExprId, Vec<(usize, crate::libraries::DefaultValue)>>,

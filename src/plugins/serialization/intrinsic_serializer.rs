@@ -16,7 +16,8 @@
 use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::plugins::{
     FrontendExpressionContext, FrontendResolvedSingletonCall, FrontendSelectedCall, PluginContext,
-    PluginExpressionPlan, PluginOperationPlan, PluginSynthesizedOperand,
+    PluginExpressionPlan, PluginMarkerStub, PluginOperationPlan, PluginReifiedMarker,
+    PluginSynthesizedOperand,
 };
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
@@ -77,6 +78,52 @@ pub(super) fn plan_call(
         }
         _ => None,
     }
+}
+
+/// The stubs kotlinx.serialization's library bodies leave for `serializer<T>()` (the reified
+/// `kotlinx.serialization.serializer` inline functions): kotlinc's
+/// `SerializationJvmIrIntrinsicSupport.rewritePluginDefinedOperationMarker` removes each stub and
+/// puts the intrinsic serializer of `T` there. The `withModule` form's stub reads the module the
+/// body stored before the marker; the intrinsic ignores it.
+const MARKER_STUBS: &[PluginMarkerStub] = &[
+    PluginMarkerStub {
+        marker: "kotlinx.serialization.serializer.simple",
+        consumed: 1,
+        reads_loaded_operand: false,
+    },
+    PluginMarkerStub {
+        marker: "kotlinx.serialization.serializer.withModule",
+        consumed: 3,
+        reads_loaded_operand: true,
+    },
+];
+
+/// Plan the serializer each reified type argument of an inline kotlinx.serialization function
+/// gets where the library body asks for `serializer<T>()`.
+pub(super) fn plan_markers(
+    ctx: &FrontendExpressionContext<'_>,
+    call: &FrontendSelectedCall,
+) -> Option<Vec<PluginReifiedMarker>> {
+    if !call.inline.can_inline()
+        || call.name == ACCESSOR_NAME
+        || !call.owner.starts_with("kotlinx/serialization")
+    {
+        return None;
+    }
+    let markers = call
+        .type_arguments
+        .iter()
+        .enumerate()
+        .filter_map(|(type_parameter, argument)| {
+            let operand = plan(ctx, (*argument)?)?;
+            general_leaves_supported(ctx, &operand).then_some(PluginReifiedMarker {
+                type_parameter,
+                stubs: MARKER_STUBS,
+                operand,
+            })
+        })
+        .collect::<Vec<_>>();
+    (!markers.is_empty()).then_some(markers)
 }
 
 fn general_leaves_supported(
