@@ -307,7 +307,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             materialize_argument(
                 semantics,
                 &literal,
-                SigCallArgumentExpectation::new(Some(shape), false),
+                &SigCallArgumentExpectation::new(Some(shape), false),
                 // The literal outlives only this call, so the evaluation is reborrowed for it.
                 &mut ExpressionEvaluation {
                     owner: evaluation.owner,
