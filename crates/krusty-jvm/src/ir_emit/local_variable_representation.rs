@@ -814,6 +814,11 @@ impl Emitter<'_> {
         let marks_line = self.copied_operand_binding != Some(declaration)
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
+        // A call line still pending for this store, for an initializer that took another path.
+        if let Some((block, line)) = self.operand_lines.value_class_receiver_line.take() {
+            self.mark_expression_line(block, line, code);
+            self.operand_lines.receiver_line_written = Some(declaration);
+        }
         let receiver_line_written =
             self.operand_lines.receiver_line_written.take() == Some(declaration);
         if marks_line && !receiver_line_written {
