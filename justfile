@@ -135,6 +135,7 @@ release-tests:
     bash scripts/test-publish-maven-central.sh
     bash scripts/test-check-gradle-wrappers.sh
     bash scripts/test-check-binary-files.sh
+    bash scripts/test-check-third-party-notices.sh
     bash scripts/test-just-without-rust.sh
     bash scripts/test-check-cache-writers.sh
 
@@ -949,6 +950,8 @@ package TARGET PRODUCT="krusty":
     trap 'rm -rf "$staging"' EXIT
     if [[ "{{TARGET}}" == *windows* ]]; then binary="${product}.exe"; else binary="$product"; fi
     cp "$bindir/$binary" "$staging/"
+    # The Apache license and the notices of the code krusty carries travel with the binary.
+    cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
     if [ "$product" = krusty ]; then
         mkdir -p "$staging/platform-libraries"
         for release in $(just supported-kotlin | tr , ' '); do
@@ -971,7 +974,7 @@ package TARGET PRODUCT="krusty":
         fi
         echo "dist/${name}.zip"
     else
-        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" $([ "$product" = krusty ] && echo platform-libraries)
+        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" LICENSE THIRD_PARTY_NOTICES.md $([ "$product" = krusty ] && echo platform-libraries)
         echo "dist/${name}.tar.gz"
     fi
 
@@ -987,6 +990,7 @@ package-zed:
     mkdir -p "$staging"
     cp -R "$src/." "$staging/"
     rm -rf "$staging/target"
+    cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
     sed -i.bak -E "s/^version = \".*\"/version = \"$(just max-version)\"/" "$staging/extension.toml"
     rm -f "$staging/extension.toml.bak"
     mkdir -p dist
