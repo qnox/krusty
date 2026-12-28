@@ -218,7 +218,7 @@ impl Checker<'_> {
         joined: Ty,
         expected: Option<Ty>,
     ) {
-        if (joined.is_nullable() && !joined.is_platform_nullable()) || self.is_conditional_arm(e) {
+        if joined.is_nullable() && !joined.is_platform_nullable() {
             return;
         }
         let arms: Vec<ExprId> = match self.file.expr(e) {
@@ -238,11 +238,16 @@ impl Checker<'_> {
             checker.expr_types[arm.0 as usize].is_platform_nullable()
                 || checker.has_enhanced_result(arm)
         };
-        if !arms.iter().any(|&arm| platform(self, arm)) {
+        if !arms.iter().any(|&arm| platform(self, arm)) || self.is_conditional_arm(e) {
             return;
         }
-        // A flexible conditional handed to a consumer that accepts `null` is not committed.
-        if expected.is_some_and(Ty::is_nullable) && platform(self, arms[0]) {
+        // A flexible conditional handed to a consumer that accepts `null` is not committed, and
+        // neither is one passed as an argument: the parameter it is bound to decides whether its
+        // value is checked after the join, once that parameter is selected.
+        if (expected.is_some_and(|ty| ty.is_nullable() || ty.is_platform_nullable())
+            || self.unshaped_argument == Some(e))
+            && platform(self, arms[0])
+        {
             return;
         }
         // An elvis whose left side is a Java value yields it as it is.
