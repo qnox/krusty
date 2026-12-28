@@ -307,7 +307,18 @@ impl BodyFirChecker<'_> {
             crate::ast::Expr::Call { .. } | crate::ast::Expr::SafeCall { .. }
         );
         match kind {
-            FirExprKind::Constant(_) if call => Some(crate::fir::FirSourceForm::FoldedCall),
+            // A `name` read of a reference is replaced after kotlinc's frontend, like a call it
+            // folds there.
+            FirExprKind::Constant(_)
+                if call
+                    || self
+                        .info
+                        .generated_class_names
+                        .name_reads
+                        .contains_key(&source) =>
+            {
+                Some(crate::fir::FirSourceForm::FoldedCall)
+            }
             FirExprKind::Constant(_) => self
                 .info
                 .resolved_constants

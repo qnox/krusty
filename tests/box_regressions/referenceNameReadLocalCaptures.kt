@@ -54,7 +54,8 @@ fun localClass(p: String): String {
 }
 
 fun lambdaInObject(p: String): String = object {
-    val name = { p::length.name }()
+    val read = { p::length.name }
+    val name = read()
 }.name
 
 fun objectInFunction(p: String): String {
@@ -121,6 +122,11 @@ fun assertedReceiver(p: String?): String = object {
     fun read() = p!!::length.name
 }.read()
 
+// A name read is not a constant to metadata, even over a literal receiver.
+fun literalReceiver(): String = object {
+    val name = "s"::length.name
+}.name
+
 fun box(): String {
     val names = listOf(
         Outer().anonymousObject(),
@@ -145,9 +151,10 @@ fun box(): String {
         calledReceiverInClass("p"),
         castReceiver("p"),
         assertedReceiver("p"),
+        literalReceiver(),
     )
     val expected = "member,member,length,length,length,length,length,length,length,length," +
         "length,length,length,length,length,length,lengthp,length," +
-        "length,length,length,length"
+        "length,length,length,length,length"
     return if (names.joinToString(",") == expected) "OK" else names.toString()
 }
