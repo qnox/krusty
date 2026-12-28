@@ -416,7 +416,6 @@ inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
-innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
@@ -510,7 +509,6 @@ regressions/klibIndicesBounds.kt
 regressions/knownPrimaryConstructorRoles.kt
 regressions/kt47279.kt
 regressions/librarySamLambdaComparator.kt
-regressions/localInnerSuperclassProjection.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
