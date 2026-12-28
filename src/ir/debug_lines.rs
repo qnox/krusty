@@ -5,7 +5,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::expression_copy::InheritedFacts;
-use super::{ExprId, IrExpr, IrFile, IrTypeOp};
+use super::{ExprId, IrExpr, IrFile, IrTypeOp, IrWhenOrigin};
 
 /// A line of an external inline declaration's own body, attributed at a lowered expression: the
 /// dependency's source file and the path its lines map under, the line there, and the call-site
@@ -198,6 +198,16 @@ impl IrFile {
     /// edges: this is consumer ownership recorded after lowering, not a search for an arbitrary
     /// invocation inside the initializer.
     pub(crate) fn mark_early_inline_result_adaptation(&mut self, expression: ExprId) {
+        self.mark_inline_result_adaptation_early(expression, false);
+    }
+
+    /// As [`Self::mark_early_inline_result_adaptation`] for a consumer that holds a safe call's
+    /// value in a temporary (an elvis's left side): the value is its selector's.
+    pub(crate) fn mark_early_safe_call_result_adaptation(&mut self, expression: ExprId) {
+        self.mark_inline_result_adaptation_early(expression, true);
+    }
+
+    fn mark_inline_result_adaptation_early(&mut self, expression: ExprId, through_safe_call: bool) {
         let mut current = expression;
         let mut expansion = None;
         loop {
@@ -229,6 +239,14 @@ impl IrFile {
                     arg,
                     ..
                 } => *arg,
+                // A safe call's value is its selector's, on the non-null branch.
+                IrExpr::When {
+                    branches,
+                    origin: IrWhenOrigin::SafeCallGuard { .. },
+                } if through_safe_call => match branches.as_slice() {
+                    [_, (None, selector)] => *selector,
+                    _ => return,
+                },
                 _ => return,
             };
         }
