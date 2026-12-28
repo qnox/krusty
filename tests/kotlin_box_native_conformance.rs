@@ -25,6 +25,12 @@ use super::box_ratchet::Platform;
 mod overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
+#[path = "kotlin_box_native_conformance/starred_receiver_calls.rs"]
+mod starred_receiver_calls;
+
+// Every other file of `tests/kotlin_box_native_conformance/` is a module here: build.rs declares
+// the ones this file does not declare itself, so a new one is a new file and no line of this one.
+include!(concat!(env!("OUT_DIR"), "/native_conformance_modules.rs"));
 
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";

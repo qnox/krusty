@@ -324,3 +324,20 @@ fn sanitized_local_function_names_clash_like_kotlinc() {
         common::rendered_error_blocks(&result.reference_stderr, true)
     );
 }
+
+/// A lambda invoked where it is written is expanded there, so the getter of a delegated local it
+/// declares takes the next number of the sequence around it, as if the lambda were never written.
+#[test]
+fn a_delegated_local_in_an_immediately_invoked_lambda_is_named_from_the_enclosing_sequence() {
+    let src = "fun top(n: Int) = { val t by lazy { n }; t }()\n\
+         fun nested(n: Int) = { { val t by lazy { n }; t }() }\n\
+         fun local(n: Int): Int {\n\
+         \x20   fun inner() = { val t by lazy { n }; t }()\n\
+         \x20   return inner()\n\
+         }\n";
+    common::assert_classes_identical_to_kotlinc(
+        "ImmediateLambdaDelegate",
+        src,
+        &["ImmediateLambdaDelegateKt"],
+    );
+}

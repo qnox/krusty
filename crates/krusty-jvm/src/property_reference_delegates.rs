@@ -46,11 +46,17 @@ pub(crate) struct PropertyReferenceDelegates {
     member_extension: HashMap<(ClassId, u32), DelegateMethodValue>,
     /// Local delegated-property plans whose accessors no longer take the delegate's storage.
     local_without_storage: HashSet<u32>,
+    /// The declaration stores that keep a bound receiver in `x$receiver`.
+    receiver_stores: Vec<ExprId>,
 }
 
 impl PropertyReferenceDelegates {
     pub(crate) fn is_reflected(&self, reference: ExprId) -> bool {
         self.reflected.contains(&reference)
+    }
+
+    pub(crate) fn receiver_stores(&self) -> &[ExprId] {
+        &self.receiver_stores
     }
 
     pub(crate) fn package_method(&self, property: PropertyId) -> Option<DelegateMethodValue> {
@@ -764,6 +770,7 @@ fn lower_candidate(
                     if let IrExpr::SetField { value, .. } = &mut ir.exprs[store as usize] {
                         *value = bound;
                     }
+                    lowered.receiver_stores.push(store);
                 }
                 Storage::Static(index) => {
                     let stored = &mut ir.statics[index as usize];

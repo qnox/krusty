@@ -224,7 +224,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedQualifiedEn
 compiler/testData/diagnostics/tests/controlStructures/catchInnerClassesOfGenerics.kt
 compiler/testData/diagnostics/tests/controlStructures/catchReifiedTypeForbidden.kt
 compiler/testData/diagnostics/tests/controlStructures/catchingLocalClassesCapturingTypeParameters.kt
-compiler/testData/diagnostics/tests/controlStructures/ifWhenToAnyComplexExpressions.kt
 compiler/testData/diagnostics/tests/coroutines/callableReference/invokeOutideSuspend.kt
 compiler/testData/diagnostics/tests/crashOnPlusAssignInBuildList.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/classIndirectlyInheritsNested.kt
@@ -613,7 +612,6 @@ compiler/testData/diagnostics/tests/multiplatform/arraySort.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/companionMethodViaActualTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/constructorDefaultArgsViaActualTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/expectedDeclaresDefaultArguments.kt
-compiler/testData/diagnostics/tests/multiplatform/defaultArguments/methodDefaultArgsViaActualFakeOverride/delegation.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/methodDefaultArgsViaActualFakeOverride/delegation2.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/methodDefaultArgsViaActualFakeOverride/intersectionOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/methodDefaultArgsViaActualFakeOverride/simple.kt
@@ -807,9 +805,7 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt
 compiler/testData/diagnostics/tests/richErrors/diagnostics/classExtendsRichError.kt
 compiler/testData/diagnostics/tests/samConstructors/genericSam.kt
-compiler/testData/diagnostics/tests/scopes/classHeader/companionObjectSuperConstructorArguments.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/delegation.kt
-compiler/testData/diagnostics/tests/scopes/classHeader/objectSuperConstructorArguments.kt
 compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeriviedClassOn_direct.kt
 compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeriviedClassOn_inherited.kt
 compiler/testData/diagnostics/tests/scopes/kt1248.kt

@@ -300,11 +300,15 @@ impl BodyLowering<'_, '_, '_> {
                 params,
                 ret,
                 dispatch_receiver_ty,
+                continuation,
             } if dispatch_receiver.is_none() => self.module_default_entry_call(
                 *provider,
                 *target,
-                *dispatch_receiver_ty,
-                params,
+                default_entries::DefaultEntryFrame {
+                    dispatch_receiver_ty: *dispatch_receiver_ty,
+                    params,
+                    continuation: *continuation,
+                },
                 *ret,
                 args,
             ),
@@ -792,13 +796,16 @@ impl BodyLowering<'_, '_, '_> {
                                     signature,
                                 )
                             {
-                                if let Some(realized) = self.implemented_member(
+                                self.frame_iterator_site = self.keeps_loop_iterator_in_frame(site);
+                                let realized = self.implemented_member(
                                     internal, *target, signature, receiver, args, *ret,
-                                ) {
+                                );
+                                self.frame_iterator_site = false;
+                                if let Some(realized) = realized {
                                     return realized;
                                 }
                                 if let Some(realized) =
-                                    self.iteration_member(signature, receiver, args, *ret)
+                                    self.iteration_member(site, signature, receiver, args, *ret)
                                 {
                                     return realized;
                                 }
@@ -895,7 +902,7 @@ impl BodyLowering<'_, '_, '_> {
                             return realized;
                         }
                         if let Some(realized) =
-                            self.iteration_member(signature, receiver, args, *ret)
+                            self.iteration_member(site, signature, receiver, args, *ret)
                         {
                             return realized;
                         }
@@ -1369,6 +1376,7 @@ mod tests {
             singleton_extension_receiver: None,
             default_entry: None,
             dispatch_entry: None,
+            forwards_receiver: false,
         };
         assert_eq!(
             direct_dependency_export(Some(&export), Some(&export), &[])

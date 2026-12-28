@@ -97,6 +97,31 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+impl crate::ir::IrFile {
+    /// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
+    /// `source`, `lexical_owner`, and `segments`.
+    pub(crate) fn next_local_class_name_ordinal(
+        &self,
+        source: IrLocalClassNameRoot,
+        lexical_owner: Option<IrLocalClassOwner>,
+        segments: &[String],
+    ) -> u32 {
+        self.lambda_origins
+            .values()
+            .filter_map(|origin| origin.class_provenance.as_ref())
+            .chain(self.local_class_name_provenance.values())
+            .chain(self.callable_reference_provenance.values())
+            .filter(|provenance| {
+                provenance.source == source
+                    && provenance.lexical_owner == lexical_owner
+                    && provenance.segments.as_ref() == segments
+            })
+            .filter_map(|provenance| provenance.ordinal)
+            .max()
+            .map_or(1, |max| max.saturating_add(1))
+    }
+}
+
 /// Appends `.parent` segments and the class's own `.name` (or `.<no name provided>`)
 /// to `path`.
 pub fn push_declaration_tail(
@@ -159,7 +184,9 @@ pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclarati
             path.push('>');
         }
         EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::InstanceInitializer | EnclosingDeclaration::MemberInitializer => {
+            path.push_str("<init>")
+        }
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
 }
@@ -2786,6 +2813,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {
@@ -2859,6 +2887,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {

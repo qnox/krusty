@@ -632,6 +632,20 @@ impl ClassModel {
         self.layout(class).slots.get(key).copied()
     }
 
+    /// The method `class` runs for the member `key` names, when a method fills that slot. It is
+    /// what a `super` access naming the class enters for a member it inherits from an interface
+    /// without declaring it, such as an interface delegation's forwarder.
+    pub(super) fn method(&self, class: ClassId, key: &SlotKey) -> Option<krusty::ir::FunId> {
+        match self
+            .layout(class)
+            .vtable
+            .get(self.slot(class, key)? as usize)?
+        {
+            Slot::Function(function) => Some(*function),
+            _ => None,
+        }
+    }
+
     /// How a call through `class`, which `ir` declares, reaches the member `key` names: by its
     /// class slot, or for an interface by the member's module-wide number.
     pub(super) fn dispatch(

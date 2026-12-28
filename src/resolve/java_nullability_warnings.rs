@@ -106,7 +106,10 @@ impl Checker<'_> {
     /// `expected` type that rejects `null`.
     pub(super) fn note_java_nullable_result(&mut self, value: ExprId, expected: Ty) {
         let actual = self.expr_types[value.0 as usize];
-        if !actual.is_platform_nullable() || !self.value_enhancement(value).warns_on_use() {
+        // A lambda parameter's marks are known only once its call is committed: the report asks.
+        if !actual.is_platform_nullable()
+            || !(self.reads_lambda_input(value) || self.value_enhancement(value).warns_on_use())
+        {
             return;
         }
         self.java_nullable_arguments.insert(
@@ -186,11 +189,26 @@ impl Checker<'_> {
     }
 
     fn report_java_nullable_arguments(&mut self) {
-        let branches = self.conditional_branch_values();
+        if self.java_nullable_arguments.is_empty() {
+            return;
+        }
+        let mut unreported = self.unreported_conditional_values();
+        // kotlinc does not judge the elements of a Kotlin `vararg`.
+        unreported.extend(
+            self.resolved_call_arg_slots
+                .values()
+                .flat_map(|commitment| &commitment.argument_bindings)
+                .filter(|binding| binding.vararg_element)
+                .map(|binding| binding.argument),
+        );
         for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
-            // A declared type reaches into a conditional, but kotlinc judges the conditional's own
-            // value, which takes no mark from its branches.
-            if noted.result && branches.contains(&ExprId(value)) {
+            // A declared type reaches into a conditional or a vararg, but kotlinc does not judge
+            // their parts.
+            if noted.result
+                && (unreported.contains(&ExprId(value))
+                    || self.reads_lambda_input(ExprId(value))
+                        && !self.value_enhancement(ExprId(value)).warns_on_use())
+            {
                 continue;
             }
             let solutions: HashMap<String, Ty> = self
@@ -229,23 +247,67 @@ impl Checker<'_> {
         }
     }
 
-    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
-    /// member, or by an extension whose receiver rejects `null`.
-    /// The values a conditional in this file produces through its branches.
-    fn conditional_branch_values(&self) -> crate::fx_hash::HashSet<ExprId> {
-        let mut branches = crate::fx_hash::HashSet::default();
+    /// The values not reported against an expected type: those a conditional produces through its
+    /// branches, and a conditional or block as a whole unless it is itself an argument. kotlinc
+    /// judges an initializer, assigned or returned conditional by neither, and an argument by its
+    /// own value.
+    fn unreported_conditional_values(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let arguments = self.written_arguments();
+        let mut unreported = crate::fx_hash::HashSet::default();
         let mut values = Vec::new();
         for (index, expression) in self.file.expr_arena.iter().enumerate() {
-            if matches!(
-                expression,
-                Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } | Expr::Try { .. }
-            ) {
-                let conditional = ExprId(index as u32);
-                terminal_value_expressions(self.file, conditional, &|_| true, &mut values);
-                branches.extend(values.drain(..).filter(|&value| value != conditional));
+            let whole = ExprId(index as u32);
+            match expression {
+                Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } | Expr::Try { .. } => {
+                    terminal_value_expressions(self.file, whole, &|_| true, &mut values);
+                    unreported.extend(values.drain(..).filter(|&value| value != whole));
+                }
+                Expr::Block { .. } => {}
+                _ => continue,
+            }
+            if !arguments.contains(&whole) {
+                unreported.insert(whole);
             }
         }
-        branches
+        unreported
+    }
+
+    /// The expressions written as the argument of a call or of an operator.
+    fn written_arguments(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let mut arguments = crate::fx_hash::HashSet::default();
+        for expression in &self.file.expr_arena {
+            match expression {
+                Expr::Call { args, .. } => arguments.extend(args.iter().copied()),
+                Expr::SafeCall {
+                    args: Some(args), ..
+                } => arguments.extend(args.iter().copied()),
+                Expr::Index { indices, .. } => arguments.extend(indices.iter().copied()),
+                Expr::Binary { lhs, rhs, .. } => arguments.extend([*lhs, *rhs]),
+                Expr::InRange { value, .. } => {
+                    arguments.insert(*value);
+                }
+                _ => {}
+            }
+        }
+        for statement in &self.file.stmt_arena {
+            match statement {
+                Stmt::AssignIndex { indices, value, .. } => {
+                    arguments.extend(indices.iter().copied().chain([*value]));
+                }
+                Stmt::CompoundAssign { value, .. } => {
+                    arguments.insert(*value);
+                }
+                _ => {}
+            }
+        }
+        // An assigned value stays an assignment, also where an assignment plugin selects a call
+        // that takes it.
+        for statement in &self.file.stmt_arena {
+            if let Stmt::Assign { value, .. } | Stmt::AssignMember { value, .. } = statement {
+                arguments.remove(value);
+            }
+        }
+        arguments
     }
 
     /// How kotlinc names a flexible type whose Java declaration states a possible `null`.
@@ -254,6 +316,8 @@ impl Checker<'_> {
         format!("{}?", name.strip_suffix('!').unwrap_or(&name))
     }
 
+    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
+    /// member, or by an extension whose receiver rejects `null`.
     fn report_java_nullable_receivers(&mut self) {
         let mut uses: BTreeMap<u32, ReceiverUse> = BTreeMap::new();
         let mut callees = crate::fx_hash::HashSet::default();
