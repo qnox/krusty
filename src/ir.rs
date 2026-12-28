@@ -1271,6 +1271,10 @@ pub struct IrClass {
     /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
     /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
+    /// Whether that implementation is a declared member of its annotation class, providing its
+    /// accessors alone, rather than the implementation an instantiation constructs, which also
+    /// owes the annotation contract's `equals`, `hashCode`, `toString` and `annotationType`.
+    pub annotation_impl_is_member: bool,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
     /// Direct subclasses known from the whole source module.
