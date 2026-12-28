@@ -37,8 +37,24 @@ fun earlyReturn(m: Map<String, Int>): List<String> =
     m.mapNotNull { (k, v) -> val s = k + v; if (v > 1) return@mapNotNull null; s }
 
 val capturing: (Pair<Int, Int>) -> () -> Int = { (a, b) -> val c = a + b; { c } }
+
 "#;
     let classes = common::classes_against_kotlinc_module(&[("DestructuredLambdaScope.kt", SRC)]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+/// The written body stays a block of its own only after checking: a generic tail after a valueless
+/// labeled return is still typed as `Unit`.
+#[test]
+fn a_generic_tail_after_a_valueless_return_is_still_unit_in_a_destructured_lambda() {
+    const SRC: &str = r#"fun <K> materialize(): K = "str" as K
+
+fun box(): String {
+    Pair(1, 2).let { (a, b) -> if (a + b == 0) return@let; materialize() }
+    return "OK"
+}
+"#;
+    assert_eq!(common::kotlinc_box_result(SRC), "OK");
+    common::expect_box_ok_with_stdlib(SRC, "DestructuredUnitTail");
 }
