@@ -322,7 +322,7 @@ mod inspection_analysis;
 pub(crate) use import_diagnostics::{check_import_deprecations, check_module_import_paths};
 pub(crate) mod equality_bounds;
 mod integer_constants;
-mod interface_delegate_calls;
+pub(crate) mod interface_delegate_calls;
 mod interface_delegation;
 mod intersection_inference;
 pub(crate) use intersection_inference::SelectedGenericCall;

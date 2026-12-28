@@ -7,6 +7,20 @@
 
 use super::*;
 
+/// Whether the delegate expression `source` is resolved against the delegated interface, which is
+/// then its type, as in kotlinc: `if`, `when`, `try`, `?:` and `!!`. Any other delegate keeps its
+/// own type.
+pub(crate) fn takes_delegated_interface_type(source: &Expr) -> bool {
+    matches!(
+        source,
+        Expr::If { .. }
+            | Expr::When { .. }
+            | Expr::Try { .. }
+            | Expr::Elvis { .. }
+            | Expr::NotNull { .. }
+    )
+}
+
 impl Checker<'_> {
     /// The delegated interface of each `by` clause of `cl`, from its finalized header.
     pub(super) fn finalized_delegation_interfaces(
@@ -84,6 +98,11 @@ impl Checker<'_> {
             .and_then(|delegations| delegations.get(ordinal))
         else {
             return;
+        };
+        let delegate = if takes_delegated_interface_type(self.file.expr(value)) {
+            delegation.interface.get()
+        } else {
+            delegate
         };
         let normal = self.fed_source();
         let actual = delegation

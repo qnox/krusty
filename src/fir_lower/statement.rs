@@ -208,7 +208,11 @@ impl BodyLowering<'_> {
                 classifier,
                 delegation,
                 value,
-            } => self.interface_delegation_initializer(*classifier, *delegation, *value)?,
+                storage,
+            } => {
+                let storage = storage.get();
+                self.interface_delegation_initializer(*classifier, *delegation, *value, storage)?
+            }
             FirStatementKind::LocalTypeAlias => self.ir.add_expr(IrExpr::Block {
                 stmts: Vec::new(),
                 value: None,
@@ -397,6 +401,7 @@ impl BodyLowering<'_> {
         declaration: crate::fir::DeclarationId,
         delegation: u32,
         value: crate::fir::FirExprId,
+        storage: crate::types::Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
         let resolved = self
             .index
@@ -421,17 +426,11 @@ impl BodyLowering<'_> {
             .get(&(declaration, delegation))
             .copied()
             .ok_or(FirLoweringFailure::MissingLocalClass(declaration))?;
-        let value_ty = self
-            .body
-            .expr(value)
-            .ok_or(FirLoweringFailure::MissingExpression(value))?
-            .ty
-            .get();
         let previous = std::mem::replace(&mut self.in_interface_delegation_initializer, true);
         let lowered = self.expression(value);
         self.in_interface_delegation_initializer = previous;
         let value = lowered?;
-        self.ir.classes[class as usize].fields[field as usize].ty = value_ty;
+        self.ir.classes[class as usize].fields[field as usize].ty = storage;
         if !self
             .ir
             .checked_interface_delegation_initializers

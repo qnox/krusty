@@ -35,6 +35,8 @@ pub enum FirStatementKind {
         classifier: DeclarationId,
         delegation: u32,
         value: FirExprId,
+        /// The type of the field that stores the delegate.
+        storage: ResolvedTy,
     },
     Expression(FirExprId),
     Loop {

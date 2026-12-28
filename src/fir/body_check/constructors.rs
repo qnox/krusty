@@ -100,6 +100,32 @@ fn annotation_default_value(default: crate::libraries::DefaultValue) -> FirAnnot
 }
 
 impl BodyFirChecker<'_> {
+    /// The type of the field an interface delegation stores `value` in: the type of the delegate
+    /// expression `source`. As in kotlinc, `if`, `when`, `try`, `?:` and `!!` are resolved against
+    /// the delegated `interface`, which is then their type.
+    fn delegate_storage(
+        &mut self,
+        source: ExprId,
+        value: crate::fir::FirExprId,
+        interface: ResolvedTy,
+    ) -> Result<ResolvedTy, CheckedBodyDriverFailure> {
+        Ok(match self.file.expr(source) {
+            source
+                if crate::resolve::interface_delegate_calls::takes_delegated_interface_type(
+                    source,
+                ) =>
+            {
+                interface
+            }
+            _ => {
+                self.body
+                    .expr(value)
+                    .ok_or(CheckedBodyDriverFailure::ParameterShapeMismatch)?
+                    .ty
+            }
+        })
+    }
+
     pub(super) fn constructor_call(
         &mut self,
         expression: ExprId,
@@ -1615,6 +1641,8 @@ pub(super) fn check_and_dispatch_constructor_body(
                     let origin = checker
                         .expression_origin(delegation.value)
                         .map_err(CheckedBodyDriverFailure::Check)?;
+                    let storage =
+                        checker.delegate_storage(delegation.value, value, resolved.interface)?;
                     let statement = checker.body.add_statement(FirStatement {
                         origin,
                         kind: FirStatementKind::InterfaceDelegationInitializer {
@@ -1622,6 +1650,7 @@ pub(super) fn check_and_dispatch_constructor_body(
                             delegation: u32::try_from(ordinal)
                                 .map_err(|_| CheckedBodyDriverFailure::ParameterShapeMismatch)?,
                             value,
+                            storage,
                         },
                     });
                     checker.body.push_root(statement);
