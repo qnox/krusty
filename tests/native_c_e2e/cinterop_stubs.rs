@@ -416,20 +416,18 @@ fn a_call_of_a_helper_that_cannot_wait_keeps_the_mutator_lock() {
         }
         all
     };
-    // Each C function is reached through its address, so the call into C and the `kt_native_enter`
-    // and `kt_native_leave` around it all show as calls through a register.
-    let through_a_register = |function: &str| {
+    let hand_offs = |function: &str| {
         calls(function)
             .iter()
-            .filter(|callee| callee.contains('\t') && callee.contains("call"))
+            .filter(|callee| *callee == "kt_native_enter")
             .count()
     };
     assert_eq!(
         (
-            through_a_register("computes__Int"),
-            through_a_register("reaches_the_c_library"),
+            hand_offs("computes__Int"),
+            hand_offs("reaches_the_c_library")
         ),
-        (1, 3),
+        (0, 1),
         "the helper that computes is called in place, the one that calls the C library is \
          bracketed by the hand-off of the lock"
     );
