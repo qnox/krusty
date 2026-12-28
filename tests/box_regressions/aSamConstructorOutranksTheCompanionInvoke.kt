@@ -43,6 +43,30 @@ fun interface Typed<T> {
     }
 }
 
+fun interface Boxed<T> {
+    fun get(): T
+
+    companion object {
+        operator fun <T> invoke(block: () -> Int): String = "invoked"
+    }
+}
+
+fun interface Mapper {
+    fun map(x: Any?): Any?
+
+    companion object {
+        operator fun invoke(block: Any?): String = "mapper"
+    }
+}
+
+fun interface Echo {
+    fun echo(x: String): String
+
+    companion object {
+        operator fun invoke(block: (String) -> String): String = "echo"
+    }
+}
+
 val property = Named { x -> x }
 
 fun add(interceptor: Interceptor) = interceptor.intercept("K")
@@ -63,5 +87,9 @@ fun box(): String {
     val number: () -> Int = { 1 }
     if (Typed<String>(number) != "companion") return "explicit argument"
     if (Typed<Int>(number).get() != 1) return "explicit fit"
+    val one: () -> Int = { 1 }
+    if (Boxed<String>(one) != "invoked") return "unfit type argument"
+    if (Mapper(identity) != "mapper") return "unfit parameter"
+    if ((Echo) { it } != "echo") return "parenthesized"
     return "OK"
 }

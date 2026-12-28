@@ -46,9 +46,27 @@ impl Checker<'_> {
         )
     }
 
+    /// Whether a functional interface's SAM constructor answers this call, outranking the
+    /// companion's `invoke`. `(C)(args)` calls the value `C`, so only `invoke` answers it.
+    pub(super) fn sam_constructor_answers(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        callee: ExprId,
+        classifier: TypeName,
+        arguments: &[ExprId],
+        argument_types: &[Ty],
+    ) -> bool {
+        !self
+            .file
+            .parenthesized_expression_spans
+            .contains_key(&callee.0)
+            && self.sam_constructor_takes(scope, call, classifier, arguments, argument_types)
+    }
+
     /// Whether the SAM constructor of `classifier` is a candidate for these arguments. A lambda is
     /// judged by its written parameters only: its result is checked after the constructor is chosen.
-    pub(super) fn sam_constructor_takes(
+    fn sam_constructor_takes(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
@@ -77,7 +95,20 @@ impl Checker<'_> {
             return false;
         };
         let Expr::Lambda { params, .. } = self.file.expr(*argument) else {
-            return self.sam_argument_fits(scope, target, *actual, *argument);
+            // A function value's parameters have to accept what the method passes: ask what the
+            // constructor itself asks. A reference adapts to the method's shape instead.
+            let refused_value = matches!(actual.non_null().kind(), TyKind::Fun(_))
+                && !matches!(self.file.expr(*argument), Expr::CallableRef { .. })
+                && super::select_sam_constructor(
+                    &self.fed_source(),
+                    sam.clone()
+                        .for_constructor_application(!type_arguments.is_empty()),
+                    (!type_arguments.is_empty())
+                        .then_some(super::sam_constructors::FixedSamTarget::Explicit(target)),
+                    actual.non_null(),
+                )
+                .is_none();
+            return !refused_value && self.sam_argument_fits(scope, target, *actual, *argument);
         };
         let values =
             sam.argument_parameters().len() - sam.context_count - usize::from(sam.has_receiver);

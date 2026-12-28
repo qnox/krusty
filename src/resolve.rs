@@ -12370,11 +12370,10 @@ impl<'a> Checker<'a> {
                 // The final classifier-VALUE call-tower level: an object denotes its singleton and
                 // a class with a companion denotes that companion, invoked by the same operator path
                 // as every other value. A plain class/enum continues to constructor/SAM selection
-                // below, as does a functional interface whose SAM constructor takes the argument:
-                // it outranks `invoke`. The associated `operator fun invoke` precedes the value, as
-                // `C.f(args)` does; an inapplicable one joins the reported candidates.
+                // below. The associated `operator fun invoke` precedes the value, as `C.f(args)`
+                // does; an inapplicable one joins the reported candidates.
                 let invoked_classifier = bare_classifier.filter(|&classifier| {
-                    !self.sam_constructor_takes(scope, call, classifier, args, &arg_tys)
+                    !self.sam_constructor_answers(scope, call, callee, classifier, args, &arg_tys)
                 });
                 let mut inapplicable_classifier_invoke = Vec::new();
                 if let Some(classifier) = invoked_classifier {
