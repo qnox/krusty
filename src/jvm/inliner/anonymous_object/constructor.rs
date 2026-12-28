@@ -101,8 +101,8 @@ pub(super) fn extract(
             return Err(unsupported("a captured field stored twice"));
         }
         captured.push(CapturedField {
-            name: name.clone(),
-            desc: desc.clone(),
+            name: name.to_string(),
+            desc: desc.to_string(),
             slot: *slot,
         });
         remove.extend([at - 2, at - 1, at]);
@@ -179,7 +179,7 @@ pub(super) fn rename_field(code: &mut MethodNode, owner: &str, from: &str, to: &
         }) = entry
         {
             if field_owner == owner && name == from {
-                *name = to.to_string();
+                *name = to.to_string().into();
             }
         }
     }
@@ -336,7 +336,7 @@ impl Constructor {
             fields.push(field);
         }
         let reads_lambda = self.body.instructions().any(
-            |insn| matches!(insn, Insn::Field { op: GETFIELD, name, .. } if fields.contains(name)),
+            |insn| matches!(insn, Insn::Field { op: GETFIELD, name, .. } if fields.iter().any(|field| name == field)),
         );
         for field in &mut self.fields {
             field.slot = place(field.slot).ok_or(unsupported("a malformed captured store"))?;
@@ -425,9 +425,9 @@ impl Constructor {
                         at + 1,
                         Node::Insn(Insn::Field {
                             op: GETFIELD,
-                            owner: owner.to_string(),
-                            name: field.to_string(),
-                            desc: "Ljava/lang/Object;".to_string(),
+                            owner: owner.to_string().into(),
+                            name: field.to_string().into(),
+                            desc: "Ljava/lang/Object;".to_string().into(),
                         }),
                     );
                     at += 2;
@@ -463,9 +463,9 @@ impl Constructor {
             }));
             prologue.push(Node::Insn(Insn::Field {
                 op: PUTFIELD,
-                owner: new_class.to_string(),
-                name: field.name.clone(),
-                desc: field.desc.clone(),
+                owner: new_class.to_string().into(),
+                name: field.name.clone().into(),
+                desc: field.desc.clone().into(),
             }));
         }
         body.nodes.splice(0..0, prologue);
@@ -535,9 +535,9 @@ mod tests {
     fn put(owner: &str, name: &str) -> Node {
         Node::Insn(Insn::Field {
             op: PUTFIELD,
-            owner: owner.to_string(),
-            name: name.to_string(),
-            desc: STRING.to_string(),
+            owner: owner.to_string().into(),
+            name: name.to_string().into(),
+            desc: STRING.to_string().into(),
         })
     }
 
@@ -549,9 +549,9 @@ mod tests {
             var(ALOAD, 0),
             Node::Insn(Insn::Method {
                 op: 0xb7,
-                owner: "java/lang/Object".to_string(),
-                name: "<init>".to_string(),
-                desc: "()V".to_string(),
+                owner: "java/lang/Object".to_string().into(),
+                name: "<init>".to_string().into(),
+                desc: "()V".to_string().into(),
                 interface: false,
             }),
             Node::Insn(Insn::Op(0xb1)),
@@ -719,9 +719,9 @@ mod tests {
         let get = |name: &str| {
             Node::Insn(Insn::Field {
                 op: GETFIELD,
-                owner: OWNER.to_string(),
-                name: name.to_string(),
-                desc: "Ljava/lang/Object;".to_string(),
+                owner: OWNER.to_string().into(),
+                name: name.to_string().into(),
+                desc: "Ljava/lang/Object;".to_string().into(),
             })
         };
         assert_eq!(
@@ -786,9 +786,9 @@ mod tests {
             var(ALOAD, 0),
             Node::Insn(Insn::Field {
                 op: GETFIELD,
-                owner: OWNER.to_string(),
-                name: "$prefix".to_string(),
-                desc: STRING.to_string(),
+                owner: OWNER.to_string().into(),
+                name: "$prefix".to_string().into(),
+                desc: STRING.to_string().into(),
             }),
             Node::Insn(Insn::Op(0x57)),
         ];
@@ -814,9 +814,9 @@ mod tests {
                 var(ALOAD, 1),
                 Node::Insn(Insn::Field {
                     op: GETFIELD,
-                    owner: OWNER.to_string(),
-                    name: "$prefix".to_string(),
-                    desc: STRING.to_string(),
+                    owner: OWNER.to_string().into(),
+                    name: "$prefix".to_string().into(),
+                    desc: STRING.to_string().into(),
                 }),
                 Node::Insn(Insn::Op(0x57)),
             ]),
