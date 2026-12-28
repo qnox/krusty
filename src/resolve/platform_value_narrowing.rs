@@ -212,10 +212,6 @@ impl Checker<'_> {
         self.resolved_calls.insert(index, target);
     }
 
-    /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
-    /// or a value conditional or `try` one of whose branches produces one (a common
-    /// supertype keeps the attribute). A declared type reaching the conditional then guards its
-    /// branches where they produce their values.
     /// Publishes which operands of the expanded `++`/`--` block `e` are evaluated once.
     pub(super) fn record_incdec_access_operands(&mut self, scope: &CheckerScope<'_>, e: ExprId) {
         if let Some(access) = self.file.incdec_accesses.get(&e) {
@@ -244,6 +240,11 @@ impl Checker<'_> {
             self.resolved_inc_dec.get(&IncDecSite::Statement(update)),
         ) {
             let (init, receiver) = (*init, resolution.receiver_ty);
+            // Only an enhanced result (`ArrayList<Int>.get`) is committed. A flexible one, as of
+            // `Vector<Int>.get`, stays the platform value it is.
+            if !self.has_enhanced_result(init) {
+                return result;
+            }
             self.narrow_platform_value(receiver, init, PlatformNarrowing::Declaration);
         }
         if result.is_platform_nullable() {
@@ -253,6 +254,10 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
+    /// or a value conditional or `try` one of whose branches produces one (a common
+    /// supertype keeps the attribute). A declared type reaching the conditional then guards its
+    /// branches where they produce their values.
     fn has_enhanced_result(&self, e: ExprId) -> bool {
         match self.file.expr(e) {
             Expr::If {
