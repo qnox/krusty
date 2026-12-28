@@ -1090,7 +1090,13 @@ pub(crate) fn class_message<'a>(
                        alias: &crate::metadata::builder::TypeAliasMeta,
                        requirements: &mut VersionRequirementTable| {
         let (_, first_own) = class_type_parameters.member(alias.formals.len());
-        crate::metadata::builder::type_alias_pb(st, alias, first_own as usize, requirements)
+        crate::metadata::builder::type_alias_pb(
+            st,
+            alias,
+            first_own as usize,
+            requirements,
+            annotations_in_metadata,
+        )
     };
     let mut alias_msgs: Vec<Option<(usize, Pb)>> =
         (0..tail.type_aliases.len()).map(|_| None).collect();

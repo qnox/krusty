@@ -318,6 +318,7 @@ pub(super) fn publish(
                     visibility: header.visibility,
                     expansion_spelling: alias.expansion_spelling.clone(),
                     source_order,
+                    annotations: Default::default(),
                 });
             }
             DeclarationKind::Classifier

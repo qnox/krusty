@@ -12,6 +12,7 @@ impl IrFile {
         self.property_annotation_markers
             .values()
             .chain(self.jvm_package_property_annotation_markers.values())
+            .chain(self.jvm_type_alias_annotation_markers.values())
             .copied()
     }
 
@@ -35,6 +36,20 @@ impl IrFile {
     ) {
         self.jvm_package_property_annotation_markers
             .insert(property, function);
+    }
+
+    /// Record the facade method that carries the annotations of the package alias declared at
+    /// `source_order`.
+    pub fn mark_jvm_type_alias_annotation_marker(&mut self, source_order: u32, function: u32) {
+        self.jvm_type_alias_annotation_markers
+            .insert(source_order, function);
+    }
+
+    /// Whether `function` is the annotation marker of a package typealias.
+    pub fn is_jvm_type_alias_annotation_marker(&self, function: u32) -> bool {
+        self.jvm_type_alias_annotation_markers
+            .values()
+            .any(|&marker| marker == function)
     }
 
     pub fn jvm_package_property_annotation_marker(

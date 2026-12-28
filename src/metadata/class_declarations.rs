@@ -1091,6 +1091,8 @@ pub(crate) fn build(
             expansion_spelling: alias.expansion_spelling.clone(),
             decl_order: alias.source_order as usize,
             nested: true,
+
+            annotations: crate::metadata::MetadataAnnotations::of(&alias.annotations),
         })
         .collect::<Vec<_>>();
     let delegation_properties = member_order::sort_delegation_properties(

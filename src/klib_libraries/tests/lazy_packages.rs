@@ -169,6 +169,8 @@ fn a_declaration_is_found_by_name_before_anything_loaded_its_package() {
                 expansion_spelling: Default::default(),
                 decl_order: 0,
                 nested: false,
+
+                annotations: Default::default(),
             }],
         },
         &[],

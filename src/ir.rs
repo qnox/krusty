@@ -1889,6 +1889,9 @@ pub struct IrFile {
     /// Package property declaration → the JVM facade's synthetic annotation marker. Populated only
     /// by JVM realization; common lowering carries only the property's semantic annotation facts.
     jvm_package_property_annotation_markers: crate::fx_hash::HashMap<crate::fir::PropertyId, u32>,
+    /// The JVM facade's synthetic annotation marker of each annotated package typealias, by the
+    /// alias's source order. Populated only by JVM realization.
+    jvm_type_alias_annotation_markers: crate::fx_hash::HashMap<u32, u32>,
     pub exprs: Vec<IrExpr>,
     /// Checked source/synthetic origin for every expression produced by FIR lowering. Legacy IR may
     /// leave this sparse during migration; the consuming FIR path records every generated node.
@@ -2715,6 +2718,9 @@ pub struct IrTypeAlias {
     pub visibility: crate::types::Visibility,
     pub expansion_spelling: crate::spelling::Spelled,
     pub source_order: u32,
+    /// The checked applications written on the alias. Handoff fills them for a top-level alias;
+    /// a backend that has no place for them on its target ignores the field.
+    pub annotations: DeclarationAnnotations,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
