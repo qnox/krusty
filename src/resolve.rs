@@ -41582,9 +41582,8 @@ impl<'a> Checker<'a> {
             self.postponed_diagnostics.discard(e);
         }
         let probe_mark = open_input.then_some(self.diags.diags.len());
-        let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
-            scope, e, shape, label, mode,
-        );
+        let checked =
+            self.check_lambda_under_written_annotations(scope, e, shape, label, mode, open_input);
         if let Some(mark) = probe_mark {
             self.postponed_diagnostics
                 .capture_since(e, self.diags, mark);
@@ -41592,7 +41591,7 @@ impl<'a> Checker<'a> {
         checked
     }
 
-    fn check_lambda_with_implicit_receivers_and_return_labeled_now(
+    pub(super) fn check_lambda_with_implicit_receivers_and_return_labeled_now(
         &mut self,
         scope: &CheckerScope<'_>,
         e: ExprId,
