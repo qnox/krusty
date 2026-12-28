@@ -260,6 +260,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether this linker's selected declaration of `callee` is the `coroutineContext`
+    /// intrinsic, which a body realizes as a read of its own continuation's context.
+    fn coroutine_context(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// What decides whether a call of an inline function never returns. A linker that expands
     /// no dependency inline function proves none.
     fn inline_completion(&self) -> &dyn termination::InlineCompletion {
@@ -592,6 +601,16 @@ pub(super) trait CallLinker {
         _field: &KlibIrSymbol,
     ) -> Lowered<Option<StaticField>> {
         Ok(None)
+    }
+
+    /// The getter of the class property whose backing field is `field`, for a body that reads the
+    /// field of a class this unit does not materialize. A linker that knows none says so.
+    fn field_getter(
+        &mut self,
+        _function: &KlibIrSymbol,
+        _field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        None
     }
 
     /// Proves that `classifier` is a dependency object, whose value a body may read, and

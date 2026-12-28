@@ -27,7 +27,7 @@ use super::tree::{
 };
 use super::wire::{
     current_operation, int32, lattice, message, packed_values, unique_bytes, unique_varint,
-    EntryTable, WireField,
+    EntryTable, Fields,
 };
 use super::{decode_literal, KlibIrDecodeError};
 
@@ -36,6 +36,8 @@ const DECLARATIONS: &str = "irDeclarations.knd";
 const FILE_ENTRIES: &str = "fileEntries.knf";
 const FILES: &str = "files.knf";
 const TYPES: &str = "types.knt";
+
+pub(super) mod class_scan;
 
 /// Deepest expression or type nesting a body may have. Real bodies stay far below it; the bound
 /// turns a corrupt, self-nesting message into an error instead of exhausting the stack.
@@ -131,9 +133,10 @@ pub(super) struct FileEntryTable<'a> {
     pub(super) decoded: HashMap<u32, Arc<KlibIrFileEntry>>,
 }
 
-/// One decoded protobuf message and where it sits, for exact error offsets.
+/// One protobuf message and where it sits, for exact error offsets.
+#[derive(Clone, Copy)]
 pub(super) struct Msg<'a> {
-    fields: Vec<WireField<'a>>,
+    fields: Fields<'a>,
     offset: usize,
     entry: &'static str,
 }
@@ -160,7 +163,7 @@ impl<'a> Msg<'a> {
         number: u64,
         context: &str,
     ) -> Result<Option<Msg<'a>>, KlibIrDecodeError> {
-        unique_bytes(&self.fields, number, context, self.entry)?
+        unique_bytes(self.fields, number, context, self.entry)?
             .map(|field| Msg::parse(field.value, field.value_offset, self.entry))
             .transpose()
     }
@@ -180,7 +183,7 @@ impl<'a> Msg<'a> {
         context: &str,
     ) -> Result<Vec<Msg<'a>>, KlibIrDecodeError> {
         self.fields
-            .iter()
+            .into_iter()
             .filter(|field| field.number == number)
             .map(|field| {
                 Msg::parse(
@@ -197,7 +200,7 @@ impl<'a> Msg<'a> {
         number: u64,
         context: &str,
     ) -> Result<Option<u64>, KlibIrDecodeError> {
-        unique_varint(&self.fields, number, context, self.entry)
+        unique_varint(self.fields, number, context, self.entry)
     }
 
     pub(super) fn required_varint(
@@ -210,7 +213,7 @@ impl<'a> Msg<'a> {
     }
 
     pub(super) fn packed(&self, number: u64, context: &str) -> Result<Vec<u64>, KlibIrDecodeError> {
-        packed_values(&self.fields, number, self.entry, context)
+        packed_values(self.fields, number, self.entry, context)
     }
 
     /// The one field of a `oneof` whose numbers are `numbers`, as a message.
@@ -222,7 +225,7 @@ impl<'a> Msg<'a> {
         let mut found = None;
         for field in self
             .fields
-            .iter()
+            .into_iter()
             .filter(|field| numbers.contains(&field.number))
         {
             let value = Msg::parse(
@@ -741,7 +744,7 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         use KlibIrExprKind as K;
         Ok(match number {
             5 => K::Const(
-                decode_literal(self.file.strings, op.fields.clone())?
+                decode_literal(self.file.strings, op.fields)?
                     .ok_or_else(|| op.error("constant has no literal"))?,
             ),
             6 => K::GetValue {
@@ -1083,7 +1086,7 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         let name = match self.optional_string(msg, 4, "file entry name")? {
             Some(name) => name,
             None => {
-                let name = unique_bytes(&msg.fields, 1, "file entry name", msg.entry)?
+                let name = unique_bytes(msg.fields, 1, "file entry name", msg.entry)?
                     .ok_or_else(|| msg.error("file entry has no name"))?;
                 std::str::from_utf8(name.value)
                     .map_err(|_| msg.error("file entry name is not UTF-8"))?
@@ -1802,6 +1805,48 @@ mod tests {
             .expect("start the small-stack decoder")
             .join()
             .expect("decode on an embedded caller stack");
+    }
+
+    /// Scan the classes of a function whose body is the one entry `body` of the body table.
+    fn scan_function_over(body: &[u8]) -> Result<(), KlibIrDecodeError> {
+        let strings = strings();
+        let signatures: Vec<&[u8]> = Vec::new();
+        let mut file = FileTables {
+            strings: &strings,
+            signatures: SignatureTable::new(0, &signatures, &strings),
+            types: Vec::<&[u8]>::new().into(),
+            bodies: vec![body].into(),
+            file_entries: FileEntryTable::default(),
+        };
+        let declaration = bytes_field(6, &bytes_field(1, &varint_field(7, 0)));
+        class_scan::declared_classes(&mut file, &declaration).map(drop)
+    }
+
+    /// A block holding one declaration statement.
+    fn block_declaring(declaration: &[u8]) -> Vec<u8> {
+        bytes_field(4, &bytes_field(1, &bytes_field(2, declaration)))
+    }
+
+    /// The class scan follows declarations without an expression between them, so a body entry
+    /// that declares what names it again must stop at the nesting limit, or at the declaration
+    /// kind no statement may be.
+    #[test]
+    fn a_class_scan_of_a_self_referencing_body_is_an_error() {
+        let function = bytes_field(6, &bytes_field(1, &varint_field(7, 0)));
+        let error = scan_function_over(&block_declaring(&function)).unwrap_err();
+        assert!(
+            error.to_string().contains("nesting exceeds 512 levels"),
+            "{error}"
+        );
+
+        let initializer = bytes_field(1, &varint_field(2, 0));
+        let error = scan_function_over(&block_declaring(&initializer)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("declaration kind 1 cannot be a statement"),
+            "{error}"
+        );
     }
 
     /// `BinaryLattice.encode(even, odd)`.

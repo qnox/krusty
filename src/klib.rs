@@ -474,6 +474,17 @@ impl KlibArchive {
             .sum()
     }
 
+    /// The uncompressed bytes of the prepared-inline component, which is what keeping its trees
+    /// scales with.
+    pub(crate) fn inlinable_ir_bytes(&self) -> usize {
+        self.semantic_entries
+            .iter()
+            .filter(|(entry, _)| entry.starts_with(INLINABLE_IR_PREFIX))
+            .filter_map(|(_, selected)| selected.record.get())
+            .map(|record| record.size as usize)
+            .sum()
+    }
+
     /// Reopen `path` with the same selected channels as this archive snapshot.
     pub(crate) fn reopen_selected(&self, path: &Path) -> Result<Self, KlibError> {
         Self::open_snapshot(path, self.native_imports_frozen)
