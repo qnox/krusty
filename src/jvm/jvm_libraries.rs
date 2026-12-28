@@ -528,7 +528,7 @@ impl JvmLibraries {
                 cm,
                 namespace,
                 name,
-                c.paired_common,
+                c.compiler_stdlib,
                 &mut overloads,
             );
         }
@@ -2712,7 +2712,7 @@ impl JvmLibraries {
                 };
                 crate::libraries::realize_class_name_property(
                     cn,
-                    self.cp.common_metadata_owns(cn),
+                    self.cp.compiler_stdlib_owns(cn),
                     &mut property,
                 );
                 overloads.push(property);
