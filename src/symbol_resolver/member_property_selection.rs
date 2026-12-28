@@ -2,11 +2,15 @@
 
 use super::{
     direct_supertypes, hierarchy_projection, member_hierarchy::declared_callables,
-    member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo,
-    SelectedMemberProperty, SymbolResolver, Ty,
+    member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo, SymbolResolver, Ty,
+};
+use crate::symbol_resolver::{
+    member_property_read_from_declaration, member_property_write_from_declaration, ResolvedMember,
+    ResolvedPropertySetter,
 };
 use crate::symbol_source::SymbolSource;
 use crate::types::TyKind;
+use crate::types::TypeName;
 
 impl SymbolResolver<'_> {
     /// Whether a read of `property` through `recv` is stable for smart casts: a `val` with a
@@ -229,6 +233,11 @@ impl SymbolResolver<'_> {
                 let ty = overriding_getter
                     .as_ref()
                     .map_or(declared_ty, |function| function.callable.ret);
+                // The read calls the override, so a covariant result needs no cast.
+                if let Some(function) = &overriding_getter {
+                    property.getter = function.callable.clone();
+                    property.getter_declaration = function.stable_declaration;
+                }
                 let overriding_getter = overriding_getter.and_then(|function| {
                     Some((function.stable_declaration?, function.callable.owner))
                 });
@@ -470,4 +479,46 @@ fn shadowed_by_kotlin_property(
         .filter(|property| property.clashes_with_java_field())
         .map(ShadowingKotlinProperty::of)
         .or(hiding)
+}
+
+pub struct SelectedMemberProperty {
+    pub owner: TypeName,
+    /// Declaring classifier with its own type parameters still symbolic. The applied receiver is
+    /// the lookup input, but later declaration-result publication must bind through this exact
+    /// selected declaration shape instead of reconstructing it from the applied result.
+    pub declaration_receiver: Option<Ty>,
+    pub ty: Ty,
+    pub interface: bool,
+    pub visibility: crate::types::Visibility,
+    /// The selected Kotlin declaration. Target storage realization remains opaque on its accessors.
+    pub property: Option<PropertyInfo>,
+    /// Synthetic accessor properties of the same classifier that tie with `property` through a
+    /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
+    pub competing_accessors: Vec<PropertyInfo>,
+    pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
+    /// The source function overriding the selected synthetic property's getter nearer to the
+    /// receiver, and the classifier declaring it.
+    pub(super) overriding_getter: Option<(crate::fir::DeclarationId, TypeName)>,
+}
+
+impl SelectedMemberProperty {
+    /// The source declaration whose signature types a read, with the classifier declaring it.
+    pub(crate) fn result_declaration(&self) -> Option<(crate::fir::DeclarationId, TypeName)> {
+        self.overriding_getter.or_else(|| {
+            let property = self.property.as_ref()?;
+            Some((property.stable_declaration?, property.owner))
+        })
+    }
+
+    pub(crate) fn read(&self, receiver: Ty) -> Option<ResolvedMember> {
+        self.property
+            .as_ref()
+            .and_then(|property| member_property_read_from_declaration(receiver, property))
+    }
+
+    pub(crate) fn setter(&self) -> Option<ResolvedPropertySetter> {
+        self.property
+            .as_ref()
+            .and_then(member_property_write_from_declaration)
+    }
 }
