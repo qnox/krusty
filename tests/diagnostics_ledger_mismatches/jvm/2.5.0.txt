@@ -3348,7 +3348,6 @@ compiler/testData/diagnostics/tests/localClasses/implicitInLocalClasses.kt
 compiler/testData/diagnostics/tests/localClasses/inCallableReferenceLHS/insideGenericClass.kt
 compiler/testData/diagnostics/tests/localClasses/inCallableReferenceLHS/withLocalTypealias.kt
 compiler/testData/diagnostics/tests/localClasses/localAnnotationClassError.kt
-compiler/testData/diagnostics/tests/localClassesInInlineFunctions.kt
 compiler/testData/diagnostics/tests/localInsideInlineInsideLocal.kt
 compiler/testData/diagnostics/tests/localInterfaces.kt
 compiler/testData/diagnostics/tests/localNestedEnumCapturesOuterTypeParameters.kt

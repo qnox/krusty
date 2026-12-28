@@ -73,3 +73,14 @@ fn a_local_function_in_an_anonymous_object_of_an_inline_function_is_accepted() {
     );
     assert_eq!(answer, "OK");
 }
+
+#[test]
+fn a_local_class_in_an_inline_function_is_rejected_with_its_member_functions() {
+    assert_matches_kotlinc(
+        "inline fun a() {\n\
+         \x20   class L { fun m() {} }\n\
+         \x20   abstract class B { fun n() {} ; fun o() {} }\n\
+         \x20   val anonymous = object { fun p() {} }\n\
+         }\n",
+    );
+}
