@@ -60,7 +60,6 @@ callableReference/equality/unboundVsNullBoundReceiver.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
 callableReference/function/innerClassConstructorWithTwoReceivers.kt
-callableReference/function/local/localLocal.kt
 callableReference/function/specialCalls.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
