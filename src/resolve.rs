@@ -515,7 +515,9 @@ pub(in crate::resolve) use type_spellings::{spelling_of_ref, spelling_of_ref_wit
 mod singleton_receivers;
 pub use singleton_receivers::SingletonValue;
 mod anonymous_capture_remap;
+mod constructor_property_writes;
 mod constructor_receiver_frames;
+use constructor_property_writes::InitializedProperty;
 mod lexical_receivers;
 mod primary_constructor_arguments;
 mod source_constructors;
@@ -7210,7 +7212,7 @@ impl<'a> Checker<'a> {
                     let scratch = !self.discover_anonymous_captures;
                     let diagnostics = self.diags.diags.len();
                     self.discover_anonymous_captures = true;
-                    let saved = self.take_body_state();
+                    let saved = self.take_body_state(true);
                     let rechecks_completed =
                         std::mem::replace(&mut self.rechecks_completed_local_methods, true);
                     self.set_anonymous_lexical_class_context(declaration);
@@ -7315,7 +7317,7 @@ impl<'a> Checker<'a> {
                     {
                         self.checked_local_class_declarations.insert(declaration);
                     }
-                    let saved = self.take_body_state();
+                    let saved = self.take_body_state(true);
                     self.set_anonymous_lexical_class_context(declaration);
                     self.check_class(scope, &class, declaration);
                     self.restore_body_state(saved);
@@ -9944,7 +9946,13 @@ impl<'a> Checker<'a> {
                 } else {
                     None
                 };
-                let adapted_outer = has_callable_ref_argument
+                let local_extension_lambda = has_lambda_argument
+                    && self
+                        .lookup_lexical_callable_overload_rungs(scope, &fname)
+                        .iter()
+                        .flatten()
+                        .any(|candidate| self.is_local_extension(candidate));
+                let adapted_outer = (has_callable_ref_argument || local_extension_lambda)
                     .then(|| {
                         self.select_callable_ref_outer_signature(
                             scope,
@@ -9959,7 +9967,7 @@ impl<'a> Checker<'a> {
                                     .call_has_trailing_lambda
                                     .contains(&call.0),
                             },
-                            expected,
+                            (expected, !has_callable_ref_argument),
                         )
                     })
                     .flatten();
@@ -12959,6 +12967,7 @@ impl<'a> Checker<'a> {
             }
             Stmt::LocalFun(f) => {
                 let f = f.clone();
+                self.reject_local_function_in_inline_body(&f);
                 self.with_scoped_capture_identities(|c| c.check_local_fun(scope, &f, s));
             }
             Stmt::LocalTypeAlias(alias) => {
@@ -13479,24 +13488,14 @@ impl<'a> Checker<'a> {
                 receiver_identity, ..
             }) = scoped.map(|binding| binding.origin)
             {
-                // Initializing a `val` in `init` is a stable write: later reads through the same
-                // dispatch receiver see the assigned value's type (`func = {}; func()`).
                 if enum_entry_property.is_none() {
-                    let path = NarrowPath::root_only(scope::PathRoot::Receiver(receiver_identity))
-                        .then(scope::PathProperty {
-                            owner,
-                            name: name.clone(),
-                            ty,
-                            stability: scope::PropertyPathStability::Stable,
-                        });
-                    if let Some(implications) = self.value_implications(scope, value, ty) {
-                        scope.record_value_implications(path.clone(), implications);
-                    }
-                    if let Some(narrowed) =
-                        self.assignment_narrowing(&name, ty, vt, self.span(value))
-                    {
-                        self.record_path_narrowing(scope, path, narrowed);
-                    }
+                    let initialized = InitializedProperty {
+                        receiver_identity,
+                        owner,
+                        name: &name,
+                        ty,
+                    };
+                    self.record_initialized_property(scope, initialized, value, vt);
                 }
                 if let Some(selected) = self
                     .implicit_receivers(scope)
@@ -13689,30 +13688,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-    }
-
-    fn is_deferred_constructor_property_write(
-        &self,
-        scope: &CheckerScope<'_>,
-        receiver: ExprId,
-        name: &str,
-        owner: TypeName,
-    ) -> bool {
-        matches!(self.file.expr(receiver), Expr::Name(this) if this == "this")
-            && scope.ancestors().any(|rung| {
-                rung.own_binding(name, Ns::Value)
-                    .and_then(|binding| binding.value())
-                    .is_some_and(|local| {
-                        local.is_var
-                            && matches!(
-                                local.origin,
-                                ReceiverFnValueOrigin::DispatchProperty {
-                                    owner: binding_owner,
-                                    ..
-                                } if binding_owner == owner
-                            )
-                    })
-            })
     }
 
     fn stmt_assign_member(
@@ -16287,7 +16262,7 @@ fun use() {
     }
 
     #[test]
-    fn non_unit_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "fun consumeInt(block: () -> Int): Int = block()\n\
              fun valueWhen(value: Int): Int =\n\
@@ -16296,12 +16271,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16312,12 +16287,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_safe_call_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_safe_call_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16328,7 +16303,7 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
@@ -25023,7 +24998,6 @@ struct BodyState {
     fn_closure_reassigned: Vec<ClosureWrite>,
     lexical_class_context: Vec<TypeName>,
     exact_anonymous_class_roots: crate::fx_hash::HashSet<TypeName>,
-    non_private_inline_depth: u32,
 }
 
 enum MemberSlotCall {
@@ -25415,7 +25389,8 @@ impl<'a> Checker<'a> {
     /// as if no body were open. Checking a local class enters a fresh set of bodies part-way through
     /// an enclosing one; without this, the class's last member would leave its expected return, its
     /// receiver and its mutation summary behind for the rest of the enclosing body.
-    fn take_body_state(&mut self) -> BodyState {
+    fn take_body_state(&mut self, anonymous_object: bool) -> BodyState {
+        self.inline_access.suspend_for_class_body(anonymous_object);
         BodyState {
             ret_ty: std::mem::replace(&mut self.ret_ty, Ty::Unit),
             return_allowed: std::mem::replace(&mut self.return_allowed, true),
@@ -25444,7 +25419,6 @@ impl<'a> Checker<'a> {
             fn_closure_reassigned: std::mem::take(&mut self.fn_closure_reassigned),
             lexical_class_context: std::mem::take(&mut self.lexical_class_context),
             exact_anonymous_class_roots: std::mem::take(&mut self.exact_anonymous_class_roots),
-            non_private_inline_depth: self.inline_access.take_non_private_inline_depth(),
         }
     }
 
@@ -25466,8 +25440,7 @@ impl<'a> Checker<'a> {
         self.fn_closure_reassigned = saved.fn_closure_reassigned;
         self.lexical_class_context = saved.lexical_class_context;
         self.exact_anonymous_class_roots = saved.exact_anonymous_class_roots;
-        self.inline_access
-            .restore_non_private_inline_depth(saved.non_private_inline_depth);
+        self.inline_access.restore_class_body();
     }
 
     fn reset_body_mutations(&mut self, body: Option<ExprId>) {
@@ -31556,7 +31529,7 @@ impl<'a> Checker<'a> {
                     <Self as crate::assignable::TypeOracle>::direct_supertypes(self, receiver),
                 );
                 for (method_index, m) in cl.methods.iter().enumerate() {
-                    if !m.is_override() {
+                    if !self.declares_override((d, current_owner, method_index), m) {
                         continue;
                     }
                     let source_member = crate::libraries::SourceMember::Class {
@@ -31721,7 +31694,7 @@ impl<'a> Checker<'a> {
                         {
                             self.checked_local_class_declarations.insert(declaration);
                         }
-                        let saved = self.take_body_state();
+                        let saved = self.take_body_state(false);
                         self.check_class(scope, &class, declaration);
                         self.restore_body_state(saved);
                     }
@@ -34758,7 +34731,7 @@ impl<'a> Checker<'a> {
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
-        let t = self.completed_call_result(e, t, expected);
+        let t = self.completed_call_result(e, t, expected, declared);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
         }
@@ -36080,11 +36053,7 @@ impl<'a> Checker<'a> {
                 }
                 called
             }
-            Expr::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
+            Expr::If { .. } => {
                 return self.expr_inner_if(
                     scope,
                     e,
@@ -36092,19 +36061,12 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    cond,
-                    then_branch,
-                    else_branch,
                 )
             }
             Expr::Block { stmts, trailing } => {
                 return self.expr_inner_block(scope, e, expected, value_required, stmts, trailing)
             }
-            Expr::When {
-                subject,
-                arms,
-                keyword_span,
-            } => {
+            Expr::When { .. } => {
                 return self.expr_inner_when(
                     scope,
                     e,
@@ -36112,9 +36074,6 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    subject,
-                    arms,
-                    keyword_span,
                 );
             }
             Expr::CallableRef { receiver, name } => {
@@ -38608,12 +38567,9 @@ impl<'a> Checker<'a> {
                         .strip_prefix("super<")
                         .and_then(|tail| tail.split('>').next());
                     let record_use = dispatch_receiver.singleton.is_none();
-                    if let Some(target) = self.select_super_property_accessor(
-                        dispatch_receiver,
-                        qualifier,
-                        &name,
-                        false,
-                    ) {
+                    if let Some(target) =
+                        self.read_super_property(e, dispatch_receiver, qualifier, &name)
+                    {
                         self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         if record_use {
@@ -38622,8 +38578,6 @@ impl<'a> Checker<'a> {
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
                     }
-                    self.diags
-                        .error(self.span(e), format!("unresolved super property '{name}'"));
                     return self.set(e, Ty::Error);
                 }
             }
@@ -39017,6 +38971,7 @@ impl<'a> Checker<'a> {
                         cond,
                         then_branch,
                         else_branch,
+                        ..
                     } = self.file.expr(level).clone()
                     {
                         if self.normal_completion(then_branch) {

@@ -161,7 +161,10 @@ fn external_reflection(
         }
         // A Java static method is owned by its class, not by a file facade.
         ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => (
-            Some(callable.physical_owner),
+            // An `@InlineOnly` function has a body on its package-private multifile part only; the
+            // reference's reflection owner is the public facade the part's own metadata names, as
+            // kotlinc names it.
+            Some(callable.multifile_facade.unwrap_or(callable.physical_owner)),
             physical_name.as_str(),
             !matches!(
                 callable.declaration_owner,
@@ -1743,10 +1746,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !(ir
                 .reference
                 .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
-                && target
-                    .contravariant_parameters
-                    .iter()
-                    .any(|parameter| *parameter))
+                && target.projects_unbounded_slot())
             && !target.nullable
             && function_target
             // The bound values a fused class stores are the contexts and the receiver.
