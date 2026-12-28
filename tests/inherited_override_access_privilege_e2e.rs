@@ -5,6 +5,10 @@
 
 use super::common;
 
+fn assert_accepted(source: &str) {
+    common::assert_accepted_like_kotlinc(source);
+}
+
 fn assert_matches_kotlinc(source: &str) {
     common::assert_named_error_blocks_match_kotlinc(&[("test.kt", source)]);
 }
@@ -28,7 +32,7 @@ fn a_class_is_reported_for_a_less_visible_implementation_it_inherits() {
 
 #[test]
 fn a_visible_or_overridden_implementation_is_accepted() {
-    assert_matches_kotlinc(
+    assert_accepted(
         "interface T { fun foo() }\n\
          open class CO { protected open fun foo() {} }\n\
          open class CP { open fun foo() {} }\n\
