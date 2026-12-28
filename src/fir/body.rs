@@ -20,6 +20,7 @@ pub use crate::libraries::InlineKind;
 pub use debug_lines::{FirExpressionDebugLines, FirStatementDebugLines};
 mod capture_order;
 mod capture_parameters;
+mod checked_value_facts;
 pub use capture_parameters::FirCaptureParameter;
 mod class_captures;
 pub use class_captures::ClassCaptureIdentity;
@@ -2007,22 +2008,6 @@ impl FirBody {
             previous.is_none(),
             "a FIR value may publish its debug name only once"
         );
-    }
-
-    pub fn mark_enhanced_result(&mut self, expression: FirExprId) {
-        self.enhanced_results.insert(expression);
-    }
-
-    pub fn is_enhanced_result(&self, expression: FirExprId) -> bool {
-        self.enhanced_results.contains(&expression)
-    }
-
-    pub fn mark_smart_cast_read(&mut self, expression: FirExprId) {
-        self.smart_cast_reads.insert(expression);
-    }
-
-    pub fn is_smart_cast_read(&self, expression: FirExprId) -> bool {
-        self.smart_cast_reads.contains(&expression)
     }
 
     pub fn debug_value_name(&self, value: LocalValueId) -> Option<&str> {
