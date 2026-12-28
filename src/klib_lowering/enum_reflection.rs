@@ -1,6 +1,5 @@
 //! The standard library's enum reflection intrinsics, which a KLIB body calls where its source
-//! wrote `enumValueOf<T>(name)` or `enumValues<T>()`. The zero-argument `enumEntries<T>()` is
-//! an ordinary inline function of the library, not an intrinsic.
+//! wrote `enumValueOf<T>(name)`, `enumValues<T>()` or `enumEntries<T>()`.
 //!
 //! The selected declaration is recognized by the operation its provider authenticated, and its
 //! generic contract (one type parameter, no receiver, and the parameters and result the
@@ -20,6 +19,8 @@ pub(super) enum EnumReflection {
     ValueOf,
     /// `enumValues<T>(): Array<T>`.
     Values,
+    /// `enumEntries<T>(): EnumEntries<T>`.
+    Entries,
 }
 
 /// The selected declaration's generic call shape: its one type parameter, and its parameters and
@@ -29,6 +30,9 @@ pub(crate) struct EnumReflectionCall {
     pub(super) formal: TyParamName,
     pub(super) params: Vec<Ty>,
     pub(super) result: Ty,
+    /// The selected declaration as the file's checked call edges name it, when the linker
+    /// records one: a body that a library is written from keeps it to serialize the call.
+    pub(super) identity: Option<crate::fir::ExternalCallableId>,
 }
 
 fn mismatch(detail: &str) -> KlibBodyDeclineReason {
@@ -43,6 +47,7 @@ pub(super) fn authenticate(
     let operation = match selected.compiler_intrinsic() {
         Some(CompilerIntrinsic::EnumValueOf) => EnumReflection::ValueOf,
         Some(CompilerIntrinsic::EnumValues) => EnumReflection::Values,
+        Some(CompilerIntrinsic::EnumEntries) => EnumReflection::Entries,
         _ => return Ok(None),
     };
     let Some(generic) = selected.generic_signature() else {
@@ -68,6 +73,14 @@ pub(super) fn authenticate(
         EnumReflection::Values => {
             generic.params.is_empty() && generic.ret.array_elem().is_some_and(is_formal)
         }
+        EnumReflection::Entries => {
+            generic.params.is_empty()
+                && generic.ret.kotlin_class_internal().is_some_and(|owner| {
+                    owner == crate::types::type_name("kotlin/enums/EnumEntries")
+                })
+                && generic.ret.type_args().len() == 1
+                && is_formal(generic.ret.type_args()[0])
+        }
     };
     if !valid {
         return Err(mismatch(
@@ -79,5 +92,6 @@ pub(super) fn authenticate(
         formal: *formal,
         params: generic.params.clone(),
         result: generic.ret,
+        identity: None,
     }))
 }

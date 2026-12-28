@@ -915,7 +915,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                         .unwrap_or_else(|| "undefined".to_string());
                     format!("{classifier}.values()")
                 }
-                crate::ir::IrIntrinsic::EnumEntries { classifier } => {
+                crate::ir::IrIntrinsic::EnumEntries { classifier, .. } => {
                     let classifier = classifier
                         .non_null()
                         .obj_internal()
