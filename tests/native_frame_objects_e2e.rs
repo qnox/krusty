@@ -468,3 +468,44 @@ fn lambda_arguments_the_callee_does_not_keep_still_behave() {
         "StackLambdas",
     );
 }
+
+#[test]
+fn an_object_passed_to_a_suspend_function_that_keeps_nothing_lives_in_the_machine() {
+    let prelude = "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         class Span(val name: String, var count: Int)\n\
+         var kept: Span? = null\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n\
+         suspend fun record(s: Span): Int { park(); return s.count + s.name.length }\n\
+         suspend fun retain(s: Span): Int { park(); kept = s; return s.count }\n";
+    let Some(local) = klib_route_allocations(
+        &format!(
+            "{prelude}suspend fun held(): Int {{ val s = Span(\"a\", 1); park(); val r = record(s); return r + s.count }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "MachineArgument",
+    ) else {
+        return;
+    };
+    let escaping = klib_route_allocations(
+        &format!(
+            "{prelude}suspend fun held(): Int {{ val s = Span(\"a\", 1); park(); val r = retain(s); return r + s.count }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "MachineArgumentKept",
+    )
+    .expect("the host target was found a moment ago");
+    assert_eq!(
+        escaping,
+        local + 1,
+        "an argument a suspend callee keeps nothing of must live in the machine"
+    );
+}
+
+#[test]
+fn objects_passed_to_suspend_functions_keep_their_meaning() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/ObjectsPassedToSuspendFunctions.kt"),
+        "MachineArguments",
+    );
+}
