@@ -265,7 +265,6 @@ elvis/genericElvisWithNullLHS.kt
 elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/enumEntriesNameClashes.kt
-enum/kt7257_anonObjectInit.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
@@ -274,7 +273,6 @@ evaluate/useCorrectToString.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
-extensionFunctions/kt23675.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -311,7 +309,6 @@ inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/issues/kt45083.kt
-inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
@@ -483,7 +480,6 @@ reflection/functions/genericOverriddenFunction.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
-regressions/ReceiverLifetimeContrast.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayFactoriesAreOrdinaryCalls.kt
