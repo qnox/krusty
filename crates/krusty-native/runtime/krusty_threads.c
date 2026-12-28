@@ -752,7 +752,7 @@ void kt_native_leave(KThread *thread) {
    `kt_world_stopping` and sleeps on the count until it reaches zero. A thread in a window reads the
    flag at each poll. */
 #if defined(__linux__)
-static uint32_t kt_open_windows;
+uint32_t kt_open_windows;
 uint32_t kt_world_stopping;
 
 KThread *kt_window_open(void) {

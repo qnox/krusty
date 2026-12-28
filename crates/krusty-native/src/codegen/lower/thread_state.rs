@@ -67,6 +67,15 @@ impl BodyLowering<'_, '_, '_> {
             .load(types::I64, trusted(), block, THREAD_BLOCK_RECORD_OFFSET))
     }
 
+    /// The runtime's record of the thread that runs this code, x86-64 only.
+    pub(super) fn window_thread_of_caller(&mut self) -> Result<Value, Unsupported> {
+        let block = self.thread_block()?;
+        Ok(self
+            .builder
+            .ins()
+            .load(types::I64, trusted(), block, THREAD_BLOCK_RECORD_OFFSET))
+    }
+
     /// The exception in flight on the running thread, or zero.
     pub(super) fn load_pending_exception(&mut self) -> Result<Value, Unsupported> {
         if self.file.parallel {

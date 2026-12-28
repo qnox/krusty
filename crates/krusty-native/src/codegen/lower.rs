@@ -80,6 +80,7 @@ mod strings;
 mod struct_members;
 mod thread_state;
 mod type_checks;
+mod window_brackets;
 mod window_loops;
 mod worker_execute;
 use type_checks::CastFacts;
@@ -1380,8 +1381,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Option<Value>, Unsupported> {
         let id = self.file.import(symbol, params, ret)?;
         let func_ref = self.func_ref(id);
+        let taken = self.window_before(symbol)?;
         let call = self.emit_call(func_ref, arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
+        let result = self.builder.inst_results(call).first().copied();
+        self.window_after(taken)?;
+        Ok(result)
     }
 
     /// The current block has been terminated: move to a block nothing reaches, so that anything

@@ -138,6 +138,9 @@ struct KThread {
     /* Bytes allocated inside an unlocked window, added to the heap's count when the window closes. */
     uint64_t window_bytes;
 };
+#if defined(__x86_64__)
+_Static_assert(offsetof(KThread, released) == 128, "compiled code reads `released` at offset 128");
+#endif
 
 /* The roots a collection finds outside its own stack, which `krusty_threads.c` knows and
    `krusty_gc.c` marks: the bottom of the holder's stack (0 before `kt_runtime_init`), and every
@@ -167,6 +170,9 @@ static inline KRef *kt_pending_slot(void) { return kt_parallel ? kt_thread_pendi
 #define KT_PENDING (*kt_pending_slot())
 /* Add bytes a window allocated to the count that decides when the next collection comes. */
 void kt_gc_count_allocated(uint64_t bytes);
+/* How many threads run without the lock. Compiled code under `-Xnative-parallel` reads it before a
+   runtime call that needs the lock: at zero no thread is in a window, itself included. */
+extern uint32_t kt_open_windows;
 void kt_world_stop(void);
 void kt_world_resume(void);
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */

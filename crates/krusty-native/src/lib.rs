@@ -37,6 +37,7 @@ mod runtime;
 #[cfg(test)]
 mod runtime_entries;
 mod runtime_quirks;
+mod runtime_shared_state;
 #[cfg(test)]
 mod runtime_state;
 mod symbols;
