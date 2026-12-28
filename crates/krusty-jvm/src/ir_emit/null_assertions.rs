@@ -1,8 +1,11 @@
 //! The `Intrinsics` call a `!!` or a platform-value assertion writes over the value on the stack.
 
+use super::frame_map::TempSlot;
 use super::Emitter;
-use krusty::ir::{ExprId, NullCheck};
+use super::{load, store};
+use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
+use krusty::types::Ty;
 
 /// How a read of a Kotlin property was physically realized, which kotlinc's platform-value check
 /// message names.
@@ -57,6 +60,44 @@ impl Emitter<'_> {
         check: &NullCheck,
         code: &mut CodeBuilder,
     ) {
+        self.emit_null_assertion_check_with(expression, operand, check, None, code);
+    }
+
+    /// The temporary kotlinc keeps for a platform value's check, when its line separates the
+    /// store from the first load. The check is declared at the line of the last cast the checked
+    /// call's operands evaluated (a written `as` or a smart cast), which differs from the line the
+    /// call itself marked when the operands span lines; that line row between the store and the
+    /// load keeps the pair from folding into a `dup`. The value is stored here, ahead of the check.
+    pub(super) fn kept_check_temporary(
+        &mut self,
+        operand: ExprId,
+        reserved: &TempSlot,
+        code: &mut CodeBuilder,
+    ) -> Option<KeptCheck> {
+        let line = last_cast_line(self.ir, operand)?;
+        if code
+            .current_line()
+            .is_none_or(|current| current == line as u16)
+        {
+            return None;
+        }
+        let ty = self.value_ty(operand);
+        if !ty.is_reference() {
+            return None;
+        }
+        let slot = reserved.slot();
+        store(ty, slot, code);
+        Some(KeptCheck { slot, ty, line })
+    }
+
+    pub(super) fn emit_null_assertion_check_with(
+        &mut self,
+        expression: ExprId,
+        operand: ExprId,
+        check: &NullCheck,
+        kept: Option<KeptCheck>,
+        code: &mut CodeBuilder,
+    ) {
         // kotlinc lowers the implicit check to a temporary of the checked value
         // (`TypeOperatorLowering`), whose declaration marks the check's line once the
         // value is on the stack: after an inlined operand the mapper wrote nothing yet.
@@ -73,7 +114,12 @@ impl Emitter<'_> {
                 .map(|line| self.mapped_expression_line(expression, line));
             self.discarded_values.dropped(line);
         }
-        code.dup();
+        if let Some(kept) = kept {
+            code.mark_line(kept.line);
+            load(kept.ty, kept.slot, code);
+        } else {
+            code.dup();
+        }
         // A platform value narrowed to a declared non-null type names the checked expression
         // in its failure (`getenv(...) must not be null`); `x!!` has no such name and uses the
         // one-argument form. Both consume the duplicate and leave the value in place.
@@ -129,5 +175,45 @@ impl Emitter<'_> {
             1
         };
         code.invokestatic(m, arguments, 0);
+        if let Some(kept) = kept {
+            load(kept.ty, kept.slot, code);
+        }
     }
+}
+
+/// A platform value's check that reads its temporary again after the check.
+#[derive(Clone, Copy)]
+pub(super) struct KeptCheck {
+    slot: u16,
+    ty: Ty,
+    line: u32,
+}
+
+/// The line of the last cast in `operand`'s evaluation, if it has one.
+fn last_cast_line(ir: &IrFile, operand: ExprId) -> Option<u32> {
+    fn visit(ir: &IrFile, e: ExprId, found: &mut Option<u32>) {
+        // A written `as` or a smart cast: the casts kotlinc's call lowering gives a line of its own.
+        let cast = match ir.expr(e) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+                flow_proven,
+                arg,
+                ..
+            } => {
+                // The cast over a `!!` result is the checker's own view of the asserted value.
+                (*flow_proven && !matches!(ir.expr(*arg), IrExpr::NotNullAssert { .. }))
+                    || ir.written_casts.contains(&e)
+            }
+            _ => false,
+        };
+        if cast {
+            if let Some(line) = ir.source_line(e).filter(|&line| line != 0) {
+                *found = Some(line);
+            }
+        }
+        krusty::ir::for_each_child(&ir.exprs, e, &mut |child| visit(ir, child, found));
+    }
+    let mut found = None;
+    visit(ir, operand, &mut found);
+    found
 }
