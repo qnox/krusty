@@ -271,6 +271,18 @@ impl Emitter<'_> {
                     code.getstatic(unit, 1);
                 }
                 diverges
+            } else if emission.branch_cast.is_some()
+                && emitter.ir.elvis_safe_call_guards.contains(&expression)
+            {
+                // An elvis's folded safe call converts each branch to the consumer's type where
+                // it produces the value, as the elvis's own branches do.
+                emitter.emit_when_arm(
+                    arm,
+                    false,
+                    false,
+                    (emission.result_ty, emission.branch_cast),
+                    code,
+                )
             } else {
                 emitter.emit_value(arm, code);
                 emitter.adapt_physical_operand_for(
@@ -432,13 +444,22 @@ impl Emitter<'_> {
         let is_stmt =
             (!has_else && exhaustive_result.is_none()) || result_ty == Ty::Unit || discarded;
         let enclosing_terminal_target = self.terminal_statement_target.take();
+        let guard_cast = if is_stmt {
+            None
+        } else {
+            self.branch_casts.remove(&expression)
+        };
         if self.emit_safe_call_when(
             expression,
             branches,
-            Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None),
+            Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None)
+                .casting_branches(guard_cast),
             code,
         ) {
             return;
+        }
+        if let Some(target) = guard_cast {
+            self.branch_casts.insert(expression, target);
         }
         let exhaustive = has_else || exhaustive_result.is_some();
         // A signature-polymorphic call ending a branch of a statement is invoked as returning
@@ -644,6 +665,12 @@ impl Emitter<'_> {
             }
             diverges
         } else {
+            // kotlinc converts an arm once, from its own type to the consumer's: the elvis's
+            // own-type coercion of a reference arm writes nothing.
+            let (body, result_ty) = match branch_cast.and_then(|_| self.upcast_arm_operand(body)) {
+                Some((operand, own)) => (operand, own),
+                None => (body, result_ty),
+            };
             let mut kept_box = false;
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
@@ -688,6 +715,29 @@ impl Emitter<'_> {
             }
             diverges
         }
+    }
+
+    /// The arm a conditional's own-type coercion wraps, with its own type, when the coercion only
+    /// widens one reference to another and the consumer converts the arm itself.
+    fn upcast_arm_operand(&self, body: u32) -> Option<(u32, Ty)> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(body)
+        else {
+            return None;
+        };
+        let own = self.value_ty(arg);
+        (self.plain_coercion(body)
+            && !self.is_carried_value(type_operand)
+            && !self.is_carried_value(own)
+            && own.is_reference()
+            && ir_ty_to_jvm(&stored_value_ty(type_operand)).is_reference()
+            && self.erased_reference_result(arg).is_none()
+            && !self.erased_results.contains(&arg))
+        .then_some((arg, own))
     }
 
     /// An elvis as kotlinc's `JvmSafeCallChainFoldingLowering.foldElvis` rebuilds it: the left
