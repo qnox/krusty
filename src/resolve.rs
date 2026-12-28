@@ -1428,6 +1428,11 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
+    /// Reads of a local or member property whose flow type is narrower than its declared type,
+    /// whether or not the consumer needs the narrowing: kotlinc's smart-cast expression, which the
+    /// line of an implicit not-null check can follow. Each entry is the read's start offset and its
+    /// expression id, so the reads inside a span are one range.
+    pub(crate) narrowed_reads: std::collections::BTreeSet<(u32, u32)>,
     /// The bound a type-parameter receiver's member is dispatched through. See `bound_receiver_view`.
     pub(crate) selected_bound_receivers: HashMap<ExprId, Ty>,
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
@@ -22825,6 +22830,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         checked_read_intersections: HashMap::default(),
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
+        narrowed_reads: Default::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_reads: Default::default(),
         equality_operand_types: Default::default(),
@@ -23778,6 +23784,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         equality_bound_parameters,
         selected_generic_calls,
         selected_value_smartcasts,
+        narrowed_reads,
         selected_bound_receivers,
         unnarrowed_reads,
         equality_operand_types,
@@ -23958,6 +23965,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_generic_calls,
         intersection_override_results,
         selected_value_smartcasts,
+        narrowed_reads,
         selected_bound_receivers,
         unnarrowed_dispatch_calls: unnarrowed_reads.dispatch_calls,
         equality_operand_types,
@@ -24741,6 +24749,7 @@ struct Checker<'a> {
     /// Full lexical intersection at a checked value read, for later condition analysis.
     checked_read_intersections: HashMap<ExprId, Ty>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
+    narrowed_reads: std::collections::BTreeSet<(u32, u32)>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_reads: unnarrowed_member_receiver::UnnarrowedReads,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
@@ -28493,6 +28502,13 @@ impl<'a> Checker<'a> {
 
     /// The flow-narrowed read type of `name` on the current execution edge. Nested lexical scopes
     /// inherit an enclosing fact until they shadow or write the binding.
+    /// Record that the read `e` has a flow type other than its declared `declared`.
+    fn record_narrowed_read(&mut self, e: ExprId, declared: Ty, flow: Ty) {
+        if flow != declared && flow != Ty::Error {
+            self.narrowed_reads.insert((self.span(e).lo, e.0));
+        }
+    }
+
     fn local_narrowing(&self, scope: &CheckerScope<'_>, name: &str) -> Option<Ty> {
         scope.local_narrowing(name)
     }
@@ -37720,7 +37736,9 @@ impl<'a> Checker<'a> {
         // A property READ (`a?.b`, not a call) proven non-null by an enclosing condition
         // (`a?.b != null`, a contract) reads as the narrowed type in the guarded region.
         let t = if args.is_none() && t != Ty::Error {
-            self.path_narrowed_read_ty(scope, e, receiver, t)
+            let narrowed = self.path_narrowed_read_ty(scope, e, receiver, t);
+            self.record_narrowed_read(e, t, narrowed);
+            narrowed
         } else {
             t
         };
@@ -37937,6 +37955,7 @@ impl<'a> Checker<'a> {
                     return self.set(e, Ty::Error);
                 }
                 let ty = self.local_narrowing(scope, &n).unwrap_or(l.ty);
+                self.record_narrowed_read(e, l.declared_ty, ty);
                 self.record_flexible_local_read(e, &l, ty);
                 // No receiver in the tower answered, so the binding's own recorded type stands —
                 // and while that member's type is being determined it is the marker. The binding
@@ -38009,6 +38028,7 @@ impl<'a> Checker<'a> {
                         if let Some(ty) = self.try_member_read(scope, bt, &n, self.span(e), Some(e))
                         {
                             let receiver = self.implicit_receivers(scope).into_iter().next();
+                            let declared = ty;
                             let ty = match receiver {
                                 Some(receiver) => self.receiver_property_narrowed_read_ty(
                                     scope,
@@ -38018,6 +38038,7 @@ impl<'a> Checker<'a> {
                                 ),
                                 None => ty,
                             };
+                            self.record_narrowed_read(e, declared, ty);
                             self.narrowed_this_member.insert(e, bi);
                             if let Some(receiver) = receiver {
                                 self.mark_implicit_receiver_selection(e, receiver);
@@ -38083,12 +38104,14 @@ impl<'a> Checker<'a> {
                         self.read_implicit_receiver_name(scope, e, &n, implicit_receiver)
                     {
                         self.mark_implicit_receiver_selection(e, implicit_receiver);
+                        let declared = ty;
                         let ty = self.receiver_property_narrowed_read_ty(
                             scope,
                             e,
                             implicit_receiver.identity,
                             ty,
                         );
+                        self.record_narrowed_read(e, declared, ty);
                         return self.set(e, ty);
                     }
                 }
@@ -38882,7 +38905,9 @@ impl<'a> Checker<'a> {
                 self.resolved_constant_receivers.insert(e, receiver);
             }
             // A proof from an enclosing condition (`a.b != null`, `a.b is T`) narrows this read.
-            self.path_narrowed_read_ty(scope, e, receiver, declared)
+            let narrowed = self.path_narrowed_read_ty(scope, e, receiver, declared);
+            self.record_narrowed_read(e, declared, narrowed);
+            narrowed
         };
         self.set(e, t)
     }
