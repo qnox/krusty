@@ -3,7 +3,7 @@
 // workflow fills each night (KRUSTY_METRICS_INPUT); without one, every section says it was not
 // measured instead of showing a number.
 import Base from "../layouts/Base.astro";
-import { collectMetrics } from "../../scripts/metrics.mjs";
+import { collectMetrics, PLUGINS } from "../../scripts/metrics.mjs";
 
 const repo = "https://github.com/qnox/krusty";
 const title = "krusty metrics: byte equality, conformance, build time and memory";
@@ -30,6 +30,9 @@ const change = (kotlinc: number, krusty: number) => {
   return { text: delta === 0 ? "±0%" : `${delta > 0 ? "+" : "−"}${Math.abs(delta)}%`, worse: delta > 0 };
 };
 const newest = box?.versions[0];
+// The plugin table shows the newest release's corpora.
+const pluginResults = newest?.plugins ?? null;
+const pluginResult = (plugin: string, lane: string) => pluginResults?.find((r) => r.plugin === plugin && r.lane === lane);
 
 
 // The nightly corpus run that measured every project shown.
@@ -406,6 +409,36 @@ const slot = plotW / Math.max(1, runs.length - 1);
           </table>
         </div>
       )}
+    </div>
+  </section>
+
+  <section class="band" id="plugins">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Compiler plugins</p>
+        <h2>Plugin tests</h2>
+        <p>Each plugin's box tests from JetBrains' Kotlin repository, compiled by krusty's built-in implementation of the plugin and by <code>kotlinc</code> with the real one{newest && <> (Kotlin {newest.version})</>}. A case counts only when krusty's classes are byte-identical to <code>kotlinc</code>'s. Cases <code>kotlinc</code> itself cannot run here are left out.</p>
+      </div>
+      {pluginResults ? (
+        <div class="table-scroll">
+          <table class="table-compact">
+            <thead><tr><th>Plugin</th><th class="num">Built-in implementation: byte-identical</th></tr></thead>
+            <tbody>
+              {PLUGINS.map(([id, name]) => {
+                const r = pluginResult(id, "rewrite");
+                return (
+                  <tr>
+                    <td>{name}</td>
+                    {r ? (
+                      <td class="num">{pct(r.identical, r.applicable)}<div class="sub">{share(r.identical, r.applicable)} cases</div></td>
+                    ) : <td class="na">not measured yet</td>}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : <p class="na">Not measured: no successful master CI run with plugin test reports was available when this page was built.</p>}
     </div>
   </section>
 
