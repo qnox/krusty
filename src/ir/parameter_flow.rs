@@ -388,7 +388,7 @@ impl Sites {
             || runs.is_empty()
             || runs
                 .iter()
-                .any(|&method| ir.functions[method as usize].name != "invokeSuspend")
+                .any(|&method| !ir.function_facts.get(method).machine_method)
         {
             return ParamFlow::UNKNOWN;
         }

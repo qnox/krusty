@@ -24,6 +24,10 @@ pub struct IrVersionWrapper {
 
 #[derive(Clone, Debug, Default)]
 pub struct FunctionFacts {
+    /// A method a suspend function's machine class runs for itself, recorded where the machine is
+    /// built. The machine's code is all of such methods, so an analysis of what it does with a
+    /// parameter it stores reads exactly these bodies and never a spelling.
+    pub machine_method: bool,
     /// Source parameter names and, when present, default-value expressions.
     pub params: Option<FnParamInfo>,
     /// How SOURCE spelled a member's declared types — see [`crate::spelling`].
