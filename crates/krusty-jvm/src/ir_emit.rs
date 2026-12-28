@@ -4093,6 +4093,9 @@ struct Emitter<'a> {
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
     guard_receiver_declaration: Option<(ExprId, ExprId)>,
+    /// The `!!` that is a local declaration's whole initializer: it marks its start line before
+    /// its check, as kotlinc's declaration does.
+    declared_assertion: Option<ExprId>,
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
@@ -4239,6 +4242,7 @@ impl<'a> Emitter<'a> {
             inside_folded_elvis_safe_call: None,
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
+            declared_assertion: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
             copied_frames: Default::default(),
