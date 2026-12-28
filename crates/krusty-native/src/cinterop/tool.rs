@@ -16,7 +16,7 @@ use super::preprocessor::IncludeDir;
 use crate::linker::ImportLibrary;
 use crate::NativeTarget;
 use krusty::klib::write::KlibStamp;
-use krusty::kotlin_version::KotlinVersion;
+use krusty::kotlin_version::{KotlinVersion, QuirkFixes};
 use krusty::language_version::LanguageVersion;
 
 /// One `cinterop` invocation, as Kotlin/Native's tool takes it.
@@ -48,6 +48,9 @@ pub struct CinteropOptions {
     /// `klib dump-metadata-signatures` renders them. The library records them so that a call of one
     /// is declined by saying so.
     pub stock_only_signatures: Option<PathBuf>,
+    /// The kotlinc quirks this invocation fixes: a defect kotlinc-native's `cinterop` has is fixed
+    /// unless the invocation asks to be kotlinc-compatible, as a Kotlin/Native compilation is.
+    pub fixes: QuirkFixes,
     /// `-library` (`-l`): the interop libraries the `.def` file's `depends` names. What a
     /// dependency's headers declare is referred to as that library declares it.
     pub libraries: Vec<PathBuf>,
@@ -71,6 +74,7 @@ impl CinteropOptions {
             no_pack: false,
             module_name: None,
             stock_only_signatures: None,
+            fixes: QuirkFixes::contract(),
             libraries: Vec::new(),
             release,
         }
@@ -253,6 +257,7 @@ fn build_below_sysroot(
         ),
         extra_headers: options.headers.clone(),
         extra_compiler_options: options.compiler_options.clone(),
+        fixes: options.fixes,
         dependencies: dependencies(
             &def.list("depends", "linux", konan_target)
                 .map_err(|error| CinteropError(format!("depends: {error}")))?,
