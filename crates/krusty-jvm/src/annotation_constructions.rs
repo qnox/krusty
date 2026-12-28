@@ -10,7 +10,8 @@ use krusty::ir::{
     emitted_declaration_roots, EmittedDeclaration, ExprId, IrClass, IrCtorArg, IrEnclosure, IrExpr,
     IrField, IrFile,
 };
-use krusty::types::{type_name, Ty, TypeName};
+use krusty::plugins::serialization::SerialInfoAnnotationClasses;
+use krusty::types::{type_name, ClassifierDeclarationName, Ty, TypeName};
 
 /// The declared interface carried by an already-realized annotation implementation.
 pub(super) fn implementation_interface(ir: &IrFile, implementation: TypeName) -> Option<TypeName> {
@@ -27,6 +28,71 @@ pub(super) fn construction_interface(ir: &IrFile, expression: ExprId) -> Option<
     implementation_interface(ir, *internal)
 }
 
+/// Give each serial-info annotation class the serialization plugin recorded its nested `Impl`.
+pub(crate) fn add_serial_info_implementations(ir: &mut IrFile, facade: &str) {
+    let Some(SerialInfoAnnotationClasses(declared)) =
+        ir.plugin_facts.take::<SerialInfoAnnotationClasses>()
+    else {
+        return;
+    };
+    for interface in declared {
+        let class = ir
+            .class_id_by_name(interface)
+            .expect("a recorded annotation class is declared in this file");
+        let members = ir.classes[class as usize]
+            .fields
+            .iter()
+            .map(|field| (field.name.clone(), field.ty))
+            .collect::<Vec<_>>();
+        let name = interface.nested_child("Impl");
+        let mut implementation =
+            annotation_implementation(name, interface, &members, IrEnclosure::Classifier(class));
+        implementation.annotation_impl_is_member = true;
+        implementation.declaration_name = Some(ClassifierDeclarationName::Nested {
+            owner: interface,
+            name: "Impl".into(),
+        });
+        implementation.enclosure = None;
+        crate::local_class_names::record_generated_child_path(
+            ir,
+            name,
+            Some(interface),
+            facade,
+            "Impl",
+        );
+        if let Some(defaults) = ir.class_ctor_defaults_name(interface).cloned() {
+            ir.insert_class_ctor_defaults_name(name, defaults);
+        }
+        ir.add_class(implementation);
+        evaluate_defaults_in(ir, interface, name);
+    }
+}
+
+/// The `Impl` of `interface` evaluates its declaration defaults, so the annotation constructions
+/// among them, and those their own defaults make, are evaluated in `scope`.
+fn evaluate_defaults_in(ir: &mut IrFile, interface: TypeName, scope: TypeName) {
+    let mut pending = ir
+        .class_ctor_defaults_name(interface)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let Some(construction) = ir.annotation_constructions.get_mut(&expression) {
+            if !construction.scopes.contains(&Some(scope)) {
+                construction.scopes.push(Some(scope));
+            }
+            pending.extend(construction.defaults.iter().flatten().copied());
+        }
+        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+}
+
 pub(crate) fn lower_annotation_constructions(ir: &mut IrFile, facade: &str) {
     let sites = std::mem::take(&mut ir.annotation_constructions);
     if sites.is_empty() {
@@ -41,18 +107,27 @@ pub(crate) fn lower_annotation_constructions(ir: &mut IrFile, facade: &str) {
         .enumerate()
         .map(|(index, class)| (class.fq_name_id(), index))
         .collect::<HashMap<_, _>>();
+    // A serial-info `Impl` is a member of its annotation class, so it is lowered where that class
+    // is declared, not where this pass appended it.
+    let rank = |owner: Option<TypeName>| {
+        owner
+            .and_then(|owner| {
+                let index = class_order.get(&owner).copied()?;
+                let class = &ir.classes[index];
+                match class.annotation_impl_of {
+                    Some(interface) if class.annotation_impl_is_member => {
+                        class_order.get(&interface).copied()
+                    }
+                    _ => Some(index),
+                }
+            })
+            .unwrap_or(usize::MAX)
+    };
     let mut lexical_owners = HashMap::<TypeName, Option<TypeName>>::default();
     for site in sites.values() {
         for &scope in &site.scopes {
-            let candidate_rank = scope
-                .and_then(|owner| class_order.get(&owner).copied())
-                .unwrap_or(usize::MAX);
-            let current_rank = lexical_owners
-                .get(&site.interface)
-                .copied()
-                .flatten()
-                .and_then(|owner| class_order.get(&owner).copied())
-                .unwrap_or(usize::MAX);
+            let candidate_rank = rank(scope);
+            let current_rank = rank(lexical_owners.get(&site.interface).copied().flatten());
             if !lexical_owners.contains_key(&site.interface) || candidate_rank < current_rank {
                 lexical_owners.insert(site.interface, scope);
             }
@@ -386,6 +461,7 @@ fn annotation_implementation(
         is_fun_interface: false,
         is_annotation: false,
         annotation_impl_of: Some(interface),
+        annotation_impl_is_member: false,
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,

@@ -33,9 +33,9 @@ pub(super) fn is_return(insn: &Insn) -> bool {
 pub fn non_local_return_marker(name: String) -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: NON_LOCAL_RETURN.to_string(),
-        name,
-        desc: "()V".to_string(),
+        owner: NON_LOCAL_RETURN.to_string().into(),
+        name: name.into(),
+        desc: "()V".to_string().into(),
         interface: false,
     })
 }
