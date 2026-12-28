@@ -2804,8 +2804,16 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let mut interfaces: Vec<String> = written
+                    // A typealias to a function type is a callable shape like a written
+                    // `(A) -> B`: the shape carries its `FunctionN` edge with the arguments the
+                    // alias expands to, so it adds no nominal interface of its own.
+                    let nominal_interfaces = written
                         .interfaces
+                        .iter()
+                        .copied()
+                        .filter(|t| !ty_of_ref_silent(t, &class_names, &symbolic_ctp).is_fun())
+                        .collect::<Vec<_>>();
+                    let mut interfaces: Vec<String> = nominal_interfaces
                         .iter()
                         .map(|t| resolve_super(&t.name))
                         .collect();
@@ -3255,8 +3263,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             interfaces: interfaces_ref,
                             callable_signature,
                             callable_signatures,
-                            interface_type_args: written
-                                .interfaces
+                            interface_type_args: nominal_interfaces
                                 .iter()
                                 .map(|interface| {
                                     interface
