@@ -12,7 +12,7 @@ pub(super) struct ExtCandidateRecord {
     pub(super) ret_desc: String,
     pub(super) signature: Option<String>,
     pub(super) public: bool,
-    pub(super) paired_common: bool,
+    pub(super) compiler_stdlib: bool,
     pub(super) facade: Option<NameId>,
 }
 
@@ -30,7 +30,7 @@ impl ExtCandidateRecord {
             ret_desc: cand.ret_desc.clone(),
             signature: cand.signature.clone(),
             public: cand.public,
-            paired_common: cand.paired_common,
+            compiler_stdlib: cand.compiler_stdlib,
         }
     }
 
@@ -42,7 +42,7 @@ impl ExtCandidateRecord {
             ret_desc: self.ret_desc.clone(),
             signature: self.signature.clone(),
             public: self.public,
-            paired_common: self.paired_common,
+            compiler_stdlib: self.compiler_stdlib,
             facade: self
                 .facade
                 .map(|facade| type_name_from(owner_names, facade)),

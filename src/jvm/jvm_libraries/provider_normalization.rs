@@ -27,7 +27,7 @@ pub(super) fn normalize_tail(
     let array_list =
         (compiler_builtin_owner && package.matches("kotlin/collections") && name == "arrayListOf")
             .then(|| {
-                classpath.paired_stdlib_type_alias_expansion(crate::types::type_name(
+                classpath.stdlib_type_alias_expansion(crate::types::type_name(
                     "kotlin/collections/ArrayList",
                 ))
             })
