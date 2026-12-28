@@ -12,6 +12,7 @@ use crate::fx_hash::HashMap;
 use crate::jvm::physical_type::declared_slot_ty;
 use crate::libraries::LibraryCallable;
 use crate::types::{SemanticCallableOwner, Ty, TypeName};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ExternalPropertyKey {
@@ -42,17 +43,33 @@ pub(super) struct JavaMemberParameterNames {
 /// `callable` with physical types that name the slots its descriptor declares. A descriptor spells
 /// the box of an unsigned scalar as a class (`Lkotlin/ULong;` for `ULong?`), which the declaration
 /// parse reads as the scalar itself.
-fn with_physical_slots(callable: &LibraryCallable) -> LibraryCallable {
-    let mut callable = callable.clone();
-    if let Some((params, ret)) = crate::jvm::names::parse_method_descriptor(&callable.descriptor) {
-        callable.physical_ret = declared_slot_ty(ret, callable.physical_ret);
-        if params.len() == callable.physical_params.len() {
-            for (descriptor, ty) in params.into_iter().zip(&mut callable.physical_params) {
-                *ty = declared_slot_ty(descriptor, *ty);
-            }
-        }
+fn with_physical_slots(callable: &LibraryCallable) -> Cow<'_, LibraryCallable> {
+    let Some((params, ret)) = crate::jvm::names::parse_method_descriptor(&callable.descriptor)
+    else {
+        return Cow::Borrowed(callable);
+    };
+    let physical_ret = declared_slot_ty(ret, callable.physical_ret);
+    // Parameters the descriptor does not pair with stay as they are.
+    let params = if params.len() == callable.physical_params.len() {
+        params
+    } else {
+        Vec::new()
+    };
+    // Nearly every callable already names its declared slots, and is passed on as it came.
+    if physical_ret == callable.physical_ret
+        && params
+            .iter()
+            .zip(&callable.physical_params)
+            .all(|(descriptor, ty)| declared_slot_ty(descriptor, *ty) == *ty)
+    {
+        return Cow::Borrowed(callable);
     }
-    callable
+    let mut callable = callable.clone();
+    callable.physical_ret = physical_ret;
+    for (descriptor, ty) in params.iter().zip(&mut callable.physical_params) {
+        *ty = declared_slot_ty(descriptor, *ty);
+    }
+    Cow::Owned(callable)
 }
 
 impl Classpath {
@@ -111,7 +128,8 @@ impl Classpath {
         kind: ExternalCallableKind,
         declaration_owner: Option<SemanticCallableOwner>,
     ) -> crate::fir::ExternalCallableId {
-        let callable = &with_physical_slots(callable);
+        let callable = with_physical_slots(callable);
+        let callable = callable.as_ref();
         let key = ExternalCallableKey {
             owner: callable.owner,
             name: callable.physical_name().to_string(),
