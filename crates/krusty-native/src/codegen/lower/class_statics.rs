@@ -143,6 +143,7 @@ impl<'a> FileLowering<'a> {
             };
             let signature = self.signature_of(&[], Ty::Unit)?;
             self.emit_function(function, signature, Ty::Unit, &name, &mut |body, _| {
+                let retry = body.retry_point();
                 body.check_failed_class_initialization(class)?;
                 let flag_address = body.data_address(flag);
                 let state = body
@@ -173,7 +174,7 @@ impl<'a> FileLowering<'a> {
                 body.builder.ins().brif(skip, settled, &[], run, &[]);
                 body.continue_in(settled);
                 let key = body.data_address(flag);
-                body.settled_initializer(key, done)?;
+                body.settled_initializer(key, done, retry)?;
 
                 body.continue_in(run);
                 if phase == StaticsPhase::BeforeCompanion {

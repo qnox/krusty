@@ -172,6 +172,7 @@ impl<'a> FileLowering<'a> {
         self.emit_function(id, void, Ty::Unit, &name, &mut |body, _| {
             const INITIALIZING: i64 = 1;
             const FAILED: i64 = 2;
+            let retry = body.retry_point();
             let address = body.data_address(flag);
             let state = body.builder.ins().load(types::I8, trusted(), address, 0);
             if statics.is_some() {
@@ -190,7 +191,7 @@ impl<'a> FileLowering<'a> {
             body.builder.ins().brif(already, settled, &[], run, &[]);
             body.continue_in(settled);
             let key = body.data_address(flag);
-            body.settled_initializer(key, done)?;
+            body.settled_initializer(key, done, retry)?;
             body.continue_in(run);
             let address = body.data_address(flag);
             let started = body.builder.ins().iconst(types::I8, INITIALIZING);

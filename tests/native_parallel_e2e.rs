@@ -525,3 +525,115 @@ fn workers_that_read_a_library_property_wait_for_its_file_initializer() {
         assert_eq!(output, expected, "krusty {extra:?}");
     }
 }
+
+// PLATFORM-SPECIFIC: `Worker` and the POSIX calls exist only on Native. A thread that waited for an
+// initializer that then fails reads the state again, so it gets the failure any later reader gets.
+const FAILING_INITIALIZER_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.posix.*
+
+val started = AtomicInt(0)
+val finished = AtomicInt(0)
+var workerAnswer = ""
+
+object Slow {
+    var ready = 0
+    init {
+        started.value = 1
+        val fd = open("/dev/null", O_WRONLY)
+        val buf = nativeHeap.allocArray<ByteVar>(1)
+        for (i in 0 until 200_000) write(fd, buf, 1u)
+        close(fd)
+        throw IllegalStateException("boom")
+    }
+}
+
+fun touch(): String = try {
+    Slow.ready.toString()
+} catch (e: Throwable) {
+    e::class.simpleName ?: "?"
+}
+
+fun main() {
+    val main = Worker.current
+    val worker = Worker.start()
+    worker.executeAfter(0) {
+        workerAnswer = touch()
+        finished.value = 1
+        main.executeAfter(0) {}
+    }
+    while (started.value == 0) main.park(100, true)
+    val mine = touch()
+    while (finished.value == 0) main.park(1_000_000, true)
+    worker.requestTermination(true)
+    println(listOf(workerAnswer, mine).joinToString(","))
+}
+"#;
+
+#[test]
+fn a_thread_that_waited_for_an_initializer_that_fails_gets_the_failure() {
+    expect_the_same_as_kotlinc_native(
+        FAILING_INITIALIZER_PROGRAM,
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "ExceptionInInitializerError,NoClassDefFoundError\n",
+    );
+}
+
+// A chain of objects that each read the next one is valid at any depth: nothing limits how many
+// initializers a thread is inside.
+const NESTED_INITIALIZERS_PROGRAM: &str = r#"
+fun main() { println(O0.value) }
+object O0 { val value = O1.value + 1 }
+object O1 { val value = O2.value + 1 }
+object O2 { val value = O3.value + 1 }
+object O3 { val value = O4.value + 1 }
+object O4 { val value = O5.value + 1 }
+object O5 { val value = O6.value + 1 }
+object O6 { val value = O7.value + 1 }
+object O7 { val value = O8.value + 1 }
+object O8 { val value = O9.value + 1 }
+object O9 { val value = O10.value + 1 }
+object O10 { val value = O11.value + 1 }
+object O11 { val value = O12.value + 1 }
+object O12 { val value = O13.value + 1 }
+object O13 { val value = O14.value + 1 }
+object O14 { val value = O15.value + 1 }
+object O15 { val value = O16.value + 1 }
+object O16 { val value = O17.value + 1 }
+object O17 { val value = O18.value + 1 }
+object O18 { val value = O19.value + 1 }
+object O19 { val value = O20.value + 1 }
+object O20 { val value = O21.value + 1 }
+object O21 { val value = O22.value + 1 }
+object O22 { val value = O23.value + 1 }
+object O23 { val value = O24.value + 1 }
+object O24 { val value = O25.value + 1 }
+object O25 { val value = O26.value + 1 }
+object O26 { val value = O27.value + 1 }
+object O27 { val value = O28.value + 1 }
+object O28 { val value = O29.value + 1 }
+object O29 { val value = O30.value + 1 }
+object O30 { val value = O31.value + 1 }
+object O31 { val value = O32.value + 1 }
+object O32 { val value = O33.value + 1 }
+object O33 { val value = O34.value + 1 }
+object O34 { val value = O35.value + 1 }
+object O35 { val value = O36.value + 1 }
+object O36 { val value = O37.value + 1 }
+object O37 { val value = O38.value + 1 }
+object O38 { val value = O39.value + 1 }
+object O39 { val value = 39 }
+"#;
+
+#[test]
+fn forty_nested_initializers_run() {
+    expect_the_same_as_kotlinc_native(
+        NESTED_INITIALIZERS_PROGRAM,
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "78\n",
+    );
+}

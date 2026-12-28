@@ -410,16 +410,18 @@ uint32_t kt_blocked_inits;
 static uint32_t kt_init_epoch;
 static uint32_t kt_init_waiters;
 
-void kt_initializer_enter(uintptr_t key) {
+void kt_initializer_enter(uintptr_t key, KInitRecord *record) {
     KThread *thread = kt_running;
-    if (thread->initializer_depth == KT_MAX_NESTED_INITIALIZERS) {
-        KT_FAIL("krusty: initializers nested too deeply\n");
-    }
-    thread->init_keys[thread->initializer_depth++] = key;
+    record->key = key;
+    record->outer = thread->init_top;
+    thread->init_top = record;
+    thread->initializer_depth++;
 }
 
 void kt_initializer_leave(void) {
-    kt_running->initializer_depth--;
+    KThread *thread = kt_running;
+    thread->init_top = thread->init_top->outer;
+    thread->initializer_depth--;
     if (__atomic_load_n(&kt_init_waiters, __ATOMIC_SEQ_CST) != 0) {
         __atomic_add_fetch(&kt_init_epoch, 1, __ATOMIC_SEQ_CST);
         kt_sys_futex_wake(&kt_init_epoch, 0x7fffffff);
@@ -428,8 +430,8 @@ void kt_initializer_leave(void) {
 
 /* Whether the thread is inside the initializer `key` names. */
 static bool kt_inside_initializer(const KThread *thread, uintptr_t key) {
-    for (uint32_t i = 0; i < thread->initializer_depth; i++) {
-        if (thread->init_keys[i] == key) {
+    for (const KInitRecord *record = thread->init_top; record != NULL; record = record->outer) {
+        if (record->key == key) {
             return true;
         }
     }
@@ -439,12 +441,14 @@ static bool kt_inside_initializer(const KThread *thread, uintptr_t key) {
 /* A read of the state of the initializer `key` names, made while some thread is away from an
    initializer: wait until no other thread is inside that one. The thread that is inside it reads
    its own half-built state, as a recursive read does. Another thread's initializer is complete when
-   it leaves, which is what the wait is for. */
-void kt_initializer_wait(uintptr_t key) {
+   it leaves, which is what the wait is for. Answers whether it waited, so that the reader reads the
+   state again: the initializer may have failed. */
+int32_t kt_initializer_wait(uintptr_t key) {
     KThread *self = kt_running;
     if (kt_inside_initializer(self, key)) {
-        return;
+        return 0;
     }
+    int32_t waited = 0;
     for (;;) {
         bool inside = false;
         for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
@@ -454,8 +458,9 @@ void kt_initializer_wait(uintptr_t key) {
             }
         }
         if (!inside) {
-            return;
+            return waited;
         }
+        waited = 1;
         uint32_t seen = __atomic_load_n(&kt_init_epoch, __ATOMIC_SEQ_CST);
         __atomic_add_fetch(&kt_init_waiters, 1, __ATOMIC_SEQ_CST);
         KThread *released = kt_native_enter();
