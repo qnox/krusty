@@ -617,7 +617,27 @@ impl ImplicitReceiverSelection {
     }
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
+    /// The label of the receiver `lambda` binds, given the implicit label of the call it is passed
+    /// to. An explicit label on the literal replaces that label for every semantic target the
+    /// lambda owns, its extension receiver (`this@label`) as well as its local returns. An
+    /// anonymous function takes no label from the call.
+    pub(super) fn lambda_receiver_label<'label>(
+        &self,
+        lambda: ExprId,
+        call_label: Option<&'label str>,
+    ) -> Option<&'label str>
+    where
+        'a: 'label,
+    {
+        let file = self.file;
+        let call_label = call_label.filter(|_| !file.anon_fun_lambdas.contains(&lambda.0));
+        file.lambda_labels
+            .get(&lambda.0)
+            .map(String::as_str)
+            .or(call_label)
+    }
+
     /// Record that `expression` reads, or binds, the receiver of a labelled lambda.
     pub(super) fn note_labelled_lambda_receiver(
         &mut self,

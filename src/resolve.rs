@@ -41631,18 +41631,7 @@ impl<'a> Checker<'a> {
         label: Option<&str>,
         mode: LambdaCheckMode,
     ) -> Ty {
-        // An explicit label on the literal replaces the call's implicit label for every semantic
-        // target owned by the lambda, including its extension receiver (`this@label`) as well as
-        // local returns. The return-scope helper already applies this rule; select the same label
-        // before building the receiver tower so the two forms cannot diverge.
-        // An anonymous function takes no label from the call it is passed to.
-        let call_label = label.filter(|_| !self.file.anon_fun_lambdas.contains(&e.0));
-        let receiver_label = self
-            .file
-            .lambda_labels
-            .get(&e.0)
-            .map(String::as_str)
-            .or(call_label);
+        let receiver_label = self.lambda_receiver_label(e, label);
         let LambdaShape {
             context_types,
             extension_receiver,
