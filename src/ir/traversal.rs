@@ -78,6 +78,16 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 context_arguments.iter().for_each(|&receiver| f(receiver));
                 f(*value);
             }
+            IrCheckedOperation::ForeignStructCall {
+                arguments,
+                argument_writes,
+                result_read,
+                ..
+            } => {
+                arguments.iter().for_each(|&argument| f(argument));
+                argument_writes.iter().flatten().for_each(|&write| f(write));
+                result_read.iter().for_each(|&read| f(read));
+            }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
                 arguments,
@@ -580,13 +590,28 @@ pub fn remap_forest_value_indices(
                     }
                 }
             }
-            IrExpr::Checked(checked_op) => {
-                if let IrCheckedOperation::RangeLoop { variable, .. } = &mut **checked_op {
+            IrExpr::Checked(checked_op) => match &mut **checked_op {
+                IrCheckedOperation::RangeLoop { variable, .. } => {
                     if *variable >= threshold {
                         *variable = by(*variable);
                     }
                 }
-            }
+                // The scratch locals a C struct call declares are read by the calls it carries, so
+                // they move with them.
+                IrCheckedOperation::ForeignStructCall {
+                    slot, result_slot, ..
+                } => {
+                    if *slot >= threshold {
+                        *slot = by(*slot);
+                    }
+                    if let Some(result_slot) = result_slot.as_mut() {
+                        if *result_slot >= threshold {
+                            *result_slot = by(*result_slot);
+                        }
+                    }
+                }
+                _ => {}
+            },
             IrExpr::When {
                 origin: super::IrWhenOrigin::SafeCallGuard { guarded_local },
                 ..

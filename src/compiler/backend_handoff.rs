@@ -344,6 +344,16 @@ pub(super) fn prepare_common_ir(
         let reflect_type_of_targets =
             crate::backend::target_calls::reflect_type_of_targets(&file.ir, &file.callables);
         let ktype_construction = crate::resolve::ktype_selection::selected_construction(provider);
+        let foreign_struct_targets =
+            crate::backend::target_calls::foreign_struct_targets(&file.ir, provider);
+        let struct_bridge = (!foreign_struct_targets.is_empty())
+            .then(|| crate::backend::target_calls::struct_bridge(provider))
+            .flatten();
+        let values_ref_targets =
+            crate::backend::target_calls::values_ref_targets(&file.ir, provider);
+        let memory_scope = (!values_ref_targets.is_empty())
+            .then(|| crate::backend::target_calls::memory_scope_bridge(provider))
+            .flatten();
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
@@ -352,6 +362,10 @@ pub(super) fn prepare_common_ir(
                 ktype_construction: ktype_construction.as_ref(),
                 ktype_arguments_targets: &ktype_arguments_targets,
                 projection_list: projection_list.as_ref(),
+                foreign_struct_targets: &foreign_struct_targets,
+                struct_bridge: struct_bridge.as_ref(),
+                values_ref_targets: &values_ref_targets,
+                memory_scope: memory_scope.as_ref(),
                 classifiers: &file.classifiers,
             },
         )?;
