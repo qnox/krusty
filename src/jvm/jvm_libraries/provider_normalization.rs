@@ -1,16 +1,14 @@
 //! Final normalization of one JVM provider package-function candidate.
 //!
-//! Coarse semantic roles come from the complete declaration plus its exact input provenance. An
-//! authenticated common declaration identity is then allowed to refine that normalized record.
+//! Compiler operations and semantic roles come from the complete declaration plus its exact input
+//! provenance.
 
-use crate::jvm::common_metadata::CommonExpectationIndex;
 use crate::libraries::builtin_top_level_realization::attach_dependency_function_realization;
 use crate::libraries::FunctionInfo;
 use crate::symbol_source::SymbolNamespace;
 
 pub(super) fn normalize_tail(
     classpath: &crate::jvm::classpath::Classpath,
-    common: &CommonExpectationIndex,
     namespace: SymbolNamespace,
     name: &str,
     compiler_builtin_owner: bool,
@@ -56,9 +54,6 @@ pub(super) fn normalize_tail(
         &mut candidate.callable.compiler_intrinsic
     {
         *platform_default = crate::types::AssertionCompilation::Legacy;
-    }
-    if let Err(error) = common.attach(compiler_builtin_owner, namespace, name, candidate) {
-        classpath.defer_common_expectation_error(error);
     }
 }
 
