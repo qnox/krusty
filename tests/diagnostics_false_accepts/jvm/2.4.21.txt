@@ -150,8 +150,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contexts
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contractsOnOfs.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/defaultValuesForParameters.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/extensions.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/intersectionReturnType.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/irrelevantReturnType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nonCompanionMember.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/suspendMismatches.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/topLevel.kt
@@ -226,7 +224,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedQualifiedEn
 compiler/testData/diagnostics/tests/controlStructures/catchInnerClassesOfGenerics.kt
 compiler/testData/diagnostics/tests/controlStructures/catchReifiedTypeForbidden.kt
 compiler/testData/diagnostics/tests/controlStructures/catchingLocalClassesCapturingTypeParameters.kt
-compiler/testData/diagnostics/tests/controlStructures/ifWhenToAnyComplexExpressions.kt
 compiler/testData/diagnostics/tests/controlStructures/returnFromLambdaInDefaultArgument.kt
 compiler/testData/diagnostics/tests/coroutines/callableReference/invokeOutideSuspend.kt
 compiler/testData/diagnostics/tests/crashOnPlusAssignInBuildList.kt
@@ -819,7 +816,6 @@ compiler/testData/diagnostics/tests/resolve/dslMarker/usingWithThis.kt
 compiler/testData/diagnostics/tests/resolve/implicitPropertyTypeThatMakesBehaviorOrderDependantComplexLoops.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31670.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
-compiler/testData/diagnostics/tests/restrictsSuspensionDifference.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt
 compiler/testData/diagnostics/tests/samConstructors/genericSam.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/companionObjectSuperConstructorArguments.kt
@@ -1013,14 +1009,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/inlineCrossinline/inlin
 compiler/testData/diagnostics/testsWithStdLib/coroutines/mixingSuspendability.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImport.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImportAfter.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/complicatedTypes.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/extensions.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/invokeExtension.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/memberExtension.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/notRelatedFun.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/sameInstance.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/simpleForbidden.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/wrongEnclosingFunction.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/invoke.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/lambdaInOverriddenValInitializer.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/noInvokeForSuspendFunction.kt
@@ -1071,8 +1059,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/randomWeir
 compiler/testData/diagnostics/testsWithStdLib/purelyImplementedCollection/intersectionOfPrimitiveBasedFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/regression/ea65206.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/constructorVsSyntheticValuesPrioritized.kt
-compiler/testData/diagnostics/testsWithStdLib/restrictSuspension/contextParameters.kt
-compiler/testData/diagnostics/testsWithStdLib/restrictSuspension/invoke.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/letMergeNotNull.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/exceptionTypeAliasesInvisibleWithApiVersion1_0.kt
 compiler/testData/diagnostics/testsWithStdLib/unaryOperators.kt

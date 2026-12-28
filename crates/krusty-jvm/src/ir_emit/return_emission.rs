@@ -117,8 +117,9 @@ impl Emitter<'_> {
                 nullable,
             } => {
                 let carrier = super::ir_ty_to_jvm(&carrier);
-                if let Some(internal) = carrier.obj_internal() {
-                    let class = self.cw.class_ref(&internal.render());
+                if carrier.obj_internal().is_some() || carrier.is_array() {
+                    let class = krusty::jvm::names::instanceof_internal_name(carrier);
+                    let class = self.cw.class_ref(&class);
                     code.checkcast(class);
                 }
                 let owner = classifier.render();

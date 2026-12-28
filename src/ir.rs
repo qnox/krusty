@@ -93,7 +93,7 @@ mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
+pub use range_runtime::{IrRangeBounds, IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::*;
@@ -215,7 +215,7 @@ pub use intrinsic::IrIntrinsic;
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
-pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
+pub use lifting_sequences::{AddedMember, IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
     IrClassDeclarationContext, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
 };
@@ -543,6 +543,11 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, or a written cast
         /// whose operand class already is (nullability aside), as the checker proved.
         upcast: bool,
+        /// A cast the type flow itself proved: the checker narrowed the operand to `type_operand`
+        /// because a test or assignment that dominates this use already established it, so the
+        /// value cannot fail the check. A backend that must keep the check for JVM verification may
+        /// ignore the fact; one with no verifier (Native) skips the run-time test.
+        flow_proven: bool,
         /// A declaration-result coercion whose value the checker consumes as another conversion
         /// (a widening to the nullable type) or as a suspension point's result, so that no
         /// `kotlin.Number` read applies to it: the checker selected none for the type the value
@@ -1248,6 +1253,8 @@ pub struct IrClass {
     /// param→field store.
     pub explicit_param_stores: bool,
     /// Instance methods — `FunId`s into `IrFile.functions` (each with `dispatch_receiver = Some`).
+    /// `IrExpr::MethodCall` names one by position: insert or reorder through
+    /// `IrFile::rearrange_class_methods`, remove through `IrFile::detach_class_method`.
     pub methods: Vec<FunId>,
     /// The members of interfaces a KLIB lowering unit installed that methods of this class
     /// override. Neither end has a declaration identity, so the edge names both functions.
@@ -1264,6 +1271,10 @@ pub struct IrClass {
     /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
     /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
+    /// Whether that implementation is a declared member of its annotation class, providing its
+    /// accessors alone, rather than the implementation an instantiation constructs, which also
+    /// owes the annotation contract's `equals`, `hashCode`, `toString` and `annotationType`.
+    pub annotation_impl_is_member: bool,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
     /// Direct subclasses known from the whole source module.
@@ -3026,13 +3037,13 @@ pub use function_parameters::*;
 mod traversal;
 pub use traversal::*;
 pub mod clone;
-pub(crate) use clone::clone_expression_dag_reusing;
 #[cfg(test)]
 pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
-    clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
-    clone_function_implementation, relocate_with_operands, remap_direct_children,
+    clone_body_into_declaration, clone_class_method, clone_expression_dag_reusing,
+    clone_expression_with_own_lambdas, clone_function_implementation, clone_initializer_into,
+    relocate_with_operands, remap_direct_children, InitializerDestination,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

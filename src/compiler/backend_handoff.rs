@@ -260,7 +260,7 @@ pub(super) fn record_checked_klib_dependency_facts(
     let Some(dependency_bodies) = platform.klib_dependency_body_facts() else {
         return Ok(());
     };
-    let checked = crate::resolve::for_checked_klib_bodies_reading(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
         platform,
         dependency_bodies.bodies(),
         callables.klib_body_callables(),
@@ -358,9 +358,11 @@ pub(super) fn prepare_common_ir(
     }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
+    // Every constructor a later module may call, an abstract class's included: its subclass's
+    // `super(…)` reaches the entry that fills its omitted defaults.
     let exported_constructors = file
         .dependency_exports
-        .constructors()
+        .constructor_declarations()
         .iter()
         .map(|(constructor, _)| *constructor)
         .collect::<Vec<_>>();

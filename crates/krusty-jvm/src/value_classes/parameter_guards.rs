@@ -15,7 +15,10 @@ use krusty::types::{Ty, TyKind};
 /// Whether a parameter declared as `declared` keeps its non-null contract on the JVM: it is still a
 /// reference, and no value class it unwraps admits a null carrier (`X(val v: String?)`).
 pub(super) fn carrier_keeps_guard(declared: &Ty, under: &Under) -> bool {
-    is_ref(&erase(declared, under)) && !vc_underlying_nullable(declared, under)
+    let carrier = erase(declared, under);
+    // `Unit` and `Nothing` are reference classes on the JVM (`kotlin/Unit`, `java/lang/Void`).
+    (is_ref(&carrier) || matches!(carrier, Ty::Unit | Ty::Nothing))
+        && !vc_underlying_nullable(declared, under)
 }
 
 /// Whether a physical parameter of type `parameter` holds a reference. A flexible `T!` parameter

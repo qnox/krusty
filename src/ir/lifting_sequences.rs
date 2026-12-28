@@ -36,6 +36,16 @@ pub struct IrLiftingEntry {
     /// takes an order between the value it adapts and the next source callable; `position` stays
     /// the stable key the frontend recorded.
     pub order: u32,
+    /// Set for a copy a compiler plugin wrote in a member it adds: the target emits its method
+    /// after every source member's, in the order of the added members.
+    pub added_member: Option<AddedMember>,
+}
+
+/// The kind of member a compiler plugin adds, in the order kotlinc's plugins declare them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum AddedMember {
+    Function,
+    Constructor,
 }
 
 impl super::IrFile {
@@ -79,6 +89,7 @@ impl super::IrFile {
                 scope: None,
                 container: Some(container),
                 order,
+                added_member: None,
             },
         );
         self.lifting_sequence_source_order
@@ -206,21 +217,35 @@ impl super::IrFile {
             }
         }
         for (other_sequence, other_site) in self.lifted_functions.values_mut() {
-            if *other_sequence == sequence
-                && other_site
-                    .path
-                    .iter()
-                    .any(|step| step.position == spliced_position)
-            {
-                other_site.path = other_site
-                    .path
-                    .iter()
-                    .filter(|step| step.position != spliced_position)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
+            if *other_sequence == sequence {
+                leave_scope(other_site, spliced_position);
             }
         }
+        // A delegated local's accessors are lifted by the target from these recorded sites.
+        for plan in &mut self.local_delegate_plans {
+            let source = plan.reference.source.source;
+            for accessor in std::iter::once(&mut plan.getter).chain(plan.setter.as_mut()) {
+                if source == sequence.source
+                    && accessor.site.owner == sequence.owner
+                    && accessor.site.container == sequence.container
+                {
+                    leave_scope(&mut accessor.site, spliced_position);
+                }
+            }
+        }
+    }
+}
+
+/// Drop the step at `position` from the path of a callable written inside it.
+fn leave_scope(site: &mut crate::fir::FirLiftingSite, position: u32) {
+    if site.path.iter().any(|step| step.position == position) {
+        site.path = site
+            .path
+            .iter()
+            .filter(|step| step.position != position)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
     }
 }
 
@@ -257,6 +282,7 @@ mod tests {
                 scope: None,
                 container: Some(IrEnclosure::Function(function)),
                 order,
+                added_member: None,
             },
         );
     }

@@ -738,6 +738,17 @@ pub struct FirAnonymousObject {
     pub decl_line: u32,
     pub decl_start_line: u32,
     pub decl_end_line: u32,
+    /// The source lines of each declared method, for the same reason as the object's own.
+    pub method_lines: Box<[FirMethodLines]>,
+}
+
+/// The source lines of one method of an anonymous object, keyed by its stable declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirMethodLines {
+    pub declaration: DeclarationId,
+    pub decl_line: u32,
+    pub signature_line: u32,
+    pub end_line: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -788,6 +799,9 @@ pub struct FirCastPlan {
     /// The type flow narrowed the operand read to, when it differs from the stored type the cast
     /// takes the operand at.
     pub narrowed_operand: Option<Ty>,
+    /// The declared type of the property the cast reads, when a smart cast narrowed that read:
+    /// the cast takes the declared value, and the plan's other facts are about that type.
+    pub declared_operand: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
