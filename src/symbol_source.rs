@@ -631,7 +631,7 @@ mod actualization;
 pub(crate) use actualization::realized_classifier;
 
 #[cfg(test)]
-mod declaration_names_tests;
+pub(crate) mod declaration_names_tests;
 
 /// An ordered federation of sources — itself a [`SymbolSource`], so it nests. Earlier children win:
 /// Callables concatenate in order (each overload keeps its own origin); the classifier comes from the

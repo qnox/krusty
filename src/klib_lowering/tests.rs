@@ -2672,3 +2672,6 @@ fn only_a_declared_function_invocation_has_invocation_semantics() {
         None
     );
 }
+
+mod parameter_default_errors;
+mod unrecorded_members;

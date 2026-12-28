@@ -34,7 +34,7 @@ pub(crate) use external_serializer::{
     custom_class_serializer, generated_external_serializer, plain_enum_serializer,
 };
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
-mod generated_classifier;
+pub(crate) mod generated_classifier;
 mod generated_members;
 mod program_order_metadata;
 mod property_default;

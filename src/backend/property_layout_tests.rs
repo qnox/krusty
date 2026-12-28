@@ -1,9 +1,11 @@
-use super::*;
+//! Property reads and writes keep the storage and accessors of the declaration they select.
+
 use crate::fir::{CallableId, DeclarationId, PropertyId};
 use crate::ir::{
-    IrCheckedOperation, IrClass, IrConst, IrExpr, IrField, IrFile, IrFunction, IrInlineCallee,
-    IrProperty,
+    ClassId, IrCheckedOperation, IrClass, IrConst, IrExpr, IrField, IrFile, IrFunction,
+    IrInlineCallee, IrLocalPropertyLayout, IrProperty,
 };
+use crate::types::Ty;
 
 const TARGET: PropertyId = PropertyId::from_raw(7);
 

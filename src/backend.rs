@@ -501,3 +501,14 @@ pub trait Backend: Sync {
     /// Emit any whole-module artifacts from the accumulated `state` (e.g. `META-INF/<m>.kotlin_module`).
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact>;
 }
+
+#[cfg(test)]
+mod coroutine_runtime_tests;
+#[cfg(test)]
+mod declaration_name_tests;
+#[cfg(test)]
+mod local_property_accessor_tests;
+#[cfg(test)]
+mod plugin_class_name_tests;
+#[cfg(test)]
+mod property_layout_tests;
