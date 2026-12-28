@@ -197,10 +197,12 @@ void kt_thread_lifetime_end(KThread *thread) {
     kt_unlock();
 }
 
+/* The caller is the lock holder, and the lock holder is `kt_running`: Kotlin code runs only while its
+   thread holds the mutator lock. Asking the kernel for the caller's id to confirm that, as this did,
+   made every read of a `@ThreadLocal` object a system call. */
 KRef *kt_thread_object_slot(const void *canonical_declaration_token) {
     KThread *thread = kt_running;
-    if (thread == NULL || thread->tid != kt_current_thread_id() || !thread->persistent ||
-        canonical_declaration_token == NULL) {
+    if (thread == NULL || !thread->persistent || canonical_declaration_token == NULL) {
         KT_FAIL("krusty: object slots require an active registered OS-thread lifetime\n");
     }
     for (KThreadObjectSlot *slot = thread->object_slots; slot != NULL; slot = slot->next) {

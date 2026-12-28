@@ -2219,6 +2219,12 @@ fn equal_callable_references_hash_on_the_wrapping_ring() {
     run_driver("reference_hash_code");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn reading_a_per_thread_object_slot_makes_no_system_call() {
+    run_driver("thread_object_slot_no_syscall");
+}
+
 #[test]
 fn string_literals_share_one_root_and_stay_interned_and_alive() {
     run_driver("string_literal_roots");
