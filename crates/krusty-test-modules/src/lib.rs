@@ -137,7 +137,7 @@ fn suffixed_files(dir: &Path, suffix: &str) -> std::io::Result<Vec<String>> {
 }
 
 /// The first `#[path = "…"]` module in `source` whose file name `declares_discovered_file` accepts.
-fn declared_child<'a>(source: &'a str, is_discovered: impl Fn(&str) -> bool) -> Option<&'a str> {
+fn declared_child(source: &str, is_discovered: impl Fn(&str) -> bool) -> Option<&str> {
     source.lines().find_map(|line| {
         let path = line
             .trim_start()
