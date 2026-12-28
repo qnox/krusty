@@ -1266,6 +1266,40 @@ impl Checker<'_> {
         )
     }
 
+    /// Check the lambda argument `lambda` of an extension call against the parameter it was
+    /// shaped for. The parameter's function type, when it has the lambda's arity and a settled result, is
+    /// the lambda's whole expectation: a lambda its body returns takes its receiver and parameters from the
+    /// result. Without such a type only the parameter types shape the lambda.
+    pub(super) fn check_lambda_against_selected_parameter(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (lambda, parameters, expected): (ExprId, &[Ty], Option<Ty>),
+        site: (
+            Option<&crate::symbol_resolver::LambdaCallShape>,
+            usize,
+            ExprId,
+        ),
+        label: &str,
+    ) -> Ty {
+        match expected.map(|ty| ty.non_null().kind()) {
+            Some(TyKind::Fun(signature))
+                if signature.params.len() == parameters.len()
+                    && !signature.ret.mentions_ty_param()
+                    && !signature.ret.mentions_pending()
+                    && !signature.ret.mentions_error() =>
+            {
+                self.check_shaped_lambda_literal(
+                    scope,
+                    lambda,
+                    (signature, parameters),
+                    site,
+                    Some(label),
+                )
+            }
+            _ => self.check_lambda_with_types_labeled(scope, lambda, parameters, Some(label)),
+        }
+    }
+
     /// The constraint a lambda's result takes under `result`. A result that only the call's
     /// expected type bounded stays a bound, as kotlinc 2.5 has it. Through 2.4 kotlinc commits
     /// the body's result to that bound only when the result is a bare name that the expected

@@ -35509,7 +35509,7 @@ impl<'a> Checker<'a> {
                                 Some(name),
                             )
                         } else {
-                            self.check_lambda_with_types_labeled(scope, x, pt, Some(name))
+                            self.check_lambda_against_selected_parameter(scope, (x, pt, expected_callable), (shape.as_ref(), i, call), name)
                         }
                     }
                     _ => {
