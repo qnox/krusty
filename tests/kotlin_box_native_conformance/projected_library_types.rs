@@ -44,6 +44,17 @@ fn native_official_dependency_passes_a_star_projected_class() {
     );
 }
 
+/// A library member calls through a star whose type parameter has several upper bounds.
+#[test]
+fn native_official_dependency_calls_through_a_star_of_intersection_bounds_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyCallsThroughAStarOfIntersectionBounds.kt"
+        ),
+        "DependencyCallsThroughAStarOfIntersectionBounds",
+    );
+}
+
 /// A library constructor initializes a property with an object literal whose member returns out of
 /// an inline lambda.
 #[test]
