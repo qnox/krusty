@@ -8268,8 +8268,9 @@ impl<'a> Checker<'a> {
                     .map(|argument| {
                         if matches!(
                             self.file.expr(*argument),
-                            Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
-                        ) || self.argument_result_is_open(*argument)
+                            Expr::CallableRef { .. } | Expr::Elvis { .. }
+                        ) || self.file.yields_lambda_literal(*argument)
+                            || self.argument_result_is_open(*argument)
                             || self.is_contextual_sam_constructor_call(scope, *argument)
                         {
                             None
@@ -8476,10 +8477,14 @@ impl<'a> Checker<'a> {
                                     return c.expr_expected(scope, a, expected);
                                 }
                             }
-                            if matches!(c.file.expr(a), Expr::Elvis { .. }) {
+                            if matches!(c.file.expr(a), Expr::Elvis { .. })
+                                || (!matches!(c.file.expr(a), Expr::Lambda { .. })
+                                    && c.file.yields_lambda_literal(a))
+                            {
                                 if let Some(expected) = module_lambda_shape
                                     .as_ref()
                                     .and_then(|shape| shape.expected_types.get(i))
+                                    .or_else(|| ext_callable_types.as_ref()?.get(i))
                                     .copied()
                                     .flatten()
                                 {
@@ -9926,16 +9931,18 @@ impl<'a> Checker<'a> {
                     self.lexical_callable_precedes_receivers(scope, &fname, args);
                 let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
                     && (has_lambda_argument
+                        || args
+                            .iter()
+                            .any(|&argument| self.file.yields_lambda_literal(argument))
                         || has_callable_ref_argument
                         || has_function_value_argument)
                 {
                     Some(
                         args.iter()
                             .map(|&a| {
-                                if matches!(
-                                    self.file.expr(a),
-                                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                                ) {
+                                if matches!(self.file.expr(a), Expr::CallableRef { .. })
+                                    || self.file.yields_lambda_literal(a)
+                                {
                                     None
                                 } else {
                                     self.check_call_argument_or_postpone_context_sensitive_name(
@@ -11348,7 +11355,24 @@ impl<'a> Checker<'a> {
                                                 )
                                         })
                                     });
-                                if has_open_callee_formal {
+                                // Lambdas yielded by a conditional still take their inputs from a
+                                // parameter whose open formals only reach its result.
+                                let shapes_conditional_inputs = self.file.yields_lambda_literal(a)
+                                    && expected.non_null().fun_params().is_some_and(|params| {
+                                        !sig.generic_sig.as_ref().is_some_and(|generic| {
+                                            generic.formals.iter().any(|formal| {
+                                                !known_generic_bindings
+                                                    .contains_key(formal.as_str())
+                                                    && params.iter().any(|&parameter| {
+                                                        ty_mentions_param(
+                                                            parameter,
+                                                            std::slice::from_ref(formal),
+                                                        )
+                                                    })
+                                            })
+                                        })
+                                    });
+                                if has_open_callee_formal && !shapes_conditional_inputs {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -33232,6 +33256,12 @@ impl<'a> Checker<'a> {
             && expected.non_null().is_fun()
         {
             self.check_argument_expected(scope, argument, expected, false, None)
+        } else if actual == Ty::Error
+            && !matches!(self.file.expr(argument), Expr::Lambda { .. })
+            && self.file.yields_lambda_literal(argument)
+        {
+            // A conditional that yields lambdas is typed only now, against the selected parameter.
+            self.expr_expected(scope, argument, expected)
         } else if self.lambda_awaits_unshaped_analysis(argument, expected) {
             self.check_unshaped_argument(scope, argument, implicit_lambda_label)
         } else if self.lambda_needs_selected_shape(scope, argument, actual, expected) {

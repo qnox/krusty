@@ -368,10 +368,8 @@ impl Checker<'_> {
         // already typed in `partial`; re-entering provider overload selection for them is both
         // semantically pointless and quadratic on generated call-heavy sources.
         if !args.iter().any(|&argument| {
-            matches!(
-                self.file.expr(argument),
-                Expr::Lambda { .. } | Expr::CallableRef { .. }
-            )
+            matches!(self.file.expr(argument), Expr::CallableRef { .. })
+                || self.file.yields_lambda_literal(argument)
         }) {
             return None;
         }
@@ -2686,10 +2684,8 @@ impl Checker<'_> {
         // guarded its extension lookups this way, and the lookup is the expensive part.
         let shapeable = receiver != Ty::Error
             && args.iter().any(|&argument| {
-                matches!(
-                    self.file.expr(argument),
-                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                )
+                matches!(self.file.expr(argument), Expr::CallableRef { .. })
+                    || self.file.yields_lambda_literal(argument)
             });
         let consider_extension =
             shapeable && method_sig.is_none() && (provider.is_none() || provider_needs_sam);

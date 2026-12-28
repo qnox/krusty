@@ -40,7 +40,7 @@ mod use_site_annotations;
 mod value_class_syntax;
 pub use backing_field_reads::{accessor_uses_backing_field, getter_declares_field};
 pub use binary_reference_tokens::BinaryReferenceTokens;
-pub(crate) use call_shape::explicit_call_receiver;
+pub(crate) use call_shape::{explicit_call_receiver, terminal_value_expressions};
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
 pub use constructors::{
     parenless_base_supertype, CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers,

@@ -13,7 +13,9 @@ fn lambda_can_contribute_independently(
 ) -> bool {
     let Some(SigExpr::ContextualFunction {
         parameters, result, ..
-    }) = graph.expr(argument.value)
+    }) = graph
+        .yielded_contextual_function(argument.value)
+        .and_then(|function| graph.expr(function))
     else {
         return false;
     };

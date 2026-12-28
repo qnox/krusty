@@ -235,6 +235,24 @@ pub enum SigExpr {
 }
 
 impl SignatureGraph {
+    /// The first function literal `value` can yield: `value` itself, or one a conditional, block
+    /// or `?:` around it produces. Such a value needs its parameter before it can be typed.
+    pub(super) fn yielded_contextual_function(&self, value: SigExprId) -> Option<SigExprId> {
+        match self.expr(value)? {
+            SigExpr::ContextualFunction { .. } => Some(value),
+            SigExpr::Join { operands, .. } => self
+                .operands(operands)
+                .iter()
+                .find_map(|&operand| self.yielded_contextual_function(operand)),
+            SigExpr::Sequence { result, .. } => self.yielded_contextual_function(result),
+            SigExpr::MutableLocalFlow { current, .. } => self.yielded_contextual_function(current),
+            SigExpr::NonNullable(base) | SigExpr::NotNullOperator(base) => {
+                self.yielded_contextual_function(base)
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::fir) fn expected_value(
         &mut self,
         value: SigExprId,

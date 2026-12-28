@@ -606,10 +606,8 @@ impl Checker<'_> {
             .args
             .iter()
             .map(|argument| {
-                (!matches!(
-                    self.file.expr(*argument),
-                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                ))
+                (!(matches!(self.file.expr(*argument), Expr::CallableRef { .. })
+                    || self.file.yields_lambda_literal(*argument)))
                 .then_some(self.expr_types[argument.0 as usize])
             })
             .collect::<Vec<_>>();
@@ -915,7 +913,7 @@ impl Checker<'_> {
             .get(slot)
             .copied()
             .unwrap_or_else(|| constructor_parameter_constraint(expected));
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        let lambda_literal = self.file.yields_lambda_literal(argument);
         let fits = self.constructor_argument_fits(scope, argument, expected, actual, constraint);
         let mismatch = if (lambda_literal || actual != Ty::Error) && !fits {
             let implicit_integer_coercion = self.implicit_integer_coercion_applies(
@@ -967,7 +965,7 @@ impl Checker<'_> {
         actual: Ty,
         constraint: ConstructorParameterConstraint,
     ) -> bool {
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        let lambda_literal = self.file.yields_lambda_literal(argument);
         self.sam_argument_fits(scope, expected, actual, argument)
             || match constraint {
                 // A lambda literal must first land in a FUNCTION slot; its actual type is contextual
