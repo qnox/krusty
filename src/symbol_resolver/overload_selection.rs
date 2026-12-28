@@ -1253,6 +1253,7 @@ pub(crate) fn generic_call_admission(
                 parameter,
                 argument.inference_type(src, declared),
                 argument.is_spread(),
+                argument,
             ))
         })
         .collect::<Vec<_>>();
@@ -1268,9 +1269,10 @@ pub(crate) fn generic_call_admission(
                 .then(|| (parameter, argument.clone(), argument.is_spread()))
         })
         .collect::<Vec<_>>();
-    let inferred = infer_generic_call_bindings_from_symbols(
+    let inferred = infer_call_bindings_adapting_integer_literals(
         src,
         &signature,
+        receiver,
         actuals.iter().copied(),
         overload.call_sig.vararg_index,
     );
@@ -1409,6 +1411,7 @@ pub(super) fn logical_value_params(
 fn infer_call_bindings_adapting_integer_literals<'a>(
     source: &dyn SymbolSource,
     signature: &GenericSig,
+    receiver: Option<Ty>,
     actuals: impl IntoIterator<Item = (usize, Ty, bool, &'a CallArgKind)>,
     vararg_index: Option<usize>,
 ) -> GSigBinds {
@@ -1426,9 +1429,10 @@ fn infer_call_bindings_adapting_integer_literals<'a>(
             vararg_index,
         );
     }
-    let preliminary = infer_generic_call_bindings_from_symbols(
+    let preliminary = infer_generic_call_constraints_with_receiver_from_symbols(
         source,
         signature,
+        receiver,
         actuals
             .iter()
             .filter(|(_, _, _, argument)| !argument.is_integer_literal())
@@ -1440,18 +1444,32 @@ fn infer_call_bindings_adapting_integer_literals<'a>(
         signature,
         actuals
             .into_iter()
-            .filter(|&(parameter, actual, whole_array, argument)| {
-                !argument.is_integer_literal()
-                    || !integer_literal_adapts_to_existing_bindings(
-                        source,
-                        signature,
-                        (parameter, actual, whole_array),
-                        vararg_index,
-                        &preliminary,
-                        |target| argument.adapts_integer_literal_to(target),
-                    )
-            })
-            .map(|(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+            .filter_map(|(parameter, actual, whole_array, argument)| {
+                let literal = (parameter, actual, whole_array);
+                if !argument.is_integer_literal() {
+                    return Some(literal);
+                }
+                let adapts_to = |target: Ty| argument.adapts_integer_literal_to(target);
+                if integer_literal_adapts_to_existing_bindings(
+                    source,
+                    signature,
+                    literal,
+                    vararg_index,
+                    &preliminary.bindings,
+                    adapts_to,
+                ) {
+                    return None;
+                }
+                let target = integer_literal_upper_bound_target(
+                    source,
+                    signature,
+                    literal,
+                    vararg_index,
+                    &preliminary,
+                    adapts_to,
+                );
+                Some((parameter, target.unwrap_or(actual), whole_array))
+            }),
         vararg_index,
     )
 }
@@ -1494,6 +1512,7 @@ pub(super) fn logical_call_parameters_and_bindings(
     let inferred = infer_call_bindings_adapting_integer_literals(
         source,
         &signature,
+        signature.receiver.map(|_| receiver),
         // The arguments are the ones written at the call site: leading context parameters are
         // supplied from scope, so they take no argument and the declaration indices that follow
         // them stay the declaration's own.
@@ -1610,8 +1629,13 @@ pub(super) fn indexed_call_shape(
                 argument,
             ))
         });
-    let inferred =
-        infer_call_bindings_adapting_integer_literals(source, &signature, actuals, Some(vararg));
+    let inferred = infer_call_bindings_adapting_integer_literals(
+        source,
+        &signature,
+        signature.receiver.map(|_| receiver),
+        actuals,
+        Some(vararg),
+    );
     merge_call_argument_bindings(
         source,
         &signature,
