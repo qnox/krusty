@@ -14,7 +14,9 @@
 //! collector does not move objects, and nothing needs undoing when the coroutine throws or is
 //! cancelled: the object is plain memory of a frame that is dropped as a whole.
 
-use super::frame_objects::{frame_class, is_iterator_type, is_member_receiver, use_cannot_keep};
+use super::frame_objects::{
+    frame_class, is_element_access, is_iterator_type, is_member_receiver, use_cannot_keep,
+};
 use super::lists::{FRAME_ITERATOR_LIST_OFFSET, FRAME_ITERATOR_SIZE};
 use super::*;
 use krusty::fx_hash::{HashMap, HashSet};
@@ -123,6 +125,18 @@ impl FileLowering<'_> {
             let [construction] = values[..] else {
                 continue;
             };
+            // A captured `var`'s cell that no closure took: only its element is read or written.
+            if let IrExpr::RefNew { elem, .. } = ir.expr(construction) {
+                let element_only = reads.get(field).is_none_or(|uses| {
+                    uses.iter()
+                        .all(|&(read, reader)| is_element_access(ir, reader, read))
+                });
+                if element_only {
+                    let (_, size, references) = super::functions::layout(self.values, &[*elem]);
+                    found.push((construction, Region { size, references }));
+                }
+                continue;
+            }
             if let Some(inner) = frame_class(self, construction) {
                 let kept = reads.get(field).is_none_or(|uses| {
                     uses.iter()

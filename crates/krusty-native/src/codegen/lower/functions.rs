@@ -338,7 +338,7 @@ pub(super) struct LambdaItems {
 /// Lay out values after the object header, each aligned to its own size — the same rule the class
 /// model applies to fields, for the same reason: the collector is told where the references are
 /// and must be told the truth.
-fn layout(
+pub(super) fn layout(
     values: &krusty::backend::value_classes::ValueClassInventory,
     types: &[Ty],
 ) -> (Vec<u32>, u32, Vec<u32>) {
@@ -1477,6 +1477,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let holder = if self.stack_objects.contains(&id) {
             self.allocate_in_frame(descriptor, instance_size)
+        } else if let Some(offset) = self.embedded_machine_object(id) {
+            self.embedded_object(descriptor, instance_size, offset)?
         } else {
             self.allocate(descriptor, instance_size)?
         };
