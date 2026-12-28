@@ -13104,24 +13104,7 @@ impl<'a> Checker<'a> {
                 d
             }
             None if unbound_initializer => Ty::Error,
-            None if is_var => match self.file.expr(init) {
-                Expr::Name(name) => self
-                    .lookup(scope, name)
-                    .map(|local| local.declared_ty)
-                    .filter(|declared| {
-                        *declared != it
-                            && crate::assignable::is_subtype(
-                                &crate::assignable::TyCtx::new(),
-                                self,
-                                it,
-                                *declared,
-                            )
-                    })
-                    .unwrap_or(it.approximate_captures()),
-                _ => it.approximate_captures(),
-            },
-            // A stored type cannot name a capture made while checking the initializer.
-            None => it.approximate_captures(),
+            None => self.inferred_local_type(scope, init, it, is_var),
         };
         if declared.is_none() {
             self.narrow_enhanced_value(bind, init);

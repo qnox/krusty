@@ -190,3 +190,56 @@ fun call(f: Foo): String = f.get()\n\
 fun box(): String = call(A())\n";
     assert_eq!(run(SRC).expect("interface instance passes through"), "OK");
 }
+
+#[test]
+fn a_copy_of_a_local_proved_non_null_reaches_the_sam_constructor() {
+    // An assignment, a check or an assertion proved `fn` non-null, so its copy is too. Only run
+    // here: the two compilers differ by one temporary in this shape.
+    common::expect_box_ok_with_stdlib(
+        r#"
+fun interface Nullish {
+    fun f(x: Int): Any?
+
+    companion object {
+        operator fun invoke(b: Any?): String = "nullish"
+    }
+}
+
+fun shown(x: Any?): String = if (x is String) x else "constructed"
+
+fun assigned(f: (Int) -> Int): String {
+    var fn: ((Int) -> Int)? = null
+    fn = f
+    val h = fn
+    return shown(Nullish(h))
+}
+
+fun checked(fn: ((Int) -> Int)?): String {
+    if (fn != null) {
+        val h = fn
+        return shown(Nullish(h))
+    }
+    return "-"
+}
+
+fun asserted(fn: ((Int) -> Int)?): String {
+    fn!!
+    val h = fn
+    return shown(Nullish(h))
+}
+
+fun returned(fn: ((Int) -> Int)?): String {
+    if (fn == null) return "-"
+    val h = fn
+    return shown(Nullish(h))
+}
+
+fun box(): String {
+    val increment: (Int) -> Int = { it + 1 }
+    val chosen = listOf(assigned(increment), checked(increment), asserted(increment), returned(increment))
+    return if (chosen == List(4) { "constructed" }) "OK" else chosen.toString()
+}
+"#,
+        "ProvedCopyReachesTheSamConstructor",
+    );
+}

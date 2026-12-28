@@ -89,6 +89,22 @@ fun initializerThenCheck(f: (Int) -> Int): String {
     return if (fn != null) shown(Nullish(fn)) else "-"
 }
 
+// A copy of a local known non-null only from its initializer is still the nullable function.
+fun copied(f: (Int) -> Int): String {
+    val fn: ((Int) -> Int)? = f
+    val h = fn
+    var i = fn
+    val j = h
+    return shown(Nullish(h)) + " " + shown(Nullish(i)) + " " + shown(Nullish(j))
+}
+
+fun copiedThenAssigned(f: (Int) -> Int): String {
+    val fn: ((Int) -> Int)? = f
+    var h = fn
+    h = f
+    return shown(Nullish(h))
+}
+
 val property = Named { x -> x }
 
 fun add(interceptor: Interceptor) = interceptor.intercept("K")
@@ -117,5 +133,7 @@ fun box(): String {
     if (fromInitializer(increment) != "nullish") return "initializer cast"
     if (afterCheck(increment) != "constructed") return "checked"
     if (initializerThenCheck(increment) != "constructed") return "initializer then check"
+    if (copied(increment) != "nullish nullish nullish") return "copied: " + copied(increment)
+    if (copiedThenAssigned(increment) != "constructed") return "copy assigned"
     return "OK"
 }

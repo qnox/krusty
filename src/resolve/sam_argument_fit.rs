@@ -46,29 +46,6 @@ impl Checker<'_> {
         )
     }
 
-    /// The type a value is offered to a SAM constructor at. The smart cast a declaration takes
-    /// from its own initializer does not count here (`val f: F? = g` is still an `F?`), while a
-    /// later assignment or check does.
-    fn sam_value_type(&self, scope: &CheckerScope<'_>, value: ExprId, actual: Ty) -> Ty {
-        self.expr_access_path(value)
-            .filter(|path| path.segments.is_empty())
-            .and_then(|path| {
-                let scope::PathRoot::Value(identity) = path.root else {
-                    return None;
-                };
-                let declared = self
-                    .local_properties
-                    .declared_before_initializer(identity)?;
-                let (name, _) = self.visible_flow_value(scope, identity)?;
-                let proved_since = self.local_narrowing(scope, &name).is_some()
-                    || scope.ancestors().any(|rung| {
-                        rung.path_narrowing(&path).is_some() || !rung.exclusions(&path).is_empty()
-                    });
-                (!proved_since).then_some(declared)
-            })
-            .unwrap_or(actual)
-    }
-
     /// Whether a functional interface's SAM constructor answers this call, outranking the
     /// companion's `invoke`. `(C)(args)` calls the value `C`, so only `invoke` answers it.
     pub(super) fn sam_constructor_answers(
@@ -118,7 +95,7 @@ impl Checker<'_> {
             return false;
         };
         let Expr::Lambda { params, .. } = self.file.expr(*argument) else {
-            let actual = &self.sam_value_type(scope, *argument, *actual);
+            let actual = &self.type_before_initializer_cast(scope, *argument, *actual);
             // A function value's parameters have to accept what the method passes: ask what the
             // constructor itself asks. A reference adapts to the method's shape instead.
             let refused_value = matches!(actual.non_null().kind(), TyKind::Fun(_))
