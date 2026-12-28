@@ -410,7 +410,7 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
         return;
     }
     let mut method = body.snapshot();
-    let (changed, boundaries) = sort_ranges(&mut method, false);
+    let (changed, boundaries) = sort_ranges(&mut method, true);
     if !changed {
         // No splice moved its locals here. A splice whose temporaries are not folded yet kept the
         // accesses kotlinc's preprocessed body no longer has, so the layout sorts it once they
