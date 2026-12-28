@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassIr, ClassKind,
-    ClassName, Classifier, Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr,
-    FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
+    AnnotationIr, BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassIr,
+    ClassKind, ClassName, Classifier, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
+    FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
     StatementIr, TypeArgument, TypeIdentity, ValueId, VariableIr, Visibility,
 };
 use krusty_plugin_api::ModuleIrPlugin;
@@ -75,6 +75,17 @@ fn constructors_path() -> &'static str {
             "{}{}",
             krusty::toolchain::checkout_root(),
             "/crates/krusty-plugin-host/tests/fixtures/module_ir/Constructors.kt"
+        )
+    });
+    &PATH
+}
+
+fn annotations_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Annotations.kt"
         )
     });
     &PATH
@@ -361,6 +372,7 @@ fn sample() -> ModuleIr {
         visibility: Visibility::Public,
         parameters: vec![parameter(26, 32, "x", kotlin("Int", false))],
         return_type: kotlin("Int", false),
+        annotations: Vec::new(),
         body: BodyIr {
             span: span(39, 77),
             statements: vec![
@@ -402,6 +414,7 @@ fn sample() -> ModuleIr {
         ],
         return_type: kotlin("Int", false),
         // An expression body: kotlinc returns its expression from a block body at its end.
+        annotations: Vec::new(),
         body: BodyIr {
             span: span(110, 111),
             statements: vec![StatementIr::Expression(expression(
@@ -428,6 +441,7 @@ fn sample() -> ModuleIr {
         visibility: Visibility::Public,
         parameters: vec![parameter(123, 135, "name", kotlin("String", false))],
         return_type: kotlin("Unit", false),
+        annotations: Vec::new(),
         body: BodyIr {
             span: span(137, 182),
             statements: vec![
@@ -572,6 +586,7 @@ fn members() -> ModuleIr {
                 visibility: Visibility::Public,
                 modality: Modality::Final,
                 super_types: vec![kotlin("Any", false)],
+                annotations: Vec::new(),
                 constructor: Some(ConstructorIr {
                     span: span(68, 134),
                     visibility: Visibility::Public,
@@ -788,18 +803,49 @@ fn property_accessor_and_branch_rewrites_round_trip_through_the_host() {
     assert!(matches!(inner.kind, ExpressionKind::When(_)));
 }
 
-/// The plugin IR's function has no modifiers or annotations, so a plugin that adds either is
-/// refused rather than returned without them.
+/// The plugin IR's function has no modifiers, so a plugin that adds one is refused rather than
+/// returned without it.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
-fn a_function_modifier_or_annotation_a_plugin_adds_refuses_the_module() {
+fn a_function_modifier_a_plugin_adds_refuses_the_module() {
     assert_eq!(
         rewrite_refusal("inline"),
         "a plugin produced a function with the inline modifier, which krusty's plugin IR does not cover yet: FUN name:twice visibility:public modality:FINAL <> (x:kotlin.Int) returnType:kotlin.Int [inline]"
     );
+}
+
+/// An annotation a plugin adds to a function comes back on it.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn an_annotation_a_plugin_adds_comes_back_on_its_function() {
+    let (runtime, _) = runtime();
+    let mut host = host_with(
+        &runtime,
+        &[rewrite_plugin(&runtime)],
+        &["plugin:fixture.rewrite:mode=annotated".to_string()],
+    );
+    let returned = host
+        .generate(&sample())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let published = vec![AnnotationIr {
+        class: ClassName {
+            package: "kotlin".into(),
+            classes: vec!["PublishedApi".into()],
+        },
+        arguments: Vec::new(),
+    }];
+    let annotations: Vec<(&str, &Vec<AnnotationIr>)> = returned.files[0]
+        .functions
+        .iter()
+        .map(|function| (function.name.as_str(), &function.annotations))
+        .collect();
     assert_eq!(
-        rewrite_refusal("annotated"),
-        "a plugin produced an annotated function, which krusty's plugin IR does not cover yet: FUN name:twice visibility:public modality:FINAL <> (x:kotlin.Int) returnType:kotlin.Int"
+        annotations,
+        [
+            ("twice", &published),
+            ("add", &published),
+            ("greet", &published),
+        ]
     );
 }
 
@@ -974,6 +1020,22 @@ fn krusty_refuses_a_constructor_parameter_default() {
         messages,
         ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the default value of the parameter `start` of `Counter`"]
     );
+}
+
+/// An annotation is the call of its class's constructor, with the arguments it wrote.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_annotated_declarations_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, annotations_path());
+    let expected = kotlinc_dump(&runtime, annotations_path());
+    let out = temporary("krusty-annotations-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
 }
 
 /// A dependency's constructor is named by its class and signature, and an argument the call leaves
@@ -1210,9 +1272,9 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
     // Each source, the text the refusal spans and what it names.
     let cases = [
         (
-            "@Deprecated(\"old\") fun f() {}\n",
+            "@Suppress(\"x\") fun f() {}\n",
             "fun f() {}",
-            "the annotations of `f`",
+            "the value of `names` of the annotation `kotlin/Suppress`",
         ),
         (
             "suspend fun f() {}\n",

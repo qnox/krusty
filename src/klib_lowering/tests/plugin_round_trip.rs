@@ -48,6 +48,7 @@ fn function(name: &str, value: ExpressionKind) -> FunctionIr {
             ty: int(),
         }],
         return_type: int(),
+        annotations: Vec::new(),
         body: BodyIr {
             span: SPAN,
             statements: vec![StatementIr::Expression(expression(ExpressionKind::Return(

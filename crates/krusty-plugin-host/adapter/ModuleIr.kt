@@ -22,6 +22,9 @@ import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
+import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
+import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrBranch
 import org.jetbrains.kotlin.ir.expressions.IrCatch
@@ -56,6 +59,7 @@ import org.jetbrains.kotlin.ir.types.impl.makeTypeProjection
 import org.jetbrains.kotlin.ir.util.NaiveSourceBasedFileEntryImpl
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.constructors
+import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
@@ -125,6 +129,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             val fileClasses = pending.classes.map { pendingClass ->
                 val irClass = pendingClass.irClass
                 irClass.superTypes = pendingClass.superTypes.map { it(null) }
+                irClass.annotations = pendingClass.annotations.map { it() }
                 // As kotlinc has it, a class's initializers see its `this`, then its constructor's parameters.
                 val scope = mutableListOf<IrValueDeclaration>(irClass.thisReceiver!!)
                 val constructor = pendingClass.constructor?.let { buildPrimaryConstructor(it, irClass) }
@@ -183,6 +188,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
         }
         function.parent = parent
+        function.annotations = pending.annotations.map { it() }
         if (ownerClass != null) {
             function.parameters += function.buildReceiverParameter {
                 startOffset = pending.start
@@ -391,6 +397,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private class PendingClass(
         val irClass: IrClass,
         val superTypes: List<(IrSimpleFunction?) -> IrType>,
+        val annotations: List<() -> IrAnnotation>,
         val constructor: PendingConstructor?,
         val functions: List<PendingFunction>,
         val properties: List<PendingProperty>,
@@ -410,6 +417,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val visibility: DescriptorVisibility,
         val parameters: List<Parameter>,
         val returnType: (IrSimpleFunction?) -> IrType,
+        val annotations: List<() -> IrAnnotation>,
         val body: BodyReader,
     )
 
@@ -448,6 +456,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val visibility = readVisibility()
         val modality = readModality()
         val superTypes = readList { readTypeNode() }
+        val annotations = readList { readAnnotation(start, end) }
         val constructor = if (readBoolean()) {
             PendingConstructor(readInt(), readInt(), readVisibility(), readParameters())
         } else {
@@ -467,7 +476,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         irClass.parent = file
         irClass.createThisReceiverParameter()
         classesById[ClassId(FqName(packageName), Name.identifier(name))] = irClass.symbol
-        return PendingClass(irClass, superTypes, constructor, pendingFunctions, pendingProperties)
+        return PendingClass(irClass, superTypes, annotations, constructor, pendingFunctions, pendingProperties)
     }
 
     private fun DataInputStream.readPendingFunction(): PendingFunction {
@@ -477,8 +486,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val visibility = readVisibility()
         val parameters = readParameters()
         val returnType = readTypeNode()
+        val annotations = readList { readAnnotation(start, end) }
         val body = BodyReader(readBody())
-        return PendingFunction(start, end, name, visibility, parameters, returnType, body)
+        return PendingFunction(start, end, name, visibility, parameters, returnType, annotations, body)
     }
 
     private fun DataInputStream.readParameters(): List<Parameter> =
@@ -627,7 +637,10 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val start = readInt()
         val end = readInt()
         return when (val tag = readByte().toInt()) {
-            0 -> readConstant(start, end)
+            0 -> {
+                val constant = readConstant(start, end)
+                Node { function, _ -> constant(function) }
+            }
             1 -> {
                 val id = readInt()
                 Node { _, values -> IrGetValueImpl(start, end, value(values, id).symbol, null) }
@@ -799,46 +812,48 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private fun value(values: List<IrValueDeclaration>, id: Int): IrValueDeclaration =
         values.getOrNull(id) ?: throw Refused("value $id is not in scope")
 
-    private fun DataInputStream.readConstant(start: Int, end: Int): Node = when (val tag = readByte().toInt()) {
+    private fun built(build: (IrSimpleFunction?) -> IrExpression) = build
+
+    private fun DataInputStream.readConstant(start: Int, end: Int): (IrSimpleFunction?) -> IrExpression = when (val tag = readByte().toInt()) {
         0 -> {
             val value = readBoolean()
-            Node { _, _ -> IrConstImpl.boolean(start, end, builtIns.booleanType, value) }
+            built { _ -> IrConstImpl.boolean(start, end, builtIns.booleanType, value) }
         }
         1 -> {
             val value = readInt()
-            Node { _, _ -> IrConstImpl.int(start, end, builtIns.intType, value) }
+            built { _ -> IrConstImpl.int(start, end, builtIns.intType, value) }
         }
         2 -> {
             val value = readLong()
-            Node { _, _ -> IrConstImpl.long(start, end, builtIns.longType, value) }
+            built { _ -> IrConstImpl.long(start, end, builtIns.longType, value) }
         }
         3 -> {
             val value = readString()
-            Node { _, _ -> IrConstImpl.string(start, end, builtIns.stringType, value) }
+            built { _ -> IrConstImpl.string(start, end, builtIns.stringType, value) }
         }
         4 -> {
             val type = readTypeNode()
-            Node { function, _ -> IrConstImpl.constNull(start, end, type(function)) }
+            built { function -> IrConstImpl.constNull(start, end, type(function)) }
         }
         5 -> {
             val value = readByte()
-            Node { _, _ -> IrConstImpl.byte(start, end, builtIns.byteType, value) }
+            built { _ -> IrConstImpl.byte(start, end, builtIns.byteType, value) }
         }
         6 -> {
             val value = readShort()
-            Node { _, _ -> IrConstImpl.short(start, end, builtIns.shortType, value) }
+            built { _ -> IrConstImpl.short(start, end, builtIns.shortType, value) }
         }
         7 -> {
             val value = readUnsignedShort().toChar()
-            Node { _, _ -> IrConstImpl.char(start, end, builtIns.charType, value) }
+            built { _ -> IrConstImpl.char(start, end, builtIns.charType, value) }
         }
         8 -> {
             val value = Float.fromBits(readInt())
-            Node { _, _ -> IrConstImpl.float(start, end, builtIns.floatType, value) }
+            built { _ -> IrConstImpl.float(start, end, builtIns.floatType, value) }
         }
         9 -> {
             val value = Double.fromBits(readLong())
-            Node { _, _ -> IrConstImpl.double(start, end, builtIns.doubleType, value) }
+            built { _ -> IrConstImpl.double(start, end, builtIns.doubleType, value) }
         }
         else -> throw Refused("unknown constant kind $tag")
     }
@@ -924,6 +939,32 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             typeArguments.forEachIndexed { index, argument -> call.typeArguments[index] = argument(function) }
             arguments.forEachIndexed { index, argument -> call.arguments[index] = argument?.expression(function, values) }
+            call
+        }
+    }
+
+    /** An annotation: the call of its class's one constructor with the arguments it names. */
+    private fun DataInputStream.readAnnotation(start: Int, end: Int): () -> IrAnnotation {
+        val name = readClassName()
+        val arguments = readList {
+            val parameter = readString()
+            val argumentStart = readInt()
+            val argumentEnd = readInt()
+            val kind = readByte().toInt()
+            if (kind != 0) throw Refused("an annotation argument of expression kind $kind")
+            parameter to readConstant(argumentStart, argumentEnd)
+        }
+        return {
+            val annotationClass = ir.pluginContext.referenceClass(name.classId)
+                ?: throw Refused("the annotation $name names no class on the session's classpath")
+            val symbol = annotationClass.owner.constructors.singleOrNull()?.symbol
+                ?: throw Refused("the annotation $name does not have one constructor")
+            val call = IrAnnotationImpl.fromSymbolOwner(start, end, annotationClass.defaultType, symbol, null)
+            for ((parameter, value) in arguments) {
+                val index = symbol.owner.parameters.indexOfFirst { it.name.asString() == parameter }
+                if (index < 0) throw Refused("the annotation $name has no parameter $parameter")
+                call.arguments[index] = value(null)
+            }
             call
         }
     }

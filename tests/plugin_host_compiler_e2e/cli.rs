@@ -210,6 +210,22 @@ fn krusty_cli_runs_power_assert_over_a_file_with_constructors_as_kotlinc_does() 
     );
 }
 
+/// The module IR carries annotations to the plugin, and the program still runs as kotlinc's.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn krusty_cli_runs_power_assert_over_annotated_declarations_as_kotlinc_does() {
+    let source = format!(
+        "{}{}",
+        krusty::toolchain::checkout_root(),
+        "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertAnnotations.kt"
+    );
+    assert_power_assert_box_matches_kotlinc(
+        "power-assert-annotations",
+        &source,
+        "powerassert.PowerAssertAnnotationsKt",
+    );
+}
+
 /// The module IR names a dependency's constructor, and the plugin's calls of it still construct.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and power-assert"]

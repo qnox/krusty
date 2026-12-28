@@ -8,8 +8,8 @@ use crate::fir::{CallableId, DeclarationId, DeclarationKind, PropertyId, SourceF
 use crate::fx_hash::HashMap;
 use crate::types::TypeName;
 use krusty_plugin_api::ir::{
-    ClassIr, ClassKind, ClassName, Classifier, ConstructorIr, FileIr, FunctionIr, Modality,
-    ModuleIr, PropertyIr, TypeIdentity, Visibility,
+    AnnotationIr, ClassIr, ClassKind, ClassName, Classifier, ConstructorIr, FileIr, FunctionIr,
+    Modality, ModuleIr, PropertyIr, TypeIdentity, Visibility,
 };
 
 use super::call_spans::CallSpans;
@@ -111,6 +111,7 @@ struct ClassHeaderData {
     visibility: Visibility,
     modality: Modality,
     super_types: Vec<TypeIdentity>,
+    annotations: Vec<AnnotationIr>,
 }
 
 impl<'p> ModuleIrEncoder<'p> {
@@ -166,6 +167,7 @@ impl<'p> ModuleIrEncoder<'p> {
                     visibility: header.visibility,
                     modality: header.modality,
                     super_types: header.super_types,
+                    annotations: header.annotations,
                     constructor: class.constructor,
                     functions: member_fns,
                     properties: member_properties,
@@ -632,9 +634,6 @@ fn encode_class_header(
         span: syntax.span,
         what,
     };
-    if !syntax.annotations.is_empty() {
-        return Err(refuse(format!("the annotations of `{name}`")));
-    }
     if !syntax.type_parameters.type_params.is_empty() {
         return Err(refuse(format!("the type parameters of `{name}`")));
     }
@@ -710,9 +709,21 @@ fn encode_class_header(
         .declaration_prefixes
         .at(syntax.name_span.lo)
         .map_or(syntax.span.lo, |prefix| prefix.start.lo);
-    let class_span = Span::new(start_lo.min(syntax.span.lo), syntax.span.hi);
+    // kotlinc starts an annotated class at its first annotation.
+    let start_lo = syntax
+        .annotations
+        .iter()
+        .fold(start_lo.min(syntax.span.lo), |lo, annotation| {
+            lo.min(annotation.at)
+        });
+    let class_span = Span::new(start_lo, syntax.span.hi);
+    let span = plugin_span(offsets, class_span);
+    let annotations =
+        super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
+            .map_err(refuse)?;
     Ok(ClassHeaderData {
-        span: plugin_span(offsets, class_span),
+        span,
+        annotations,
         name: name.clone(),
         kind,
         visibility,
