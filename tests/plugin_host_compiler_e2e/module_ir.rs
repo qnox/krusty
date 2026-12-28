@@ -1116,6 +1116,31 @@ fn krusty_refuses_a_property_the_plugin_ir_does_not_carry() {
     );
 }
 
+/// A `setparam:` annotation belongs to the setter's parameter, which the plugin IR does not carry.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_setter_parameter_annotation() {
+    let (runtime, _) = runtime();
+    let cases = [
+        "@setparam:Suppress(\"x\") var stored: Int = 1\n",
+        "class Holder(@setparam:Suppress(\"x\") var stored: Int)\n",
+        "class Holder {\n    @setparam:Suppress(\"x\") var stored: Int = 1\n}\n",
+    ];
+    for case in cases {
+        let source = temporary("krusty-setparam.kt");
+        std::fs::write(&source, case).unwrap();
+        let source = source.to_string_lossy().into_owned();
+        let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+        assert_eq!(module, None, "{case}");
+        let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover a `setparam:` annotation"],
+            "{case}"
+        );
+    }
+}
+
 /// Visibilities, each kind of constant, an extension, a member and a generic call with an explicit
 /// type argument, and offsets past characters that take two UTF-8 bytes.
 #[test]

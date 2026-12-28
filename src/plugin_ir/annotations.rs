@@ -40,6 +40,20 @@ pub(super) fn encode_parameter_annotations(
     )
 }
 
+/// Refuses a `setparam:` application among those `written` on a property: it goes on the setter's
+/// parameter, which the plugin IR does not carry, so it is in none of the lists split from here.
+pub(super) fn refuse_setter_parameter(written: &[ResolvedAnnotation]) -> Result<(), String> {
+    let targets_it = written.iter().any(|annotation| {
+        annotation.written.as_ref().is_some_and(|written| {
+            written.use_site == Some(PropertyAnnotationSite::SetterParameter)
+        })
+    });
+    if targets_it {
+        return Err("a `setparam:` annotation".into());
+    }
+    Ok(())
+}
+
 /// The annotations on each part of a property.
 pub(super) struct PropertyAnnotations {
     pub(super) property: Vec<AnnotationIr>,
@@ -48,8 +62,7 @@ pub(super) struct PropertyAnnotations {
     pub(super) setter: Vec<AnnotationIr>,
 }
 
-/// The annotations the compiler put on the parts of `declaration`. A `setparam:` one is not
-/// covered.
+/// The annotations the compiler put on the parts of `declaration`.
 pub(super) fn encode_property_annotations(
     index: &ResolvedModuleIndex,
     declaration: DeclarationId,
@@ -86,13 +99,11 @@ pub(super) fn encode_property_parameter_annotations(
     written: usize,
     span: Span,
 ) -> Result<Vec<AnnotationIr>, String> {
-    if index
-        .parameter_applied_annotations(callable, position)
-        .len()
-        != written
-    {
+    let applied = index.parameter_applied_annotations(callable, position);
+    if applied.len() != written {
         return Err("an annotation the compiler did not keep".into());
     }
+    refuse_setter_parameter(applied)?;
     encode_list(
         index.property_site_applied_annotations(property, PropertyAnnotationSite::ValueParameter),
         span,
@@ -102,16 +113,7 @@ pub(super) fn encode_property_parameter_annotations(
 fn encode_list(applied: &[ResolvedAnnotation], span: Span) -> Result<Vec<AnnotationIr>, String> {
     applied
         .iter()
-        .map(|annotation| {
-            let site = annotation
-                .written
-                .as_ref()
-                .and_then(|written| written.use_site);
-            if site == Some(PropertyAnnotationSite::SetterParameter) {
-                return Err("a `setparam:` annotation".into());
-            }
-            encode_annotation(annotation, span)
-        })
+        .map(|annotation| encode_annotation(annotation, span))
         .collect()
 }
 

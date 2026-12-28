@@ -77,12 +77,15 @@ pub(super) fn encode_property(
     let ty = encoder.ty(signature.result.get(), syntax.span)?;
     let initializer = encoder.expression(*value)?;
     let span = plugin_span(offsets, Span::new(start, syntax.span.hi));
-    if index.declaration_applied_annotations(declaration).len() != syntax.annotations.len() {
+    let written_annotations = index.declaration_applied_annotations(declaration);
+    if written_annotations.len() != syntax.annotations.len() {
         return Err(refuse(
             syntax.span,
             format!("an annotation of `{name}` the compiler did not keep"),
         ));
     }
+    super::annotations::refuse_setter_parameter(written_annotations)
+        .map_err(|what| refuse(syntax.span, what))?;
     let annotations = super::annotations::encode_property_annotations(index, declaration, span)
         .map_err(|what| refuse(syntax.span, what))?;
     Ok(PropertyIr {
