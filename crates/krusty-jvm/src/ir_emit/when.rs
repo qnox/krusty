@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod erased_branch_tail;
 mod java_hash_map;
 #[cfg(test)]
 mod result_tests;
@@ -610,6 +611,24 @@ impl Emitter<'_> {
             self.discarding_diverges(body)
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
+        } else if let Some((target, tail, slot)) = branch_cast.and_then(|target| {
+            self.statement_block_erased_tail(body, target)
+                .map(|(tail, slot)| (target, tail, slot))
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves.
+            self.emit_statement_block_erased_tail(body, tail, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    slot,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else if let Some(target) = branch_cast.filter(|target| {
             matches!(
                 self.erased_reference_result(body),
