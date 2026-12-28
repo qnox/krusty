@@ -256,6 +256,7 @@ impl Checker<'_> {
         functions
             .iter()
             .filter(|function| self.source_callable_visible(function))
+            .filter(|function| !self.hidden_implicit_member(function))
             .map(signature_from_resolved_function)
             .collect()
     }

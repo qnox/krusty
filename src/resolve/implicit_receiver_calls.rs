@@ -11,6 +11,8 @@ pub(super) struct ReceiverCallRejections {
     receiver: Ty,
     candidates: Vec<crate::libraries::FunctionInfo>,
     mapping_failure: Option<MemberMappingFailure>,
+    /// A member the site cannot see: the call names it only when no later rung resolves.
+    unseen: Option<Box<crate::symbol_resolver::ResolvedMember>>,
 }
 
 impl ReceiverCallRejections {
@@ -35,7 +37,15 @@ impl Checker<'_> {
         name: &str,
         expected: Option<Ty>,
         rejected: ReceiverCallRejections,
-    ) {
+    ) -> Ty {
+        if let Some(member) = rejected.unseen {
+            return self.commit_inaccessible_member_call(
+                scope,
+                call_args.call,
+                call_args.args,
+                *member,
+            );
+        }
         let type_args = self.resolved_explicit_type_args(scope, call_args.call);
         self.report_inapplicable_receiver_candidates(
             scope,
@@ -48,6 +58,7 @@ impl Checker<'_> {
             },
             &rejected.candidates,
         );
+        Ty::Error
     }
 
     pub(super) fn this_member_call_ret(
@@ -75,6 +86,7 @@ impl Checker<'_> {
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => inner,
             _ => rt,
         };
+        let mut unseen = None;
         let (rung, rejected_candidates, mut member_mapping_failure) = if member_receiver
             == Ty::String
             || matches!(
@@ -100,8 +112,11 @@ impl Checker<'_> {
                     extension,
                     member_mapping_failure: failure,
                     rejected_candidates: candidates,
-                    ..
-                } => (extension, candidates, failure.map(|failure| *failure)),
+                    inaccessible_member,
+                } => {
+                    unseen = inaccessible_member;
+                    (extension, candidates, failure.map(|failure| *failure))
+                }
             }
         } else {
             let callables = self.stable_receiver_callables(rt, name);
@@ -119,11 +134,12 @@ impl Checker<'_> {
                     .unanimous_failure()
                     .map(|(failure, candidate)| MemberMappingFailure { failure, candidate });
             }
-            if !rejected_candidates.is_empty() {
+            if !rejected_candidates.is_empty() || unseen.is_some() {
                 retained.get_or_insert(ReceiverCallRejections {
                     receiver: rt,
                     candidates: rejected_candidates,
                     mapping_failure: member_mapping_failure,
+                    unseen,
                 });
             }
             return None;
@@ -143,11 +159,12 @@ impl Checker<'_> {
             self.mark_implicit_receiver_selection(call, receiver);
             return Some(ret);
         }
-        if !rejected_candidates.is_empty() {
+        if !rejected_candidates.is_empty() || unseen.is_some() {
             retained.get_or_insert(ReceiverCallRejections {
                 receiver: rt,
                 candidates: rejected_candidates,
                 mapping_failure: member_mapping_failure,
+                unseen,
             });
         }
         None

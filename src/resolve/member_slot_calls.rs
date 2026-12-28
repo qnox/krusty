@@ -323,11 +323,12 @@ impl Checker<'_> {
         // access permits an inherited call through the subclass receiver and rejects the same call
         // through an arbitrary base-typed value.
         member.receiver = selected_receiver;
-        if tower_rung.explicit_receiver.is_some()
-            && member
-                .member
-                .owner
-                .is_some_and(|owner| !self.selected_member_visible(&member, owner))
+        // A member the site cannot see yields to whatever a later rung offers, whether its
+        // receiver is written or implicit.
+        if member
+            .member
+            .owner
+            .is_some_and(|owner| !self.selected_member_visible(&member, owner))
         {
             return MemberSlotCall::ExtensionRung {
                 extension: ExtensionRungSelection {
