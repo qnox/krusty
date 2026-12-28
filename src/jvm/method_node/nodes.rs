@@ -178,6 +178,9 @@ pub struct MethodNode {
     pub(crate) marker_ends: Vec<LabelId>,
     /// Targets of dead jumps recorded during emission, kept as arrivals for temporary cleanup.
     pub(crate) dead_arrival_labels: Vec<LabelId>,
+    /// Labels a dead `goto` stood in front of: kotlinc's body has that `goto` until dead code is
+    /// removed, so nothing falls into these labels while the temporaries rules run.
+    pub(crate) flow_ended_labels: BTreeSet<LabelId>,
     /// The labels standing where the builder dropped no dead instruction. A body without that
     /// provenance leaves this empty, which keeps every label as one kotlinc may have retained
     /// from deleted dead code.
@@ -203,6 +206,7 @@ impl MethodNode {
             inline_local_ranges: Vec::new(),
             marker_ends: Vec::new(),
             dead_arrival_labels: Vec::new(),
+            flow_ended_labels: BTreeSet::new(),
             labels_without_dropped_dead_code: BTreeSet::new(),
             unnamed_labels: Vec::new(),
             max_stack: 0,
