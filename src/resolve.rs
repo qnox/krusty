@@ -484,8 +484,8 @@ mod selected_result_aliases;
 mod selected_result_publication;
 pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, CalleeDeclaration,
-    CalleeSignature, SelectedArgumentBinding, SelectedParameters,
+    indexed_operator_argument_slots, CalleeDeclaration, CalleeSignature, IndexedOperatorParameters,
+    SelectedArgumentBinding, SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -32768,40 +32768,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn expect_indexed_operator_params(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        params: &[Ty],
-        vararg_index: Option<usize>,
-        set: bool,
-        args: &[ExprId],
-        arg_tys: &[Ty],
-        signature: Option<&crate::libraries::GenericSig>,
-    ) -> bool {
-        let Some(parameters) =
-            indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
-        else {
-            return false;
-        };
-        for (source, parameter) in parameters.into_iter().enumerate() {
-            let element = |ty: Ty| match vararg_index == Some(parameter) {
-                true => ty.array_read_elem().unwrap_or(ty),
-                false => ty,
-            };
-            let expected = element(params[parameter]);
-            let declared = platform_value_narrowing::declared_operator_parameter(
-                signature,
-                params.len(),
-                parameter,
-            )
-            .map_or(expected, element);
-            let expectation = ParameterTypeExpectation::new(expected, declared);
-            let (argument, actual) = (args[source], arg_tys[source]);
-            self.expect_call_arg_labeled(scope, expectation, argument, actual, false, None);
-        }
-        true
-    }
-
     /// Commit the expected type supplied by the selected declaration. Candidate probing is allowed
     /// to leave lambdas and generic-return calls provisional; after selection every argument form,
     /// including a whole-array vararg spread, must pass through this one contextual-typing seam before
@@ -36358,15 +36324,12 @@ impl<'a> Checker<'a> {
                     .vararg_index
                     .and_then(|index| index.checked_sub(selected.context_count));
                 let signature = Some(selected.semantic_signature());
-                if !self.expect_indexed_operator_params(
-                    scope,
-                    &params,
+                let parameters = IndexedOperatorParameters {
+                    params: &params,
                     vararg,
-                    false,
-                    &indices,
-                    &its,
-                    signature.as_deref(),
-                ) {
+                    signature: signature.as_deref(),
+                };
+                if !self.expect_indexed_operator_params(scope, parameters, false, &indices, &its) {
                     return self.set(e, Ty::Error);
                 }
                 if !self.commit_indexed_operator_arguments(

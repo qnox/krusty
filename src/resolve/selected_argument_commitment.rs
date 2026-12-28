@@ -174,6 +174,14 @@ struct SelectedArgumentSource {
     actual: Ty,
 }
 
+/// The value parameters of a selected subscript operator, as this call applied them, with the
+/// signature that declares them.
+pub(super) struct IndexedOperatorParameters<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) vararg: Option<usize>,
+    pub(super) signature: Option<&'a crate::libraries::GenericSig>,
+}
+
 impl Checker<'_> {
     /// The declaration a mapping error quotes for `callee`.
     pub(super) fn callee_declaration_display(
@@ -842,6 +850,43 @@ impl Checker<'_> {
                 reopened_solutions: crate::symbol_resolver::GSigBinds::default(),
             },
         );
+        true
+    }
+
+    pub(super) fn expect_indexed_operator_params(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameters: IndexedOperatorParameters<'_>,
+        set: bool,
+        args: &[ExprId],
+        arg_tys: &[Ty],
+    ) -> bool {
+        let IndexedOperatorParameters {
+            params,
+            vararg: vararg_index,
+            signature,
+        } = parameters;
+        let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
+        else {
+            return false;
+        };
+        for (source, parameter) in parameters.into_iter().enumerate() {
+            let element = |ty: Ty| match vararg_index == Some(parameter) {
+                true => ty.array_read_elem().unwrap_or(ty),
+                false => ty,
+            };
+            let expected = element(params[parameter]);
+            let declared = super::platform_value_narrowing::declared_operator_parameter(
+                signature,
+                params.len(),
+                parameter,
+            )
+            .map_or(expected, element);
+            let expectation = ParameterTypeExpectation::new(expected, declared);
+            let (argument, actual) = (args[source], arg_tys[source]);
+            self.expect_call_arg_labeled(scope, expectation, argument, actual, false, None);
+        }
         true
     }
 
