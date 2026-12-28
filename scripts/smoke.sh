@@ -10,6 +10,9 @@
 # master or of a parent pull request bring code their own runs already checked, so they select
 # nothing here.
 #
+# What would fail a run late is checked first (scripts/smoke-preflight.sh): a shallow clone is
+# completed, and a missing tool or JDK stops the run before any build.
+#
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
@@ -73,8 +76,12 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 cd "$repo_root"
 source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
+source scripts/smoke-preflight.sh
 source scripts/build-lock.sh
 source scripts/rustc-memory-budget.sh
+
+# A shallow clone fails history checks deep into a run, so it is completed before anything else.
+require_full_history
 
 base="${1:-origin/master}"
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || {
@@ -178,6 +185,8 @@ if [ "${KRUSTY_SMOKE_PRINT_RUSTC_MEMORY:-}" = 1 ]; then
   printf '%s\n' "$KRUSTY_RUSTC_MEMORY_MIB"
   exit 0
 fi
+
+require_smoke_tools "$lanes"
 
 step "attribution and outcome lists ($fork..HEAD)"
 bash scripts/check-attribution.sh "$fork..HEAD"
@@ -406,11 +415,11 @@ esac
 cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
 # Every job is itself multi-threaded and several share one machine, so half the cores run at once
 # and the deadlines are CI's, not the plain gate's two minutes.
-# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, so the
-# parallel jobs are also bounded by what the host (or its container limit) holds, and never below
+# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, budgeted at
+# the 5632 MiB CI reserves for one (two jobs together peaked at 9.4 GiB), so the parallel jobs are also bounded by what the host (or its container limit) holds, and never below
 # one: a small host runs the jobs one after another, not into the kernel's OOM kill.
 cpu_jobs=$(( cores / 2 > 2 ? cores / 2 : 2 ))
-memory_jobs="$(bash scripts/memory-workers.sh 6144 2048)"
+memory_jobs="$(bash scripts/memory-workers.sh 5632 2048)"
 jobs_max="${KRUSTY_SMOKE_JOBS:-$(( memory_jobs < cpu_jobs ? memory_jobs : cpu_jobs ))}"
 # Each test process budgets its persistent server JVMs as if it owned the host (the host's memory
 # less the larger of 3.5 GiB and two fifths of it), so parallel jobs share that budget between them.

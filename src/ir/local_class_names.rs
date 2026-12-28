@@ -570,6 +570,24 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             checked_arguments(arguments, names);
             substitutions
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            *function_result = ty(*function_result, names);
+            return;
+        }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            return;
+        }
         IrCheckedOperation::ExternalPropertyRead {
             dispatch,
             parameters,
@@ -1301,11 +1319,6 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
     for argument in &mut class.ctor_args {
         argument.ty = ty(argument.ty, names);
         argument.declared_ty = argument.declared_ty.map(|value| ty(value, names));
-        if let super::IrCtorParameterProvenance::InterfaceDelegate { interface, .. } =
-            &mut argument.provenance
-        {
-            *interface = ty(*interface, names);
-        }
         if let Some(receiver) = argument
             .capture
             .as_mut()

@@ -195,7 +195,7 @@ impl Checker<'_> {
             &branch_types,
             result,
         );
-        self.complete_conditional_branches(
+        let result = self.complete_conditional_branches(
             scope,
             e,
             wanted.expected,
