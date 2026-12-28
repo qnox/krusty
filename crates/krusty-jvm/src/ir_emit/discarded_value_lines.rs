@@ -6,7 +6,7 @@
 //! a lambda body do not count: the line is the one dropped while the temporary's initializer was
 //! evaluated.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The dropped values seen while a method is emitted.
 #[derive(Default)]
@@ -15,6 +15,8 @@ pub(super) struct DiscardedValueLines {
     last: Option<u32>,
     /// For each local, the line of the last value dropped while its initializer was evaluated.
     by_local: HashMap<u32, u32>,
+    /// The temporaries whose check marked a line: their later read adds no row of its own.
+    checked: HashSet<u32>,
 }
 
 impl DiscardedValueLines {
@@ -52,5 +54,17 @@ impl DiscardedValueLines {
     /// The line of the last value dropped while `local`'s initializer was evaluated.
     pub(super) fn of_local(&self, local: u32) -> Option<u32> {
         self.by_local.get(&local).copied()
+    }
+}
+
+impl DiscardedValueLines {
+    /// The check of `local` marked a line.
+    pub(super) fn checked_at_a_line(&mut self, local: u32) {
+        self.checked.insert(local);
+    }
+
+    /// Whether the read of `local` follows a check that marked its own line.
+    pub(super) fn is_read_under_check(&self, local: u32) -> bool {
+        self.checked.contains(&local)
     }
 }

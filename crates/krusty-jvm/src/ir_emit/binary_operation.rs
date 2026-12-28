@@ -21,7 +21,7 @@ impl Emitter<'_> {
         }
         // The temporary of a block's checked result is read under the line the check marked.
         if let krusty::ir::IrExpr::GetValue(local) = self.ir.expr(expression) {
-            if self.discarded_values.of_local(*local).is_some() {
+            if self.discarded_values.is_read_under_check(*local) {
                 return;
             }
         }
