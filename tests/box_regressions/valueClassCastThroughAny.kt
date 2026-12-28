@@ -1,0 +1,28 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the JVM holds a value class as its underlying or as a box, and kotlinc
+// folds the box away when a value is written up to `Any` and cast straight back.
+
+@JvmInline
+value class Count(val value: Int)
+
+@JvmInline
+value class Name(val value: String)
+
+fun count(count: Count?): Count = (count as Any?) as Count
+
+fun checkedCount(count: Count?): Count = (count as Any) as Count
+
+fun name(name: Name?): Name = (name as Any?) as Name
+
+fun twice(name: Name): Name = ((name as Any) as Any?) as Name
+
+fun nullable(count: Count): Count? = (count as Any?) as Count?
+
+fun box(): String {
+    if (count(Count(1)).value != 1) return "fail 1"
+    if (checkedCount(Count(2)).value != 2) return "fail 2"
+    if (name(Name("a")).value != "a") return "fail 3"
+    if (twice(Name("b")).value != "b") return "fail 4"
+    if (nullable(Count(3))!!.value != 3) return "fail 5"
+    return "OK"
+}
