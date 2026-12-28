@@ -2,6 +2,8 @@
 
 use super::{Checker, CheckerScope, Wanted};
 use crate::ast::{Expr, ExprId, File};
+use crate::diag::Span;
+use crate::fx_hash::HashMap;
 use crate::integer_constant::IntegerConstant;
 use crate::libraries::GenericSig;
 use crate::symbol_resolver::CallArgKind;
@@ -69,9 +71,13 @@ fn declared_expectation_keeps_literals(
 ) -> bool {
     // The conditional's own expectation is a declaration that closes its result against the
     // bound, unless a call still owns the variable the bound constrains.
-    let declared = checker.expectation_frames.last().is_some_and(|frame| {
-        frame.expression == conditional && frame.declared && !frame.open_bound
-    });
+    let declared = checker
+        .conditional_flow
+        .expectation_frames
+        .last()
+        .is_some_and(|frame| {
+            frame.expression == conditional && frame.declared && !frame.open_bound
+        });
     let Some(expected) = usable_expected(scope, expected).filter(|_| declared) else {
         return false;
     };
@@ -135,7 +141,7 @@ pub(super) fn join_adapted_branches(
     );
     // A constant conditional that took its sibling's primitive adapts its own leaves.
     for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
-        if adapted != branch.ty {
+        if adapted != branch.ty && adapted.is_numeric() {
             checker.adapt_constant_conditional_leaves(scope, branch.expression, adapted);
         }
     }
@@ -263,6 +269,61 @@ pub(super) fn try_branch_join(
         (TyKind::Obj(a, _), TyKind::Obj(b, _)) if a == b => Ty::obj_name(a),
         _ if value_required => Ty::Unit,
         _ => common_value_supertype(checker, left, right).unwrap_or(Ty::Unit),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConditionalAssignmentFlow {
+    PreserveJoined,
+    DeclaredOnly,
+}
+
+/// Resolve a standalone conditional's (`if`, `when`, `try`, elvis) result type when a declared
+/// expectation fixes its branches (see [`Checker::expectation_fixes_branches`]).
+///
+/// In kotlinc K2, a standalone conditional checked under a declared non-`Any`/`Any?`
+/// expectation `E` (`val x: E = …`, `x = …`, `return …`, lambda body with fixed result `E`)
+/// completes at `E` when its joined branch type is assignable to `E`, while assignment
+/// dataflow still narrows the target from the branches' own joined type when
+/// `assignment_flow` is [`ConditionalAssignmentFlow::PreserveJoined`].
+pub(super) fn declared_conditional_result(
+    checker: &mut Checker<'_>,
+    expression: ExprId,
+    fixed_expected: Option<Ty>,
+    joined: Ty,
+    assignment_flow: ConditionalAssignmentFlow,
+) -> Ty {
+    let Some(expected) = fixed_expected else {
+        return joined;
+    };
+    if checker
+        .lambda_returns
+        .fixed_result_tails
+        .contains(&expression)
+    {
+        return joined;
+    }
+    if matches!(joined, Ty::Nothing | Ty::Error)
+        || matches!(expected, Ty::Unit | Ty::Nothing | Ty::Error)
+        || joined == expected
+        || (joined.is_platform_nullable() && joined.non_null() == expected)
+        || (matches!(joined.kind(), TyKind::MutabilityFlexible(_)) && joined.non_null() == expected)
+    {
+        return joined;
+    }
+    if !checker.receiver_is_assignable(joined, expected) {
+        return joined;
+    }
+    if assignment_flow == ConditionalAssignmentFlow::PreserveJoined {
+        checker
+            .conditional_flow
+            .joined_types
+            .insert(expression, joined);
+    }
+    if joined.is_platform_nullable() && !expected.admits_null() {
+        Ty::platform_nullable(expected)
+    } else {
+        expected
     }
 }
 
@@ -781,6 +842,7 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Option<Ty> {
         let declared = self
+            .conditional_flow
             .expectation_frames
             .last()
             .is_some_and(|frame| frame.expression == conditional && frame.declared);
@@ -824,6 +886,7 @@ impl Checker<'_> {
     /// inherited unchanged through the arguments of the generic calls enclosing it.
     pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
         let mut frames = self
+            .conditional_flow
             .expectation_frames
             .iter()
             .rev()
@@ -847,7 +910,7 @@ impl Checker<'_> {
     /// own types as it would written directly under the declaration. A condition or a subject
     /// carries its own expectation and is unaffected.
     pub(super) fn forward_declared_expectation(&mut self) {
-        let Some(frame) = self.expectation_frames.last() else {
+        let Some(frame) = self.conditional_flow.expectation_frames.last() else {
             return;
         };
         if frame.declared
@@ -909,6 +972,47 @@ impl Checker<'_> {
         );
         recheck(self, expectation)
     }
+
+    /// The branch-joined semantic type for assignment smart-cast flow when `expression` is a
+    /// standalone conditional whose own checked result was fixed to the target's declared type.
+    pub(super) fn conditional_assignment_flow_type(&self, expression: ExprId, fallback: Ty) -> Ty {
+        let value = branch_value_expression(self.file, expression);
+        self.conditional_flow
+            .joined_types
+            .get(&value)
+            .copied()
+            .unwrap_or(fallback)
+    }
+
+    pub(super) fn push_expectation_frame(
+        &mut self,
+        expression: ExprId,
+        declared: bool,
+        open_bound: bool,
+    ) {
+        self.conditional_flow
+            .expectation_frames
+            .push(ExpectationFrame::new(expression, declared, open_bound));
+    }
+
+    pub(super) fn assignment_narrowing_for_value(
+        &self,
+        name: &str,
+        declared: Ty,
+        value: ExprId,
+        value_ty: Ty,
+        span: Span,
+    ) -> Option<Ty> {
+        let flow_ty = self.conditional_assignment_flow_type(value, value_ty);
+        self.assignment_narrowing(name, declared, flow_ty, span)
+    }
+}
+
+/// Conditional expectation frames and branch-joined types kept for assignment smart-cast flow.
+#[derive(Default)]
+pub(super) struct ConditionalFlowState {
+    pub(super) expectation_frames: Vec<ExpectationFrame>,
+    pub(super) joined_types: HashMap<ExprId, Ty>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

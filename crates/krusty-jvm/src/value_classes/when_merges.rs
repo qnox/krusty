@@ -10,14 +10,15 @@ use krusty::jvm::physical_type::ir_ty_to_jvm;
 /// its null branch); a semantic classifier there above erased branch values produces a
 /// StackMapTable that claims `LSampleId;` above an actual `String`.
 ///
-/// An exhaustive `when` result is itself that merge type, so it is erased in place. A value
-/// `when` that records only its checked (logical) result, such as an elvis, keeps that semantic
-/// type and gets the JVM type of its erased merge as this backend's physical fact.
+/// An exhaustive `when` result is itself that merge type, so it is erased in place. Every other
+/// value `when` or `if` records that same realized JVM merge type in `ir.whens.exhaustive` (and its
+/// erased JVM physical type when erasure changes it), so [`super::call_results::CallTypes`] reads
+/// every value join from one table.
 pub(super) fn erase_when_merges(ir: &mut IrFile, under: &Under) {
     for result in ir.whens.exhaustive.values_mut() {
         *result = erase(result, under);
     }
-    let erased_merges = ir
+    let merges = ir
         .exprs
         .iter()
         .enumerate()
@@ -28,16 +29,22 @@ pub(super) fn erase_when_merges(ir: &mut IrFile, under: &Under) {
             };
             if !branches.iter().any(|(condition, _)| condition.is_none())
                 || ir.whens.exhaustive.contains_key(&id)
-                || ir.physical_type(id).is_some()
             {
                 return None;
             }
+            if let Some(physical) = ir.physical_type(id) {
+                return Some((id, physical, None));
+            }
             let logical = ir.logical_type(id)?;
             let erased = erase(&logical, under);
-            (erased != logical).then(|| (id, ir_ty_to_jvm(&erased)))
+            let physical = (erased != logical).then(|| ir_ty_to_jvm(&erased));
+            Some((id, erased, physical))
         })
         .collect::<Vec<_>>();
-    for (when, merge) in erased_merges {
-        ir.set_physical_type(when, merge);
+    for (when, merge, physical) in merges {
+        ir.whens.exhaustive.insert(when, merge);
+        if let Some(physical) = physical {
+            ir.set_physical_type(when, physical);
+        }
     }
 }

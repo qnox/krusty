@@ -64,7 +64,9 @@ impl Checker<'_> {
         if let Some(implications) = self.value_implications(scope, value, ty) {
             scope.record_value_implications(path.clone(), implications);
         }
-        if let Some(narrowed) = self.assignment_narrowing(name, ty, value_ty, self.span(value)) {
+        if let Some(narrowed) =
+            self.assignment_narrowing_for_value(name, ty, value, value_ty, self.span(value))
+        {
             self.record_path_narrowing(scope, path, narrowed);
         }
     }

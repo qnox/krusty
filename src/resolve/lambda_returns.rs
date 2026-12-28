@@ -97,6 +97,9 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// Tail expressions of lambda bodies checked against their fixed result: the lambda's result
+    /// is joined and converted once at its return, so a conditional tail keeps its joined type.
+    pub(super) fixed_result_tails: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
     /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
     /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
@@ -123,6 +126,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            fixed_result_tails: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
         }
@@ -930,7 +934,12 @@ impl Checker<'_> {
     /// Whether the lambda being checked is written where a call's argument goes.
     fn lambda_is_call_argument(&self) -> bool {
         // The lambda's own frame, when it has one, sits above the expression it is written in.
-        let mut frames = self.expectation_frames.iter().rev().peekable();
+        let mut frames = self
+            .conditional_flow
+            .expectation_frames
+            .iter()
+            .rev()
+            .peekable();
         if frames
             .peek()
             .is_some_and(|frame| matches!(self.file.expr(frame.expression()), Expr::Lambda { .. }))
@@ -972,15 +981,24 @@ impl Checker<'_> {
             };
         }
         match result_constraint {
-            // A lambda handed to a call leaves its result to that call's inference, as kotlinc
-            // checks the body against a variable it has not closed: a literal arm still adapts
-            // to its sibling. Only a lambda checked against a declared function type closes it.
-            LambdaResultConstraint::Fixed(expected) if self.lambda_is_call_argument() => {
-                self.expr_declared_open_bound(scope, body, expected)
-            }
-            LambdaResultConstraint::Fixed(expected) => self.expr_declared(scope, body, expected),
-            LambdaResultConstraint::Bounded(expected) => {
-                self.expr_declared_open_bound(scope, body, expected)
+            LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
+                let tail = super::conditional_branch::branch_value_expression(self.file, body);
+                let inserted = self.lambda_returns.fixed_result_tails.insert(tail);
+                // A lambda handed to a call leaves its result to that call's inference, as
+                // kotlinc checks the body against a variable it has not closed: a literal arm
+                // still adapts to its sibling. Only a lambda checked against a declared function
+                // type closes it.
+                let open_bound = matches!(result_constraint, LambdaResultConstraint::Bounded(_))
+                    || self.lambda_is_call_argument();
+                let checked = if open_bound {
+                    self.expr_declared_open_bound(scope, body, expected)
+                } else {
+                    self.expr_declared(scope, body, expected)
+                };
+                if inserted {
+                    self.lambda_returns.fixed_result_tails.remove(&tail);
+                }
+                checked
             }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
                 self.expr(scope, body)

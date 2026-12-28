@@ -200,13 +200,17 @@ impl Checker<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Option<Ty> {
-        let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
-            frame.is_declared()
-                && matches!(
-                    self.file.expr(frame.expression()),
-                    crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
-                )
-        });
+        let declared_conditional =
+            self.conditional_flow
+                .expectation_frames
+                .last()
+                .is_some_and(|frame| {
+                    frame.is_declared()
+                        && matches!(
+                            self.file.expr(frame.expression()),
+                            crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
+                        )
+                });
         // A scalar smart cast is read as the scalar: the conditional joins its arms as that
         // primitive and boxes once, where a declared read would join them as the reference.
         if !declared_conditional
