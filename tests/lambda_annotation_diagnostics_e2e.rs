@@ -119,7 +119,13 @@ fn an_annotation_that_allows_an_expression_or_a_function_is_accepted_on_lambdas(
                   @Target(AnnotationTarget.CLASS)\n\
                   annotation class ClassAnn\n\
                   fun bar(arg: () -> Int) = arg()\n\
+                  inline fun fast(arg: () -> Int) = arg()\n\
+                  inline fun keep(value: Any) = value\n\
+                  inline fun maybe(noinline arg: (() -> Int)?) = arg\n\
                   fun test(value: Int) {\n\
+                  \x20   keep(@FunAnn { value })\n\
+                  \x20   maybe(@FunAnn { value })\n\
+                  \x20   fast(@Suppress(\"NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION\") @FunAnn { value })\n\
                   \x20   bar(@FunAnn { value })\n\
                   \x20   bar(@ExprAnn { value })\n\
                   \x20   val f = @FunAnn fun(): Int { return 42 }\n\

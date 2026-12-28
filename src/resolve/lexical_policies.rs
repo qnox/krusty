@@ -454,12 +454,19 @@ impl Checker<'_> {
     /// written on it.
     pub(super) fn check_inlined_lambda_annotations(&mut self, lambda: ExprId) {
         let name = crate::diag::names::NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION;
-        if self.suppresses_diagnostic(name.as_str()) {
-            return;
-        }
         let Some(annotations) = self.file.expression_annotations.get(&lambda).cloned() else {
             return;
         };
+        // The lambda's own `@Suppress` applies to the annotations written on it.
+        let depth = self.active_lexical_policies.len();
+        if let Some(opened) = self.written_lambda_policies.get(&lambda).cloned() {
+            self.active_lexical_policies.extend(opened);
+        }
+        let suppressed = self.suppresses_diagnostic(name.as_str());
+        self.active_lexical_policies.truncate(depth);
+        if suppressed {
+            return;
+        }
         for written in &annotations {
             let annotation = &written.annotation;
             let retained = self
@@ -490,6 +497,14 @@ impl Checker<'_> {
         open_input: bool,
     ) -> Ty {
         let depth = (!open_input).then(|| self.push_expression_policies(scope, e));
+        if let Some(depth) = depth {
+            let opened = self.active_lexical_policies[depth..].to_vec();
+            if opened.is_empty() {
+                self.written_lambda_policies.remove(&e);
+            } else {
+                self.written_lambda_policies.insert(e, opened);
+            }
+        }
         let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
             scope, e, shape, label, mode,
         );
