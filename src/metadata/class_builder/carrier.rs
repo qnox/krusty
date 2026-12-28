@@ -21,6 +21,7 @@ pub(crate) enum AnnotationSite {
     Getter,
     Setter,
     BackingField,
+    DelegateField,
 }
 
 impl AnnotationSite {
@@ -31,6 +32,7 @@ impl AnnotationSite {
             (true, Self::Getter) => 177,
             (true, Self::Setter) => 178,
             (true, Self::BackingField) => 181,
+            (true, Self::DelegateField) => 182,
             (true, _) => 170,
             (false, Self::Class) => 25,
             (false, Self::Constructor) => 3,
@@ -41,6 +43,7 @@ impl AnnotationSite {
             (false, Self::Getter) => 15,
             (false, Self::Setter) => 16,
             (false, Self::BackingField) => 34,
+            (false, Self::DelegateField) => 35,
         }
     }
 }

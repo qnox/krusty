@@ -875,6 +875,7 @@ fn kotlin_property_accessors_publish_their_exact_method_annotations() {
         setter_parameter_name: None,
         annotations: Default::default(),
         field_annotations: Default::default(),
+        delegate_field_annotations: Default::default(),
         accessor_annotations: Default::default(),
         companion: false,
     };

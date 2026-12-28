@@ -44,6 +44,8 @@ pub struct PropMeta {
     /// Annotations that landed on the BACKING FIELD (`@Target(FIELD)`) — recorded separately (f34),
     /// because the reader must not attribute a field annotation to the property.
     pub field_annotations: crate::metadata::MetadataAnnotations,
+    /// Annotations that landed on the field holding a delegated property's delegate (f35).
+    pub delegate_field_annotations: crate::metadata::MetadataAnnotations,
     /// The accessors' own annotations (`@A get`, `@A set`, `set(@A v)`): each accessor word's
     /// `HAS_ANNOTATIONS` bit and the `getter_annotation`/`setter_annotation` records (f15/f16).
     pub accessor_annotations: crate::metadata::AccessorMetadataAnnotations,

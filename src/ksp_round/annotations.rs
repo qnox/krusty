@@ -358,6 +358,7 @@ fn ksp_use_site(site: PropertyAnnotationSite) -> KspUseSite {
         PropertyAnnotationSite::Getter => KspUseSite::Get,
         PropertyAnnotationSite::Setter => KspUseSite::Set,
         PropertyAnnotationSite::SetterParameter => KspUseSite::SetParam,
+        PropertyAnnotationSite::Delegate => KspUseSite::Delegate,
     }
 }
 

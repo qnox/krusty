@@ -15,17 +15,27 @@ impl IrFile {
             .copied()
     }
 
-    /// The checked field payload of the package declaration whose layout owns this static.
+    /// The checked field payload of the package declaration whose layout owns this static: its
+    /// backing field, or for a delegated property the field holding its delegate.
     pub fn package_static_field_annotations(
         &self,
         storage: u32,
     ) -> Option<&super::DeclarationAnnotations> {
-        self.local_property_layouts.iter().find_map(|(property, layout)| {
-            matches!(layout, super::IrLocalPropertyLayout::TopLevelStorage { storage: selected, .. } if *selected == storage)
-                .then(|| self.package_property_annotations.get(property))
-                .flatten()
-                .map(|annotations| &annotations.field)
-        })
+        self.local_property_layouts
+            .iter()
+            .find_map(|(property, layout)| {
+                let annotations = self.package_property_annotations.get(property)?;
+                match layout {
+                    super::IrLocalPropertyLayout::TopLevelStorage {
+                        storage: selected, ..
+                    } if *selected == storage => Some(&annotations.field),
+                    super::IrLocalPropertyLayout::TopLevelAccessor {
+                        delegate: Some(selected),
+                        ..
+                    } if *selected == storage => Some(&annotations.delegate),
+                    _ => None,
+                }
+            })
     }
 
     pub fn mark_jvm_package_property_annotation_marker(

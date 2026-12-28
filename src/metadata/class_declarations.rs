@@ -187,6 +187,7 @@ impl ClassDeclarationRecord {
             renaming.type_parameters(&mut property.type_params);
             annotations(&mut property.annotations);
             annotations(&mut property.field_annotations);
+            annotations(&mut property.delegate_field_annotations);
             annotations(&mut property.accessor_annotations.getter);
             annotations(&mut property.accessor_annotations.setter);
             annotations(&mut property.accessor_annotations.setter_parameter);
@@ -800,6 +801,10 @@ pub(crate) fn build(
                 ),
                 annotations: property_annotations(c, property.source_order),
                 field_annotations: property_backing_field_annotations(c, &property.name),
+                delegate_field_annotations: property_backing_field_annotations(
+                    c,
+                    &format!("{}$delegate", property.name),
+                ),
                 accessor_annotations: crate::metadata::AccessorMetadataAnnotations::of(
                     &property.accessor_annotations,
                 ),
@@ -840,6 +845,7 @@ pub(crate) fn build(
             setter_parameter_name: None,
             annotations: property_annotations(c, prop.source_order),
             field_annotations: property_backing_field_annotations(c, &prop.name),
+            delegate_field_annotations: Default::default(),
             accessor_annotations: Default::default(),
             companion: false,
         };
@@ -911,6 +917,7 @@ pub(crate) fn build(
             ),
             annotations: property_annotations(c, ext.source_order),
             field_annotations: Default::default(),
+            delegate_field_annotations: Default::default(),
             accessor_annotations: crate::metadata::AccessorMetadataAnnotations::of(
                 &ext.accessor_annotations,
             ),
@@ -1751,6 +1758,7 @@ fn companion_block_property(
         ),
         annotations: property_annotations(class, property.source_order),
         field_annotations: MetadataAnnotations::of(&property.field_annotations),
+        delegate_field_annotations: Default::default(),
         accessor_annotations: Default::default(),
         companion: true,
     }

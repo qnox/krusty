@@ -890,6 +890,7 @@ fn write_closed_range_contains_klib_with_shadowed_declarations(
             annotations: Default::default(),
             annotation_method: None,
             field_annotations: Default::default(),
+            delegate_field_annotations: Default::default(),
             companion: false,
             accessor_annotations: Default::default(),
             field_name: None,

@@ -169,6 +169,18 @@ pub(super) fn property_field_annotations(
     )
 }
 
+/// `@delegate:` applications crossing with their exact package or companion-block property.
+pub(super) fn property_delegate_annotations(
+    property: &ast::PropDecl,
+    info: &TypeInfo,
+) -> crate::ir::DeclarationAnnotations {
+    property_site_annotations(
+        &property.annotations,
+        info,
+        crate::types::PropertyAnnotationSite::Delegate,
+    )
+}
+
 pub(super) fn value_parameter_annotations(
     declared: &[ast::AnnotationRef],
     info: &TypeInfo,
@@ -211,6 +223,20 @@ pub(super) fn class_field_annotations(
         if annotations.declares_annotations() {
             out.push(crate::ir::FieldAnnotations {
                 field: name.clone(),
+                annotations,
+            });
+        }
+    }
+    // A delegated property's `@delegate:` applications belong to the field holding its delegate.
+    for property in &class.body_props {
+        let annotations = property_site_annotations(
+            &property.annotations,
+            info,
+            crate::types::PropertyAnnotationSite::Delegate,
+        );
+        if annotations.declares_annotations() {
+            out.push(crate::ir::FieldAnnotations {
+                field: format!("{}$delegate", property.name),
                 annotations,
             });
         }

@@ -148,6 +148,11 @@ pub fn package_property(
                 .get(&declaration.property)
                 .map(|annotations| &annotations.field),
         ),
+        delegate_field_annotations: crate::metadata::MetadataAnnotations::of_optional(
+            ir.package_property_annotations
+                .get(&declaration.property)
+                .map(|annotations| &annotations.delegate),
+        ),
         annotation_method: None,
         companion: declaration.is_companion_extension(),
         accessor_annotations: ir

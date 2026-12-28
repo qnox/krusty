@@ -426,6 +426,7 @@ pub enum KspUseSite {
     Set,
     Param,
     SetParam,
+    Delegate,
 }
 
 impl KspUseSite {
@@ -438,6 +439,7 @@ impl KspUseSite {
             KspUseSite::Set => "SET",
             KspUseSite::Param => "PARAM",
             KspUseSite::SetParam => "SETPARAM",
+            KspUseSite::Delegate => "DELEGATE",
         }
     }
 }

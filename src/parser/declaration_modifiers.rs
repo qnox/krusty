@@ -157,7 +157,7 @@ impl Parser<'_> {
             (None, args)
         } else if matches!(
             target.as_str(),
-            "field" | "property" | "param" | "get" | "set" | "setparam"
+            "field" | "property" | "param" | "get" | "set" | "setparam" | "delegate"
         ) {
             let property_site = match target.as_str() {
                 "field" => crate::types::PropertyAnnotationSite::Field,
@@ -166,6 +166,7 @@ impl Parser<'_> {
                 "get" => crate::types::PropertyAnnotationSite::Getter,
                 "set" => crate::types::PropertyAnnotationSite::Setter,
                 "setparam" => crate::types::PropertyAnnotationSite::SetterParameter,
+                "delegate" => crate::types::PropertyAnnotationSite::Delegate,
                 _ => unreachable!("matched property annotation use-site"),
             };
             (

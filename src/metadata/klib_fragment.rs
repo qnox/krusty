@@ -189,6 +189,7 @@ mod tests {
             annotations: Default::default(),
             annotation_method: None,
             field_annotations: Default::default(),
+            delegate_field_annotations: Default::default(),
             companion: false,
             accessor_annotations: Default::default(),
             field_name: None,

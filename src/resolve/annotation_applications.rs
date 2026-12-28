@@ -963,6 +963,10 @@ impl Checker<'_> {
                     "'@field:' annotations can only be applied to properties with backing fields.",
                 ))
             }
+            crate::types::PropertyAnnotationSite::Delegate if is_property && !delegated => Some((
+                crate::diag::names::INAPPLICABLE_TARGET_PROPERTY_HAS_NO_DELEGATE,
+                "'@delegate:' annotations can only be applied to delegated properties.",
+            )),
             crate::types::PropertyAnnotationSite::Setter if !mutable => Some((
                 crate::diag::names::INAPPLICABLE_TARGET_PROPERTY_IMMUTABLE,
                 "'@set:' annotations can only be applied to mutable properties.",
@@ -989,7 +993,8 @@ impl Checker<'_> {
                 || site == crate::types::PropertyAnnotationSite::SetterParameter
         );
         let host_valid = unavailable.is_none()
-            && (site != crate::types::PropertyAnnotationSite::Field || has_backing_field);
+            && (site != crate::types::PropertyAnnotationSite::Field || has_backing_field)
+            && (site != crate::types::PropertyAnnotationSite::Delegate || delegated);
         let suppressed = self.suppresses_diagnostic(wrong_target_suppression);
         if host_valid && (targets.allows(target) || suppressed) {
             return true;

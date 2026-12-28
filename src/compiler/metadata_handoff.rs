@@ -611,13 +611,17 @@ fn attach_property_metadata(
             super::declaration_metadata::property_declaration_annotations(property, info);
         let field_annotations =
             super::declaration_metadata::property_field_annotations(property, info);
+        let delegate_annotations =
+            super::declaration_metadata::property_delegate_annotations(property, info);
         ir.package_property_annotations.insert(
             property_id,
             crate::ir::PackagePropertyAnnotations {
                 declares_metadata_annotations: property_annotations.declares_metadata_annotations()
-                    || field_annotations.declares_metadata_annotations(),
+                    || field_annotations.declares_metadata_annotations()
+                    || delegate_annotations.declares_metadata_annotations(),
                 property: property_annotations,
                 field: field_annotations,
+                delegate: delegate_annotations,
             },
         );
     }

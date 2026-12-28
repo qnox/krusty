@@ -80,6 +80,9 @@ pub struct PackagePropertyAnnotations {
     pub declares_metadata_annotations: bool,
     pub property: DeclarationAnnotations,
     pub field: DeclarationAnnotations,
+    /// The `@delegate:` applications of a delegated package property: they belong to the field that
+    /// holds its delegate, which a delegated property has instead of a backing field.
+    pub delegate: DeclarationAnnotations,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

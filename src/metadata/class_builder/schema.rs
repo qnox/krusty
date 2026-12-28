@@ -714,8 +714,9 @@ pub(crate) fn class_message<'a>(
         // `HAS_ANNOTATIONS` (bit 0) follows from the property's applied annotations, on EITHER use
         // site: kotlinc sets it for a field-targeted annotation too, and keeps it at metadata
         // versions where the records below are gated off.
-        let annotated =
-            p.annotations.declares_annotations() || p.field_annotations.declares_annotations();
+        let annotated = p.annotations.declares_annotations()
+            || p.field_annotations.declares_annotations()
+            || p.delegate_field_annotations.declares_annotations();
         let pflags = property_flags(p) | u64::from(annotated);
         // An accessor's flags word is emitted when it differs from the DEFAULT one, which kotlinc
         // derives from the PROPERTY (its `hasAnnotations` bit included). An annotated property whose
@@ -787,11 +788,13 @@ pub(crate) fn class_message<'a>(
         let setter_annotations = records(st, &accessors.setter);
         let annotations: Vec<Pb> = records(st, &p.annotations);
         let field_annotations = records(st, &p.field_annotations);
+        let delegate_field_annotations = records(st, &p.delegate_field_annotations);
         let fields = [
             AnnotationSite::Property,
             AnnotationSite::Getter,
             AnnotationSite::Setter,
             AnnotationSite::BackingField,
+            AnnotationSite::DelegateField,
         ]
         .map(|site| carrier.annotation_field(site));
         for (field, records) in fields.into_iter().zip([
@@ -799,6 +802,7 @@ pub(crate) fn class_message<'a>(
             &getter_annotations,
             &setter_annotations,
             &field_annotations,
+            &delegate_field_annotations,
         ]) {
             for annotation in records {
                 prop.repeated_message(field, annotation);

@@ -189,6 +189,8 @@ pub enum PropertyAnnotationSite {
     Setter,
     /// The property's setter value parameter.
     SetterParameter,
+    /// The field that holds a delegated property's delegate (`x$delegate`).
+    Delegate,
 }
 
 /// Default placement selected at the compilation's language-feature boundary.
@@ -234,6 +236,7 @@ impl PropertyAnnotationSite {
             Self::Getter => "get",
             Self::Setter => "set",
             Self::SetterParameter => "setparam",
+            Self::Delegate => "delegate",
         }
     }
 
@@ -242,7 +245,7 @@ impl PropertyAnnotationSite {
         match self {
             Self::ValueParameter | Self::SetterParameter => KotlinTarget::ValueParameter,
             Self::Property => KotlinTarget::Property,
-            Self::Field => KotlinTarget::Field,
+            Self::Field | Self::Delegate => KotlinTarget::Field,
             Self::Getter => KotlinTarget::PropertyGetter,
             Self::Setter => KotlinTarget::PropertySetter,
         }

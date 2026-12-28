@@ -1778,6 +1778,7 @@ impl super::IrFile {
         for applied in self.package_property_annotations.values_mut() {
             annotations(&mut applied.property, names);
             annotations(&mut applied.field, names);
+            annotations(&mut applied.delegate, names);
         }
         for properties in self.member_ext_props.values_mut() {
             for property in properties {

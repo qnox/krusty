@@ -868,6 +868,8 @@ pub struct PropMeta {
     pub annotation_method: Option<(String, String)>,
     /// Checked backing-field applications; they remain separate from the property's own records.
     pub field_annotations: crate::metadata::MetadataAnnotations,
+    /// Annotations that landed on the field holding a delegated property's delegate.
+    pub delegate_field_annotations: crate::metadata::MetadataAnnotations,
     /// Companion-associated (`companion val C.name`) — sets `Property.flags` bit 19.
     pub companion: bool,
     /// The accessors' own annotations (`@A get`, `@A set`, `set(@A v)`): each accessor word's
@@ -1258,6 +1260,11 @@ fn property_pb(
         for annotation in m.field_annotations.records() {
             p.repeated_message(backing_field, &annotation_pb(st, annotation));
         }
+        let delegate_field =
+            AnnotationSite::DelegateField.field(st.uses_legacy_klib_annotation_fields());
+        for annotation in m.delegate_field_annotations.records() {
+            p.repeated_message(delegate_field, &annotation_pb(st, annotation));
+        }
     }
     p
 }
@@ -1598,6 +1605,7 @@ mod tests {
                 annotations: Default::default(),
                 annotation_method: None,
                 field_annotations: Default::default(),
+                delegate_field_annotations: Default::default(),
                 companion: false,
                 accessor_annotations: Default::default(),
                 field_name: None,
@@ -1675,6 +1683,7 @@ mod tests {
                 annotations: Default::default(),
                 annotation_method: None,
                 field_annotations: Default::default(),
+                delegate_field_annotations: Default::default(),
                 companion: false,
                 accessor_annotations: Default::default(),
                 field_name: None,
@@ -1742,6 +1751,7 @@ mod tests {
                 annotations: Default::default(),
                 annotation_method: None,
                 field_annotations: Default::default(),
+                delegate_field_annotations: Default::default(),
                 companion: false,
                 accessor_annotations: Default::default(),
                 field_name: None,
@@ -1803,6 +1813,7 @@ mod tests {
                 annotations: Default::default(),
                 annotation_method: None,
                 field_annotations: Default::default(),
+                delegate_field_annotations: Default::default(),
                 companion: false,
                 accessor_annotations: Default::default(),
                 field_name: None,
@@ -1862,6 +1873,7 @@ mod tests {
                 annotations: Default::default(),
                 annotation_method: None,
                 field_annotations: Default::default(),
+                delegate_field_annotations: Default::default(),
                 companion: false,
                 accessor_annotations: Default::default(),
                 field_name: None,
