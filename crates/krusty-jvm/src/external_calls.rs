@@ -2747,6 +2747,7 @@ mod tests {
             signature_polymorphic: false,
             contract: None,
             klib_compiled_function_parameters: None,
+            collection_barrier: None,
         };
 
         assert!(super::is_array_clone(
