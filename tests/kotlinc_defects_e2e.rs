@@ -1101,6 +1101,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
         | Quirk::NullableInstanceOfTestsNonNullFirst
+        | Quirk::BoxedIntRemoveBridgeJoinsNullTest
         | Quirk::JvmTargetsEndAt26
         | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmFacadeClashPointsToPackageDirective
