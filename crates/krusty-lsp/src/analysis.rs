@@ -7848,7 +7848,7 @@ mod tests {
         let source = concat!(
             "class User(val wrong: Int)\n",
             "class Actual(val right: Int)\n",
-            "fun use() { fun User(): Actual = Actual(1); val x = User(); x. }"
+            "fun use() {\n    fun User(): Actual = Actual(1)\n    val x = User(); x.\n}"
         );
         let analysis = analyze_standalone_source_set(&[source]);
         assert!(analysis.files[0].types.is_none());

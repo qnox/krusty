@@ -213,7 +213,7 @@ fn for_over_boolean() {
 
 #[test]
 fn generic_local_function_is_accepted() {
-    let d = diags("fun box(): Int { fun <T> id(x: T): T = x; return id(1) }");
+    let d = diags("fun box(): Int {\n    fun <T> id(x: T): T = x\n    return id(1)\n}");
     assert!(
         d.is_empty(),
         "generic local functions are valid Kotlin: {d:?}"

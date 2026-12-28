@@ -1435,7 +1435,7 @@ mod tests {
             "fun notBox(): String = \"OK\"",
             "fun box(x: Int): String = \"OK\"",
             "fun box(): Int = 0",
-            "fun outer(): String { fun box(): String = \"OK\"; return box() }",
+            "fun outer(): String {\n    fun box(): String = \"OK\"\n    return box()\n}",
         ] {
             let (outputs, diagnostics) = compile(WasmTarget::Wasi, source);
             assert_eq!(outputs, Vec::<Artifact>::new(), "{source}");
