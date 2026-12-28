@@ -606,13 +606,6 @@ fn inherit_declaration_argument_boundaries(
     boundaries.insert(target, copied);
 }
 
-/// A call rewritten in place into another operation, or into a call with other operands. Its
-/// declaration argument boundaries name the replaced call's operands, so they go with it.
-pub(crate) fn replace_call(ir: &mut IrFile, call: ExprId, replacement: IrExpr) {
-    ir.declaration_argument_boundaries.remove(&call);
-    ir.exprs[call as usize] = replacement;
-}
-
 /// A call whose supplied operands were replaced in place, in order (`previous[i]` by
 /// `replaced[i]`), keeps each declaration argument boundary on the operand now in its position.
 pub(crate) fn rebind_declaration_argument_boundaries(

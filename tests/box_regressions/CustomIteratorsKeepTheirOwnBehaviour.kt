@@ -1,5 +1,17 @@
 // A loop over an iterable whose iterator the function itself makes runs the class's own members, in
-// order, and an iterator that leaves the function or is subclassed still behaves as it did.
+// order, and an iterator that leaves the function or is subclassed still behaves as it did. A member
+// called directly on its class keeps what the call did: the file initializers its body reaches run.
+// FILE: Initialized.kt
+class Initializing {
+    fun value(): Int = initializedValue()
+}
+
+fun initializedValue(): Int = 7
+
+val initializer = run { initialized += "i"; 1 }
+
+// FILE: main.kt
+var initialized = ""
 val log = StringBuilder()
 var saved: Iterator<Int>? = null
 
@@ -62,6 +74,9 @@ fun peek(c: Counting): String {
 }
 
 fun box(): String {
+    if (initialized != "") return "initialized early " + initialized
+    if (Initializing().value() != 7) return "initialized value"
+    if (initialized != "i") return "initializer " + initialized
     if (sum(Counting(4)) != 6) return "sum"
     if (log.toString() != "hnhnhnhnh") return "order " + log
     if (sumDoubled(Doubled(4)) != 12) return "override"
