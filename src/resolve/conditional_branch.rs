@@ -98,7 +98,7 @@ pub(super) fn join_adapted_branches(
     );
     // A constant conditional that took its sibling's primitive adapts its own leaves.
     for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
-        if adapted != branch.ty {
+        if adapted != branch.ty && adapted.is_numeric() {
             checker.adapt_constant_conditional_leaves(scope, branch.expression, adapted);
         }
     }
