@@ -583,6 +583,9 @@ struct Parser<'a> {
     /// direct, ordinary-expression args are kept (array/nested-annotation args record an empty vec), which
     /// is all an extension reading a value annotation (`@SerialName("x")`) needs.
     pending_annotation_args: Vec<Vec<ExprId>>,
+    /// The token index where each annotation or following modifier ends, to the `@` that opened
+    /// the modifier list it belongs to.
+    annotation_list_ends: crate::fx_hash::HashMap<usize, u32>,
     /// Context parameters parsed at a declaration prefix (`context(a: A)`), consumed by the next
     /// `parse_fun` (mirrors `pending_annotations`). Cleared when taken.
     pending_context_params: Vec<Param>,
@@ -737,6 +740,7 @@ impl<'a> Parser<'a> {
             lexical_type_parameters: LexicalTypeParameters::default(),
             pending_annotations: Vec::new(),
             pending_annotation_args: Vec::new(),
+            annotation_list_ends: Default::default(),
             pending_context_params: Vec::new(),
             in_expect_classifier: false,
             pending_context_span: None,

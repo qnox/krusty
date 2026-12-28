@@ -53,7 +53,6 @@ compiler/testData/diagnostics/tests/annotations/onLoops.kt
 compiler/testData/diagnostics/tests/annotations/options/assignment.kt
 compiler/testData/diagnostics/tests/annotations/options/prefix.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/returntype.kt
-compiler/testData/diagnostics/tests/annotations/options/unrepeatable.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/labeled.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/paranthesized.kt
 compiler/testData/diagnostics/tests/annotations/referenceOfAnnotatedFunctionInAnnotation.kt
@@ -63,16 +62,10 @@ compiler/testData/diagnostics/tests/annotations/repeatable/containerArguments.kt
 compiler/testData/diagnostics/tests/annotations/repeatable/containerRetention.kt
 compiler/testData/diagnostics/tests/annotations/repeatable/containerTarget.kt
 compiler/testData/diagnostics/tests/annotations/repeatable/javaRepeatableInKotlin.kt
-compiler/testData/diagnostics/tests/annotations/repeatable/javaUnrepeatable.kt
 compiler/testData/diagnostics/tests/annotations/repeatable/nestedClassContainer.kt
-compiler/testData/diagnostics/tests/annotations/repeatable/onExpressionWithAlias.kt
-compiler/testData/diagnostics/tests/annotations/repeatable/onExpressionWithAliasWithCorrectMultiplatformCheck.kt
 compiler/testData/diagnostics/tests/annotations/typeUse/kt8325.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/FileAnnotations.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/ReceiverAnnotations.kt
-compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/diagnosticWithoutPackage.kt
-compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/diagnosticWithoutPackageWithSimpleAnnotation.kt
-compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/kt26638.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/prohibitUseSiteGetTargetAnnotationsOff.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/prohibitUseSiteGetTargetAnnotationsOn.kt
 compiler/testData/diagnostics/tests/annotationsSameLineSuggestion.kt
@@ -784,7 +777,6 @@ compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFi
 compiler/testData/diagnostics/tests/properties/kt47621.kt
 compiler/testData/diagnostics/tests/publishedApi.kt
 compiler/testData/diagnostics/tests/rawTypes/overrideRawTypedJavaMethodWithGenericTyped.kt
-compiler/testData/diagnostics/tests/redeclarations/DuplicateParameterNamesInFunctionType.kt
 compiler/testData/diagnostics/tests/redeclarations/EnumName.kt
 compiler/testData/diagnostics/tests/redeclarations/MultiFilePackageRedeclaration.kt
 compiler/testData/diagnostics/tests/redeclarations/PackageRedeclaredByNestedClass.kt
@@ -923,7 +915,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.
 compiler/testData/diagnostics/tests/typealias/typeAliasExpansionRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt
 compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotationInArguments.kt
-compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/types/bareWithSubjectTypeAlias.kt
 compiler/testData/diagnostics/tests/unqualifiedEnum/unqualifiedEnum.kt
 compiler/testData/diagnostics/tests/unsignedTypes/allowedVarargsOfUnsignedTypes.kt
@@ -971,7 +962,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constOrJvmFi
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/constructorProperty.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/property.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/kClass/kClassOutArrayInAnnotationsOutVariance.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/multipleRepeatables.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/strictfpOnClass.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/subclassOptInRequired/Experimentality.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/subclassOptInRequired/IncorrectApplicability.kt

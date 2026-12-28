@@ -1990,6 +1990,9 @@ pub struct File {
     /// reference retains its complete source spelling and own span until name resolution commits it
     /// to a canonical classifier identity.
     pub type_annotations: crate::fx_hash::HashMap<u32, Vec<AnnotationRef>>,
+    /// The annotations that continue a modifier list: an application's span start to the `@` that
+    /// opened its list. An application with no entry opens its own list.
+    pub annotation_list_continuations: crate::fx_hash::HashMap<u32, u32>,
     /// Argument expressions of the type-use annotations in [`Self::type_annotations`] written with
     /// a non-empty argument list, keyed by the annotation reference's span.
     pub type_annotation_arguments: crate::fx_hash::HashMap<(u32, u32), Vec<ExprId>>,

@@ -13,6 +13,7 @@ use crate::types::PropertyAnnotationSite;
 
 mod classifier_usage;
 mod java_annotations;
+mod repeated_annotations;
 
 pub(super) use classifier_usage::{emit_annotation_classifier_uses, CheckedAnnotationUse};
 
@@ -28,6 +29,7 @@ pub(super) struct CheckedAnnotationApplications {
     /// class, in declaration order.
     element_defaults: HashMap<TypeName, Vec<(String, crate::types::AnnotationValue)>>,
     pub(super) classifier_uses: Vec<CheckedAnnotationUse>,
+    pub(super) repeated: repeated_annotations::RepeatedAnnotations,
 }
 
 impl CheckedAnnotationApplications {
@@ -705,6 +707,9 @@ impl Checker<'_> {
         if !self.validate_property_annotation_site(annotation, internal, host) {
             return Some(internal);
         }
+        if !matches!(host, AnnotationApplicationHost::Property { .. }) {
+            self.report_repeated_annotation(annotation, internal, None);
+        }
         if contract_valid {
             if let Some(mut applied) = applied {
                 if let AnnotationApplicationHost::Property {
@@ -721,6 +726,9 @@ impl Checker<'_> {
                         self.file.language.property_annotation_default_target_mode,
                         annotation.property_site,
                     ));
+                }
+                if applied.property_sites.is_some() {
+                    self.report_repeated_annotation(annotation, internal, applied.property_sites);
                 }
                 let key = (annotation.span.lo, annotation.span.hi);
                 self.applied_annotations.record(key, applied);

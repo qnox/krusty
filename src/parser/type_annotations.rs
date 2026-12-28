@@ -11,6 +11,7 @@ impl Parser<'_> {
         let mut annotations = Vec::new();
         while self.at(TokenKind::At) {
             let at = self.tok().span.lo;
+            let list = self.annotation_list_at_cursor();
             self.bump(); // '@'
             let (name, annotation_span, name_end) = self.parse_annotation_reference();
             // In a type, whitespace before `(` is significant (kotlinc's
@@ -25,6 +26,7 @@ impl Parser<'_> {
                 let arguments = self.parse_annotation_args();
                 self.record_type_annotation_arguments(annotation_span, arguments);
             }
+            self.continue_annotation_list(list, at, annotation_span);
             if !name.is_empty() {
                 let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
                 annotations.push(AnnotationRef {
