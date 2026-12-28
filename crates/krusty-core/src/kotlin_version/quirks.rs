@@ -480,6 +480,15 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// The `remove(Object)` bridge of a collection over `Int` tests its null-accepting boxed
+    /// argument as `null || is Integer`: the null arm pushes `true` and both arms reach the one
+    /// branch. From 2.5.0 a null argument branches straight past the type test.
+    BoxedIntRemoveBridgeJoinsNullTest {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
     JvmTargetsEndAt26 {

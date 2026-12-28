@@ -1985,12 +1985,17 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             _ => {}
         }
-        if let Some(super::StmtLowering::SuperPropertyWrite { target }) =
-            checker.stmt_lowers.get(&statement)
-        {
-            if let Some(field) = target.receiver.classifier.and_then(|declaration| {
-                enclosing_class_capture_field(checker, self.captures, declaration)
-            }) {
+        // A write to `super.x` or to `field` reads the enclosing instance ahead of its value.
+        let written_on = match checker.stmt_lowers.get(&statement) {
+            Some(super::StmtLowering::SuperPropertyWrite { target }) => target.receiver.classifier,
+            Some(super::StmtLowering::BackingFieldWrite {
+                dispatch_receiver: Some(receiver),
+            }) => receiver.classifier,
+            _ => None,
+        };
+        if let Some(declaration) = written_on {
+            if let Some(field) = enclosing_class_capture_field(checker, self.captures, declaration)
+            {
                 if self.use_site == CaptureUseSite::Constructor {
                     uses.direct.push(field);
                 } else {
