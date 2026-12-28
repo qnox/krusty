@@ -2449,6 +2449,8 @@ mod tests {
         ComposeRuntime {
             start_restart_group: bound.clone(),
             end_restart_group: bound.clone(),
+            start_movable_group: bound.clone(),
+            end_movable_group: bound.clone(),
             should_execute: bound.clone(),
             skip_to_group_end: bound.clone(),
             start_replace_group: bound.clone(),
@@ -2632,6 +2634,7 @@ mod tests {
                     default: None,
                     lambda: None,
                     stability: ParameterStability::Undecided,
+                    vararg_key: None,
                 }],
                 receiver: false,
                 dispatch: false,
@@ -2690,6 +2693,7 @@ mod tests {
                         default: None,
                         lambda: None,
                         stability: ParameterStability::Undecided,
+                        vararg_key: None,
                     },
                     TrackedParameter {
                         name: "$this".to_string(),
@@ -2698,6 +2702,7 @@ mod tests {
                         default: None,
                         lambda: None,
                         stability: ParameterStability::Stable,
+                        vararg_key: None,
                     },
                 ],
                 receiver: false,
