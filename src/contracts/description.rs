@@ -401,7 +401,7 @@ impl<'a> Decoder<'a, '_> {
         let lambda = match &self.term(*lambda).kind {
             TermKind::Name(segments) if segments.len() == 1 => self
                 .param_ref(&segments[0])
-                .ok_or_else(|| Some((self.statement, reference_error(&segments[0]))))?,
+                .ok_or_else(|| Some((self.statement, self.reference_error(&segments[0]))))?,
             _ => {
                 return Err(Some((
                     self.statement,
