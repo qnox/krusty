@@ -1372,6 +1372,26 @@ fn realize_expressions(
                     inline: callable.inline,
                 };
             }
+            ExternalCallableKind::Extension
+                if is_object_java_class_property(
+                    &callable.physical_owner,
+                    &physical_name,
+                    &descriptor,
+                ) =>
+            {
+                // `T.javaClass` is kotlinc's `JavaClassProperty` intrinsic: the receiver's own
+                // `getClass()`, not the standard library's inline body around it.
+                is_intrinsic_call = true;
+                **callee = Callee::Virtual {
+                    owner: krusty::types::wk::java_object(),
+                    name: "getClass".to_string(),
+                    descriptor: "()Ljava/lang/Class;".to_string(),
+                    params: None,
+                    interface: false,
+                    module_target: None,
+                    target: Some(selected),
+                };
+            }
             ExternalCallableKind::Extension => {
                 let receiver = dispatch_receiver.take().ok_or(target)?;
                 let position = callable.context_count.min(args.len());
@@ -2364,6 +2384,18 @@ pub(crate) fn is_java_class_property(
     *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
         && name == "getJavaClass"
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
+}
+
+/// Whether the selected physical callee is the standard library's `T.javaClass` getter, the
+/// other half of kotlinc's `JavaClassProperty` intrinsic.
+fn is_object_java_class_property(
+    owner: &krusty::types::TypeName,
+    name: &str,
+    descriptor: &str,
+) -> bool {
+    *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
+        && name == "getJavaClass"
+        && descriptor == "(Ljava/lang/Object;)Ljava/lang/Class;"
 }
 
 /// Whether the selected member is `Array.clone()` / `IntArray.clone()` / …, kotlinc's `Clone`
