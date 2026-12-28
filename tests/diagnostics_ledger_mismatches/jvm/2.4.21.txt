@@ -3074,7 +3074,6 @@ compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverrides
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedListLatest.kt
 compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNullable.kt
 compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNullablePreciseLowerConstraints.kt
-compiler/testData/diagnostics/tests/j+k/withTestConnection3.kt
 compiler/testData/diagnostics/tests/jSpecifySimple.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractFakeOverrideSuperCall.kt
