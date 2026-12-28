@@ -245,7 +245,7 @@ impl<'a> SymbolResolver<'a> {
                         indexed: IndexedConvention::Ordinary,
                     },
                     self.ext_ctx(),
-                    &CallArgKind::spread_candidates(args, callables.functions()),
+                    callables.functions(),
                 ),
                 args,
             ),
