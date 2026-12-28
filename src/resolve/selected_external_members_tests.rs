@@ -101,6 +101,7 @@ impl crate::symbol_source::SymbolSource for Declared {
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
             target_scheme: None,
+            companion_extension: false,
         })
     }
 

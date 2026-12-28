@@ -185,6 +185,28 @@ impl Emitter<'_> {
         false
     }
 
+    /// Whether `value` is what a safe call an elvis folds selects. kotlinc folds the two into one
+    /// expression typed by the elvis, so such a selector is read at the elvis's own type and is not
+    /// kept boxed for the safe call's nullable join.
+    pub(super) fn is_elvis_safe_call_selector(&self, value: u32) -> bool {
+        self.ir.safe_calls.iter().any(|&block| {
+            let IrExpr::Block {
+                value: Some(guard), ..
+            } = self.ir.expr(block)
+            else {
+                return false;
+            };
+            let IrExpr::When { branches, .. } = self.ir.expr(*guard) else {
+                return false;
+            };
+            matches!(
+                branches.as_slice(),
+                [_, (None, selector)]
+                    if safe_call_selector_boundary(self.ir, *selector) == value
+            ) && crate::line_numbers::is_elvis_operand(self.ir, block)
+        })
+    }
+
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
     /// distinguishes a box merged with null from a box discarded inside the selector.
     fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {

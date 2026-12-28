@@ -4,7 +4,8 @@
 //! kotlinc's `RangeContainsLowering` orders two unsigned values through the inline
 //! `UInt.compareTo`/`ULong.compareTo`, whose body is the stdlib's `uintCompare`/`ulongCompare`.
 //! Over a range the `Comparable` `rangeTo` builds it calls `Comparable.compareTo` instead
-//! (`ComparableRangeInfo`). Membership in an `indices` range reads the receiver's size as kotlinc's
+//! (`ComparableRangeInfo`). Membership in a range value reads its `first` and `last` members.
+//! Membership in an `indices` range reads the receiver's size as kotlinc's
 //! `IndicesHandler` does: an array's own size, a `Collection`'s `size` or a `CharSequence`'s
 //! `length`. The realization runs after checking and cannot select a dependency
 //! declaration, so the handoff selects them through the compilation's symbol source and records
@@ -32,6 +33,15 @@ pub struct IrRangeRuntime {
     /// The member `toUInt()`/`toULong()` of each unsigned class that widens to a wider one, which
     /// kotlinc's `RangeContainsLowering` converts a narrower operand with.
     pub unsigned_widenings: Vec<UnsignedWidening>,
+    /// Each stdlib range class, which steps by one, with the members that read its bounds.
+    pub range_bounds: Vec<(crate::types::TypeName, IrRangeBounds)>,
+}
+
+/// The `first` and `last` members of a range class, as resolution selected them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IrRangeBounds {
+    pub first: IrRuntimeProperty,
+    pub last: IrRuntimeProperty,
 }
 
 /// An unsigned class's member conversion to a wider unsigned type, as resolution selected it.
@@ -91,7 +101,20 @@ impl IrRangeRuntime {
             .iter()
             .chain(&self.char_sequence_length)
             .chain(self.unsigned_array_sizes.iter().map(|(_, size)| size))
+            .chain(
+                self.range_bounds
+                    .iter()
+                    .flat_map(|(_, bounds)| [&bounds.first, &bounds.last]),
+            )
             .map(|property| property.property)
+    }
+
+    /// The selected bound members of the range class `class`.
+    pub fn range_bounds(&self, class: crate::types::TypeName) -> Option<IrRangeBounds> {
+        self.range_bounds
+            .iter()
+            .find(|(declaring, _)| *declaring == class)
+            .map(|(_, bounds)| *bounds)
     }
 
     /// The selected `size` of the unsigned array class `class`.

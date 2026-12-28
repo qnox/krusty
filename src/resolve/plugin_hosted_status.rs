@@ -3,8 +3,8 @@
 //! ones about all of its source declarations at once, before it publishes any header.
 //!
 //! The declarations sent are classes, their functions, properties and constructors, and top-level
-//! callables. Enum entries, type aliases and accessors are not sent. A local declaration is
-//! refused, because the headers cannot name one.
+//! callables, with those of local classes and object expressions, which kotlinc's transformers see
+//! too. Type aliases, accessors and local variables are not sent.
 
 use crate::diag::{DiagSink, DiagnosticKind, Span};
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind, DeclarationStub};
@@ -17,15 +17,22 @@ use krusty_plugin_api::fir::{
 };
 
 use super::plugin_status::OpenByDefault;
+use super::streaming_signature_bridge::StableMemberIndex;
 use super::SymbolTable;
+
+mod header_types;
+
+use header_types::PropertyTypeParameters;
 
 /// What the headers are read from.
 pub(super) struct Declarations<'a> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,
     pub(super) table: &'a SymbolTable,
     pub(super) classifier_types: &'a HashMap<DeclarationId, TypeName>,
-    /// The resolved annotation classes a declaration states.
-    pub(super) annotations: &'a dyn Fn(&DeclarationStub) -> Vec<TypeName>,
+    pub(super) members: &'a StableMemberIndex,
+    /// What signature solving typed, and the extension receivers it resolved.
+    pub(super) index: &'a crate::fir::ResolvedModuleIndex,
+    pub(super) receivers: &'a HashMap<DeclarationId, crate::fir::ResolvedTy>,
     pub(super) suppressed: &'a HashSet<DeclarationId>,
     pub(super) open_by_default: &'a OpenByDefault,
 }
@@ -55,6 +62,8 @@ impl HostedStatuses {
         });
         match answered {
             Ok(changes) => HostedStatuses { changes },
+            // An error in the source leaves a type unresolved, and is reported already.
+            Err(_) if diags.has_errors() => HostedStatuses::default(),
             Err(message) => {
                 diags.error_kind(Span::new(0, 0), DiagnosticKind::PluginRefusal, message);
                 HostedStatuses::default()
@@ -97,6 +106,47 @@ struct Sent {
 }
 
 impl Sent {
+    /// Adds the anonymous object an enum entry's body is, which the headers name only as the entry.
+    fn enum_entry_body(
+        &mut self,
+        headers: &crate::fir::StreamedHeaderModule,
+        entry: DeclarationId,
+    ) -> Result<usize, String> {
+        let owner = headers
+            .declarations
+            .anchor(entry)
+            .and_then(|anchor| anchor.owner)
+            .and_then(|owner| self.classes.iter().position(|class| *class == owner));
+        let (Some(owner), Some(DeclarationKind::EnumEntry)) =
+            (owner, headers.stub(entry).map(|stub| stub.kind))
+        else {
+            return Err("a source member's class was not among the headers".to_string());
+        };
+        let entry_name = headers
+            .stub(entry)
+            .and_then(|stub| headers.source_simple_name(stub))
+            .unwrap_or_default()
+            .to_string();
+        let mut name = self.module.classes[owner].name.clone();
+        name.classes.push(entry_name);
+        let position = self.module.classes.len();
+        self.module.classes.push(ClassHeader {
+            name,
+            local_name: None,
+            kind: ClassKind::AnonymousObject,
+            visibility: HeaderVisibility::Local,
+            modality: None,
+            annotations: Vec::new(),
+            type_parameters: Vec::new(),
+            captured_type_parameters: Vec::new(),
+            supertypes: Vec::new(),
+            members: Vec::new(),
+        });
+        self.classes.push(entry);
+        self.members.push(Vec::new());
+        Ok(position)
+    }
+
     /// What differs between the headers sent and `statuses`, which must answer every one of them.
     fn changes(&self, statuses: ModuleStatuses) -> Result<HashMap<DeclarationId, Change>, String> {
         let complete = statuses.classes.len() == self.module.classes.len()
@@ -170,14 +220,10 @@ impl Declarations<'_> {
             callables: Vec::new(),
         };
         let mut class_positions = HashMap::default();
+        let generics = PropertyTypeParameters::read(self.table);
         for stub in &self.headers.stubs {
             if stub.kind != DeclarationKind::Classifier {
                 continue;
-            }
-            if stub.flags.has(DeclarationFlags::LOCAL_CLASS)
-                || stub.flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
-            {
-                return Err(LOCAL_DECLARATION.to_string());
             }
             let Some(&classifier) = self.classifier_types.get(&stub.id) else {
                 continue;
@@ -185,7 +231,7 @@ impl Declarations<'_> {
             class_positions.insert(stub.id, sent.module.classes.len());
             sent.module
                 .classes
-                .push(self.class_header(stub, classifier));
+                .push(self.class_header(stub, classifier)?);
             sent.classes.push(stub.id);
             sent.members.push(Vec::new());
         }
@@ -227,18 +273,26 @@ impl Declarations<'_> {
                         .package;
                     sent.module.callables.push(TopLevelHeader {
                         package: package_name(package),
-                        callable: self.member_header(stub, kind),
+                        callable: self.member_header(stub, kind, &generics)?,
                     });
                     sent.callables.push(stub.id);
                 }
                 Some(owner) => {
-                    let Some(&position) = class_positions.get(&owner) else {
-                        return Err(LOCAL_DECLARATION.to_string());
+                    let position = match class_positions.get(&owner) {
+                        Some(&position) => position,
+                        None => {
+                            let position = sent.enum_entry_body(self.headers, owner)?;
+                            class_positions.insert(owner, position);
+                            position
+                        }
                     };
-                    let mut header = self.member_header(stub, kind);
+                    let mut header = self.member_header(stub, kind, &generics)?;
                     if stub.kind == DeclarationKind::Constructor && self.is_primary(owner, stub.id)
                     {
                         header.kind = MemberKind::PrimaryConstructor;
+                        if sent.module.classes[position].kind == ClassKind::AnonymousObject {
+                            header.visibility = HeaderVisibility::Private;
+                        }
                     }
                     sent.module.classes[position].members.push(header);
                     sent.members[position].push(stub.id);
@@ -246,6 +300,12 @@ impl Declarations<'_> {
             }
         }
         Ok(sent)
+    }
+
+    /// The resolved annotation classes `stub` states.
+    fn annotations(&self, stub: &DeclarationStub) -> Vec<TypeName> {
+        self.members
+            .stated(self.table, self.headers, self.classifier_types, stub)
     }
 
     fn is_primary(&self, owner: DeclarationId, constructor: DeclarationId) -> bool {
@@ -261,10 +321,17 @@ impl Declarations<'_> {
             .status(self.headers, stub.id, stub.kind, stub.flags)
     }
 
-    fn class_header(&self, stub: &DeclarationStub, classifier: TypeName) -> ClassHeader {
+    fn class_header(
+        &self,
+        stub: &DeclarationStub,
+        classifier: TypeName,
+    ) -> Result<ClassHeader, String> {
         use DeclarationFlags as F;
         let flags = self.flags(stub);
-        let kind = if flags.has(F::ANNOTATION_CLASS) {
+        let local = flags.has(F::LOCAL_CLASS);
+        let kind = if flags.has(F::ANONYMOUS_OBJECT) {
+            ClassKind::AnonymousObject
+        } else if flags.has(F::ANNOTATION_CLASS) {
             ClassKind::Annotation
         } else if flags.has(F::INTERFACE) {
             ClassKind::Interface
@@ -287,31 +354,58 @@ impl Declarations<'_> {
         } else {
             None
         };
-        let class = self.table.class_with_declaration(classifier, stub.id);
-        ClassHeader {
+        let types = self.class_types(stub, classifier)?;
+        Ok(ClassHeader {
             name: class_name(classifier),
+            local_name: (local && kind != ClassKind::AnonymousObject)
+                .then(|| self.local_name(stub)),
             kind,
-            visibility: visibility(stub.visibility),
+            visibility: if local {
+                HeaderVisibility::Local
+            } else {
+                visibility(stub.visibility)
+            },
             modality,
-            annotations: (self.annotations)(stub)
-                .into_iter()
-                .map(class_name)
-                .collect(),
-            supertypes: class
-                .map(|class| {
-                    class
-                        .super_internal
-                        .into_iter()
-                        .chain(class.interfaces.iter())
-                        .map(class_name)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            annotations: self.annotations(stub).into_iter().map(class_name).collect(),
+            type_parameters: types.type_parameters,
+            captured_type_parameters: types.captured_type_parameters,
+            supertypes: types.supertypes,
             members: Vec::new(),
-        }
+        })
     }
 
-    fn member_header(&self, stub: &DeclarationStub, kind: MemberKind) -> MemberHeader {
+    /// The names the source writes for a local class and the local classes it is nested in.
+    fn local_name(&self, stub: &DeclarationStub) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut next = Some(stub);
+        while let Some(class) = next {
+            names.push(
+                self.headers
+                    .classifier_source_spelling(class.id)
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+            next = self
+                .headers
+                .declarations
+                .anchor(class.id)
+                .and_then(|anchor| anchor.owner)
+                .and_then(|owner| self.headers.stub(owner))
+                .filter(|owner| {
+                    owner.kind == DeclarationKind::Classifier
+                        && owner.flags.has(DeclarationFlags::LOCAL_CLASS)
+                });
+        }
+        names.reverse();
+        names
+    }
+
+    fn member_header(
+        &self,
+        stub: &DeclarationStub,
+        kind: MemberKind,
+        generics: &PropertyTypeParameters,
+    ) -> Result<MemberHeader, String> {
         use DeclarationFlags as F;
         let flags = self.flags(stub);
         let modality = if flags.has(F::FINAL) {
@@ -323,7 +417,7 @@ impl Declarations<'_> {
         } else {
             None
         };
-        MemberHeader {
+        let mut header = MemberHeader {
             kind,
             name: stub
                 .lookup_name
@@ -333,16 +427,24 @@ impl Declarations<'_> {
             visibility: visibility(stub.visibility),
             modality,
             is_override: flags.has(F::OVERRIDE),
-            annotations: (self.annotations)(stub)
-                .into_iter()
-                .map(class_name)
-                .collect(),
-        }
+            // kotlinc's status phase reaches a local class's members before their annotations are
+            // resolved, so no predicate matches them.
+            annotations: if flags.has(F::LOCAL_CLASS) {
+                Vec::new()
+            } else {
+                self.annotations(stub).into_iter().map(class_name).collect()
+            },
+            type_parameters: Vec::new(),
+            context_parameters: Vec::new(),
+            receiver: None,
+            parameters: Vec::new(),
+            ty: None,
+        };
+        self.member_types(stub, &mut header, generics)
+            .map_err(|what| format!("cannot show the plugin `{}`: {what}", header.name))?;
+        Ok(header)
     }
 }
-
-const LOCAL_DECLARATION: &str =
-    "krusty's plugin host cannot give a plugin's status transformers a local declaration yet";
 
 fn visibility(visibility: Visibility) -> HeaderVisibility {
     match visibility {
