@@ -16,6 +16,7 @@
 
 use super::frame_objects::{
     frame_class, is_element_access, is_iterator_type, is_member_receiver, use_cannot_keep,
+    Placement,
 };
 use super::lists::{FRAME_ITERATOR_LIST_OFFSET, FRAME_ITERATOR_SIZE};
 use super::*;
@@ -30,7 +31,9 @@ struct Region {
 }
 
 impl FileLowering<'_> {
-    /// Append the objects each machine of this file can hold in itself to its layout.
+    /// Append the objects each machine of this file can hold in itself to its layout. Runs before a
+    /// class is declared or a machine allocated: a machine's instance size and traced offsets
+    /// include the objects it holds.
     pub(super) fn embed_machine_objects(&mut self) {
         let mut plans = Vec::new();
         for class in 0..self.ir.classes.len() as ClassId {
@@ -186,6 +189,19 @@ impl FileLowering<'_> {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Where the construction `id` puts its object.
+    pub(super) fn placement(&self, id: ExprId) -> Placement {
+        if let Some(&local) = self.frame_objects.get(&id) {
+            Placement::Frame { local }
+        } else if let Some(offset) = self.embedded_machine_object(id) {
+            Placement::Machine { offset }
+        } else if self.stack_objects.contains(&id) {
+            Placement::Stack
+        } else {
+            Placement::Heap
+        }
+    }
+
     /// The offset in the machine instance of the object `construction` builds there, when this
     /// body is the machine's.
     pub(super) fn embedded_machine_object(&self, construction: ExprId) -> Option<u32> {

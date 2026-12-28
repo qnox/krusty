@@ -407,8 +407,6 @@ pub fn lower_file(
     // receivers have a runtime-walkable representation and which shapes still decline; both are read while
     // bodies are lowered.
     lowering.resolve_walkable_classes();
-    // Before a class is declared or a machine allocated: the instance size and the traced offsets
-    // of a machine include the objects it holds.
     lowering.embed_machine_objects();
     lowering.declare_functions()?;
     lowering.declare_classes()?;
@@ -1094,13 +1092,7 @@ impl<'a> FileLowering<'a> {
                 let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
                 lowering.frame_objects = lowering.frame_constructions(body, &locals);
                 lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
-                lowering.stack_objects =
-                    lowering.stack_constructions(index as u32, &locals, &lowering.frame_objects);
-                // A lambda handed straight to a call is not held by any local, so a suspend
-                // function's own frame is not what keeps it; the call it is an argument of
-                // ends before the function can suspend.
-                let lambdas = frame_objects::stack_lambda_arguments(lowering.file.ir, body);
-                lowering.stack_objects.extend(lambdas);
+                lowering.stack_objects = lowering.stack_objects_of(index as u32, body, &locals);
                 lowering.statement(body)
             },
         );
@@ -2122,16 +2114,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .iter()
                     .map(|ordinal| ordinal + default_prefix_count)
                     .collect();
-                let placement = match self.frame_objects.get(&id) {
-                    Some(&local) => frame_objects::Placement::Frame { local },
-                    None if self.embedded_machine_object(id).is_some() => {
-                        frame_objects::Placement::Machine {
-                            offset: self.embedded_machine_object(id).unwrap_or_default(),
-                        }
-                    }
-                    None if self.stack_objects.contains(&id) => frame_objects::Placement::Stack,
-                    None => frame_objects::Placement::Heap,
-                };
+                let placement = self.placement(id);
                 self.construction(
                     id,
                     internal,

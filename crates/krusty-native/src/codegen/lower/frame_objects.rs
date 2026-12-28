@@ -148,13 +148,28 @@ impl BodyLowering<'_, '_, '_> {
         constructions
     }
 
+    /// The constructions of `function`, whose body is `body`, whose object may live in a stack
+    /// slot of this frame: those a local holds and the lambdas handed straight to a call. No local
+    /// holds such a lambda, so a suspend function keeps it in the frame too: the call it is an
+    /// argument of ends before the function can suspend.
+    pub(super) fn stack_objects_of(
+        &self,
+        function: u32,
+        body: ExprId,
+        locals: &LocalUses,
+    ) -> HashSet<ExprId> {
+        let mut objects = self.stack_constructions(function, locals, &self.frame_objects);
+        objects.extend(stack_lambda_arguments(self.file.ir, body));
+        objects
+    }
+
     /// The constructions whose object may live in a stack slot of this frame: each initializes a
     /// local that is never assigned again, and every use of it is a field access, or an argument
     /// or receiver of a call to a function whose parameter never escapes
     /// (`IrFile::compute_function_flows`). The collector scans the frame word by word, so a
     /// reference the object holds keeps its referent alive, and a pointer to the slot itself
     /// resolves to no heap object and is ignored.
-    pub(super) fn stack_constructions(
+    fn stack_constructions(
         &self,
         function: u32,
         locals: &LocalUses,
@@ -334,7 +349,7 @@ fn parameter_never_escapes(
 /// The lambdas in `body` passed directly as an argument that a direct call's callee never keeps,
 /// each of which may live in a stack slot of this frame: the call ends before the frame does. A
 /// callee with a recorded flow does not suspend, so the frame is alive for the whole call.
-pub(super) fn stack_lambda_arguments(ir: &krusty::ir::IrFile, body: ExprId) -> HashSet<ExprId> {
+fn stack_lambda_arguments(ir: &krusty::ir::IrFile, body: ExprId) -> HashSet<ExprId> {
     use krusty::ir::Callee;
     let mut lambdas = HashSet::default();
     let mut pending = vec![body];
