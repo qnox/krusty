@@ -309,6 +309,44 @@ pub(super) fn emission_contexts(
     contexts
 }
 
+/// The local or anonymous classes constructed inside the body of a lambda that is not inlined, at
+/// any depth: the lambda becomes a method kotlinc lifts into its class, and its synthetic-accessor
+/// lowering visits what the body declares there. A member class the body only constructs stays
+/// where its declaration is.
+fn classes_declared_in_lifted_lambdas(ir: &IrFile) -> HashSet<TypeName> {
+    let mut classes = HashSet::default();
+    for expression in &ir.exprs {
+        let krusty::ir::IrExpr::Lambda { impl_fn, .. } = expression else {
+            continue;
+        };
+        if ir.facts(*impl_fn).inlined_by_callee {
+            continue;
+        }
+        let Some(body) = ir.functions[*impl_fn as usize].body else {
+            continue;
+        };
+        let mut pending = vec![body];
+        while let Some(current) = pending.pop() {
+            let declared = match ir.expr(current) {
+                krusty::ir::IrExpr::New { internal, .. } => Some(*internal),
+                krusty::ir::IrExpr::StaticInstance { owner, .. } => {
+                    Some(ir.classes[*owner as usize].fq_name)
+                }
+                _ => None,
+            };
+            if let Some(class) = declared.filter(|&class| {
+                ir.classes
+                    .iter()
+                    .any(|c| c.fq_name == class && c.enclosure.is_some())
+            }) {
+                classes.insert(class);
+            }
+            krusty::ir::for_each_child(&ir.exprs, current, &mut |child| pending.push(child));
+        }
+    }
+    classes
+}
+
 /// Whether a private static field needs its interface or class's bridge from this emitted class.
 pub(super) fn routes_through_field_accessor(
     ir: &IrFile,
@@ -522,35 +560,30 @@ pub(super) fn static_methodref(
     }
 }
 
-/// Plan every static accessor the file may need, whichever lambda implementations a pass emits,
-/// and keep the result on the emit run for [`select_for_pass`] to narrow. It reads the private
-/// bridge calls and protected bridges [`access_bridges::plan_member_bridges`] recorded, so it runs
-/// after them and before the first pass.
+/// Plan every static accessor the file may need, whichever lambda implementations a pass emits.
+/// [`select_for_pass`] narrows the result for each pass. It reads the bridges
+/// [`access_bridges::plan_member_bridges`] planned, so it runs after them.
 pub(super) fn plan_candidates(
     ir: &IrFile,
-    env: &EmitEnv,
+    facts: &super::access_plan::AccessPlanFacts,
+    bridges: &access_bridges::MemberAccessBridges,
     contexts: &[EmissionContext],
     class_member_fids: &HashSet<u32>,
-) {
-    let (protected_calls, private_member_bridges) = (
-        env.run.protected_member_access_bridges.borrow(),
-        env.run.private_member_access_bridges.borrow(),
-    );
-    let candidates = plan(
+) -> StaticAccessorPlan {
+    plan(
         ir,
         &PlanInputs {
-            classifiers: env.signature_symbols,
-            property_realizations: env.property_realizations,
-            local_delegate_access: env.local_delegate_access,
-            property_reference_realizations: env.property_reference_realizations,
-            protected_calls: &protected_calls,
-            private_member_bridges: &private_member_bridges,
+            classifiers: facts.signature_symbols,
+            property_realizations: facts.property_realizations,
+            local_delegate_access: facts.local_delegate_access,
+            property_reference_realizations: facts.property_reference_realizations,
+            protected_calls: &bridges.protected,
+            private_member_bridges: &bridges.private,
         },
         contexts,
         class_member_fids,
-        &env.run.private_member_bridge_calls.borrow(),
-    );
-    *env.run.static_accessor_candidates.borrow_mut() = candidates;
+        &bridges.private_calls,
+    )
 }
 
 /// Publish the accessors the pass in progress needs: the planned candidates less the forwarders
@@ -560,7 +593,7 @@ pub(super) fn select_for_pass(ir: &IrFile, env: &EmitEnv) {
         env.run.dead_lambdas.borrow(),
         env.run.rescued_lambdas.borrow(),
     );
-    let selected = env.run.static_accessor_candidates.borrow().select(
+    let selected = env.access_plan.candidates.select(
         ir,
         super::lambda_implementation_placement::LambdaElision {
             dead: &dead,
@@ -582,6 +615,31 @@ pub(super) struct PlanInputs<'a> {
     pub(super) protected_calls: &'a HashMap<krusty::ir::ExprId, ProtectedMemberAccessBridge>,
     /// The private members whose bridges private-member bridge emission already writes.
     pub(super) private_member_bridges: &'a HashSet<u32>,
+}
+
+/// Whether `class` is lowered with a facade function: written in one, directly or through the
+/// members of the local classes between. `None` is the facade itself.
+fn in_facade_function_code(ir: &IrFile, class: Option<usize>) -> bool {
+    let mut class = class;
+    for _ in 0..=ir.classes.len() {
+        let Some(index) = class else {
+            return true;
+        };
+        let Some(
+            krusty::ir::IrEnclosure::Function(function) | krusty::ir::IrEnclosure::Lambda(function),
+        ) = ir.classes[index].enclosure
+        else {
+            return false;
+        };
+        match ir.class_method_owners.get(&function) {
+            None => return true,
+            Some(owners) => match owners.first() {
+                Some(&owner) => class = Some(owner as usize),
+                None => return false,
+            },
+        }
+    }
+    false
 }
 
 /// Find every accessor the file's code needs, ordered by the source position of its first use,
@@ -693,6 +751,17 @@ pub(super) fn plan(
     // Where each lifted function's continuation use falls among the others at the end of the
     // container: kotlinc lifts local functions in postfix order, deepest first.
     let mut lifted_rank: HashMap<usize, usize> = HashMap::default();
+    // kotlinc appends each lambda it lifts to its class after the members the source wrote, and
+    // reaches an accessor only when its synthetic-accessor lowering visits that method, so a use
+    // inside a lifted lambda follows every use of the class's other members, whatever line the
+    // lambda stands on.
+    let lifted_bodies = ir
+        .lifted_functions
+        .keys()
+        .filter_map(|&function| ir.functions[function as usize].body)
+        .collect::<HashSet<_>>();
+    let classes_in_lifted_lambdas = classes_declared_in_lifted_lambdas(ir);
+    let mut lifted_uses: HashSet<usize> = HashSet::default();
     let lifted_order = {
         let mut lifted: Vec<u32> = ir.lifted_functions.keys().copied().collect();
         lifted.sort_unstable();
@@ -704,19 +773,9 @@ pub(super) fn plan(
             .collect::<HashMap<_, _>>()
     };
     // kotlinc lowers a class written inside a facade function with that function, so such a class
-    // is part of the facade's own code; a class the file declares at the top, or in another class,
-    // is lowered before it.
-    let in_facade_code = |class: Option<usize>| {
-        class.is_none_or(|class| {
-            matches!(
-                ir.classes[class].enclosure,
-                Some(
-                    krusty::ir::IrEnclosure::Function(function)
-                        | krusty::ir::IrEnclosure::Lambda(function)
-                ) if !ir.class_method_owners.contains_key(&function)
-            )
-        })
-    };
+    // is part of the facade's own code, and so is a class written in a member of that class; a
+    // class the file declares at the top, or in another class, is lowered before it.
+    let in_facade_code = |class: Option<usize>| in_facade_function_code(ir, class);
     // A reference carrier is lowered where its reference is written, whatever its own enclosure.
     let mut reference_sites: HashMap<TypeName, Option<usize>> = HashMap::default();
     for context in contexts {
@@ -764,6 +823,10 @@ pub(super) fn plan(
                     );
                     if facade_context {
                         facade_functions.extend(first_use..uses.len());
+                    } else if lifted_bodies.contains(&root)
+                        || owner.is_some_and(|owner| classes_in_lifted_lambdas.contains(&owner))
+                    {
+                        lifted_uses.extend(first_use..uses.len());
                     }
                     // A synthesized accessor's uses stand at its line as a whole, whatever line
                     // its code marks.
@@ -832,6 +895,7 @@ pub(super) fn plan(
     uses.sort_by_key(|(index, found)| {
         (
             facade_functions.contains(index),
+            lifted_uses.contains(index) || lifted_rank.contains_key(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),

@@ -322,7 +322,11 @@ fn wasm_official_inherited_module_sam_members_reach_their_own_implementation() {
 fn wasm_legacy_dependency_checks_mutable_loop_guard_lifetimes() {
     let source = include_str!("fixtures/klib_legacy_mutable_loop_guard/Main.kt");
     let producer = include_str!("fixtures/klib_legacy_mutable_loop_guard/Producer.kt");
-    let archive = include_bytes!("fixtures/klib_legacy_mutable_loop_guard/mutableLoopGuard.klib");
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        "mutableLoopGuard",
+        &[("Producer.kt", producer)],
+    );
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -381,7 +385,11 @@ fn wasm_legacy_dependency_checks_mutable_loop_guard_lifetimes() {
 fn wasm_dependency_binds_an_inherited_member_to_its_original_receiver() {
     let source = include_str!("fixtures/klib_inherited_bound_member/Main.kt");
     let producer = include_str!("fixtures/klib_inherited_bound_member/Producer.kt");
-    let archive = include_bytes!("fixtures/klib_inherited_bound_member/inheritedBound.klib");
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        "inheritedBound",
+        &[("Producer.kt", producer)],
+    );
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -439,7 +447,11 @@ fn wasm_dependency_binds_an_inherited_member_to_its_original_receiver() {
 fn wasm_dependency_preserves_defined_iterator_loop_binding() {
     let source = include_str!("fixtures/klib_defined_iterator_binding/Main.kt");
     let producer = include_str!("fixtures/klib_defined_iterator_binding/Producer.kt");
-    let archive = include_bytes!("fixtures/klib_defined_iterator_binding/iteratorLoop.klib");
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        "iteratorLoop",
+        &[("Producer.kt", producer)],
+    );
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -849,8 +861,11 @@ fn wasm_official_dependency_suspend_functions_suspend_and_resume() {
 fn wasm_legacy_dependency_invokes_an_exact_constructor_reference() {
     let source = include_str!("fixtures/klib_legacy_constructor_reference/Main.kt");
     let producer = include_str!("fixtures/klib_legacy_constructor_reference/Producer.kt");
-    let archive =
-        include_bytes!("fixtures/klib_legacy_constructor_reference/constructorReference.klib");
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        "constructorReference",
+        &[("Producer.kt", producer)],
+    );
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -909,8 +924,10 @@ fn wasm_legacy_dependency_invokes_an_exact_constructor_reference() {
 fn wasm_legacy_dependency_invokes_a_private_generic_reference() {
     let source = include_str!("fixtures/klib_legacy_private_generic_reference/Main.kt");
     let producer = include_str!("fixtures/klib_legacy_private_generic_reference/Producer.kt");
-    let archive = include_bytes!(
-        "fixtures/klib_legacy_private_generic_reference/privateGenericReference.klib"
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        "privateGenericReference",
+        &[("Producer.kt", producer)],
     );
     let lane = WasmLane {
         target: WasmTarget::Js,
@@ -1020,7 +1037,11 @@ fn wasm_official_dependency_abstract_member_called_before_construction_dispatche
 fn wasm_legacy_dependency_copy_defaults_read_the_original_instance() {
     let source = include_str!("fixtures/klib_copy_member_defaults/Main.kt");
     let producer = include_str!("fixtures/klib_copy_member_defaults/Producer.kt");
-    let archive = include_bytes!("fixtures/klib_copy_member_defaults/copyDefaults.klib");
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.3.20",
+        "copyDefaults",
+        &[("Producer.kt", producer)],
+    );
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -1154,12 +1175,27 @@ fn wasm_official_dependency_library_class_calls_super_of_open_and_final_members(
     );
 }
 
+/// An official producer's library bodies call the members of the unsigned classes, which the
+/// consumer's support unit emits from the stdlib's bodies.
+#[test]
+fn wasm_official_dependency_calls_unsigned_members() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyUnsignedMembers.kt"),
+        "DependencyUnsignedMembers",
+        &["-language-version", "2.2"],
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
     let source = include_str!("fixtures/klib_legacy_negated_membership/Main.kt");
     let producer = include_str!("fixtures/klib_legacy_negated_membership/Producer.kt");
-    let archive = include_bytes!("fixtures/klib_legacy_negated_membership/membership.klib");
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        "membership",
+        &[("Producer.kt", producer)],
+    );
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -1286,13 +1322,15 @@ fn wasm_library_body_omitting_defaults_of_a_bodied_interface_member_dispatches()
 #[test]
 fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
     let source = include_str!("box_regressions/multimodule/dependencySafeCallOnNonNullSnapshot.kt");
-    let archive = include_bytes!("fixtures/klib_non_null_safe_snapshot/smartCastSafe.klib");
     let modules =
         krusty::conformance::split_modules(source).expect("the entire shared two-module program");
     let [producer, consumer] = modules.as_slice() else {
         panic!("producer and consumer modules")
     };
     assert_eq!(consumer.deps, std::slice::from_ref(&producer.name));
+    let [(_, producer_source)] = producer.files.as_slice() else {
+        panic!("the producer module is one file")
+    };
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -1304,6 +1342,11 @@ fn wasm_legacy_dependency_safe_call_reads_smart_cast_snapshots() {
         .expect("the module graph's Wasm configuration");
     let work = crate::common::scratch_dir().expect("allocate the safe snapshot fixture directory");
     let library_path = work.join("smartCastSafe.klib");
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.3.20",
+        "smartCastSafe",
+        &[("Producer.kt", producer_source)],
+    );
     std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.3.20 archive");
     let stems = consumer
         .files
@@ -1464,4 +1507,15 @@ fn wasm_library_declares_a_local_suspend_function() {
             target.name()
         );
     }
+}
+
+/// An official producer's body hands a `var` its lambdas share to an inlined call, which the
+/// consumer's expansion binds to a local of its own: that local is the same cell.
+#[test]
+fn wasm_official_dependency_inline_receiver_is_captured_variable() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyInlineReceiverIsCapturedVariable.kt"),
+        "DependencyInlineReceiver",
+        &["-language-version", "2.2"],
+    );
 }

@@ -65,8 +65,8 @@ mod interface_delegation;
 mod local_callables;
 pub(crate) use local_callables::{
     captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
-    next_local_class_name_ordinal, record_lambda_origin, record_lambda_provenance, LambdaBodySpec,
-    LambdaExprSpec, LambdaOriginSpec,
+    record_lambda_origin, record_lambda_provenance, LambdaBodySpec, LambdaExprSpec,
+    LambdaOriginSpec,
 };
 mod local_delegates;
 #[cfg(test)]
@@ -269,7 +269,11 @@ pub(crate) fn lower_body_with_context(
     local_callables: &mut FileLoweringContext,
 ) -> Result<LoweredFirBody, FirLoweringFailure> {
     let owner = body.owner();
-    ir.source_line_count = ir.source_line_count.max(body.source_line_count());
+    // A default value kept for an override is checked in the file that declares the default: its
+    // line count is that file's, and the file lowered here keeps its own.
+    if !body.is_default_fragment() {
+        ir.source_line_count = ir.source_line_count.max(body.source_line_count());
+    }
     local_callables::record_lifting_sites(&body, index, ir)?;
     interface_delegation::record_delegate_calls(&body, ir);
     #[cfg(feature = "trace")]
@@ -852,6 +856,7 @@ impl<'a> BodyLowering<'a> {
             .and_then(|count| count.checked_add(u32::from(has_dispatch_receiver)))
             .and_then(|count| count.checked_add(unbound_context_count))
             .and_then(|count| count.checked_add(u32::from(has_extension_receiver)))
+            .and_then(|count| count.checked_add(body.forwarded_super_argument_count()))
             .expect("too many FIR value slots");
         Self {
             constants: constant_evaluation::ConstantEvaluation::for_body(ir),
