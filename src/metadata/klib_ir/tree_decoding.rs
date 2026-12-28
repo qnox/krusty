@@ -37,6 +37,8 @@ const FILE_ENTRIES: &str = "fileEntries.knf";
 const FILES: &str = "files.knf";
 const TYPES: &str = "types.knt";
 
+pub(super) mod class_scan;
+
 /// Deepest expression or type nesting a body may have. Real bodies stay far below it; the bound
 /// turns a corrupt, self-nesting message into an error instead of exhausting the stack.
 const MAX_DEPTH: usize = 512;
@@ -1803,6 +1805,48 @@ mod tests {
             .expect("start the small-stack decoder")
             .join()
             .expect("decode on an embedded caller stack");
+    }
+
+    /// Scan the classes of a function whose body is the one entry `body` of the body table.
+    fn scan_function_over(body: &[u8]) -> Result<(), KlibIrDecodeError> {
+        let strings = strings();
+        let signatures: Vec<&[u8]> = Vec::new();
+        let mut file = FileTables {
+            strings: &strings,
+            signatures: SignatureTable::new(0, &signatures, &strings),
+            types: Vec::<&[u8]>::new().into(),
+            bodies: vec![body].into(),
+            file_entries: FileEntryTable::default(),
+        };
+        let declaration = bytes_field(6, &bytes_field(1, &varint_field(7, 0)));
+        class_scan::declared_classes(&mut file, &declaration).map(drop)
+    }
+
+    /// A block holding one declaration statement.
+    fn block_declaring(declaration: &[u8]) -> Vec<u8> {
+        bytes_field(4, &bytes_field(1, &bytes_field(2, declaration)))
+    }
+
+    /// The class scan follows declarations without an expression between them, so a body entry
+    /// that declares what names it again must stop at the nesting limit, or at the declaration
+    /// kind no statement may be.
+    #[test]
+    fn a_class_scan_of_a_self_referencing_body_is_an_error() {
+        let function = bytes_field(6, &bytes_field(1, &varint_field(7, 0)));
+        let error = scan_function_over(&block_declaring(&function)).unwrap_err();
+        assert!(
+            error.to_string().contains("nesting exceeds 512 levels"),
+            "{error}"
+        );
+
+        let initializer = bytes_field(1, &varint_field(2, 0));
+        let error = scan_function_over(&block_declaring(&initializer)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("declaration kind 1 cannot be a statement"),
+            "{error}"
+        );
     }
 
     /// `BinaryLattice.encode(even, odd)`.

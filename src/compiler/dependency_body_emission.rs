@@ -194,6 +194,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         );
         return Vec::new();
     }
+    let preparation_clock = crate::trace::Stopwatch::start();
     let bodies = facts.bodies();
     let intrinsics = facts.intrinsics();
     let selected = uses
@@ -260,19 +261,20 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     }
                 }
             }
-            program_facts = match crate::resolve::for_checked_klib_bodies_reading(
-                platform,
-                bodies,
-                selected.iter().copied(),
-                &dispatched_classes,
-                &read_objects,
-            ) {
-                Ok(facts) => facts,
-                Err(error) => {
-                    diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
-                    return Vec::new();
-                }
-            };
+            program_facts =
+                match crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
+                    platform,
+                    bodies,
+                    selected.iter().copied(),
+                    &dispatched_classes,
+                    &read_objects,
+                ) {
+                    Ok(facts) => facts,
+                    Err(error) => {
+                        diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                        return Vec::new();
+                    }
+                };
             &program_facts
         }
     };
@@ -577,6 +579,11 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .map(|bound| bound(&getter_classifiers, classes))
             .unwrap_or_default()
     };
+    crate::trace_compiler!(
+        "phase",
+        "  choose the dependency roots {:?}",
+        preparation_clock.elapsed()
+    );
     let mut artifacts = Vec::new();
     for (requires_intrinsic_link, mut roots) in [(true, roots), (false, ordinary)] {
         // Intrinsic support may have emitted an ordinary root transitively in the preceding unit.
@@ -681,6 +688,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             target_represents_classifier: &target_represents_classifier,
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
+        let phase_clock = crate::trace::Stopwatch::start();
         let closure = match emitted_roots::declarations(
             platform,
             bodies,
@@ -705,6 +713,11 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 return Vec::new();
             }
         };
+        crate::trace_compiler!(
+            "phase",
+            "  close the reachable dependency declarations {:?}",
+            phase_clock.elapsed()
+        );
         let emitted_roots::FrozenClosure {
             declarations,
             authorized_member_edges,
@@ -777,6 +790,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         ) {
             return Vec::new();
         }
+        let phase_clock = crate::trace::Stopwatch::start();
         for callable in roots {
             if let Err(decline) = unit.lower_root_with_declarations(
                 callable, bodies, &callees, intrinsics, &externals, platform,
@@ -824,6 +838,11 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 return Vec::new();
             }
         }
+        crate::trace_compiler!(
+            "phase",
+            "  lower the dependency bodies to common IR {:?}",
+            phase_clock.elapsed()
+        );
         if unit.callable_functions().next().is_none()
             && unit.initializing_constructors().next().is_none()
             && forwarders.is_empty()
@@ -1402,7 +1421,13 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 return Vec::new();
             }
         };
+        let phase_clock = crate::trace::Stopwatch::start();
         let outputs = super::target_emission::lower_checked_file(backend, support, state, diags);
+        crate::trace_compiler!(
+            "phase",
+            "  code generation of the dependency unit {:?}",
+            phase_clock.elapsed()
+        );
         if diags.has_errors() {
             release_unit_reservations(
                 support_state,

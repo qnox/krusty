@@ -513,3 +513,158 @@ fn a_possibly_null_field_is_reported_like_a_result() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
+
+const MAYBE_RESULTS: &[(&str, &str)] = &[
+    (
+        "lib/MaybeResults.java",
+        "package lib;\n\
+         import java.lang.annotation.*;\n\
+         @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+         @javax.annotation.meta.TypeQualifierDefault(ElementType.METHOD)\n\
+         @Retention(RetentionPolicy.RUNTIME)\n\
+         public @interface MaybeResults {}\n",
+    ),
+    (
+        "lib/Source.java",
+        "package lib;\n\
+         public class Source {\n\
+         \x20   @MaybeResults public static String maybe() { return null; }\n\
+         }\n",
+    ),
+];
+
+#[test]
+fn a_possibly_null_value_is_followed_through_branches_and_type_arguments() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        class Box<T>(val item: T) { fun get(): T = item }\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        fun branches(c: Boolean, n: Int) {\n\
+        \x20   keep((if (c) maybe() else maybe()).length)\n\
+        \x20   keep((when (n) { 1 -> maybe()\n\
+        \x20       else -> maybe() }).length)\n\
+        \x20   keep((try { maybe() } catch (e: Exception) { maybe() }).length)\n\
+        \x20   keep((if (c) maybe() else \"\").length)\n\
+        \x20   keep((if (c) maybe() else throw RuntimeException()).length)\n\
+        \x20   keep((maybe() ?: maybe()).length)\n\
+        \x20   val local = if (c) maybe() else maybe()\n\
+        \x20   keep(local.length)\n\
+        \x20   val typed: String = if (c) maybe() else maybe()\n\
+        }\n\
+        \n\
+        fun arguments() {\n\
+        \x20   keep(Box(maybe()).item.length)\n\
+        \x20   keep(Box(maybe()).get().length)\n\
+        \x20   val box = Box(maybe())\n\
+        \x20   keep(box.item.length)\n\
+        \x20   keep(listOf(maybe())[0].length)\n\
+        \x20   keep(listOf(maybe()).first().length)\n\
+        \x20   keep(arrayOf(maybe())[0].length)\n\
+        \x20   for (each in listOf(maybe())) keep(each.length)\n\
+        \x20   keep(Box(\"\").item.length)\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("8:11", "String?"),
+        unsafe_receiver("9:11", "String?"),
+        unsafe_receiver("11:11", "String?"),
+        unsafe_receiver("16:10", "String?"),
+        unsafe_receiver("21:10", "String?"),
+        unsafe_receiver("22:10", "String?"),
+        unsafe_receiver("24:10", "String?"),
+        unsafe_receiver("25:10", "String?"),
+        unsafe_receiver("26:10", "String?"),
+        unsafe_receiver("27:10", "String?"),
+        unsafe_receiver("28:40", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+#[test]
+fn a_possibly_null_conditional_is_reported_as_an_argument() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        var kept: String = \"\"\n\
+        \n\
+        class Sink { operator fun plus(s: String) = s\n\
+        \x20   operator fun get(s: String) = s }\n\
+        \n\
+        fun take(s: String) {}\n\
+        fun all(vararg s: String) {}\n\
+        \n\
+        fun arguments(c: Boolean, items: MutableList<String>) {\n\
+        \x20   take(if (c) maybe() else maybe())\n\
+        \x20   take(when { c -> maybe()\n\
+        \x20       else -> maybe() })\n\
+        \x20   take(try { maybe() } catch (e: Exception) { maybe() })\n\
+        \x20   take((if (c) maybe() else maybe()))\n\
+        \x20   Sink() + if (c) maybe() else maybe()\n\
+        \x20   Sink()[if (c) maybe() else maybe()]\n\
+        \x20   items[0] = if (c) maybe() else maybe()\n\
+        \x20   take(if (c) maybe() else \"\")\n\
+        \x20   all(maybe(), \"\")\n\
+        \x20   all(\"\", if (c) maybe() else maybe())\n\
+        }\n\
+        \n\
+        fun committed(c: Boolean): String {\n\
+        \x20   val typed: String = if (c) maybe() else maybe()\n\
+        \x20   kept = if (c) maybe() else maybe()\n\
+        \x20   return if (c) maybe() else maybe()\n\
+        }\n\
+        \n\
+        fun body(c: Boolean): String = if (c) maybe() else maybe()\n";
+    let expected = [
+        mismatch("12:10", "String?", "String"),
+        mismatch("13:10", "String?", "String"),
+        mismatch("15:10", "String?", "String"),
+        mismatch("16:11", "String?", "String"),
+        mismatch("17:14", "String?", "String"),
+        mismatch("18:12", "String?", "String"),
+        mismatch("19:16", "String?", "String"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+#[test]
+fn a_lambda_parameter_keeps_the_mark_of_the_value_it_takes() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        class Holder<T>(val value: T) { fun use(block: (T) -> Unit) = block(value) }\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        fun lambdas() {\n\
+        \x20   maybe().let { keep(it.length) }\n\
+        \x20   maybe().let { text -> keep(text.length) }\n\
+        \x20   maybe().also { keep(it.length) }\n\
+        \x20   listOf(maybe()).forEach { keep(it.length) }\n\
+        \x20   keep(listOf(maybe()).map { it.length })\n\
+        \x20   Holder(maybe()).use { keep(it.length) }\n\
+        \x20   keep(maybe().takeIf { it.length > 0 })\n\
+        \x20   maybe().let { val typed: String = it }\n\
+        \x20   maybe().let { if (it != null) keep(it.length) }\n\
+        \x20   maybe()?.let { keep(it.length) }\n\
+        \x20   \"\".let { keep(it.length) }\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("8:24", "String?"),
+        unsafe_receiver("9:32", "String?"),
+        unsafe_receiver("10:25", "String?"),
+        unsafe_receiver("11:36", "String?"),
+        unsafe_receiver("12:32", "String?"),
+        unsafe_receiver("13:32", "String?"),
+        unsafe_receiver("14:27", "String?"),
+        mismatch("15:39", "String?", "String"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}

@@ -838,6 +838,11 @@ impl Emitter<'_> {
             let source = self.emit_consumed_operand(arg, code);
             return (source, source);
         }
+        if !self.is_elvis_safe_call_selector(arg) {
+            if let Some(source) = self.emit_erased_invocation_box(arg, type_operand, code) {
+                return (source, source);
+            }
+        }
         // A reference target reads an erased result narrowed to a scalar as the callee returned
         // it: kotlinc coerces the `Object` slot straight to the consumer and never unboxes it.
         match self.erased_scalar_result(arg) {
@@ -1137,6 +1142,30 @@ impl Emitter<'_> {
         self.plain_coercion(boxing)
             .then(|| self.smart_cast_box(unboxed))
             .flatten()
+    }
+
+    /// The box a consumer at a reference slot reads for `value`: the box a smart cast to a
+    /// primitive tested, whether the cast is read as it is or through the coercion that adapts it
+    /// back to a reference. A smart cast read as a reference is that box, whichever consumer reads
+    /// it.
+    pub(super) fn smart_cast_box_read(&self, value: ExprId) -> Option<ExprId> {
+        // Only a coercion that yields a reference reads the box: a scalar one converts the value.
+        let mut current = value;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = *self.ir.expr(current)
+        {
+            if self.value_ty(current).is_jvm_scalar() || !self.plain_coercion(current) {
+                break;
+            }
+            if let Some(boxed) = self.reboxed_smart_cast_operand(current, arg) {
+                return Some(boxed);
+            }
+            current = arg;
+        }
+        self.smart_cast_box(value)
     }
 
     /// The box a reference consumer reads in place of `expression` when `expression` is a smart

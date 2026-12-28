@@ -52,7 +52,7 @@ mod java_nullability;
 mod java_nullness_scope;
 mod java_operator_convention;
 mod java_type_qualifiers;
-mod mapped_builtin_member_status;
+pub(super) mod mapped_builtin_member_status;
 mod member_function_declarations;
 mod object_methods;
 mod override_slots;
@@ -1624,8 +1624,8 @@ impl JvmLibraries {
             if is_mapped_builtin {
                 super::mapped_builtin_declarations::overlay_constructor_semantics(
                     &mut constructors,
+                    (internal_name, ci.this_class),
                     self.cp.builtin_constructors_name(internal_name),
-                    super::jvm_class_map::mapped_builtin_is_one_way(internal_name),
                 );
             }
             // Members and supertypes must switch provenance together. Presence of the decoded
@@ -2180,11 +2180,11 @@ impl JvmLibraries {
                 enum_entries_accessor,
                 named_parameter_lists,
                 annotations: ci.annotations.clone(),
-                // JLS default: an annotation declaration without `@Retention` has CLASS retention.
-                // Normalize that provider fact here so common checking never branches on declaration
-                // origin or tries to interpret an absent classfile attribute.
+                // Only a Java `@interface` can omit `@Retention`, and kotlinc treats that one as
+                // RUNTIME, unlike Java. Normalize the provider fact here so common checking never
+                // branches on declaration origin or interprets an absent classfile attribute.
                 retention: ci.retention.clone().or_else(|| {
-                    (kind == crate::libraries::TypeKind::Annotation).then(|| "CLASS".to_string())
+                    (kind == crate::libraries::TypeKind::Annotation).then(|| "RUNTIME".to_string())
                 }),
                 // The declared `@Target`, normalized to the three sites a PROPERTY application can
                 // take. A KOTLIN annotation states its own set (`kotlin.annotation.Target`, the only
