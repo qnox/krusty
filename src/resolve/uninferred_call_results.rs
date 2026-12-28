@@ -24,6 +24,9 @@ impl Checker<'_> {
         {
             return self.expr_expected(scope, e, Ty::Unit);
         }
+        if let Some(unit) = self.check_declared_unit_value(scope, e, e) {
+            return unit;
+        }
         if !self.joined_branch_values.contains(&e)
             && self.report_unbound_call_result_type_parameter(scope, e)
         {
@@ -31,6 +34,96 @@ impl Checker<'_> {
         } else {
             ty
         }
+    }
+
+    /// Check `checked` against `Unit` when its value `value` sits in a position whose `Unit` the
+    /// lambda's expected type declares and nothing but that expectation fixes the call's result.
+    pub(super) fn check_declared_unit_value(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        checked: ExprId,
+        value: ExprId,
+    ) -> Option<Ty> {
+        (self.lambda_returns.declared_unit_values.contains(&value)
+            && self.unit_fixes_lambda_only_result(value))
+        .then(|| self.expr_expected(scope, checked, Ty::Unit))
+    }
+
+    /// Whether a unit-coerced tail call's result formal can be `Unit`: the call returns the bare
+    /// formal, only its lambda arguments constrain it, and its bounds admit `Unit`.
+    /// kotlinc adds the lambda's `Unit` to the call before it analyzes those postponed arguments,
+    /// so they are checked against `Unit` too. A receiver, a value argument, a written lambda
+    /// parameter type or a written type argument that mentions the formal fixes it first.
+    fn unit_fixes_lambda_only_result(&self, call: ExprId) -> bool {
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return false;
+        };
+        if self
+            .file
+            .call_type_args
+            .get(&call.0)
+            .is_some_and(|arguments| !arguments.is_empty())
+        {
+            return false;
+        }
+        let Some(signature) = self.selected_result_signature(call) else {
+            return false;
+        };
+        let Some(formal) = signature.ret.ty_param_name() else {
+            return false;
+        };
+        let Some(index) = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)
+        else {
+            return false;
+        };
+        let mentions = |ty: Ty| ty_mentions_param(ty, &signature.formals[index..=index]);
+        // A lambda that writes its parameter types may state the formal there.
+        let states_inputs = args.iter().any(|&argument| {
+            self.file
+                .lambda_param_types
+                .get(&argument.0)
+                .is_some_and(|types| types.iter().any(Option::is_some))
+        });
+        // The parameter each argument was bound to, as the selected call committed it.
+        let Some(commitment) = self.resolved_call_arg_slots.get(&call) else {
+            return false;
+        };
+        // Only a lambda literal is analyzed after the call takes `Unit`. A function value, a
+        // reference or an anonymous function is typed already and constrains the formal itself.
+        let postponed = |index: usize| {
+            commitment
+                .argument_bindings
+                .iter()
+                .filter(|binding| binding.parameter == index)
+                .all(|binding| {
+                    matches!(self.file.expr(binding.argument), Expr::Lambda { .. })
+                        && !self.file.anon_fun_lambdas.contains(&binding.argument.0)
+                })
+        };
+        let mut lambda_result = false;
+        for (index, &parameter) in signature.params.iter().enumerate() {
+            if !mentions(parameter) {
+                continue;
+            }
+            let TyKind::Fun(function) = parameter.kind() else {
+                return false;
+            };
+            let stated_input = states_inputs && function.params.iter().any(|&ty| mentions(ty));
+            if stated_input || !postponed(index) {
+                return false;
+            }
+            lambda_result |= mentions(function.ret);
+        }
+        lambda_result
+            && !signature.receiver.is_some_and(mentions)
+            && signature.formal_bounds.get(index).is_none_or(|bounds| {
+                bounds
+                    .iter()
+                    .all(|&bound| self.receiver_is_assignable(Ty::Unit, bound))
+            })
     }
 
     /// The bound of the result formal a unit-coerced tail call leaves open: the formal its type
