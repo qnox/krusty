@@ -2044,6 +2044,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let operation = (**operation).clone();
                 Some(self.foreign_struct_call(&operation))
             }
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::StaticCStructEntry { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.static_c_struct_entry(&operation))
+            }
             IrExpr::Checked(operation) => self.emitted_dependency_property(id, operation),
             _ => None,
         } {
