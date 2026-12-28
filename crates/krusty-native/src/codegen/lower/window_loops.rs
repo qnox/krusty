@@ -67,9 +67,10 @@ impl BodyLowering<'_, '_, '_> {
         &mut self,
         opened: Option<Value>,
     ) -> Result<(), Unsupported> {
-        if let Some(thread) = opened {
+        if let Some(opened) = opened {
             self.window = None;
             if !self.terminated {
+                let thread = self.window_thread(opened)?;
                 self.runtime_call_unchecked("kt_window_close", &[Ty::Long], Ty::Unit, &[thread])?;
             }
         }
@@ -79,7 +80,7 @@ impl BodyLowering<'_, '_, '_> {
     /// The poll on a loop's back edge: the lock's request word, or the collector's stop flag when
     /// the loop runs in a window.
     pub(super) fn loop_poll(&mut self) -> Result<(), Unsupported> {
-        let Some(thread) = self.window else {
+        let Some(opened) = self.window else {
             return self.safepoint_poll();
         };
         let flag = self.file.import_data("kt_world_stopping")?;
@@ -93,6 +94,7 @@ impl BodyLowering<'_, '_, '_> {
             .brif(stopping, park, &[], continuation, &[]);
         self.builder.switch_to_block(park);
         self.builder.seal_block(park);
+        let thread = self.window_thread(opened)?;
         match self.file.module.isa().triple().architecture {
             Architecture::Riscv64(_) => {
                 self.runtime_call_unchecked("kt_window_poll", &[Ty::Long], Ty::Unit, &[thread])?;
