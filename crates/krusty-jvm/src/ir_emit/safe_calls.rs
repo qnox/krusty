@@ -118,8 +118,17 @@ impl Emitter<'_> {
             {
                 return true;
             }
+            // A lambda's body is its own codegen in kotlinc (a spliced one is expanded where the
+            // call places it), so a suspension in it never sits between the guard's load and the
+            // selector's.
+            let body = match self.ir.expr(expression) {
+                IrExpr::Lambda { inline_body, .. } => *inline_body,
+                _ => None,
+            };
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-                pending.push(child);
+                if Some(child) != body {
+                    pending.push(child);
+                }
             });
         }
         false
@@ -183,6 +192,28 @@ impl Emitter<'_> {
             }
         }
         false
+    }
+
+    /// Whether `value` is what a safe call an elvis folds selects. kotlinc folds the two into one
+    /// expression typed by the elvis, so such a selector is read at the elvis's own type and is not
+    /// kept boxed for the safe call's nullable join.
+    pub(super) fn is_elvis_safe_call_selector(&self, value: u32) -> bool {
+        self.ir.safe_calls.iter().any(|&block| {
+            let IrExpr::Block {
+                value: Some(guard), ..
+            } = self.ir.expr(block)
+            else {
+                return false;
+            };
+            let IrExpr::When { branches, .. } = self.ir.expr(*guard) else {
+                return false;
+            };
+            matches!(
+                branches.as_slice(),
+                [_, (None, selector)]
+                    if safe_call_selector_boundary(self.ir, *selector) == value
+            ) && crate::line_numbers::is_elvis_operand(self.ir, block)
+        })
     }
 
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
@@ -335,13 +366,12 @@ impl Emitter<'_> {
     /// kotlinc writes the line of a folded safe-call chain's innermost selector before the chain's
     /// own marks, and again at the chain's shared null exit (the `null` of that innermost guard).
     /// This marks the first on entry to the outermost block of a chain of two or more safe calls.
+    /// A chain an elvis folds starts on its outermost selector's line instead.
     pub(super) fn mark_safe_call_chain_start(&mut self, block: u32, code: &mut CodeBuilder) {
         if !self.ir.safe_calls.contains(&block) || self.safe_call_chains.is_member(block) {
             return;
         }
-        if self.safe_call_chain_is_elvis_operand(block) {
-            return;
-        }
+        let elvis_operand = self.safe_call_chain_is_elvis_operand(block);
         let mut members = Vec::new();
         let mut current = block;
         let mut innermost = None;
@@ -355,7 +385,14 @@ impl Emitter<'_> {
             return;
         }
         self.safe_call_chains.mark_members(members);
-        if let Some(line) = innermost.and_then(|null| self.expression_start_line(null, code)) {
+        // An elvis folds the chain into its own marks: the chain starts on the line of its
+        // outermost selector, and the innermost one marks after its receiver as in any chain.
+        let start = if elvis_operand {
+            Some(block)
+        } else {
+            innermost
+        };
+        if let Some(line) = start.and_then(|start| self.expression_start_line(start, code)) {
             code.mark_line(line);
         }
     }

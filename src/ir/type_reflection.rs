@@ -213,6 +213,17 @@ impl IrFile {
             .map(Vec::as_slice)
     }
 
+    /// Forget what was recorded for a lambda whose function id is `first` or later, so that a
+    /// lowering rolled back to a checkpoint leaves no entry for the ids a later lowering reuses.
+    pub(crate) fn truncate_lambda_type_parameters(&mut self, first: u32) {
+        self.type_reflection
+            .lambda_type_parameters
+            .retain(|lambda, _| *lambda < first);
+        self.type_reflection
+            .lambda_closure_type_parameters
+            .retain(|lambda, _| *lambda < first);
+    }
+
     pub(crate) fn record_lambda_type_parameters(
         &mut self,
         lambda: u32,

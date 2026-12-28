@@ -750,6 +750,13 @@ fn check_and_dispatch_property_body(
             property_storage_type: (work.kind == BodyKind::Initializer)
                 .then_some(property_storage_type)
                 .flatten(),
+            explicit_value_target: match work.kind {
+                BodyKind::Initializer => property.ty.is_some() || property_storage_type.is_some(),
+                BodyKind::Getter => {
+                    matches!(property.getter, Some(FunBody::Expr(_))) && property.ty.is_some()
+                }
+                _ => false,
+            },
             value_target: match work.kind {
                 BodyKind::Initializer => Some(property_storage_type.unwrap_or(signature.result)),
                 BodyKind::Getter if matches!(property.getter, Some(FunBody::Expr(_))) => {
@@ -786,6 +793,7 @@ fn check_and_dispatch_property_body(
                     property_header.extension_receiver,
                 ),
             },
+            capture_environment_of: None,
         },
         origins,
         session,
@@ -1001,6 +1009,8 @@ fn check_and_dispatch_scheduled_function_body_in_session_with_source(
             span: function.span,
             expression: root,
             property_storage_type: None,
+            explicit_value_target: matches!(function.body, FunBody::Expr(_))
+                && function.ret.is_some(),
             value_target: matches!(function.body, FunBody::Expr(_)).then_some(signature.result),
         },
         CheckedBodySignature {
@@ -1014,6 +1024,7 @@ fn check_and_dispatch_scheduled_function_body_in_session_with_source(
                     callable.shape.extension_receiver,
                 ),
             },
+            capture_environment_of: None,
         },
         origins,
         session,
@@ -1021,6 +1032,7 @@ fn check_and_dispatch_scheduled_function_body_in_session_with_source(
     .map_err(CheckedBodyDriverFailure::Check)?;
     publish_result_type(&mut body, signature.result)?;
     body.set_header_line(function.sig_line);
+    body.set_parameter_lines(&function.param_lines);
     match function.body {
         FunBody::Expr(_) => body.set_implicit_return(),
         // A block body falls off its closing `}`. The line travels with the checked body, so a
@@ -1131,6 +1143,7 @@ pub(crate) fn check_and_dispatch_signature_defaults_in_session(
             span: function.span,
             expression: None,
             property_storage_type: None,
+            explicit_value_target: false,
             value_target: None,
         },
         CheckedBodySignature {
@@ -1144,6 +1157,7 @@ pub(crate) fn check_and_dispatch_signature_defaults_in_session(
                     callable.shape.extension_receiver,
                 ),
             },
+            capture_environment_of: Some(work.target),
         },
         origins,
         session,

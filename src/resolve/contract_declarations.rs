@@ -54,17 +54,25 @@ impl Checker<'_> {
             .then(|| first_statement_owner(self.file, statement))
             .flatten();
         match owner {
-            None => self.diags.error(span, NOT_FIRST),
-            Some(BodyOwner::Local) => self
-                .diags
-                .error(span, "contracts are not allowed for local functions."),
-            Some(BodyOwner::OpenOrOverride) => self.diags.error(
+            None => self.contract_not_allowed(span, NOT_FIRST),
+            Some(BodyOwner::Local) => {
+                self.contract_not_allowed(span, "contracts are not allowed for local functions.")
+            }
+            Some(BodyOwner::OpenOrOverride) => self.contract_not_allowed(
                 span,
                 "contracts are not allowed for open or override functions.",
             ),
             Some(BodyOwner::Accessor) => {}
             Some(BodyOwner::Function(function)) => self.check_contract_description(function, call),
         }
+    }
+
+    /// Report a contract kotlinc rejects at this position under `CONTRACT_NOT_ALLOWED`.
+    fn contract_not_allowed(&mut self, span: crate::diag::Span, reason: &str) {
+        self.diags.report_error(
+            span,
+            crate::diagnostic_wording::contract_not_allowed(reason),
+        );
     }
 
     /// Report kotlinc's "error in contract description" findings for the description of `call`,
@@ -90,8 +98,10 @@ impl Checker<'_> {
         );
         for (anchor, message) in decoded.errors {
             let span = self.contract_element_span(anchor);
-            self.diags
-                .error(span, format!("error in contract description: {message}"));
+            self.diags.report_error(
+                span,
+                crate::diagnostic_wording::error_in_contract_description(&message),
+            );
         }
     }
 
@@ -115,8 +125,7 @@ impl Checker<'_> {
     /// body's first statement.
     pub(super) fn check_contract_expression_body(&mut self, call: ExprId) {
         let span = self.span(call);
-        self.diags
-            .error(span, "contracts are only allowed in function body blocks.");
+        self.contract_not_allowed(span, "contracts are only allowed in function body blocks.");
     }
 }
 

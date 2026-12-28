@@ -359,10 +359,11 @@ impl Emitter<'_> {
         if self.shares_local_operand(declaration, index, initializer) {
             return;
         }
-        // A mutable captured local is represented explicitly by a `RefNew` initializer. Its source
-        // type remains semantic, while the local slot stores the backend's holder.
+        // A mutable captured local's initializer yields its cell: a new one, or the one an
+        // enclosing class's capture field stores. The source type remains semantic, while the local
+        // slot stores the backend's holder.
         let slot_ty = initializer
-            .filter(|initializer| matches!(self.ir.expr(*initializer), IrExpr::RefNew { .. }))
+            .filter(|initializer| self.ir.shared_cell_element(*initializer).is_some())
             .map(|initializer| self.value_ty(initializer))
             // A local declaration always owns a value slot. Semantic Unit is the singleton here;
             // only a callable control-flow return uses the JVM void representation.
@@ -593,6 +594,19 @@ impl Emitter<'_> {
         }
         let mut stored = Vec::with_capacity(operands.len());
         for &(declaration, index, semantic_ty, initializer, named) in &operands {
+            // The body's own table restates a line before this operand, and the inliner copies it.
+            if !stored.is_empty() {
+                if let Some(frame) = self
+                    .ir
+                    .external_frame_lines
+                    .get(&declaration)
+                    .filter(|frame| frame.restate)
+                    .cloned()
+                {
+                    let line = self.map_external_frame_line(&frame);
+                    code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+                }
+            }
             let slot_ty = slot_type(self.ir, declaration, semantic_ty);
             let pending =
                 self.emit_initializer_value(declaration, initializer, named, slot_ty, false, code);

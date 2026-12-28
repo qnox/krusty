@@ -4,7 +4,7 @@
 plugin = powerassert
 directive = WITH_POWER_ASSERT
 plugin-jar = maven-kotlin:org.jetbrains.kotlin:kotlin-power-assert-compiler-plugin-embeddable
-directive-option = FUNCTION | org.jetbrains.kotlin.powerassert:function
+case-option = FUNCTION org.jetbrains.kotlin.powerassert:function
 check = output
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen
 upstream = plugins/power-assert/power-assert-compiler/testData/codegen/annotated

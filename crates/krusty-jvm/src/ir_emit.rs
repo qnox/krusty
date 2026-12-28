@@ -30,6 +30,8 @@ use krusty::kt_string::KtStringBuf;
 use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
+mod access_plan;
+pub(crate) use access_plan::{AccessPlan, AccessPlanFacts};
 mod accessor_emission_order;
 use accessor_emission_order::has_ctor_marker_accessor;
 mod annotation_impl;
@@ -142,7 +144,7 @@ mod lambda_body_scope;
 mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
-mod lambda_rescue;
+mod lambda_liveness;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
 mod lambda_class_lookup;
 mod local_updates;
@@ -501,6 +503,8 @@ pub(super) struct EmitEnv<'a> {
     default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
     /// The functions the JVM lowered its generated members into.
     generated_members: &'a crate::generated_members::GeneratedMembers,
+    /// The bridges and accessor candidates planned before emission.
+    access_plan: &'a AccessPlan,
     /// Metadata's direct declaration inventory, using this IR's realized class identities.
     nested_classifiers: krusty::metadata::class_declarations::NestedClassifierInventory<'a>,
     /// File-wide `InnerClasses` candidates prepared once from stable classifier identities.
@@ -516,24 +520,7 @@ pub(super) struct EmitEnv<'a> {
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
 }
 
-use crate::override_results::boxes_sam_result;
 pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes, WhenExpressionMode};
-
-/// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
-/// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
-/// result are classes under any mode, as kotlinc writes them.
-fn lambda_mode_for(
-    modes: LambdaModes,
-    sam: Option<&krusty::ir::IrSamTarget>,
-    arity: u8,
-) -> LambdaMode {
-    match sam {
-        Some(target) if target.function_adapter || boxes_sam_result(target) => LambdaMode::Class,
-        Some(_) => modes.sam_conversions,
-        None if is_high_arity_function(arity) => LambdaMode::Class,
-        None => modes.lambdas,
-    }
-}
 
 /// Physical JVM realization of one exact common data-class declaration. The role was bound to its
 /// [`krusty::ir::FunId`] before backend renaming, so this reads the final function directly rather
@@ -689,16 +676,8 @@ fn attach_synth_nullability(
     // The USER annotations written on the primary-constructor parameters, per source parameter
     // (the same slots `ctor_params` above describes).
     if constructor_accessors::primary_parameters_keep_annotations(ir, c) {
-        let user: Vec<krusty::ir::DeclarationAnnotations> = source_parameters
-            .iter()
-            .map(|parameter| {
-                parameter
-                    .annotations
-                    .cloned()
-                    .unwrap_or_else(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
-            })
-            .collect();
-        cw.set_method_param_annotations("<init>", &ctor_desc, &user);
+        let user = primary_constructor_parameters::annotation_slots(c, &source_parameters);
+        cw.set_annotable_method_param_annotations("<init>", &ctor_desc, &user);
     }
     // Data-class synthesized methods: `copy` returns the class (`@NotNull`), `toString` returns
     // `String` (`@NotNull`), `equals`' `other` param is `@Nullable`, and a reference-typed `componentN`
@@ -952,77 +931,10 @@ fn emit_all_with_class_meta_impl(
         optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
-    let lambda_rescue::DiscoveredLambdas {
-        first,
-        used,
-        rescued,
-        machines_to_build,
-    } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
-        emit_pass(
-            ir,
-            facade,
-            env,
-            metadata,
-            opts,
-            class_meta,
-            EmissionPass::Discovery,
-        )
-    })?;
-    // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
-    // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
-    // accessor must not leave a dead `$lambda` method behind. NB single iteration: an indy inside a
-    // dead lambda still marks its inner lambda used, so a nested-dead chain keeps the inner method —
-    // rare, and conservative.
-    // An anonymous function's impl is reached by an `invokestatic` the SPLICE emits, never by an
-    // `invokedynamic` — discovery would otherwise read it as dead and drop the method the splice calls.
-    let spliced_as_a_call = splice_called_impls(ir);
-    let function_reference_targets: krusty::fx_hash::HashSet<u32> = ir
-        .classes
-        .iter()
-        .filter_map(|class| class.func_ref.as_ref())
-        .filter_map(|reference| function_reference_target(ir, reference))
-        .collect();
-    let dead: krusty::fx_hash::HashSet<u32> = ir
-        .lambda_own_params_from
-        .keys()
-        .filter(|&&fid| {
-            !used.contains(&fid)
-                && !spliced_as_a_call.contains(&fid)
-                && !function_reference_targets.contains(&fid)
-                && !ir.inline_only_fns.contains(&fid)
-                && ir
-                    .functions
-                    .get(fid as usize)
-                    .is_some_and(|f| f.dispatch_receiver.is_none())
-        })
-        .copied()
-        .collect();
-    // A coroutine machine the emission owns is built on the second pass, from what the first one
-    // learned about the post-splice frame: those functions need the re-emit whether or not any
-    // lambda turned out dead.
-    if dead.is_empty() && !machines_to_build {
-        return Some(first);
-    }
-    drop(first);
-    env.run.dead_lambdas.borrow_mut().clone_from(&dead);
-    env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
-    // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
-    // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
-    // when the dead impls were its only members).
-    emit_pass(
-        ir,
-        facade,
-        env,
-        metadata,
-        opts,
-        class_meta,
-        EmissionPass::Final,
-    )
-}
-
-enum EmissionPass {
-    Discovery,
-    Final,
+    env.access_plan.members.install(env.run);
+    lambda_liveness::emit_live(ir, env.run, || {
+        emit_pass(ir, facade, env, metadata, opts, class_meta)
+    })
 }
 
 fn emit_pass(
@@ -1032,7 +944,6 @@ fn emit_pass(
     metadata: Option<&KotlinMetadata>,
     opts: &EmitOptions,
     class_meta: &dyn Fn(&str) -> Option<KotlinMetadata>,
-    pass: EmissionPass,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     // `emit_all_with_class_meta_impl` may run a discovery pass and then discard all of its bytes in
     // favor of a second pass without dead lambda implementations. Plans are drained while each
@@ -1055,18 +966,10 @@ fn emit_pass(
     // to a class — including a `static` member like the serialization plugin's `serializer()` accessor,
     // which has no dispatch receiver — is emitted on its class (below), NOT here; otherwise two classes'
     // same-signature statics (`C.serializer()`/`D.serializer()`) would collide on the facade.
-    let class_member_fids: krusty::fx_hash::HashSet<u32> = ir
-        .classes
-        .iter()
-        .flat_map(|c| c.methods.iter().copied())
-        .chain(env.generated_members.functions())
-        .collect();
+    let class_member_fids = access_plan::class_member_function_ids(ir, env.generated_members);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
-    when_mappings::seed(ir, facade, &contexts, env.run);
-    if matches!(pass, EmissionPass::Discovery) {
-        access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
-    }
-    static_accessors::replan(ir, env, &contexts, &class_member_fids);
+    entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
+    static_accessors::select_for_pass(ir, env);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
     // The facade constructs the file's local classes, and a class that references one as a class
@@ -1957,11 +1860,7 @@ fn emit_class(
             .map(|(_, parameter)| parameter.as_str())
             .or(field.type_param.as_deref());
         let field_sig = signature_formatter
-            .field_signature(
-                ty,
-                type_parameter,
-                field_visibility::backs_var_property(c, field_index),
-            )
+            .backing_field_signature(c, field_index, ty, type_parameter)
             .filter(|_| !field.is_property_delegate())
             .filter(|_| !field_is_inlined_capture(c, field_index));
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
@@ -2166,7 +2065,13 @@ fn emit_class(
                 }
             }
             let ctor_param_fields = primary_ctor_parameter_fields(c, param_tys.len());
-            let start = e.ctor_prologue(c, &superclass, &value_tys, &mut ctor, &mut ctor_lines);
+            let start = e.ctor_prologue(
+                c,
+                &superclass,
+                &value_tys,
+                &mut ctor,
+                (&mut ctor_lines, &mut ctor_restored_lines),
+            );
             primary_ctor_debug = Some((ctor_desc.clone(), start));
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
@@ -2174,8 +2079,11 @@ fn emit_class(
             // A named object's remaining initializers run in `<clinit>`; only its delegates are
             // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let initializer_rest =
-                e.emit_interface_delegation_initializers(class_id, &mut ctor, &mut ctor_lines);
+            let initializer_rest = e.emit_interface_delegation_initializers(
+                class_id,
+                &mut ctor,
+                (&mut ctor_lines, &mut ctor_restored_lines),
+            );
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
@@ -2183,30 +2091,14 @@ fn emit_class(
             // SKIPPED when `explicit_param_stores` is set — a desugared class already stores them via
             // explicit `SetField`s at the head of `init_body`; auto-storing too would double-store.
             if !c.explicit_param_stores {
-                for (i, t) in value_tys.iter().enumerate() {
-                    if let Some(field_i) = ctor_param_fields.get(i).copied().flatten() {
-                        // Fields already stored before `super(…)` are not stored again here. The cutoff
-                        // is semantic constructor metadata, independent of their physical ABI names.
-                        if !c
-                            .pre_super_param_fields
-                            .iter()
-                            .any(|&(_, pre_super_field)| pre_super_field as usize == field_i)
-                        {
-                            // kotlinc maps this field store to the parameter's own source line —
-                            // capture the pc where it starts.
-                            let pc = ctor.bytes.len() as u16;
-                            if let Some(line) = property_line(ir, c, field_i as u32) {
-                                ctor_lines.push((pc, line));
-                            }
-                            ctor.aload(0);
-                            load(*t, e.slots[&(i as u32 + 1)].0, &mut ctor);
-                            let physical_name = instance_field_jvm_name(ir, env.run, c, field_i);
-                            let fref =
-                                e.cw.fieldref(&fq_name, &physical_name, &type_descriptor(*t));
-                            ctor.putfield(fref, slot_words(*t) as i32);
-                        }
-                    }
-                }
+                e.store_parameter_fields(
+                    c,
+                    &fq_name,
+                    &ctor_param_fields,
+                    &value_tys,
+                    (&mut ctor, &mut ctor_lines),
+                    env.run,
+                );
             }
             if !initializer_rest.is_empty() {
                 let marks_before = ctor.line_marks().len();
@@ -2219,12 +2111,8 @@ fn emit_class(
                 e.record_locals = false;
                 let lines = (&mut ctor_lines, &mut ctor_restored_lines);
                 initializer_lines::record_initializer_lines(&ctor, marks_before, lines);
-                init_locals.extend(ctor.named_local_entries().iter().filter_map(
-                    |&(start, length, slot, ref name, ref desc)| {
-                        length.map(|length| (start, length, slot, name.clone(), desc.clone()))
-                    },
-                ));
             }
+            init_locals.extend(constructor_initialization::sized_local_entries(&ctor));
             if let Some(init_body) = initializer {
                 init_diverges = e.discarding_diverges(init_body);
             }
@@ -2893,11 +2781,7 @@ fn emit_enum_class(
             .flatten();
         let access = field_visibility::declared_field_access(c, field_index, false);
         let signature = signature_formatter
-            .field_signature(
-                &f.ty,
-                f.type_param.as_deref(),
-                field_visibility::backs_var_property(c, field_index),
-            )
+            .backing_field_signature(c, field_index, &f.ty, f.type_param.as_deref())
             .filter(|_| !f.is_property_delegate())
             .filter(|_| !field_is_inlined_capture(c, field_index));
         cw.add_field_late_sig(
@@ -4202,6 +4086,9 @@ struct Emitter<'a> {
     inside_condition: bool,
     /// Words of the temporary of an elvis whose safe-call left value is being emitted.
     inside_folded_elvis_safe_call: Option<u16>,
+    /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
+    /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
+    inline_only_operand_cast: bool,
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
@@ -4350,6 +4237,7 @@ impl<'a> Emitter<'a> {
             render_initializer_boundaries: false,
             inside_condition: false,
             inside_folded_elvis_safe_call: None,
+            inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
@@ -4374,10 +4262,10 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether code emitted by this source owner reaches a private member of another source class.
-    /// Generated holders have no source owner and therefore always use the declaring class's bridge.
+    /// Whether a private member is reached through its class's bridge: from another source class or
+    /// a generated holder (which has no source owner), or from an inline body other classes copy.
     fn reaches_through_bridge(&self, owner: TypeName, function: u32) -> bool {
-        self.static_owner != Some(StaticOwner::Class(owner))
+        (self.static_owner != Some(StaticOwner::Class(owner)) || self.export_private_calls)
             && self
                 .run
                 .private_member_access_bridges
@@ -4695,7 +4583,7 @@ impl<'a> Emitter<'a> {
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
-                        store(jt, slot, code);
+                        self.store_frame_result(e, jt, slot, code);
                     }
                 }
                 self.unassigned_values.remove(&var);
@@ -5809,6 +5697,8 @@ mod invariant_tests {
             crate::read_only_collection_stubs::CollectionMemberPlans::default();
         let local_delegate_access = crate::local_delegate_accessors::HelperAccess::default();
         let dependency_callables = krusty::backend::CheckedBackendCallables::default();
+        let signature_symbols = super::metadata_name_tests::DeclarationNames(ir);
+        let access_plan = AccessPlan::for_tests(ir, facade, &signature_symbols);
         emit_all_with_checked_classifiers(
             ir,
             (krusty::types::type_name(facade), facade),
@@ -5826,7 +5716,7 @@ mod invariant_tests {
                     suspended_result_returns: &suspended_result_returns,
                     intrinsic_probe_continuations,
                 },
-                signature_symbols: &super::metadata_name_tests::DeclarationNames(ir),
+                signature_symbols: &signature_symbols,
                 source_member_annotations: &Default::default(),
                 dependency_callables: &dependency_callables,
                 property_realizations: &property_realizations,
@@ -5836,6 +5726,7 @@ mod invariant_tests {
                 sam_wrapper_realizations: &sam_wrapper_realizations,
                 local_delegate_access: &local_delegate_access,
                 generated_members: &crate::generated_members::GeneratedMembers::default(),
+                access_plan: &access_plan,
             },
             &EmitOptions::default(),
             run,

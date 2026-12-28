@@ -24,6 +24,11 @@ pub trait ClassRoles {
         self.regenerated_class(internal).is_some()
     }
 
+    /// Whether `internal` is a `$WhenMappings` class, as its class file declares it.
+    fn is_when_mappings(&self, _internal: &str) -> bool {
+        false
+    }
+
     /// The class file of `internal`, which a copy regenerates in turn.
     fn class_file(&self, _internal: &str) -> Option<Vec<u8>> {
         None
@@ -39,6 +44,10 @@ pub trait ClassRoles {
 impl ClassRoles for &(dyn MethodBodies + '_) {
     fn regenerated_class(&self, internal: &str) -> Option<RegeneratedClass> {
         MethodBodies::regenerated_class(*self, internal)
+    }
+
+    fn is_when_mappings(&self, internal: &str) -> bool {
+        MethodBodies::is_when_mappings(*self, internal)
     }
 
     fn class_file(&self, internal: &str) -> Option<Vec<u8>> {

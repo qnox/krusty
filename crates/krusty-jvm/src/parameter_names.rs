@@ -360,9 +360,8 @@ fn function_local_variable(
 ) -> Option<String> {
     if let Some((owner, parameter)) = identity.constructor_receiver() {
         return Some(
-            super::capture_names::constructor_receiver(ir, owner, parameter)
-                .expect("a captured constructor receiver keeps its exact original prefix")
-                .field,
+            super::capture_names::lifted_constructor_receiver(ir, function, owner, parameter)
+                .expect("a captured constructor receiver keeps its exact original prefix"),
         );
     }
     if let IrParameterRole::CapturedReceiver { ordinal } = identity.role {
@@ -1176,6 +1175,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         use krusty::kotlin_version::{KotlinVersion, ReferenceProfile};
@@ -1297,6 +1297,7 @@ mod tests {
             explicit_suspend: false,
             restricted_receiver: false,
             class_provenance: None,
+            deep_copy: false,
         };
 
         ir.lambda_origins.insert(function, origin(None));
@@ -1630,6 +1631,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             }),
             sam: Some(Box::new(IrSamTarget {
                 classifier: type_name("demo/ExtSam"),

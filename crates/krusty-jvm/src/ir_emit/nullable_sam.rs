@@ -59,13 +59,18 @@ impl<'a> Emitter<'a> {
         let [function] = args else {
             unreachable!("a SAM wrapper is constructed from its function");
         };
-        // A literal realized as a class of its own is viewed as the function type it is stored as.
-        let lambda_class = matches!(
-            &self.ir.exprs[*function as usize],
-            krusty::ir::IrExpr::New { internal, .. }
-                if self.ir.class_id_by_name(*internal)
-                    .is_some_and(|class| self.ir.classes[class as usize].lambda.is_some())
-        );
+        // A literal realized as a class of its own, or the singleton of a function reference's
+        // class, is viewed as the function type it is stored as.
+        let lambda_class = match &self.ir.exprs[*function as usize] {
+            krusty::ir::IrExpr::New { internal, .. } => self
+                .ir
+                .class_id_by_name(*internal)
+                .is_some_and(|class| self.ir.classes[class as usize].lambda.is_some()),
+            krusty::ir::IrExpr::StaticInstance { owner, .. } => {
+                self.ir.classes[*owner as usize].func_ref.is_some()
+            }
+            _ => false,
+        };
         self.emit_value(*function, code);
         if lambda_class {
             let function_type = self

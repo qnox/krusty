@@ -1734,8 +1734,48 @@ impl BodyFirChecker<'_> {
                     BodyCheckFailureKind::UnsupportedCallShape,
                 )
             })?;
+        let receiver_expression = receiver;
         let receiver = self.explicit_dispatch_receiver(receiver)?;
-        self.selected_member_call_with_semantics(expression, arguments, &selected, receiver)
+        let mut call =
+            self.selected_member_call_with_semantics(expression, arguments, &selected, receiver)?;
+        if let FirExprKind::Call(checked) = &mut call {
+            self.guard_defaulted_call_receiver(receiver_expression, checked)?;
+        }
+        Ok(call)
+    }
+
+    /// A member call that omits an argument runs the member's `$default` stub, which takes the
+    /// receiver as its first value parameter. kotlinc's implicit not-null cast guards a Java value
+    /// at that parameter, so a platform receiver is checked although a call that supplies every
+    /// argument leaves it unchecked.
+    fn guard_defaulted_call_receiver(
+        &mut self,
+        receiver: ExprId,
+        call: &mut FirCall,
+    ) -> Result<(), BodyCheckFailure> {
+        let omits_argument = call
+            .arguments
+            .iter()
+            .any(|argument| matches!(argument, FirCallArgument::Default { .. }));
+        let Some(dispatch) = call.dispatch_receiver.as_mut() else {
+            return Ok(());
+        };
+        if !omits_argument
+            || dispatch.conversion.is_some()
+            || !self.info.produces_unchecked_java_value(receiver)
+        {
+            return Ok(());
+        }
+        let span = self
+            .file
+            .expr_span(receiver)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let received = self.info.semantic_ty(receiver).platform_lower_bound();
+        let target = self.resolved_type(span, received)?;
+        let cause = self.expression_origin(receiver)?;
+        dispatch.conversion =
+            Some(self.platform_producer_conversion(receiver, dispatch.value, cause, target));
+        Ok(())
     }
 
     /// Publish compiler-supplied member realizations from the exact selected declaration. Explicit

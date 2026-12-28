@@ -100,6 +100,128 @@ fun box(): String {
 }
 ";
 
+const C_STRING_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.O_RDONLY
+import platform.posix.close
+import platform.posix.open
+import platform.posix.strlen
+
+fun measured(text: String?): Int = strlen(text).toInt()
+
+fun opened(path: String?): Boolean {
+    val descriptor = open(path, O_RDONLY)
+    if (descriptor >= 0) close(descriptor)
+    return descriptor >= 0
+}
+
+fun failure(): Int = throw IllegalStateException(\"later argument\")
+
+fun openedWithFailingMode(path: String?): String =
+    try {
+        open(path, failure())
+        \"the call ran\"
+    } catch (e: IllegalStateException) {
+        e.message ?: \"no message\"
+    }
+
+fun openedWithFailingVariadicMode(path: String?): String =
+    try {
+        open(path, O_RDONLY, failure().toUInt())
+        \"the call ran\"
+    } catch (e: IllegalStateException) {
+        e.message ?: \"no message\"
+    }
+";
+
+const C_STRING_CONSUMER: &str = "\
+import lib.opened
+import lib.openedWithFailingMode
+import lib.openedWithFailingVariadicMode
+import lib.measured
+
+fun box(): String {
+    if (measured(\"4242\") != 4) return \"strlen gave ${measured(\"4242\")}\"
+    if (measured(\"\") != 0) return \"strlen of the empty string\"
+    if (measured(\"h\\u00e9\") != 3) return \"strlen of two-byte text gave ${measured(\"h\\u00e9\")}\"
+    if (!opened(\"/dev/null\")) return \"open of /dev/null failed\"
+    val thrown = openedWithFailingMode(\"/dev/null\")
+    if (thrown != \"later argument\") return \"a later argument that throws gave $thrown\"
+    val variadicThrown = openedWithFailingVariadicMode(\"/dev/null\")
+    if (variadicThrown != \"later argument\") {
+        return \"a later variadic argument that throws gave $variadicThrown\"
+    }
+    return if (opened(\"/nonexistent/krusty\")) \"open of a missing file succeeded\" else \"OK\"
+}
+";
+
+const C_GLOBAL_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.fflush
+import platform.posix.stderr
+import platform.posix.stdout
+
+fun streamsDiffer(): Boolean = stderr != null && stdout != null && stderr != stdout
+
+fun flushed(): Int = fflush(stderr)
+";
+
+const C_GLOBAL_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import lib.flushed
+import lib.streamsDiffer
+import platform.posix.stderr
+import platform.posix.stdout
+
+fun box(): String {
+    if (stderr == stdout) return \"source streams are one\"
+    if (!streamsDiffer()) return \"library streams are one\"
+    return if (flushed() == 0) \"OK\" else \"flush failed\"
+}
+";
+
+const C_ADDRESS_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.SIGPIPE
+import platform.posix.SIG_DFL
+import platform.posix.SIG_ERR
+import platform.posix.SIG_IGN
+import platform.posix.signal
+
+fun handlersDiffer(): Boolean = SIG_IGN != SIG_DFL && SIG_IGN != SIG_ERR && SIG_DFL != SIG_ERR
+
+fun ignoreBrokenPipes(): Boolean {
+    signal(SIGPIPE, SIG_IGN)
+    return signal(SIGPIPE, SIG_IGN) == SIG_IGN
+}
+";
+
+const C_ADDRESS_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlinx.cinterop.toLong
+import lib.handlersDiffer
+import lib.ignoreBrokenPipes
+import platform.posix.SIG_DFL
+import platform.posix.SIG_ERR
+import platform.posix.SIG_IGN
+
+fun box(): String {
+    if (SIG_DFL.toLong() != 0L || SIG_IGN.toLong() != 1L || SIG_ERR.toLong() != -1L) {
+        return \"the handler constants are ${SIG_DFL.toLong()}, ${SIG_IGN.toLong()}, ${SIG_ERR.toLong()}\"
+    }
+    if (!handlersDiffer()) return \"library handler constants are equal\"
+    return if (ignoreBrokenPipes()) \"OK\" else \"the previous handler is not SIG_IGN\"
+}
+";
+
 const VARIADIC_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
@@ -123,12 +245,12 @@ fun box(): String = if (process() > 0) \"OK\" else \"fail\"
 ";
 
 /// The host target the regressions link and run on, when this machine can.
-fn host() -> Option<NativeTarget> {
+pub(super) fn host() -> Option<NativeTarget> {
     NativeTarget::host()
         .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
 }
 
-fn require(what: &str) {
+pub(super) fn require(what: &str) {
     assert!(
         std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
         "{what} is required"
@@ -230,7 +352,7 @@ fn static_c_function_rejects_what_captures_with_kotlincs_diagnostic() {
 }
 
 /// What kotlinc-native's own program over the producer and consumer prints.
-fn official_program_output(work: &Path, producer: &str, consumer: &str) -> String {
+pub(super) fn official_program_output(work: &Path, producer: &str, consumer: &str) -> String {
     let library = work.join("lib.kt");
     let main = work.join("main.kt");
     std::fs::write(&library, producer).expect("write the producer source");
@@ -280,6 +402,24 @@ fn compile_consumer_with_platform(
     consumer: &str,
     platform: &krusty_native::PlatformLibraries,
 ) -> Result<Vec<Vec<u8>>, String> {
+    let (objects, imports) = compile_consumer_with_imports(target, libraries, consumer, platform)?;
+    // `krusty cinterop` carries the target C library's exports in every library it makes: it is
+    // offered to the link, and imported only for a name nothing else defines.
+    assert!(
+        imports
+            .iter()
+            .all(|library| library.soname() == "libc.so.6"),
+        "the consumer is offered no library but the target C library"
+    );
+    Ok(objects)
+}
+
+pub(super) fn compile_consumer_with_imports(
+    target: NativeTarget,
+    libraries: &[KlibLibraryInput],
+    consumer: &str,
+    platform: &krusty_native::PlatformLibraries,
+) -> Result<(Vec<Vec<u8>>, Vec<krusty_native::ImportLibrary>), String> {
     let (libraries, imports) = krusty_native::NativeKlibInputs::open_with_platform(
         libraries,
         target,
@@ -288,7 +428,6 @@ fn compile_consumer_with_platform(
     )
     .map(krusty_native::NativeKlibInputs::into_parts)
     .expect("open the consumer's KLIBs");
-    assert!(imports.is_empty(), "the consumer links no shared library");
     let inputs = [SourceInput::kotlin(consumer).with_file_stem("main")];
     let stems = ["main".to_owned()];
     let mut diags = DiagSink::new();
@@ -309,11 +448,14 @@ fn compile_consumer_with_platform(
     if !diags.diags.is_empty() {
         return Err(diags.render_all(&[("main.kt", consumer)], DiagnosticNames::Hidden));
     }
-    Ok(artifacts
-        .into_iter()
-        .filter(|(name, _)| name.ends_with(".o"))
-        .map(|(_, bytes)| bytes)
-        .collect())
+    Ok((
+        artifacts
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".o"))
+            .map(|(_, bytes)| bytes)
+            .collect(),
+        imports,
+    ))
 }
 
 /// Link `objects` as a static program and return what it prints.
@@ -366,7 +508,7 @@ fn krusty_posix(scratch: &Path) -> PathBuf {
     klib
 }
 
-fn stdlib() -> Option<KlibLibraryInput> {
+pub(super) fn stdlib() -> Option<KlibLibraryInput> {
     krusty::toolchain::kotlin_stdlib_klib(krusty::compilation_target::CompilationTarget::Native)
         .map(|stdlib| KlibLibraryInput::platform_stdlib(stdlib, KlibStdlibSemantics::Native))
 }
@@ -520,6 +662,89 @@ fn an_official_library_body_reads_the_size_of_an_interop_struct_from_its_generat
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "an interop struct's generated companion has no body: its `typeOf` is the \
          `CStructVar.Type(size, align)` its `@CStruct.VarType` describes"
+    );
+}
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const MUTEX_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.Arena
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.ptr
+import platform.posix.*
+
+class Mutex {
+    private val arena = Arena()
+    private val mutex: pthread_mutex_t = arena.alloc()
+
+    init {
+        require(pthread_mutex_init(mutex.ptr, null) == 0)
+    }
+
+    fun <T> locked(block: () -> T): T {
+        pthread_mutex_lock(mutex.ptr)
+        try {
+            return block()
+        } finally {
+            pthread_mutex_unlock(mutex.ptr)
+        }
+    }
+
+    fun dispose() {
+        pthread_mutex_destroy(mutex.ptr)
+        arena.clear()
+    }
+}
+";
+
+const MUTEX_CONSUMER: &str = "\
+import lib.Mutex
+
+fun box(): String {
+    val mutex = Mutex()
+    val result = mutex.locked { \"OK\" }
+    mutex.dispose()
+    return result
+}
+";
+
+#[test]
+fn an_official_library_class_owns_a_posix_mutex_through_the_platform_library() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    assert_eq!(
+        official_program_output(&oracle, MUTEX_PRODUCER, MUTEX_CONSUMER),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, MUTEX_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        MUTEX_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library class allocates a `pthread_mutex_t` in an arena and locks through it"
     );
 }
 
@@ -1158,6 +1383,70 @@ fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
     );
 }
 
+const DIRECTORY_ENTRY_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.toKString
+import platform.posix.closedir
+import platform.posix.opendir
+import platform.posix.readdir
+
+fun firstEntryNameLength(): Int {
+    val directory = opendir(\".\") ?: return -1
+    val entry = readdir(directory) ?: return -2
+    val length = entry.pointed.d_name.toKString().length
+    closedir(directory)
+    return length
+}
+";
+
+const DIRECTORY_ENTRY_CONSUMER: &str = "\
+import lib.firstEntryNameLength
+
+fun box(): String {
+    val length = firstEntryNameLength()
+    return if (length > 0) \"OK\" else \"no entry name: $length\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_an_array_member_of_a_c_struct() {
+    run_against_official_library_with_carried_posix(
+        DIRECTORY_ENTRY_PRODUCER,
+        DIRECTORY_ENTRY_CONSUMER,
+        "the library body reads the array member d_name of a directory entry",
+    );
+}
+
+#[test]
+fn an_official_library_body_passes_strings_to_c_functions() {
+    run_against_official_library_with_carried_posix(
+        C_STRING_PRODUCER,
+        C_STRING_CONSUMER,
+        "the library body passes a String to a fixed and to a variadic C function",
+    );
+}
+
+#[test]
+fn an_official_library_body_reads_a_c_global_through_the_carried_posix_library() {
+    run_against_official_library_with_carried_posix(
+        C_GLOBAL_PRODUCER,
+        C_GLOBAL_CONSUMER,
+        "the library body reads the C global stderr through krusty's own posix library",
+    );
+}
+
+#[test]
+fn an_official_library_body_reads_a_pointer_constant_macro_through_the_carried_posix_library() {
+    run_against_official_library_with_carried_posix(
+        C_ADDRESS_PRODUCER,
+        C_ADDRESS_CONSUMER,
+        "the library body reads SIG_IGN and installs it with signal",
+    );
+}
+
 #[test]
 fn an_official_library_body_calls_a_variadic_c_function_with_an_empty_pack() {
     run_against_official_library_with_carried_posix(
@@ -1316,5 +1605,253 @@ fn a_source_pins_an_array_and_reads_and_writes_through_its_element_address() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "`usePinned` addresses the array's elements in place"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const MEM_SCOPED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.value
+
+fun box(): String = memScoped {
+    val x = alloc<IntVar>()
+    x.value = 42
+    if (x.value == 42) \"OK\" else \"fail: ${x.value}\"
+}
+";
+
+#[test]
+fn a_source_mem_scoped_allocates_and_reads_native_memory() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", MEM_SCOPED_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], MEM_SCOPED_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
+    );
+}
+
+// PLATFORM-SPECIFIC: the program is consumed from an official Kotlin/Native library; the same
+// inference is checked on every backend by box_regressions/DependencyMemberGenericResultFromLambda.kt.
+#[test]
+fn a_library_member_generic_call_infers_the_result_from_a_lambda_using_the_producer_type() {
+    run_against_official_library_with_carried_posix(
+        "package lib\n\nenum class Mode { SAFE, UNSAFE }\nclass Box<T>(val value: T)\nclass Runner {\n    fun <T1, T2> exec(mode: Mode, producer: () -> T1, job: (T1) -> T2): Box<T2> = Box(job(producer()))\n}\n",
+        "import lib.*\n\nfun <X> pass(runner: Runner, x: X): X = runner.exec(Mode.SAFE, { x }) { it }.value\n\nfun box(): String = if (Runner().exec(Mode.SAFE, { 20 }) { it + 1 }.value == 21 && pass(Runner(), \"carried\") == \"carried\") \"OK\" else \"wrong\"\n",
+        "T2 is inferred from the lambda body that uses T1",
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries.
+const STATIC_C_FUNCTION_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun worker(data: COpaquePointer?): COpaquePointer? {
+    val total = data!!.reinterpret<IntVar>()
+    total.pointed.value = total.pointed.value + 40
+    return null
+}
+
+fun box(): String {
+    val total = nativeHeap.alloc<IntVar>()
+    val thread = nativeHeap.alloc<ULongVar>()
+    total.value = 2
+    if (pthread_create(thread.ptr, null, staticCFunction { data ->
+            val cell = data!!.reinterpret<IntVar>()
+            cell.pointed.value = cell.pointed.value * 10
+            null
+        }, total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    if (total.value != 20) return \"lambda: ${total.value}\"
+    if (pthread_create(thread.ptr, null, staticCFunction(::worker), total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    val result = total.value
+    nativeHeap.free(total)
+    nativeHeap.free(thread)
+    return if (result == 60) \"OK\" else \"reference: $result\"
+}
+";
+
+#[test]
+fn a_source_hands_c_a_static_c_function_from_a_lambda_and_from_a_function_reference() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_CONSUMER),
+        "OK\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`pthread_create` runs the entry of a lambda and of `::worker` as C calls it"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries. `pthread_create` here makes a thread the runtime
+// did not start, which enters Kotlin through the entry `staticCFunction` returns.
+const STATIC_C_FUNCTION_THREADS_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+
+val finished = AtomicInt(0)
+val kept = AtomicInt(0)
+
+@Suppress(\"RETURN_VALUE_NOT_USED\")
+fun churn(data: COpaquePointer?): COpaquePointer? {
+    var keep = ArrayList<String>()
+    for (i in 0 until 20000) {
+        keep.add(\"s\" + i)
+        if (keep.size > 100) keep = ArrayList()
+    }
+    kept.addAndGet(keep.size)
+    finished.incrementAndGet()
+    return null
+}
+
+fun box(): String {
+    val threads = nativeHeap.allocArray<ULongVar>(4)
+    for (i in 0 until 4) {
+        if (pthread_create(threads + i, null, staticCFunction(::churn), null) != 0) return \"create\"
+    }
+    for (i in 0 until 4) pthread_join(threads[i], null)
+    return \"finished=${finished.value} kept=${kept.value}\"
+}
+";
+
+#[test]
+fn several_threads_c_started_enter_kotlin_through_static_c_functions_and_allocate_concurrently() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_THREADS_CONSUMER),
+        "finished=4 kept=8\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_THREADS_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}finished=4 kept=8", krusty_native::BOX_RESULT_FRAME),
+        "each thread takes the mutator lock on entry, so their allocations and collections serialize"
+    );
+}
+
+// PLATFORM-SPECIFIC: `qsort` and `staticCFunction` are Kotlin/Native's posix binding and interop
+// library. The static runtime supplies `qsort` itself, so the program links no C library.
+const QSORT_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun compare(a: COpaquePointer?, b: COpaquePointer?): Int =
+    a!!.reinterpret<IntVar>().pointed.value - b!!.reinterpret<IntVar>().pointed.value
+
+fun box(): String {
+    val numbers = intArrayOf(5, 3, 9, 1, 7, -2, 0)
+    numbers.usePinned { pinned ->
+        qsort(pinned.addressOf(0), numbers.size.convert(), 4.convert(), staticCFunction { a, b ->
+            a!!.reinterpret<IntVar>().pointed.value - b!!.reinterpret<IntVar>().pointed.value
+        })
+    }
+    if (numbers.joinToString(\",\") != \"-2,0,1,3,5,7,9\") return \"lambda: ${numbers.joinToString(\",\")}\"
+    val descending = intArrayOf(5, 3, 9, 1)
+    descending.usePinned { pinned ->
+        qsort(pinned.addressOf(0), descending.size.convert(), 4.convert(), staticCFunction { a, b ->
+            b!!.reinterpret<IntVar>().pointed.value - a!!.reinterpret<IntVar>().pointed.value
+        })
+    }
+    if (descending.joinToString(\",\") != \"9,5,3,1\") return \"descending: ${descending.joinToString(\",\")}\"
+    val byReference = intArrayOf(4, 2, 8, 6)
+    byReference.usePinned { pinned ->
+        qsort(pinned.addressOf(0), byReference.size.convert(), 4.convert(), staticCFunction(::compare))
+    }
+    if (byReference.joinToString(\",\") != \"2,4,6,8\") return \"reference: ${byReference.joinToString(\",\")}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn qsort_sorts_through_a_static_c_function_comparator() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
+        return require("the Kotlin/Native distribution");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(official_program_output(&oracle, "", QSORT_CONSUMER), "OK\n");
+    let stock_posix = root
+        .join("klib/platform")
+        .join("linux_x64")
+        .join("org.jetbrains.kotlin.native.platform.posix");
+    let platform = krusty_native::PlatformLibraries::prebuilt(
+        krusty::kotlin_version::environment_release(),
+        target,
+    )
+    .expect("the carried platform libraries");
+    let objects = compile_consumer_with_platform(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(stock_posix)],
+        QSORT_CONSUMER,
+        &platform,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`qsort` orders an array through a staticCFunction comparator as kotlinc-native's program does"
     );
 }

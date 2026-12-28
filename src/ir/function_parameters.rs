@@ -335,6 +335,9 @@ pub struct FnParamInfo {
     pub expansion_modes: Vec<crate::types::InlineExpansionMode>,
     /// What each captured implicit receiver is, by its `CapturedReceiver` ordinal.
     pub captured_receivers: Vec<super::IrCapturedReceiver>,
+    /// The indices in `identities` of parameters a compiler plugin declared assignable, whether or
+    /// not a body assigns them: a declaration without a body still declares them so.
+    pub assignable: Vec<usize>,
 }
 
 impl FnParamInfo {
@@ -347,6 +350,7 @@ impl FnParamInfo {
             inline_modifiers: Vec::new(),
             expansion_modes: Vec::new(),
             captured_receivers: Vec::new(),
+            assignable: Vec::new(),
         }
     }
 
@@ -359,6 +363,7 @@ impl FnParamInfo {
             inline_modifiers: Vec::new(),
             expansion_modes: Vec::new(),
             captured_receivers: Vec::new(),
+            assignable: Vec::new(),
         }
     }
 
@@ -425,6 +430,14 @@ impl IrFile {
         self.facts(fid).params.as_ref()?.inherited_default_provider
     }
 
+    /// The indices of the parameters of `fid` a compiler plugin declared assignable.
+    pub fn declared_assignable_parameters(&self, fid: u32) -> &[usize] {
+        self.facts(fid)
+            .params
+            .as_ref()
+            .map_or(&[], |info| info.assignable.as_slice())
+    }
+
     /// The defaults `fid` declares itself: none when they were inherited through an override.
     pub fn declared_param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
         self.facts(fid)
@@ -449,6 +462,25 @@ impl IrFile {
             .zip(&info.inline_modifiers)
             .filter(|(identity, _)| !matches!(identity.role, IrParameterRole::ExtensionReceiver))
             .map(|(_, modifier)| *modifier)
+            .collect()
+    }
+
+    /// The values of `fid` that hold a `crossinline` parameter, numbered as its body numbers its
+    /// parameters: a member's dispatch receiver first, then every declared parameter in order,
+    /// the extension receiver among them.
+    pub fn crossinline_parameter_values(&self, fid: u32) -> Vec<u32> {
+        let Some(info) = self.facts(fid).params.as_ref() else {
+            return Vec::new();
+        };
+        let function = &self.functions[fid as usize];
+        let first = u32::from(function.dispatch_receiver.is_some() && !function.is_static);
+        info.inline_modifiers
+            .iter()
+            .enumerate()
+            .filter(|(_, modifier)| {
+                **modifier == crate::types::InlineParameterModifier::Crossinline
+            })
+            .map(|(position, _)| first + position as u32)
             .collect()
     }
 

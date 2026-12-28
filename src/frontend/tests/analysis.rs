@@ -1071,7 +1071,7 @@ fn unavailable_context_of_the_only_mapped_candidate_is_reported() {
         [
             "Conflicting overloads:\ncontext(scope: Scope) fun choose(other: Int): String",
             "Conflicting overloads:\ncontext(scope: Scope) fun choose(value: Int): Int",
-            "no context argument for 'scope: Scope' found.",
+            "No context argument for 'scope: Scope' found.",
         ]
     );
 }

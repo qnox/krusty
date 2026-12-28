@@ -1216,6 +1216,46 @@ fn narrowing_a_nullable_intersection_publishes_its_common_supertype() {
 }
 
 #[test]
+fn a_java_parameter_that_is_definitely_non_null_binds_its_variable_from_the_argument() {
+    let source = include_str!("box_regressions/javaOptionalOfInfersItsElement.kt");
+    common::expect_box_same_as_kotlinc(source, "java_optional_of_infers_its_element");
+}
+
+#[test]
+fn a_nullable_argument_leaves_a_definitely_non_null_java_parameter_uninferred() {
+    let source = "import java.util.Optional\n\
+                  fun use(x: String?) {\n\
+                  \x20   Optional.of(x)\n\
+                  }\n";
+    let result = common::compiler_diagnostics(&[("Main.kt", source)], &[common::stdlib_jar()]);
+    assert_eq!((result.krusty_code, result.reference_code), (1, 1));
+
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let positions = |errors: &[ObservedError]| {
+        errors
+            .iter()
+            .map(|error| (error.line, error.column))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| error.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "cannot infer type for type parameter 'T'. Specify it explicitly.",
+            "argument type mismatch: actual type is 'String?', but 'T & Any' was expected."
+        ]
+    );
+    assert_eq!(
+        positions(&krusty),
+        positions(&errors(&result.reference_stderr))
+    );
+    assert_eq!(positions(&krusty), [(3, 14), (3, 17)]);
+}
+
+#[test]
 fn a_function_value_over_a_rigid_type_parameter_is_not_a_concrete_function_type() {
     let source = "class ConfigBox<T>\n\
                   fun a(f: (ConfigBox<Int>) -> String): Int = 1\n\
@@ -1233,4 +1273,34 @@ fn a_function_value_over_a_rigid_type_parameter_is_not_a_concrete_function_type(
     krusty.extend(errors(&result.krusty_stdout));
     assert_eq!(krusty, expected);
     assert_eq!(errors(&result.reference_stderr), expected);
+}
+
+#[test]
+fn reified_class_literal_receiver_of_a_non_null_bound_follows_the_release() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    let source = r#"import kotlin.reflect.KClass
+class Kind<T>(val name: String?)
+val <T : Any> KClass<T>.kind: Kind<T> get() = Kind(simpleName)
+fun <U> nameOf(kind: Kind<U>): String? = kind.name
+inline fun <reified X> literalName(): String = nameOf(X::class.kind)!!
+"#;
+    let result = common::compiler_diagnostics(&[("ClassKind.kt", source)], &[common::stdlib_jar()]);
+    let code = common::for_reference(&[(KotlinVersion::V2_4_21, 1), (KotlinVersion::V2_5_0, 0)]);
+    assert_eq!(result.reference_code, code, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, code, "{}", result.krusty_stderr);
+    if code == 0 {
+        result.assert_identical_stderr("reified class literal receiver");
+    } else {
+        common::expect_identical_rejection(&result, "reified class literal receiver");
+        assert_eq!(
+            errors(&result.reference_stderr),
+            [ObservedError {
+                file: "ClassKind.kt".into(),
+                line: 5,
+                column: 64,
+                message: "candidate 'val <T : Any> KClass<T>.kind: Kind<T>' is inapplicable because of a receiver type mismatch.".into(),
+            }]
+        );
+    }
 }

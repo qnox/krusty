@@ -1607,7 +1607,7 @@ pub(super) fn check_and_dispatch_constructor_body(
                 }
                 crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer => {
                     let value = checker
-                        .value_at_selected_boundary(delegation.value, resolved.interface)
+                        .value_at_coerced_boundary(delegation.value, resolved.interface)
                         .map_err(CheckedBodyDriverFailure::Check)?;
                     let origin = checker
                         .expression_origin(delegation.value)

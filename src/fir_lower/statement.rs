@@ -289,6 +289,7 @@ impl BodyLowering<'_> {
         expression_id: FirExprId,
         statements: &[FirStatementId],
         result: Option<FirExprId>,
+        trailing_coercion: Option<super::expression::BottomAssertionCoercion>,
     ) -> Result<(ExprId, bool), FirLoweringFailure> {
         let mut lowered_statements = Vec::new();
         let mut folded_any = false;
@@ -318,7 +319,9 @@ impl BodyLowering<'_> {
                 lowered_statements.push(lowered);
             }
         }
-        let value = result.map(|result| self.expression(result)).transpose()?;
+        let value = result
+            .map(|result| self.lower_expression(result, trailing_coercion))
+            .transpose()?;
         if folded_any
             && lowered_statements.is_empty()
             && !self.body.is_postfix_update(expression_id)

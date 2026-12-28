@@ -32,6 +32,9 @@ pub(super) fn checked_call_result(
             .any(|identity| identity == formal.as_str()),
         _ => false,
     };
+    if written_at_the_top_type(declared, applied, serialized) {
+        return Ok(applied);
+    }
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
@@ -42,6 +45,31 @@ pub(super) fn checked_call_result(
         Ok(serialized)
     } else {
         Err(mismatch("a call is typed apart from its callee's result"))
+    }
+}
+
+/// Whether a result the callee declares as a type parameter (`CopyableThrowable<T>.createCopy():
+/// T?`) is serialized as the top type of its nullability. A call over a star-projected receiver
+/// (`CopyableThrowable<*>`) is typed by the capture of that star, which a self-bounded parameter
+/// (`T : CopyableThrowable<T>`) approximates to `Any?` in the producer's serialization although the
+/// applied type is the bound's own face. `Any?` admits every instantiation, so it admits the applied
+/// result, and the call keeps the applied type.
+fn written_at_the_top_type(declared: Ty, applied: Ty, serialized: Ty) -> bool {
+    matches!(declared.non_null().kind(), TyKind::TyParam(..))
+        && applied.is_nullable() == serialized.is_nullable()
+        && serialized.non_null() == Ty::obj("kotlin/Any")
+}
+
+/// The type of a call the KLIB serializes at `serialized` whose callee's checked result is
+/// `applied`: the applied one where the serialization is only the top type of the same
+/// nullability, which [`checked_call_result`] accepts for a type-parameter result.
+pub(super) fn narrowed_top_result(serialized: Ty, applied: Ty) -> Ty {
+    if applied.is_nullable() == serialized.is_nullable()
+        && serialized.non_null() == Ty::obj("kotlin/Any")
+    {
+        applied
+    } else {
+        serialized
     }
 }
 
@@ -122,9 +150,43 @@ fn writes_formal_arguments_as_one_representation(
                         (TyKind::TyParam(..), TyKind::OutProjection(inner)) => {
                             same_type(applied, inner)
                         }
+                        (TyKind::Fun(_), TyKind::OutProjection(inner)) => {
+                            approximates_starred_function(applied, inner, &same_type)
+                        }
                         (_, TyKind::StarProjection(_)) => true,
                         _ => false,
                     }
+            })
+}
+
+/// Whether `serialized` is the approximation of the function type `applied`, an argument the call
+/// applies over a receiver whose own arguments are stars: each parameter that mentions such a
+/// star is a capture in a contravariant position, which the approximation reads as `Nothing` (or
+/// leaves a star), and the whole argument is projected out. A parameter without a star is
+/// serialized as it is, and so is the result.
+fn approximates_starred_function(
+    applied: Ty,
+    serialized: Ty,
+    same_type: &impl Fn(Ty, Ty) -> bool,
+) -> bool {
+    let (TyKind::Fun(applied), TyKind::Fun(serialized)) = (applied.kind(), serialized.kind())
+    else {
+        return false;
+    };
+    applied.params.len() == serialized.params.len()
+        && applied.context_count == serialized.context_count
+        && applied.has_receiver == serialized.has_receiver
+        && applied.suspend == serialized.suspend
+        && same_type(applied.ret, serialized.ret)
+        && applied
+            .params
+            .iter()
+            .zip(serialized.params.iter())
+            .all(|(&applied, &serialized)| {
+                same_type(applied, serialized)
+                    || (applied.mentions_projection()
+                        && (serialized == Ty::Nothing
+                            || matches!(serialized.kind(), TyKind::StarProjection(_))))
             })
 }
 
@@ -491,6 +553,90 @@ mod tests {
         let plain = serializer(formal);
         assert_eq!(
             checked_call_result(plain, &[], applied, approximated, exact_type, &invariant),
+            Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a call is typed apart from its callee's result".to_owned(),
+            )),
+        );
+    }
+    #[test]
+    fn a_type_parameter_result_may_be_serialized_at_the_top_type() {
+        let exact_type = |left, right| left == right;
+        let any = Ty::obj("kotlin/Any");
+        let throwable = Ty::obj("kotlin/Throwable");
+        let formal = Ty::ty_param("T", throwable);
+        let result = |declared: Ty, applied: Ty, serialized: Ty| {
+            checked_call_result(declared, &[], applied, serialized, exact_type, &invariant)
+        };
+        // `createCopy(): T?` over a `CopyableThrowable<*>` is serialized `Any?`.
+        assert_eq!(
+            result(
+                Ty::nullable(formal),
+                Ty::nullable(throwable),
+                Ty::nullable(any)
+            ),
+            Ok(Ty::nullable(throwable))
+        );
+        // Neither another supertype, nor a lost nullability, nor a result no parameter declares.
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        assert_eq!(
+            result(
+                Ty::nullable(formal),
+                Ty::nullable(throwable),
+                Ty::nullable(Ty::obj("kotlin/CharSequence"))
+            ),
+            disagreement
+        );
+        assert_eq!(
+            result(Ty::nullable(formal), Ty::nullable(throwable), any),
+            disagreement
+        );
+        assert_eq!(
+            result(
+                Ty::nullable(throwable),
+                Ty::nullable(throwable),
+                Ty::nullable(any)
+            ),
+            disagreement
+        );
+    }
+
+    #[test]
+    fn a_function_argument_over_a_starred_receiver_may_be_serialized_approximated() {
+        let exact_type = |left, right| left == right;
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let star = Ty::star_projection(any);
+        let context = |argument| Ty::obj_args("fixture/Context", &[argument]);
+        let function =
+            |context, subject, ret| Ty::fun_with_shape(vec![context, subject], ret, 0, true, true);
+        let list = |element| Ty::obj_args("kotlin/collections/MutableList", &[element]);
+        let formal = Ty::ty_param("S", Ty::obj("kotlin/Any"));
+        // `interceptors(): MutableList<suspend Context<S>.(S) -> Unit>` over a `Pipeline<*>`.
+        let declared = list(function(context(formal), formal, Ty::Unit));
+        let applied = list(function(context(star), star, Ty::Unit));
+        let approximated = list(Ty::out_projection(function(Ty::Nothing, star, Ty::Unit)));
+        assert_eq!(
+            checked_call_result(declared, &[], applied, approximated, exact_type, &invariant),
+            Ok(approximated)
+        );
+        // The result of the function is not approximated.
+        let other_result = list(Ty::out_projection(function(Ty::Nothing, star, Ty::Int)));
+        assert_eq!(
+            checked_call_result(declared, &[], applied, other_result, exact_type, &invariant),
+            Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a call is typed apart from its callee's result".to_owned(),
+            )),
+        );
+        // Neither is a parameter the receiver's stars never reached.
+        let plain = list(function(context(Ty::String), Ty::String, Ty::Unit));
+        let wrong = list(Ty::out_projection(function(
+            Ty::Nothing,
+            Ty::Nothing,
+            Ty::Unit,
+        )));
+        assert_eq!(
+            checked_call_result(declared, &[], plain, wrong, exact_type, &invariant),
             Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a call is typed apart from its callee's result".to_owned(),
             )),

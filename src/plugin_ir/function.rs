@@ -1512,14 +1512,19 @@ pub(crate) fn external_callable_identity(
         .generic_sig
         .as_ref()
         .map_or(&[], |signature| &signature.formals);
-    let parameters = TypeParameters {
-        callable: formals,
-        class: class_record.as_ref().map(|(owner, classifier)| {
+    let enclosing: Vec<_> = class_record
+        .iter()
+        .map(|(owner, classifier)| {
             (
                 *owner,
                 &classifier.type_params()[..classifier.own_type_parameter_count],
             )
-        }),
+        })
+        .collect();
+    let parameters = TypeParameters {
+        callable: formals,
+        classes: &enclosing,
+        admitting_null: &[],
     };
     if let Some(property_id) = callable.external_property_identity {
         let Some(property) = platform.external_property(property_id) else {
@@ -1646,6 +1651,7 @@ fn conversion_kind(kind: &FirConversionKind) -> &'static str {
         FirConversionKind::Sam(_) => "SAM conversion",
         FirConversionKind::PlatformNarrowing { .. } => "platform-type narrowing",
         FirConversionKind::FunctionValue { .. } => "function value conversion",
+        FirConversionKind::BottomNotNullAssertion { .. } => "bottom not-null assertion narrowing",
         FirConversionKind::CoerceToUnit => "coercion to Unit",
     }
 }

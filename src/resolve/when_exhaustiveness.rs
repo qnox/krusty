@@ -39,14 +39,19 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         e: ExprId,
         branch_wanted: Wanted,
-        subject: Option<ExprId>,
-        arms: Vec<WhenArm>,
-        keyword_span: Span,
     ) -> Ty {
-        let Wanted {
-            expected,
-            value_required,
-        } = branch_wanted;
+        let Expr::When {
+            subject,
+            arms,
+            keyword_span,
+            ..
+        } = self.file.expr(e).clone()
+        else {
+            unreachable!("expr_inner_when is dispatched on a `when`");
+        };
+        let Wanted { expected, .. } = branch_wanted;
+        let value_required = branch_wanted.value_required;
+        let used_as_expression = self.file.used_as_expression(e);
         let t = {
             let subj_ty = subject.map(|s| self.expr(scope, s));
             let platform_subject = self.nullable_platform_when_subject(scope, subject.zip(subj_ty));
@@ -220,7 +225,9 @@ impl Checker<'_> {
                             this_narrow = guarded.this_narrow.or(this_narrow);
                         }
                         let body = c.with_this_narrow(this_narrow, |c| {
-                            c.joined_branch_result(scope, arm.body, branch_wanted, has_else)
+                            let actual =
+                                c.joined_branch_result(scope, arm.body, branch_wanted, has_else);
+                            c.branch_result_for_expected(scope, arm.body, actual, expected)
                         });
                         (body, this_narrow)
                     })
@@ -282,7 +289,11 @@ impl Checker<'_> {
                                 c.apply_narrowings(&arm_scope, &arm_casts, &arm_declined, false);
                                 c.clear_written_when_bindings(&arm_scope, &written_bindings);
                                 let ty = c.with_this_narrow(this_narrow, |c2| {
-                                    c2.expr_result(&arm_scope, body, Some(exp), value_required)
+                                    let actual =
+                                        c2.expr_result(&arm_scope, body, Some(exp), value_required);
+                                    c2.branch_result_for_expected(
+                                        &arm_scope, body, actual, expected,
+                                    )
                                 });
                                 let reads = c.local_edge_reads(&arm_scope, &locals, &entry_reads);
                                 let intersections = c.local_edge_intersections(&arm_scope, &locals);
@@ -308,6 +319,10 @@ impl Checker<'_> {
                 scope,
                 expected,
                 arm_results.iter().map(|record| (record.ty, record.body)),
+            );
+            self.record_conditional_flow_type(
+                e,
+                arm_results.iter().map(|record| (record.body, record.ty)),
             );
             self.complete_conditional_branches(
                 scope,
@@ -349,12 +364,12 @@ impl Checker<'_> {
                     crate::diag::names::NO_ELSE_IN_WHEN,
                     "'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).",
                 );
-                if value_required {
+                if used_as_expression {
                     Ty::Error
                 } else {
                     Ty::Unit
                 }
-            } else if value_required {
+            } else if used_as_expression {
                 self.diags.report_error(
                     keyword_span,
                     crate::diagnostic_wording::no_else_in_when(missing),

@@ -248,7 +248,7 @@ impl MethodNode {
             }
         };
 
-        let mut pool = SourcePool { pool, at: 0 };
+        let mut pool = SourcePool::new(pool);
         let mut nodes = Vec::with_capacity(starts.len() + labels.len() + after_line.len());
         for &pc in &starts {
             pool.at = pc;
@@ -334,7 +334,7 @@ impl Insn {
         if matches!(bytes[0], 0x99..=0xa8 | 0xaa | 0xab | 0xc6..=0xc9) {
             return Err(malformed(0, "a jump or switch needs its labels"));
         }
-        decode(bytes, 0, &SourcePool { pool, at: 0 }, &|_| {
+        decode(bytes, 0, &SourcePool::new(pool), &|_| {
             unreachable!("an instruction that is no jump or switch names no label")
         })
     }
@@ -464,9 +464,9 @@ fn decode(
             let (name, desc) = marker.method();
             Insn::Method {
                 op: 0xb8,
-                owner: CodegenMarker::OWNER.to_string(),
-                name: name.to_string(),
-                desc: desc.to_string(),
+                owner: CodegenMarker::OWNER.into(),
+                name: name.into(),
+                desc: desc.into(),
                 interface: false,
             }
         }

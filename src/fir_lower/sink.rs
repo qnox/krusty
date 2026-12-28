@@ -749,6 +749,21 @@ impl<'a> CommonIrBodySink<'a> {
         }
         self.ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
         attach_callable_generic_facts(index, declaration, function, self.ir);
+        let annotations = index
+            .declaration_applied_annotations(declaration)
+            .iter()
+            .filter_map(|application| {
+                index
+                    .checked_annotation_retention(application.annotation)
+                    .map(|retention| (application, retention))
+            })
+            .collect::<Vec<_>>();
+        if !annotations.is_empty() {
+            let annotations = crate::ir::DeclarationAnnotations::from_resolved(annotations);
+            if annotations.declares_annotations() {
+                self.ir.function_annotations.insert(function, annotations);
+            }
+        }
         self.ir
             .checked_callable_functions
             .insert(callable.id, function);
@@ -1731,6 +1746,7 @@ impl<'a> CommonIrBodySink<'a> {
             .map_or(OriginId::from_raw(0), |statement| statement.origin);
         let expected_result = self.ir.functions[function as usize].ret;
         let header_line = body.header_line();
+        let parameter_lines = body.parameter_lines().to_vec();
         let close_line = body.close_line();
         let lowered = lower_body_with_context(body, index, self.ir, &mut self.lowering_context)
             .map_err(FirFileLoweringFailure::Body)?;
@@ -1841,6 +1857,7 @@ impl<'a> CommonIrBodySink<'a> {
         if close_line != 0 {
             self.ir.function_position_mut(function).close_line = Some(close_line);
         }
+        self.ir.function_position_mut(function).parameter_lines = parameter_lines;
 
         self.attach_callable_defaults(
             callable,

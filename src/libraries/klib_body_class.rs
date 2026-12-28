@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::semantic::KotlinModality;
-use crate::types::{Ty, TypeName, TypeVariance};
+use crate::types::{Ty, TypeName, TypeVariance, Visibility};
 
 #[cfg(test)]
 pub(crate) mod test_fixture;
@@ -32,6 +32,11 @@ pub struct KlibBodyClassContract {
     pub(crate) is_external: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
+    /// Visibility recorded by the producer for that exact primary declaration.
+    pub(crate) primary_constructor_visibility: Option<Visibility>,
+    /// The class is private, or nested in a private class: no source names it, so only an exact
+    /// dependency identity reaches its members.
+    pub(crate) hidden: bool,
     /// Entries the provider paired after authenticating the plugin's parameter changes.
     pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
     /// For the generated companion of a Native interop struct, which has no body: what its
@@ -145,12 +150,11 @@ impl KlibBodyClassContract {
     }
 
     /// Whether a support unit emits this class's members as functions of their receiver value,
-    /// materializing no class: a final builtin type of the common type model that is not a value
-    /// class, whose values the target carries itself, `Array<T>` included. Such a member
+    /// materializing no class: a final builtin type of the common type model, whose values the
+    /// target carries itself, `Array<T>` and the unsigned value classes included. Such a member
     /// dispatches statically.
     pub(crate) fn emits_receiver_members(&self) -> bool {
         self.is_builtin_type()
-            && !self.is_value
             && self.kind == super::TypeKind::Class
             && self.modality == KotlinModality::Final
     }
@@ -189,7 +193,7 @@ impl KlibBodyClassContract {
             ) && !self.is_expect)
     }
 
-    /// Whether the class's own declaration creates every instance of it, through its private
+    /// Whether the class's own declaration creates every instance through its
     /// primary constructor: an object its one instance, an enum class each of its entries.
     pub(crate) fn declares_instances(&self) -> bool {
         matches!(self.kind, super::TypeKind::Object | super::TypeKind::Enum)

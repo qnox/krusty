@@ -22,6 +22,7 @@ mod arena_construction;
 #[cfg(test)]
 mod arena_fixtures;
 mod class_index;
+pub(crate) use class_index::ClassAt;
 mod declaration_facts;
 mod field_storage;
 mod module_trees;
@@ -34,6 +35,7 @@ mod tree_source;
 mod wire;
 
 pub use declaration_facts::PropertyFact;
+pub(crate) use module_trees::open_inlinable_declaration_trees_where;
 pub use module_trees::{
     open_declaration_trees, read_declaration_trees, read_declaration_trees_where,
     read_inlinable_declaration_trees, read_inlinable_declaration_trees_where, KlibIrModuleTrees,
@@ -43,7 +45,7 @@ pub use tree_decoding::KlibIrDeclarationTree;
 
 use wire::{
     declaration_index, entries, message, packed_field, read_per_file_table, required_bytes_field,
-    unique_bytes, unique_varint, BytesField, WireField,
+    unique_bytes, unique_varint, BytesField, Fields,
 };
 
 /// One literal expression stored as a parameter default in serialized KLIB IR.
@@ -496,7 +498,7 @@ fn decode_function(
     decoded: &mut KlibIrBodies,
 ) -> Result<(), KlibIrDecodeError> {
     let base_fields = message(base, "irDeclarations.knd", 0)?;
-    let declaration_base = unique_bytes(&base_fields, 1, "declaration base", "irDeclarations.knd")?
+    let declaration_base = unique_bytes(base_fields, 1, "declaration base", "irDeclarations.knd")?
         .ok_or_else(|| {
             KlibIrDecodeError::malformed(
                 "irDeclarations.knd",
@@ -510,7 +512,7 @@ fn decode_function(
         declaration_base.value_offset,
     )?;
     let symbol = unique_varint(
-        &declaration_fields,
+        declaration_fields,
         1,
         "declaration symbol",
         "irDeclarations.knd",
@@ -534,7 +536,7 @@ fn decode_function(
     let mut values = Vec::new();
     let mut parameter_symbols = Vec::new();
     let extension_receiver = if decode_inline {
-        unique_bytes(&base_fields, 5, "extension receiver", "irDeclarations.knd")?
+        unique_bytes(base_fields, 5, "extension receiver", "irDeclarations.knd")?
     } else {
         None
     };
@@ -546,7 +548,7 @@ fn decode_function(
     let mut has_unmodelled_receiver = false;
     if decode_inline {
         for receiver in base_fields
-            .iter()
+            .into_iter()
             .filter(|field| matches!(field.number, 4 | 9))
         {
             receiver.bytes("dispatch or context receiver", "irDeclarations.knd")?;
@@ -554,7 +556,7 @@ fn decode_function(
         }
     }
     let mut has_default = false;
-    for parameter in base_fields.iter().filter(|field| field.number == 6) {
+    for parameter in base_fields.into_iter().filter(|field| field.number == 6) {
         let parameter = parameter.bytes("regular value parameter", "irDeclarations.knd")?;
         let parameter_fields = message(parameter, "irDeclarations.knd", 0)?;
         if decode_inline {
@@ -563,7 +565,7 @@ fn decode_function(
             }
         }
         let body = unique_varint(
-            &parameter_fields,
+            parameter_fields,
             4,
             "parameter default body",
             "irDeclarations.knd",
@@ -601,7 +603,10 @@ fn decode_function(
         return Ok(());
     }
     let expected_parameters = usize::from(extension_receiver.is_some())
-        + base_fields.iter().filter(|field| field.number == 6).count();
+        + base_fields
+            .into_iter()
+            .filter(|field| field.number == 6)
+            .count();
     if parameter_symbols.len() != expected_parameters {
         return Ok(());
     }
@@ -616,7 +621,7 @@ fn decode_function(
             "inline declaration reuses a parameter symbol",
         ));
     }
-    let Some(body) = decode_inline_body(file, &base_fields, symbol, &parameter_symbols)? else {
+    let Some(body) = decode_inline_body(file, base_fields, symbol, &parameter_symbols)? else {
         return Ok(());
     };
     let Some(signature) = public_signature else {
@@ -628,16 +633,16 @@ fn decode_function(
 /// The symbol stored in an `IrDeclarationBase`, shared by functions and value parameters.
 fn declaration_symbol(declaration: &[u8]) -> Result<Option<u64>, KlibIrDecodeError> {
     let fields = message(declaration, "irDeclarations.knd", 0)?;
-    let Some(base) = unique_bytes(&fields, 1, "declaration base", "irDeclarations.knd")? else {
+    let Some(base) = unique_bytes(fields, 1, "declaration base", "irDeclarations.knd")? else {
         return Ok(None);
     };
     let fields = message(base.value, "irDeclarations.knd", base.value_offset)?;
-    unique_varint(&fields, 1, "declaration symbol", "irDeclarations.knd")
+    unique_varint(fields, 1, "declaration symbol", "irDeclarations.knd")
 }
 
 fn decode_inline_body(
     file: &IrFile<'_>,
-    base_fields: &[WireField<'_>],
+    base_fields: Fields<'_>,
     declaration: u64,
     parameters: &[u64],
 ) -> Result<Option<KlibIrInlineBody>, KlibIrDecodeError> {
@@ -660,12 +665,12 @@ fn decode_inline_body(
         )
     })?;
     let body_fields = message(body, "bodies.knb", 0)?;
-    let Some(block) = unique_bytes(&body_fields, 4, "block body", "bodies.knb")? else {
+    let Some(block) = unique_bytes(body_fields, 4, "block body", "bodies.knb")? else {
         return Ok(None);
     };
     let block_fields = message(block.value, "bodies.knb", block.value_offset)?;
     let mut statements = Vec::new();
-    for statement in block_fields.iter().filter(|field| field.number == 1) {
+    for statement in block_fields.into_iter().filter(|field| field.number == 1) {
         statements.push(statement.bytes("block statement", "bodies.knb")?);
     }
     match statements.as_slice() {
@@ -696,7 +701,7 @@ fn decode_inline_body(
 
 fn statement_expression(statement: &[u8]) -> Result<Option<&[u8]>, KlibIrDecodeError> {
     let fields = message(statement, "bodies.knb", 0)?;
-    Ok(unique_bytes(&fields, 3, "statement expression", "bodies.knb")?.map(|field| field.value))
+    Ok(unique_bytes(fields, 3, "statement expression", "bodies.knb")?.map(|field| field.value))
 }
 
 fn expression_operation<'a>(
@@ -705,7 +710,7 @@ fn expression_operation<'a>(
     let fields = message(expression, "bodies.knb", 0)?;
     let mut operation = None;
     for field in fields
-        .iter()
+        .into_iter()
         .filter(|field| (5..=44).contains(&field.number))
     {
         let value = field.bytes("expression operation", "bodies.knb")?;
@@ -740,10 +745,10 @@ fn returned_value(statement: &[u8], declaration: u64) -> Result<Option<&[u8]>, K
         return Ok(None);
     }
     let fields = message(value.value, "bodies.knb", value.value_offset)?;
-    if unique_varint(&fields, 1, "return target", "bodies.knb")? != Some(declaration) {
+    if unique_varint(fields, 1, "return target", "bodies.knb")? != Some(declaration) {
         return Ok(None);
     }
-    Ok(unique_bytes(&fields, 2, "returned value", "bodies.knb")?.map(|field| field.value))
+    Ok(unique_bytes(fields, 2, "returned value", "bodies.knb")?.map(|field| field.value))
 }
 
 fn get_value(expression: &[u8]) -> Result<Option<u64>, KlibIrDecodeError> {
@@ -754,7 +759,7 @@ fn get_value(expression: &[u8]) -> Result<Option<u64>, KlibIrDecodeError> {
         return Ok(None);
     }
     let fields = message(value.value, "bodies.knb", value.value_offset)?;
-    unique_varint(&fields, 1, "read value", "bodies.knb")
+    unique_varint(fields, 1, "read value", "bodies.knb")
 }
 
 fn parameter_ordinal(parameters: &[u64], symbol: u64) -> Option<usize> {
@@ -774,17 +779,17 @@ fn decode_invocation(
         return Ok(None);
     }
     let fields = message(call.value, "bodies.knb", call.value_offset)?;
-    if fields.iter().any(|field| field.number == 3) {
+    if fields.into_iter().any(|field| field.number == 3) {
         return Ok(None);
     }
-    let Some(symbol) = unique_varint(&fields, 1, "called declaration", "bodies.knb")? else {
+    let Some(symbol) = unique_varint(fields, 1, "called declaration", "bodies.knb")? else {
         return Ok(None);
     };
     let Some(callee) = file.public_signature_for(symbol, "inline call")? else {
         return Ok(None);
     };
     let mut arguments = Vec::new();
-    for argument in fields.iter().filter(|field| field.number == 5) {
+    for argument in fields.into_iter().filter(|field| field.number == 5) {
         let expression = argument.bytes("call argument", "bodies.knb")?;
         let Some(symbol) = get_value(expression)? else {
             return Ok(None);
@@ -810,7 +815,7 @@ fn decode_constant(
     body: &[u8],
 ) -> Result<Option<KlibIrConstant>, KlibIrDecodeError> {
     let body_fields = message(body, "bodies.knb", 0)?;
-    let Some(literal) = unique_bytes(&body_fields, 5, "constant expression", "bodies.knb")? else {
+    let Some(literal) = unique_bytes(body_fields, 5, "constant expression", "bodies.knb")? else {
         return Ok(None);
     };
     decode_literal(
@@ -822,7 +827,7 @@ fn decode_constant(
 /// Decode an `IrConst` message's one literal. `Ok(None)` is a message with no literal field.
 fn decode_literal(
     strings: &[String],
-    fields: Vec<WireField<'_>>,
+    fields: Fields<'_>,
 ) -> Result<Option<KlibIrConstant>, KlibIrDecodeError> {
     let mut constant = None;
     for field in fields {

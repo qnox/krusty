@@ -592,12 +592,32 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
     match (sub.kind(), sup.kind()) {
         // A nominal function value reaches the declared FunctionN/SuspendFunctionN application
         // of the requested signature through the same applied hierarchy and variance relation.
-        (TyKind::Obj(_, _), TyKind::Fun(_)) => obj_assignable(
-            cx,
-            oracle,
-            sub,
-            crate::libraries::function_classifiers::supertype_classifier(sup),
-        ),
+        (TyKind::Obj(_, _), TyKind::Fun(target)) => {
+            obj_assignable(
+                cx,
+                oracle,
+                sub,
+                crate::libraries::function_classifiers::supertype_classifier(sup),
+            ) || (
+                // A value of a class that implements a regular function type converts to the
+                // suspend function type at an assignment or call site, as the function type does.
+                cx.allow_suspend_conversion && target.suspend && {
+                    let regular = Ty::fun_with_shape(
+                        target.params.clone(),
+                        target.ret,
+                        target.context_count,
+                        target.has_receiver,
+                        false,
+                    );
+                    obj_assignable(
+                        cx,
+                        oracle,
+                        sub,
+                        crate::libraries::function_classifiers::supertype_classifier(regular),
+                    )
+                }
+            )
+        }
         (TyKind::Fun(a), TyKind::Fun(b)) => {
             a.params.len() == b.params.len()
                 // Suspend conversion can admit a value at an assignment or call site.
@@ -944,6 +964,19 @@ fn same_flexible_type_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
         }
         (TyKind::PlatformNullable(inner), _) => flexible_bound_matches(comparison, inner, right),
         (_, TyKind::PlatformNullable(inner)) => flexible_bound_matches(comparison, inner, left),
+        // A Java type variable written as a classifier argument (`Key<T!>`) is the parameter whose
+        // occurrence bound is platform: it spans `T & Any` to `T?`, so it is the same argument as
+        // the parameter spelled with either nullability.
+        (TyKind::TyParam(name, bound), _)
+            if bound.is_platform_nullable() && names_parameter_either_way(name, right) =>
+        {
+            true
+        }
+        (_, TyKind::TyParam(name, bound))
+            if bound.is_platform_nullable() && names_parameter_either_way(name, left) =>
+        {
+            true
+        }
         (TyKind::MutabilityFlexible(left), TyKind::MutabilityFlexible(right)) => {
             same_type_argument_with(comparison, left, right)
         }
@@ -953,6 +986,16 @@ fn same_flexible_type_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
         (_, TyKind::MutabilityFlexible(inner)) => mutability_bound_matches(comparison, inner, left),
         _ => same_type_argument_with(comparison, left, right),
     }
+}
+
+/// Whether `ty` is the type parameter `name` or its nullable face, whatever occurrence bound it
+/// carries.
+fn names_parameter_either_way(name: crate::types::TyParamName, ty: Ty) -> bool {
+    let parameter = match ty.kind() {
+        TyKind::Nullable(inner) => inner,
+        _ => ty,
+    };
+    matches!(parameter.kind(), TyKind::TyParam(other, _) | TyKind::Var(other, _) if other == name)
 }
 
 /// `other` matches `inner` at either bound of its flexible interval: the retained lower bound,

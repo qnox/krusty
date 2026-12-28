@@ -100,6 +100,8 @@ mod tests {
         assert_allowed_crate_modules_in_tree(
             "src/backend",
             &[
+                // A dependency declaration's contract is the common contract model.
+                "contracts",
                 "diag",
                 "fir",
                 "frontend",
@@ -928,6 +930,9 @@ mod tests {
         // provider (`symbol_source`) and consumes the class hierarchy facts frozen by resolution.
         let allowed = [
             "assignable",
+            // A library body's contract is the common contract model the provider decodes, a
+            // leaf data module over `types`.
+            "contracts",
             // A library body's cast plans its erasure with the rule the resolver plans a source
             // cast with.
             "erased_upper_bound",
@@ -1535,11 +1540,12 @@ mod tests {
         // `fx_hash` is the standard hash map and set with a fixed hasher, `archive` opens a zip
         // file, and `worker_cells` is interior mutability threads can share: using any of them is
         // no more a dependency on another compiler layer than using `std::collections`, the `zip`
-        // crate or `std::cell` is.
+        // crate or `std::cell` is. `trace` is the diagnostics facility every layer reports
+        // through, so a phase stopwatch from it is no layer dependency either.
         let allowed: BTreeSet<_> = allowed
             .iter()
             .copied()
-            .chain(["fx_hash", "archive", "worker_cells"])
+            .chain(["fx_hash", "archive", "worker_cells", "trace"])
             .collect();
         let actual = crate_modules(&text);
         let offenders: Vec<_> = actual

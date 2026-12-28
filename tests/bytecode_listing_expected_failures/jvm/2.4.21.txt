@@ -8,7 +8,6 @@ annotations/internalPropertyOrTypealias.kt
 annotations/kt62788.kt
 annotations/kt9320.kt
 annotations/literals.kt
-annotations/localClassWithCapturedParams.kt
 annotations/onProperties.kt
 annotations/onReceiver.kt
 annotations/repeatable/javaAnnotation.kt
@@ -25,9 +24,6 @@ collectionStubs/abstractStubSignatures/iterable.kt
 collectionStubs/abstractStubSignatures/specializedGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMutableMap.kt
-collectionStubs/collectionByDelegation.kt
-collectionStubs/collectionByDelegation2.kt
-collectionStubs/collectionByDelegation3.kt
 collectionStubs/extendingAbstractCollection.kt
 collectionStubs/inheritingFromAbstractMutableList.kt
 collectionStubs/intArrayList.kt
@@ -57,7 +53,6 @@ deserializeLambdaMethod.kt
 fileClassWithPrivateDeclarationsOnly_after.kt
 inline/InlineOnlyMultifile.kt
 inline/InlineOnlyPropertyMultifile.kt
-inline/enclosingInfo/crossinlineLambdaChain.kt
 inline/inlineOnly.kt
 inline/inlineOnlyProperty.kt
 inline/simpleNamed.kt
@@ -89,7 +84,6 @@ jvm8/defaults/enable/specialization/primitiveAndNullable.kt
 jvmOverloadsExternal.kt
 jvmStatic/jvmStaticExternal.kt
 kt45853.kt
-localFunctions/inInitBlock.kt
 main/multifileSuspend.kt
 main/suspendMain.kt
 multifileClasses/jvmSynthetic.kt
