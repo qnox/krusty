@@ -4,7 +4,7 @@ use crate::libraries::function_classifiers;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExpr, KlibIrExprId, KlibIrExprKind,
     KlibIrFunctionId, KlibIrMemberAccess, KlibIrNullability, KlibIrParameter, KlibIrStatement,
-    KlibIrType,
+    KlibIrType, KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind};
@@ -198,7 +198,7 @@ pub(super) fn declaration_reference<'a>(
     }
     for (value, parameter) in values.iter().zip(parameters) {
         let value = (*value)?;
-        if !reads_parameter(arena, value, parameter)
+        if !reads_parameter_widened(arena, value, parameter)
             || (constructor || private_generic) && arena.expr(value).ty != Some(parameter.ty)
         {
             return None;
@@ -212,6 +212,24 @@ pub(super) fn declaration_reference<'a>(
         receiver,
         dispatch,
     })
+}
+
+/// A forwarded value is the wrapper's parameter itself or that parameter implicitly widened to
+/// the declaration's parameter type, as a reference to `CharSequence.isNotEmpty` written for a
+/// `StringBuilder` receiver forwards it.
+fn reads_parameter_widened(
+    arena: &KlibIrArena,
+    value: KlibIrExprId,
+    parameter: &KlibIrParameter,
+) -> bool {
+    match &arena.expr(value).kind {
+        KlibIrExprKind::TypeOperator {
+            operator: KlibIrTypeOperator::ImplicitCast,
+            argument,
+            ..
+        } => reads_parameter(arena, *argument, parameter),
+        _ => reads_parameter(arena, value, parameter),
+    }
 }
 
 fn reads_parameter(arena: &KlibIrArena, value: KlibIrExprId, parameter: &KlibIrParameter) -> bool {
