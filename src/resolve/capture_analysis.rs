@@ -542,16 +542,30 @@ fn lexical_uses_any(
         {
             return true;
         }
+        // Initializers and `init` blocks also see every primary-constructor parameter, whether or
+        // not it declares a property.
+        let mut initialization_active = class_active.clone();
+        for parameter in class.context_params.iter() {
+            initialization_active.names.remove(&parameter.name);
+        }
+        for parameter in &class.props {
+            initialization_active.names.remove(&parameter.name);
+        }
         for step in &class.init_order {
             if let ClassInit::Block(body) = step {
-                if expression_uses(file, *body, &class_active) {
+                if expression_uses(file, *body, &initialization_active) {
                     return true;
                 }
             }
         }
         for property in &class.body_props {
-            let mut initializer_active = class_active.clone();
-            if active.names.contains(&property.name) {
+            let mut initializer_active = initialization_active.clone();
+            if active.names.contains(&property.name)
+                && !class
+                    .props
+                    .iter()
+                    .any(|parameter| parameter.name == property.name)
+            {
                 initializer_active.names.insert(property.name.clone());
             }
             if property
@@ -562,16 +576,27 @@ fn lexical_uses_any(
             {
                 return true;
             }
-            for body in property.getter.iter().chain(
-                property
-                    .setter
-                    .iter()
-                    .filter_map(|setter| setter.body.as_ref()),
-            ) {
-                let (FunBody::Expr(body) | FunBody::Block(body)) = body else {
-                    continue;
-                };
-                if expression_uses(file, *body, &class_active) {
+            // An accessor's body sees the property's context values, and a setter's also its
+            // parameter, so none of those names reads an enclosing value.
+            let mut accessor_active = class_active.clone();
+            for parameter in &property.context_params {
+                if parameter.name != "_" {
+                    accessor_active.names.remove(&parameter.name);
+                }
+            }
+            if let Some(FunBody::Expr(body) | FunBody::Block(body)) = &property.getter {
+                if expression_uses(file, *body, &accessor_active) {
+                    return true;
+                }
+            }
+            let Some(setter) = &property.setter else {
+                continue;
+            };
+            if let Some(FunBody::Expr(body) | FunBody::Block(body)) = &setter.body {
+                accessor_active
+                    .names
+                    .remove(&crate::ast::setter_param_or_value(setter.param.as_ref()));
+                if expression_uses(file, *body, &accessor_active) {
                     return true;
                 }
             }

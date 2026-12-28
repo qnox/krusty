@@ -3,7 +3,20 @@
 
 fun shadowed(s: String, t: String): String {
     class Holder {
+        inner class Sized(t: String) {
+            val length = t.length
+
+            init {
+                check(t.length == length)
+            }
+        }
+
         inner class Item {
+            var stored: String = ""
+                set(s) {
+                    field = s
+                }
+
             fun echo(s: String): String = "$s"
 
             inner class Part {
@@ -16,7 +29,10 @@ fun shadowed(s: String, t: String): String {
             }
         }
     }
-    return Holder().Item().echo(s) + Holder().Item().Part().echo("") + Holder().Item().Part().local()
+    val item = Holder().Item()
+    item.stored = s
+    check(Holder().Sized(s).length == 1)
+    return item.stored + Holder().Item().Part().echo("") + Holder().Item().Part().local()
 }
 
 fun captured(s: String): String {

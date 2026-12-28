@@ -15,6 +15,7 @@ fn a_shadowed_enclosing_name_is_not_captured_like_kotlinc() {
             "ShadowedInInnerKt$shadowed$Holder",
             "ShadowedInInnerKt$shadowed$Holder$Item",
             "ShadowedInInnerKt$shadowed$Holder$Item$Part",
+            "ShadowedInInnerKt$shadowed$Holder$Sized",
             "ShadowedInInnerKt$captured$Holder",
             "ShadowedInInnerKt$captured$Holder$Item",
         ],
