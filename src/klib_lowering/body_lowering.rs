@@ -510,8 +510,8 @@ pub(super) trait CallLinker {
     fn inherited_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
-    ) -> Option<crate::metadata::klib_ir::KlibIrSignature> {
-        None
+    ) -> Result<Option<crate::metadata::klib_ir::KlibIrSignature>, KlibBodyDeclineReason> {
+        Ok(None)
     }
 
     /// The function a file-local call invokes: a top-level function private to the lowered
@@ -523,6 +523,15 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
         Ok(None)
+    }
+
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
     }
 
     fn link_local_function(
