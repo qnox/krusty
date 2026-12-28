@@ -1609,6 +1609,59 @@ impl ProductionSignatureSemantics<'_> {
         receivers
     }
 
+    /// The member extension `spelling` selected on the first implicit dispatch receiver that
+    /// declares one, with its result demanded when the declaration still has to infer it.
+    pub(super) fn dispatched_member_extension_call(
+        &self,
+        scope: crate::fir::SignatureScope,
+        origin: crate::fir::OriginId,
+        extension_receiver: Ty,
+        spelling: &str,
+        arguments: SignatureMemberExtensionArguments<'_>,
+        constraint: super::super::CallResultConstraint,
+        selection: super::super::MemberExtensionSelection,
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<
+        Option<(crate::fir::ResolvedTy, Option<crate::fir::DeclarationId>)>,
+        crate::fir::DiagnosticId,
+    > {
+        for dispatch_receiver in self.signature_dispatch_receivers(scope) {
+            let (result, declaration) = match self.signature_member_extension_call(
+                scope,
+                extension_receiver,
+                dispatch_receiver,
+                spelling,
+                arguments,
+                constraint,
+                selection,
+            ) {
+                SignatureMemberExtensionCallSelection::Selected {
+                    result,
+                    declaration,
+                } => (result, declaration),
+                SignatureMemberExtensionCallSelection::None(_) => continue,
+                SignatureMemberExtensionCallSelection::Ambiguous(_) => {
+                    return Err(self.record_ambiguous_member(scope.owner, origin, spelling));
+                }
+            };
+            crate::trace_compiler!(
+                "signature",
+                "member extension selected name={spelling} extension={extension_receiver:?} dispatch={dispatch_receiver:?} declaration={declaration:?}",
+            );
+            let inferred = declaration.filter(|&declaration| {
+                self.headers
+                    .stub(declaration)
+                    .is_some_and(|stub| stub.signature_inference.is_some())
+            });
+            let result = match inferred {
+                Some(declaration) => demand(declaration)?.result,
+                None => Self::resolved(result)?,
+            };
+            return Ok(Some((result, declaration)));
+        }
+        Ok(None)
+    }
+
     /// Dispatch receivers visible to member-extension selection at this signature site. Runtime
     /// implicit receivers keep their scope-tower priority; lexically enclosing companions follow
     /// because their members are in scope without an enclosing instance.
