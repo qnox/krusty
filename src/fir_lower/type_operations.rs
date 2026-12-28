@@ -10,7 +10,7 @@ use crate::ir::admits_null_at_runtime;
 
 /// What a run-time type operation names for `target`: `T & Any` is tested through `T`'s compact
 /// non-null face, which a reified `T`'s substitution and marker read.
-pub(super) fn runtime_type_operand(target: Ty) -> Ty {
+fn runtime_type_operand(target: Ty) -> Ty {
     match target.kind() {
         TyKind::DefinitelyNotNull(parameter) => parameter.definitely_non_null(),
         TyKind::Nullable(inner) => Ty::nullable(runtime_type_operand(inner)),
