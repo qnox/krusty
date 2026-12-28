@@ -31,16 +31,21 @@ pub(super) enum Placement {
     },
 }
 
-impl BodyLowering<'_, '_, '_> {
-    /// The constructions in `body` whose object may live in this frame, each with the local it
-    /// initializes.
-    pub(super) fn frame_constructions(&self, body: ExprId) -> HashMap<ExprId, u32> {
-        let ir = self.file.ir;
-        // Each local's declarations, its uses with the node that reads them, and whether anything
-        // assigns it.
+/// What one walk over a function body learns about its locals: every declaration, every read with
+/// the node that reads it, and which locals are assigned after they are declared.
+pub(super) struct LocalUses {
+    declarations: HashMap<u32, Vec<Option<ExprId>>>,
+    uses: HashMap<u32, Vec<(ExprId, ExprId)>>,
+    assigned: HashSet<u32>,
+    types: HashMap<u32, Ty>,
+}
+
+impl LocalUses {
+    pub(super) fn of(ir: &krusty::ir::IrFile, body: ExprId) -> Self {
         let mut declarations: HashMap<u32, Vec<Option<ExprId>>> = HashMap::default();
         let mut uses: HashMap<u32, Vec<(ExprId, ExprId)>> = HashMap::default();
         let mut assigned: HashSet<u32> = HashSet::default();
+        let mut types: HashMap<u32, Ty> = HashMap::default();
         let mut pending = vec![body];
         let mut seen = HashSet::default();
         while let Some(parent) = pending.pop() {
@@ -48,8 +53,11 @@ impl BodyLowering<'_, '_, '_> {
                 continue;
             }
             match ir.expr(parent) {
-                IrExpr::Variable { index, init, .. } => {
+                IrExpr::Variable {
+                    index, init, ty, ..
+                } => {
                     declarations.entry(*index).or_default().push(*init);
+                    types.insert(*index, *ty);
                 }
                 IrExpr::SetValue { var, .. } => {
                     assigned.insert(*var);
@@ -118,17 +126,17 @@ impl BodyLowering<'_, '_, '_> {
         locals: &LocalUses,
     ) -> HashMap<ExprId, u32> {
         let mut constructions = HashMap::default();
-        for (slot, inits) in declarations {
+        for (&slot, inits) in &locals.declarations {
             let [Some(construction)] = inits[..] else {
                 continue;
             };
             let Some(class) = frame_class(self.file, construction) else {
                 continue;
             };
-            if assigned.contains(&slot) {
+            if locals.assigned.contains(&slot) {
                 continue;
             }
-            let only_fields_read = uses.get(&slot).is_none_or(|uses| {
+            let only_fields_read = locals.uses.get(&slot).is_none_or(|uses| {
                 uses.iter()
                     .all(|&(read, reader)| self.reads_a_field(reader, read, class))
             });
@@ -136,6 +144,7 @@ impl BodyLowering<'_, '_, '_> {
                 constructions.insert(construction, slot);
             }
         }
+        let _ = body;
         constructions
     }
 
