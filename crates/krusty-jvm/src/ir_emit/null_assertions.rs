@@ -27,6 +27,29 @@ impl Emitter<'_> {
     }
 
     /// Check the reference on top of the stack against null, leaving it in place.
+    /// Read the temporary of an unnamed check, at the line kotlinc gives the check of a block's
+    /// result: the last value the block dropped, ahead of the temporary's read. Returns whether the
+    /// read was emitted.
+    pub(super) fn emit_check_read_at_dropped_value_line(
+        &mut self,
+        operand: ExprId,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let krusty::ir::IrExpr::GetValue(local) = self.ir.expr(operand) else {
+            return false;
+        };
+        let Some(line) = self.discarded_values.of_local(*local) else {
+            return false;
+        };
+        let Some(&(slot, jt)) = self.slots.get(local) else {
+            return false;
+        };
+        code.mark_line(line);
+        self.discarded_values.checked_at_a_line(*local);
+        self.load_constructor_value(*local, jt, slot, code);
+        true
+    }
+
     pub(super) fn emit_null_assertion_check(
         &mut self,
         expression: ExprId,
