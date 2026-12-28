@@ -176,6 +176,9 @@ pub struct FirPlatformNarrowing {
     pub kotlin_property: Option<Box<str>>,
     /// The consumer the narrowed value reaches.
     pub site: FirPlatformNarrowingSite,
+    /// The line of the last smart-cast read inside the checked expression, where kotlinc marks the
+    /// check when that is not the line the expression ended its own on.
+    pub smart_cast_line: Option<u32>,
 }
 
 /// Where a narrowed platform value is consumed. kotlinc's `-Xno-receiver-assertions` removes the
