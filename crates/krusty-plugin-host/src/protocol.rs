@@ -671,6 +671,7 @@ mod tests {
             visibility: Visibility::Internal,
             modality: Some(Modality::Open),
             annotations: vec![],
+            type_parameters: vec![],
             supertypes: vec![],
             members: vec![MemberHeader {
                 kind: MemberKind::Var,
@@ -679,6 +680,11 @@ mod tests {
                 modality: None,
                 is_override: true,
                 annotations: vec![],
+                type_parameters: vec![],
+                context_parameters: vec![],
+                receiver: None,
+                parameters: vec![],
+                ty: None,
             }],
         };
         let mut frame = Vec::new();
@@ -693,6 +699,11 @@ mod tests {
                     modality: None,
                     is_override: false,
                     annotations: vec![],
+                    type_parameters: vec![],
+                    context_parameters: vec![],
+                    receiver: None,
+                    parameters: vec![],
+                    ty: None,
                 },
             }],
         };
@@ -704,15 +715,19 @@ mod tests {
         expected.push(1);
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "Service");
-        expected.extend_from_slice(&[1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        expected.extend_from_slice(&[1, 1, 2]);
+        // No annotations, type parameters or supertypes, and one member.
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         expected.push(2);
         put_str(&mut expected, "run");
         expected.extend_from_slice(&[3, 0, 1, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "demo");
         expected.push(0);
         put_str(&mut expected, "top");
         expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let mut framed = (expected.len() as u32).to_be_bytes().to_vec();
         framed.extend(expected);
         assert_eq!(frame, framed);

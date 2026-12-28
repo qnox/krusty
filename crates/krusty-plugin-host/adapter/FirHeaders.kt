@@ -79,6 +79,24 @@ import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
 import org.jetbrains.kotlin.fir.types.classId
 import org.jetbrains.kotlin.fir.types.coneType
 import org.jetbrains.kotlin.fir.types.constructClassLikeType
+import org.jetbrains.kotlin.fir.declarations.FirTypeParameter
+import org.jetbrains.kotlin.fir.declarations.FirValueParameterKind
+import org.jetbrains.kotlin.fir.declarations.builder.buildValueParameter
+import org.jetbrains.kotlin.fir.declarations.builder.buildReceiverParameter
+import org.jetbrains.kotlin.fir.declarations.builder.buildTypeParameter
+import org.jetbrains.kotlin.fir.expressions.builder.buildExpressionStub
+import org.jetbrains.kotlin.fir.symbols.impl.FirTypeParameterSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirValueParameterSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirReceiverParameterSymbol
+import org.jetbrains.kotlin.fir.types.ConeAttributes
+import org.jetbrains.kotlin.fir.types.ConeKotlinType
+import org.jetbrains.kotlin.fir.types.ConeKotlinTypeProjectionIn
+import org.jetbrains.kotlin.fir.types.ConeKotlinTypeProjectionOut
+import org.jetbrains.kotlin.fir.types.ConeStarProjection
+import org.jetbrains.kotlin.fir.types.FirTypeRef
+import org.jetbrains.kotlin.fir.types.constructType
+import org.jetbrains.kotlin.fir.types.impl.FirImplicitTypeRefImplWithoutSource
+import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
@@ -101,7 +119,8 @@ internal class ClassHeader(
     val visibility: Visibility,
     val modality: Modality?,
     val annotations: List<ClassId>,
-    val supertypes: List<ClassId>,
+    val typeParameters: List<TypeParameterHeader>,
+    val supertypes: List<TypeIdentity>,
     val members: List<MemberHeader>,
 )
 
@@ -113,6 +132,27 @@ internal class MemberHeader(
     val visibility: Visibility,
     val modality: Modality?,
     val isOverride: Boolean,
+    val annotations: List<ClassId>,
+    val typeParameters: List<TypeParameterHeader>,
+    val contextParameters: List<ParameterHeader>,
+    val receiver: TypeIdentity?,
+    val parameters: List<ParameterHeader>,
+    /** Null where the declaration has no type before inference. */
+    val type: TypeIdentity?,
+)
+
+internal class TypeParameterHeader(
+    val name: String,
+    val variance: Variance,
+    val reified: Boolean,
+    val bounds: List<TypeIdentity>,
+)
+
+internal class ParameterHeader(
+    val name: String,
+    val type: TypeIdentity,
+    val vararg: Boolean,
+    val hasDefault: Boolean,
     val annotations: List<ClassId>,
 )
 
@@ -177,7 +217,8 @@ private fun DataInputStream.readClassHeaders(): List<ClassHeader> = readList {
         visibility = readVisibility(),
         modality = readModality(),
         annotations = readList { readClassId() },
-        supertypes = readList { readClassId() },
+        typeParameters = readList { readTypeParameter() },
+        supertypes = readList { readType() },
         members = readList { readMemberHeader() },
     )
 }
@@ -195,6 +236,31 @@ private fun DataInputStream.readMemberHeader() = MemberHeader(
     visibility = readVisibility(),
     modality = readModality(),
     isOverride = readBoolean(),
+    annotations = readList { readClassId() },
+    typeParameters = readList { readTypeParameter() },
+    contextParameters = readList { readParameter() },
+    receiver = if (readBoolean()) readType() else null,
+    parameters = readList { readParameter() },
+    type = if (readBoolean()) readType() else null,
+)
+
+private fun DataInputStream.readTypeParameter() = TypeParameterHeader(
+    name = readString(),
+    variance = when (val tag = readByte().toInt()) {
+        0 -> Variance.INVARIANT
+        1 -> Variance.IN_VARIANCE
+        2 -> Variance.OUT_VARIANCE
+        else -> throw Refused("unknown variance $tag")
+    },
+    reified = readBoolean(),
+    bounds = readList { readType() },
+)
+
+private fun DataInputStream.readParameter() = ParameterHeader(
+    name = readString(),
+    type = readType(),
+    vararg = readBoolean(),
+    hasDefault = readBoolean(),
     annotations = readList { readClassId() },
 )
 
@@ -312,6 +378,81 @@ private fun krustySource(start: Int, end: Int): KtLightSourceElement {
 
 private fun coneType(id: ClassId) = id.constructClassLikeType(ConeTypeProjection.EMPTY_ARRAY, false)
 
+private val EXTENSION_FUNCTION_TYPE = ClassId(FqName("kotlin"), Name.identifier("ExtensionFunctionType"))
+
+/**
+ * Builds the types of one request's headers. A type parameter is found by the declaration that owns
+ * it: a class by its header's id, the callable being built by the symbols passed to [of].
+ */
+private class Types(
+    private val classType: (ClassId, Array<ConeTypeProjection>, Boolean, ConeAttributes) -> ConeKotlinType,
+    private val classParameters: Map<ClassId, List<FirTypeParameterSymbol>>,
+) {
+    fun of(type: TypeIdentity, callable: List<FirTypeParameterSymbol> = emptyList()): ConeKotlinType {
+        val attributes = when {
+            type.annotations.isEmpty() -> ConeAttributes.Empty
+            type.annotations.map { it.classId } == listOf(EXTENSION_FUNCTION_TYPE) -> ConeAttributes.WithExtensionFunctionType
+            else -> throw Refused("the plugin host cannot build annotated types yet: ${type.annotations.joinToString()}")
+        }
+        return when (type) {
+            is ClassType -> classType(
+                type.classifier.classId,
+                type.arguments.map { argument(it, callable) }.toTypedArray(),
+                type.nullable,
+                attributes,
+            )
+            is TypeParameterType -> {
+                val declared = type.owner?.let { classParameters[it.classId] } ?: callable.takeIf { type.owner == null }
+                val symbol = declared?.getOrNull(type.index)
+                    ?: throw Refused("a type names a type parameter that was not sent")
+                symbol.toLookupTag().constructType(ConeTypeProjection.EMPTY_ARRAY, type.nullable, attributes)
+            }
+        }
+    }
+
+    private fun argument(argument: ArgumentIdentity, callable: List<FirTypeParameterSymbol>): ConeTypeProjection = when (argument) {
+        Star -> ConeStarProjection
+        is Projection -> of(argument.type, callable).let {
+            when (argument.variance) {
+                Variance.INVARIANT -> it
+                Variance.IN_VARIANCE -> ConeKotlinTypeProjectionIn(it)
+                Variance.OUT_VARIANCE -> ConeKotlinTypeProjectionOut(it)
+            }
+        }
+    }
+
+    fun ref(type: TypeIdentity, callable: List<FirTypeParameterSymbol> = emptyList()) =
+        buildResolvedTypeRef { coneType = of(type, callable) }
+}
+
+/** Builds [headers] as the type parameters of [owner], whose symbols [symbols] already are. */
+private fun typeParameters(
+    headers: List<TypeParameterHeader>,
+    symbols: List<FirTypeParameterSymbol>,
+    owner: FirBasedSymbol<*>,
+    module: FirModuleData,
+    types: Types,
+    callable: List<FirTypeParameterSymbol>,
+): List<FirTypeParameter> = headers.zip(symbols).map { (header, parameter) ->
+    buildTypeParameter {
+        moduleData = module
+        origin = FirDeclarationOrigin.Source
+        resolvePhase = FirResolvePhase.BODY_RESOLVE
+        source = krustySource(0, 0)
+        name = Name.identifier(header.name)
+        symbol = parameter
+        containingDeclarationSymbol = owner
+        variance = header.variance
+        isReified = header.reified
+        for (bound in header.bounds) bounds += types.ref(bound, callable)
+        if (header.bounds.isEmpty()) {
+            bounds += buildResolvedTypeRef { coneType = types.of(NULLABLE_ANY, callable) }
+        }
+    }
+}
+
+private val NULLABLE_ANY = ClassType(ClassName("kotlin", listOf("Any")), emptyList(), true, emptyList())
+
 /** The classes of one request: the symbol each header stands for, and the declaration built on it. */
 private class Classes(headers: List<ClassHeader>, private val module: FirModuleData) {
     val symbols: Map<ClassId, FirClassSymbol<*>> = headers.associate { header ->
@@ -324,21 +465,38 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
         }
     }
 
+    private val typeParameterSymbols: Map<ClassId, List<FirTypeParameterSymbol>> =
+        headers.associate { header -> header.id to header.typeParameters.map { FirTypeParameterSymbol() } }
+
+    /** A type names a class krusty sent by its symbol, so a local one is found too. */
+    val types = Types(
+        { id, arguments, nullable, attributes ->
+            symbols[id]?.toLookupTag()?.constructClassType(arguments, nullable, attributes)
+                ?: id.constructClassLikeType(arguments, nullable, attributes)
+        },
+        typeParameterSymbols,
+    )
+
     val declarations: Map<ClassId, FirClass> = headers.associate { it.id to build(it) }
 
-    /** A supertype or member receiver: a local class is found by its symbol, not by a name. */
-    private fun type(id: ClassId): ConeClassLikeType =
-        symbols[id]?.let { it.toLookupTag().constructClassType(ConeTypeProjection.EMPTY_ARRAY, false) } ?: coneType(id)
+    /** The type of the class [header] applied to its own parameters: a member's receiver. */
+    private fun type(header: ClassHeader): ConeClassLikeType =
+        symbols.getValue(header.id).toLookupTag().constructClassType(
+            typeParameterSymbols.getValue(header.id)
+                .map { it.toLookupTag().constructType(ConeTypeProjection.EMPTY_ARRAY, false) as ConeTypeProjection }
+                .toTypedArray(),
+            false,
+        )
 
     private fun members(header: ClassHeader): List<FirCallableDeclaration> {
         val owner = symbols.getValue(header.id)
         return header.members.map {
-            firCallable(header.id.packageFqName, Owner(owner.classId, type(header.id)), it, module)
+            firCallable(header.id.packageFqName, Owner(owner.classId, type(header)), it, module, types)
         }
     }
 
     private fun build(header: ClassHeader): FirClass {
-        val supertypes = header.supertypes.map { buildResolvedTypeRef { coneType = type(it) } }
+        val supertypes = header.supertypes.map { types.ref(it) }
         val symbol = symbols.getValue(header.id)
         if (symbol is FirAnonymousObjectSymbol) {
             return buildAnonymousObject {
@@ -366,6 +524,14 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
             scopeProvider = FirKotlinScopeProvider()
             superTypeRefs += supertypes
             declarations += members(header)
+            typeParameters += typeParameters(
+                header.typeParameters,
+                typeParameterSymbols.getValue(header.id),
+                symbol,
+                module,
+                types,
+                emptyList(),
+            )
             annotations += header.annotations.map(::firAnnotation)
         }
     }
@@ -381,21 +547,60 @@ private class Owner(val id: ClassId, val type: ConeClassLikeType)
 
 /**
  * A callable as its header declares it: a member of [owner], or else top-level in [packageName].
- * Its types are not sent, so each reads as `Unit`, and a constructor's as its class.
+ * A function or property the source gives no type has an implicit one, as in kotlinc.
  */
 private fun firCallable(
     packageName: FqName,
     owner: Owner?,
     member: MemberHeader,
     module: FirModuleData,
+    types: Types,
 ): FirCallableDeclaration {
     val declared = FirDeclarationStatusImpl(member.visibility, member.modality).apply { isOverride = member.isOverride }
-    val unit = buildResolvedTypeRef { coneType = coneType(StandardClassIds.Unit) }
     fun id(): CallableId {
         val name = Name.identifier(member.name)
         return if (owner == null) CallableId(packageName, name) else CallableId(owner.id, name)
     }
     fun constructed() = owner ?: throw Refused("a constructor outside a class")
+    val symbols = member.typeParameters.map { FirTypeParameterSymbol() }
+    val symbol: FirCallableSymbol<*> = when (member.kind) {
+        MemberKind.FUNCTION -> FirNamedFunctionSymbol(id())
+        MemberKind.VAL, MemberKind.VAR -> FirRegularPropertySymbol(id())
+        MemberKind.PRIMARY_CONSTRUCTOR, MemberKind.SECONDARY_CONSTRUCTOR -> FirConstructorSymbol(constructed().id)
+    }
+    val typed = typeParameters(member.typeParameters, symbols, symbol, module, types, symbols)
+    val returned: FirTypeRef = when {
+        member.kind == MemberKind.PRIMARY_CONSTRUCTOR || member.kind == MemberKind.SECONDARY_CONSTRUCTOR ->
+            buildResolvedTypeRef { coneType = constructed().type }
+        else -> member.type?.let { types.ref(it, symbols) } ?: FirImplicitTypeRefImplWithoutSource
+    }
+    fun value(parameter: ParameterHeader, kind: FirValueParameterKind) = buildValueParameter {
+        moduleData = module
+        origin = FirDeclarationOrigin.Source
+        source = krustySource(0, 0)
+        resolvePhase = FirResolvePhase.BODY_RESOLVE
+        returnTypeRef = types.ref(parameter.type, symbols)
+        name = Name.identifier(parameter.name)
+        this.symbol = FirValueParameterSymbol()
+        containingDeclarationSymbol = symbol
+        isVararg = parameter.vararg
+        isCrossinline = false
+        isNoinline = false
+        valueParameterKind = kind
+        if (parameter.hasDefault) defaultValue = buildExpressionStub()
+    }.also { it.replaceAnnotations(parameter.annotations.map(::firAnnotation)) }
+    val contexts = member.contextParameters.map { value(it, FirValueParameterKind.ContextParameter) }
+    val values = member.parameters.map { value(it, FirValueParameterKind.Regular) }
+    val receiver = member.receiver?.let {
+        buildReceiverParameter {
+            typeRef = types.ref(it, symbols)
+            moduleData = module
+            origin = FirDeclarationOrigin.Source
+            source = krustySource(0, 0)
+            this.symbol = FirReceiverParameterSymbol()
+            containingDeclarationSymbol = symbol
+        }
+    }
     val declaration = when (member.kind) {
         MemberKind.FUNCTION -> buildNamedFunction {
             moduleData = module
@@ -406,8 +611,12 @@ private fun firCallable(
             name = Name.identifier(member.name)
             isLocal = false
             dispatchReceiverType = owner?.type
-            symbol = FirNamedFunctionSymbol(id())
-            returnTypeRef = unit
+            this.symbol = symbol as FirNamedFunctionSymbol
+            returnTypeRef = returned
+            receiverParameter = receiver
+            typeParameters += typed
+            contextParameters += contexts
+            valueParameters += values
         }
         MemberKind.VAL, MemberKind.VAR -> buildProperty {
             moduleData = module
@@ -419,8 +628,11 @@ private fun firCallable(
             isVar = member.kind == MemberKind.VAR
             isLocal = false
             dispatchReceiverType = owner?.type
-            symbol = FirRegularPropertySymbol(id())
-            returnTypeRef = unit
+            this.symbol = symbol as FirRegularPropertySymbol
+            returnTypeRef = returned
+            receiverParameter = receiver
+            typeParameters += typed
+            contextParameters += contexts
         }
         MemberKind.PRIMARY_CONSTRUCTOR -> buildPrimaryConstructor {
             moduleData = module
@@ -429,8 +641,10 @@ private fun firCallable(
             resolvePhase = FirResolvePhase.BODY_RESOLVE
             status = declared
             isLocal = false
-            symbol = FirConstructorSymbol(constructed().id)
-            returnTypeRef = buildResolvedTypeRef { coneType = constructed().type }
+            this.symbol = symbol as FirConstructorSymbol
+            returnTypeRef = returned
+            contextParameters += contexts
+            valueParameters += values
         }
         MemberKind.SECONDARY_CONSTRUCTOR -> buildConstructor {
             moduleData = module
@@ -439,8 +653,10 @@ private fun firCallable(
             resolvePhase = FirResolvePhase.BODY_RESOLVE
             status = declared
             isLocal = false
-            symbol = FirConstructorSymbol(constructed().id)
-            returnTypeRef = buildResolvedTypeRef { coneType = constructed().type }
+            this.symbol = symbol as FirConstructorSymbol
+            returnTypeRef = returned
+            contextParameters += contexts
+            valueParameters += values
         }
     }
     declaration.replaceAnnotations(member.annotations.map(::firAnnotation))
@@ -501,7 +717,7 @@ internal fun firStatuses(module: ModuleHeaders, registrars: List<FirExtensionReg
         }
         writeInt(module.callables.size)
         for (header in module.callables) {
-            val callable = firCallable(header.packageName, null, header.callable, moduleData)
+            val callable = firCallable(header.packageName, null, header.callable, moduleData, built.types)
             val name = Name.identifier(header.callable.name)
             writeMember(statuses.of(callable, null, CallableId(header.packageName, name).asSingleFqName().asString()))
         }
