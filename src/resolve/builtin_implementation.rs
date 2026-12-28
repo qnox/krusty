@@ -18,7 +18,7 @@ pub(super) type Facts = crate::fx_hash::HashMap<ExternalCallableId, Box<[Builtin
 pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalCallableId> {
     let source = checker.libraries;
     let mut facts = Facts::default();
-    for selected in checker.selected_external_members.snapshot() {
+    for selected in checker.selected_external_members.snapshot(source) {
         match selected {
             SelectedExternal::Callable(identity) => record_member(&mut facts, source, identity)?,
             SelectedExternal::DefaultProvider(identity) => {
@@ -46,6 +46,15 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
     // `toULong()` of its class.
     for widening in super::range_runtime::unsigned_widenings(source) {
         record_member(&mut facts, source, widening.function.function)?;
+    }
+
+    // And it reads the bounds of a range value a membership tests.
+    for (_, bounds) in super::range_runtime::range_bounds(source) {
+        for property in [bounds.first.property, bounds.last.property] {
+            if let Some(property) = source.external_property(property) {
+                record_member(&mut facts, source, property.getter)?;
+            }
+        }
     }
 
     // A target reads an asserted erased generic number through the selected `Number` member
@@ -205,7 +214,7 @@ pub(crate) fn published_override_facts(
 /// The builtin implementations of the selected external member `identity`, from its own
 /// declaration: its declaring classifier and its property-or-function name. A declaration that is
 /// not a member dispatches to nothing.
-pub(super) fn for_external_member(
+pub(crate) fn for_external_member(
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,
 ) -> Result<Box<[BuiltinImplementation]>, ExternalCallableId> {

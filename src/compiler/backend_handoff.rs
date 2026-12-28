@@ -14,6 +14,7 @@ use crate::fir::SourceFileId;
 use crate::resolve::PassTwoSymbols;
 
 mod annotation_defaults;
+mod module_functions;
 mod plugin_handoff;
 
 pub(super) use annotation_defaults::SourceAnnotationDefaults;
@@ -27,6 +28,8 @@ pub(super) struct ModuleEmission<'a> {
     pub stems: &'a [String],
     /// Where each checked node came from, for a backend to place what it reports.
     pub origins: &'a crate::fir::OriginStore,
+    /// The module's declarations, for plugins that rewrite calls of its functions.
+    pub index: &'a crate::fir::ResolvedModuleIndex,
     pub source_annotation_defaults: Option<&'a SourceAnnotationDefaults>,
     /// Actual typealias identities that a common source spelled as expects before realization.
     pub common_expect_aliases: Option<&'a crate::fx_hash::HashSet<crate::types::TypeName>>,
@@ -140,7 +143,12 @@ pub(super) fn checked_ir_file<'a>(
         .unwrap_or_default();
     let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
     parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
-    let mut runtime = plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers);
+    let mut runtime = plugin_handoff::HandoffRuntime::new(
+        symbols.plugin_runtime(),
+        &classifiers,
+        module.index,
+        source,
+    );
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
         symbols.native_plugins(),
@@ -153,6 +161,7 @@ pub(super) fn checked_ir_file<'a>(
                 source,
                 origins: module.origins,
                 callables: &callables,
+                index: module.index,
                 parameters: &parameters,
             },
         },
@@ -259,7 +268,7 @@ pub(super) fn record_checked_klib_dependency_facts(
     let Some(dependency_bodies) = platform.klib_dependency_body_facts() else {
         return Ok(());
     };
-    let checked = crate::resolve::for_checked_klib_bodies_reading(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
         platform,
         dependency_bodies.bodies(),
         callables.klib_body_callables(),
@@ -337,20 +346,31 @@ pub(super) fn prepare_common_ir(
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if let Some(calls) = preparation.target_calls {
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        let ktype_arguments_targets =
+            crate::backend::target_calls::ktype_arguments_targets(&file.ir, provider);
+        let projection_list = projection_list(provider);
+        let reflect_type_of_targets =
+            crate::backend::target_calls::reflect_type_of_targets(&file.ir, &file.callables);
+        let ktype_construction = crate::resolve::ktype_selection::selected_construction(provider);
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,
+                reflect_type_of_targets: &reflect_type_of_targets,
+                ktype_construction: ktype_construction.as_ref(),
+                ktype_arguments_targets: &ktype_arguments_targets,
+                projection_list: projection_list.as_ref(),
                 classifiers: &file.classifiers,
             },
-        )
-        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+        )?;
     }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
+    // Every constructor a later module may call, an abstract class's included: its subclass's
+    // `super(…)` reaches the entry that fills its omitted defaults.
     let exported_constructors = file
         .dependency_exports
-        .constructors()
+        .constructor_declarations()
         .iter()
         .map(|(constructor, _)| *constructor)
         .collect::<Vec<_>>();
@@ -438,4 +458,12 @@ pub(super) fn prepare_common_ir(
         })?;
     file.callables = callables;
     Ok(())
+}
+
+/// The stdlib constructor that builds a `KType`'s `arguments`, as a file-level runtime
+/// construction, when the platform declares it.
+pub(super) fn projection_list(
+    provider: &dyn crate::libraries::SemanticPlatform,
+) -> Option<crate::ir::IrRuntimeConstruction> {
+    crate::resolve::ktype_selection::selected_projection_list(provider)
 }

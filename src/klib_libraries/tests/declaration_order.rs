@@ -38,9 +38,11 @@ fn order_in_identity_order(
                 let realization = libraries
                     .external_callable(identity)
                     .expect("the identity is realized");
-                let order = realization
-                    .declaration_order()
-                    .expect("a KLIB declaration has an order of its own");
+                let order = realization.declaration_order(identity);
+                assert!(
+                    matches!(order, ExternalDeclarationOrder::Klib(_)),
+                    "a KLIB declaration orders by its module and signature"
+                );
                 published.push((identity.raw(), order));
             }
         }

@@ -321,7 +321,7 @@ fn enum_entry_root_enclosure_requires_checked_body_class_without_falling_back() 
     ir.checked_enum_entry_classes.insert(body_entry, body_class);
     assert!(matches!(
         crate::fir_lower::root_enclosure(&index, &ir, body_entry),
-        Ok(Some(crate::ir::IrEnclosure::ClassInitializer(class))) if class == body_class
+        Ok(Some(crate::ir::IrEnclosure::Constructor { class, ordinal: 0 })) if class == body_class
     ));
 }
 

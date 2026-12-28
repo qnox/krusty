@@ -15,7 +15,7 @@ fn an_unsupported_kotlinc_argument_exits_nonzero_and_writes_nothing() {
         "-Wextra",
         // Language semantics.
         "-Xallow-reified-type-in-catch",
-        "-Xjsr305=strict",
+        "-Xjspecify-annotations=strict",
         // JVM output shape.
         "-Xemit-jvm-type-annotations",
         "-Xno-unified-null-checks",

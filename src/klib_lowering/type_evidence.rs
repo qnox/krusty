@@ -224,21 +224,300 @@ fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty, flow: Flow) -> Ty
     }
 }
 
-/// Whether `ty` is held as a reference on every target: a class that is neither a primitive nor a
-/// value class, so its nullable and non-null values share one representation.
+/// Binds the formals of a generic declaration by reading the type its call serializes against the
+/// declared result: `AtomicArray<T>` written as `AtomicArray<Any?>` binds `T` to `Any?`.
+///
+/// A producer plugin that rewrites a body (atomicfu's `atomicArrayOfNulls`) leaves the call's type
+/// arguments unset; kotlinc-native types such a call by its result. Only a formal the result names
+/// is bound, only where the result's shape matches the declared one, and a formal the result binds
+/// to two different types has no binding (`false`). A nullable `T?` binds `T` to the non-null type
+/// of a nullable result; a non-null result cannot come from a `T?` and binds nothing (`false`).
+pub(super) fn bind_formals_from_result(
+    declared: Ty,
+    actual: Ty,
+    formals: &[crate::types::TyParamName],
+    bindings: &mut crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+) -> bool {
+    if let Some(name) = declared.non_null().ty_param_name() {
+        let formal = crate::types::TyParamName::new(name);
+        if formals.contains(&formal) {
+            let value = if declared.is_nullable() {
+                if !actual.is_nullable() {
+                    return false;
+                }
+                actual.non_null()
+            } else {
+                actual
+            };
+            return *bindings.entry(formal).or_insert(value) == value;
+        }
+    }
+    if declared.is_nullable() != actual.is_nullable() {
+        return false;
+    }
+    match (
+        declared.non_null().obj_parts(),
+        actual.non_null().obj_parts(),
+    ) {
+        (Some((declared_class, declared_arguments)), Some((actual_class, actual_arguments))) => {
+            declared_class == actual_class
+                && declared_arguments.len() == actual_arguments.len()
+                && declared_arguments
+                    .iter()
+                    .zip(actual_arguments)
+                    .all(|(declared, actual)| {
+                        bind_formals_from_result(*declared, *actual, formals, bindings)
+                    })
+        }
+        _ => declared == actual,
+    }
+}
+
+/// The type a type argument that no result names binds to: the formal's erasure. That is the
+/// implicit `Any?` for a formal with no declared bound, and the one declared bound otherwise, with
+/// each type parameter it names as a direct argument erased to a star (`S : Segment<S>` erases to
+/// `Segment<*>`). A formal with several bounds, or whose bound names a type parameter any other
+/// way, has no single erasure here.
+pub(super) fn unnamed_formal_erasure(bounds: &[Ty]) -> Option<Ty> {
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let [bound] = bounds else {
+        return bounds.is_empty().then_some(any);
+    };
+    if !crate::types::ty_mentions_any_param(*bound) {
+        return Some(*bound);
+    }
+    let (class, arguments) = bound.obj_parts()?;
+    let arguments = arguments
+        .iter()
+        .map(|argument| {
+            if !crate::types::ty_mentions_any_param(*argument) {
+                Some(*argument)
+            } else {
+                argument.ty_param_name().map(|_| Ty::star_projection(any))
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Ty::obj_args_name(class, &arguments))
+}
+
+/// Bind the formals that the operands' own serialized types determine, as kotlinc infers a
+/// type argument it is not given from the arguments the call passes. An operand of another shape
+/// than its declared parameter, or one that names a formal itself, binds nothing; a formal already
+/// bound keeps its binding.
+pub(super) fn bind_formals_from_operands(
+    declared: &[Ty],
+    actual: &[Option<Ty>],
+    formals: &[crate::types::TyParamName],
+    bindings: &mut crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+) {
+    for (&declared, actual) in declared.iter().zip(actual) {
+        let Some(actual) = *actual else { continue };
+        let mut operand = crate::fx_hash::HashMap::default();
+        if !bind_formals_from_result(declared, actual, formals, &mut operand) {
+            continue;
+        }
+        for (formal, value) in operand {
+            if !names_a_formal(value, formals) {
+                bindings.entry(formal).or_insert(value);
+            }
+        }
+    }
+}
+
+/// Whether `ty` is, or applies a class to, one of the callee's own `formals`.
+pub(super) fn names_a_formal(ty: Ty, formals: &[crate::types::TyParamName]) -> bool {
+    ty.ty_param_name()
+        .is_some_and(|name| formals.contains(&crate::types::TyParamName::new(name)))
+        || ty
+            .non_null()
+            .type_args()
+            .iter()
+            .any(|&argument| names_a_formal(argument, formals))
+}
+
+/// Whether `ty` is held as a reference on every target: a function type, or a class that is neither
+/// a primitive nor a value class, so its nullable and non-null values share one representation.
 pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource, ty: Ty) -> bool {
     let ty = ty.non_null();
-    ty.obj_internal().is_some()
-        && ty.scalar_value_repr().is_none()
-        && ty
-            .obj_internal()
-            .and_then(|name| source.classifier(name))
-            .is_some_and(|class| class.value_underlying.is_none())
+    ty.is_fun()
+        || ty.obj_internal().is_some()
+            && ty.scalar_value_repr().is_none()
+            && ty
+                .obj_internal()
+                .and_then(|name| source.classifier(name))
+                .is_some_and(|class| class.value_underlying.is_none())
+}
+
+/// Whether `actual` and `expected` are the same type but for their type arguments, and so erase to
+/// one class: the same class, or function types of the same shape. A producer plugin that
+/// rewrites a body types a value by its erased use (an atomicfu property reference is a
+/// `KMutableProperty0<Any?>` where a `KMutableProperty0<Segment<*>>` is expected), and
+/// kotlinc-native passes such a reference on unchanged.
+pub(super) fn differs_only_in_type_arguments(actual: Ty, expected: Ty) -> bool {
+    if actual == expected || actual.is_nullable() != expected.is_nullable() {
+        return false;
+    }
+    erases_alike(actual.non_null(), expected.non_null())
+}
+
+fn erases_alike(actual: Ty, expected: Ty) -> bool {
+    match (actual.kind(), expected.kind()) {
+        (TyKind::Obj(actual, _), TyKind::Obj(expected, _)) => actual == expected,
+        (TyKind::Fun(actual), TyKind::Fun(expected)) => {
+            actual.params.len() == expected.params.len()
+                && actual.context_count == expected.context_count
+                && actual.has_receiver == expected.has_receiver
+                && actual.suspend == expected.suspend
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unnamed_formal_binds_to_its_one_closed_bound() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let number = Ty::obj("kotlin/Number");
+        let comparable = Ty::obj("kotlin/Comparable");
+        assert_eq!(unnamed_formal_erasure(&[]), Some(any));
+        assert_eq!(unnamed_formal_erasure(&[number]), Some(number));
+        assert_eq!(unnamed_formal_erasure(&[number, comparable]), None);
+        let formal = Ty::ty_param("T", any);
+        assert_eq!(
+            unnamed_formal_erasure(&[Ty::obj_args("kotlin/Comparable", &[formal])]),
+            Some(Ty::obj_args(
+                "kotlin/Comparable",
+                &[Ty::star_projection(any)]
+            ))
+        );
+        assert_eq!(
+            unnamed_formal_erasure(&[Ty::obj_args(
+                "kotlin/Comparable",
+                &[Ty::obj_args("kotlin/collections/List", &[formal])]
+            )]),
+            None
+        );
+    }
+
+    #[test]
+    fn types_differing_only_in_type_arguments_erase_alike() {
+        let property = |argument| Ty::obj_args("kotlin/reflect/KMutableProperty0", &[argument]);
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let segment = Ty::obj("kotlinx/coroutines/internal/Segment");
+        let actual = Ty::fun(vec![], property(any));
+        let expected = Ty::fun(vec![], property(segment));
+        assert!(differs_only_in_type_arguments(actual, expected));
+        assert!(differs_only_in_type_arguments(
+            property(any),
+            property(segment)
+        ));
+        assert!(!differs_only_in_type_arguments(actual, actual));
+        assert!(!differs_only_in_type_arguments(
+            property(any),
+            Ty::nullable(property(segment))
+        ));
+        assert!(differs_only_in_type_arguments(
+            Ty::fun(vec![Ty::Int], property(any)),
+            Ty::fun(vec![segment], segment)
+        ));
+        assert!(!differs_only_in_type_arguments(
+            Ty::fun(vec![], property(any)),
+            Ty::fun(vec![Ty::Int], property(any))
+        ));
+        assert!(!differs_only_in_type_arguments(
+            Ty::fun(vec![], property(any)),
+            Ty::fun_suspend(vec![], property(segment))
+        ));
+        assert!(!differs_only_in_type_arguments(property(any), segment));
+    }
+
+    #[test]
+    fn a_function_value_is_held_as_a_reference_nullable_or_not() {
+        let action = Ty::fun(vec![Ty::obj("kotlin/Any")], Ty::Unit);
+        let source = crate::libraries::EmptySymbolSource;
+        assert!(held_as_reference(&source, action));
+        assert!(held_as_reference(&source, Ty::nullable(action)));
+        assert!(!held_as_reference(&source, Ty::Int));
+    }
+
+    #[test]
+    fn operands_bind_the_formals_a_result_leaves_free() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal = crate::types::TyParamName::new("fixture/S");
+        let s = Ty::ty_param("fixture/S", any);
+        let formals = [formal];
+        let segment = Ty::obj_args("fixture/ChannelSegment", &[Ty::ty_param("fixture/E", any)]);
+        let bind = |declared: &[Ty], actual: &[Option<Ty>]| {
+            let mut bindings = crate::fx_hash::HashMap::default();
+            bind_formals_from_operands(declared, actual, &formals, &mut bindings);
+            bindings.get(&formal).copied()
+        };
+        // `startFrom: S` passed a `ChannelSegment<E>` binds `S` to it, as kotlinc infers it.
+        assert_eq!(
+            bind(&[Ty::Long, s], &[Some(Ty::Long), Some(segment)]),
+            Some(segment)
+        );
+        // An operand without a serialized type, or of another shape, binds nothing.
+        assert_eq!(bind(&[s], &[None]), None);
+        assert_eq!(
+            bind(
+                &[Ty::obj_args("fixture/Box", &[s])],
+                &[Some(Ty::obj("fixture/Other"))]
+            ),
+            None
+        );
+        // An operand that names the formal itself binds nothing.
+        assert_eq!(bind(&[s], &[Some(s)]), None);
+    }
+
+    #[test]
+    fn a_result_binds_the_formals_it_names() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal = crate::types::TyParamName::new("fixture/T");
+        let t = Ty::ty_param("fixture/T", any);
+        let formals = [formal];
+        let bind = |declared: Ty, actual: Ty| {
+            let mut bindings = crate::fx_hash::HashMap::default();
+            let bound = bind_formals_from_result(declared, actual, &formals, &mut bindings);
+            (bound, bindings.get(&formal).copied())
+        };
+        // `AtomicArray<T>` serialized as `AtomicArray<Any?>`, the atomicfu rewrite of
+        // `atomicArrayOfNulls<Any?>`.
+        let declared = Ty::obj_args("kotlin/concurrent/AtomicArray", &[t]);
+        let written = Ty::obj_args("kotlin/concurrent/AtomicArray", &[any]);
+        assert_eq!(bind(declared, written), (true, Some(any)));
+        // The result's arguments may be non-null or nested.
+        let string = Ty::String;
+        assert_eq!(
+            bind(
+                Ty::obj_args("fixture/Box", &[Ty::obj_args("fixture/Box", &[t])]),
+                Ty::obj_args("fixture/Box", &[Ty::obj_args("fixture/Box", &[string])]),
+            ),
+            (true, Some(string))
+        );
+        // `T?` takes the non-null type of a nullable result; a non-null result is no `T?`.
+        assert_eq!(
+            bind(Ty::nullable(t), Ty::nullable(string)),
+            (true, Some(string))
+        );
+        assert_eq!(bind(Ty::nullable(t), string), (false, None));
+        // Another class, another arity or a formal bound to two types binds nothing.
+        assert!(!bind(declared, Ty::obj_args("fixture/Other", &[any])).0);
+        assert!(!bind(declared, Ty::obj("kotlin/concurrent/AtomicArray")).0);
+        assert!(
+            !bind(
+                Ty::obj_args("fixture/Pair", &[t, t]),
+                Ty::obj_args("fixture/Pair", &[string, Ty::Int]),
+            )
+            .0
+        );
+        // A result that names no formal binds none.
+        assert_eq!(bind(Ty::Int, Ty::Int), (true, None));
+        assert!(!bind(Ty::Int, Ty::String).0);
+    }
 
     #[test]
     fn an_out_projection_of_an_argument_does_not_change_the_representation() {

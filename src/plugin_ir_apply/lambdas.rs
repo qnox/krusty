@@ -5,17 +5,12 @@ use krusty_plugin_api::ir::{
 };
 
 use crate::fir_lower::{
-    captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
-    next_local_class_name_ordinal, record_lambda_origin, record_lambda_provenance, LambdaBodySpec,
-    LambdaExprSpec, LambdaOriginSpec,
+    captured_value_parameter_identity, declare_synthesized_lambda, finish_synthesized_lambda,
+    SynthesizedLambdaBody, SynthesizedLambdaDeclaration,
 };
-use crate::ir::{
-    EnclosingDeclaration, ExprId, FnParamInfo, IrCapturedDeclaration, IrCapturingCallable, IrExpr,
-    IrFunction, IrLambdaForm, IrLocalClassNameProvenance, IrLocalClassNameRoot,
-    IrParameterIdentity,
-};
+use crate::ir::{ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrParameterIdentity};
 use crate::plugin_ir::ty_from_identity;
-use crate::types::{Ty, TyKind, Visibility};
+use crate::types::{Ty, TyKind};
 
 use super::{BodyDecoder, ScopedLocal};
 
@@ -125,54 +120,19 @@ impl BodyDecoder<'_, '_> {
             self.ir.functions.len()
         );
         let param_count = impl_params.len();
-        let impl_fn = self.ir.add_fun(IrFunction {
-            name: impl_name,
-            params: impl_params,
-            ret: impl_ret,
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: vec![None; param_count],
-        });
-        self.ir.set_method_visibility(impl_fn, Visibility::Private);
-        self.ir.facts_mut(impl_fn).params = Some(FnParamInfo::identities(param_identities));
-
-        record_lambda_origin(
+        let impl_fn = declare_synthesized_lambda(
             self.ir,
-            impl_fn,
-            LambdaOriginSpec {
+            SynthesizedLambdaDeclaration {
+                name: impl_name,
+                params: impl_params,
+                identities: param_identities,
+                ret: impl_ret,
                 lexical_owner: None,
                 enclosing_name: self.enclosing_name.clone(),
-                binding_name: None,
-                implementation_name: self.enclosing_name.clone(),
-                receiver_parameter: None,
-                label: None,
-                form: IrLambdaForm::Literal,
-                explicit_suspend: false,
-                restricted_receiver: false,
+                parent_lambdas: self.parent_lambdas,
+                source: self.source,
             },
         );
-        let segments = vec![self.enclosing_name.clone()];
-        let class_ordinal = next_local_class_name_ordinal(
-            self.ir,
-            IrLocalClassNameRoot::Source(self.source),
-            None,
-            &segments,
-        );
-        let mut parents = Vec::with_capacity(1 + self.parent_lambdas);
-        parents.push(EnclosingDeclaration::Function(self.enclosing_name.clone()));
-        parents.extend(std::iter::repeat_n(
-            EnclosingDeclaration::Lambda,
-            self.parent_lambdas,
-        ));
-        let class_provenance = Some(IrLocalClassNameProvenance {
-            source: IrLocalClassNameRoot::Source(self.source),
-            lexical_owner: None,
-            segments: segments.into_boxed_slice(),
-            ordinal: Some(class_ordinal),
-            parents: parents.into_boxed_slice(),
-        });
-        record_lambda_provenance(self.ir, impl_fn, class_provenance, Vec::new(), Vec::new());
 
         let mut child_decoder = BodyDecoder {
             ir: self.ir,
@@ -201,19 +161,6 @@ impl BodyDecoder<'_, '_> {
                 })
             )
         });
-        let inline_body = finalize_lambda_bodies(
-            self.ir,
-            LambdaBodySpec {
-                function: impl_fn,
-                roots,
-                result: ret_ty,
-                implicit_return: ret_ty == Ty::Unit && !ends_with_return,
-                unit_as_value,
-                origin: crate::fir::OriginId::from_raw(self.owner.raw()),
-            },
-        )
-        .map_err(|failure| format!("failed to finalize plugin lambda body: {failure:?}"))?;
-
         let captures = captured_locals
             .into_iter()
             .map(|local| {
@@ -225,17 +172,20 @@ impl BodyDecoder<'_, '_> {
 
         let arity = u8::try_from(lambda.parameters.len())
             .map_err(|_| "plugin IR lambda has too many parameters".to_string())?;
-        let expr = create_lambda_expression(
+        let expr = finish_synthesized_lambda(
             self.ir,
-            LambdaExprSpec {
+            SynthesizedLambdaBody {
                 function: impl_fn,
+                roots,
+                result: ret_ty,
+                implicit_return: ret_ty == Ty::Unit && !ends_with_return,
+                unit_as_value,
+                origin: crate::fir::OriginId::from_raw(self.owner.raw()),
                 arity,
                 captures,
-                inline_body,
-                own_parameters_from: captured_wire_slots.len() as u32,
-                inferred_result: Some(ret_ty),
             },
-        );
+        )
+        .map_err(|failure| format!("failed to finalize plugin lambda body: {failure:?}"))?;
         self.ir.set_logical_type(expr, fn_ty);
         Ok((expr, fn_ty))
     }

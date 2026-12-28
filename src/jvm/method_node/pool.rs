@@ -4,8 +4,12 @@
 //! read from a class file (a [`MethodCode`]'s) or the pool of a class krusty is still writing; both
 //! show their entries through [`ConstantPoolView`], so the reader does not care which it has.
 
+use std::cell::RefCell;
+
 use super::nodes::{Constant, Handle, Insn};
+use super::operand::Operand;
 use super::read::{malformed, MalformedCode};
+use crate::fx_hash::HashMap;
 use crate::jvm::classreader::{MethodCode, C};
 use crate::kt_string::KtString;
 
@@ -81,9 +85,19 @@ pub(super) struct SourcePool<'a, P: ?Sized> {
     pub(super) pool: &'a P,
     /// The instruction or table entry being decoded.
     pub(super) at: usize,
+    /// The operand already made of each `Utf8` entry, so the instructions naming one share it.
+    operands: RefCell<HashMap<u16, Operand>>,
 }
 
-impl<P: ConstantPoolView + ?Sized> SourcePool<'_, P> {
+impl<'a, P: ConstantPoolView + ?Sized> SourcePool<'a, P> {
+    pub(super) fn new(pool: &'a P) -> Self {
+        SourcePool {
+            pool,
+            at: 0,
+            operands: RefCell::default(),
+        }
+    }
+
     pub(super) fn fail(&self, reason: &'static str) -> MalformedCode {
         malformed(self.at, reason)
     }
@@ -95,24 +109,33 @@ impl<P: ConstantPoolView + ?Sized> SourcePool<'_, P> {
         }
     }
 
-    pub(super) fn class(&self, index: u16) -> Result<String, MalformedCode> {
+    fn operand(&self, index: u16) -> Result<Operand, MalformedCode> {
+        if let Some(operand) = self.operands.borrow().get(&index) {
+            return Ok(operand.clone());
+        }
+        let operand = Operand::from(self.utf8(index)?);
+        self.operands.borrow_mut().insert(index, operand.clone());
+        Ok(operand)
+    }
+
+    pub(super) fn class(&self, index: u16) -> Result<Operand, MalformedCode> {
         match self.pool.entry(index) {
-            Some(PoolEntry::Class(name)) => Ok(self.utf8(name)?.to_string()),
+            Some(PoolEntry::Class(name)) => self.operand(name),
             _ => Err(self.fail("expected a Class constant")),
         }
     }
 
-    fn name_and_type(&self, index: u16) -> Result<(String, String), MalformedCode> {
+    fn name_and_type(&self, index: u16) -> Result<(Operand, Operand), MalformedCode> {
         match self.pool.entry(index) {
             Some(PoolEntry::NameAndType(name, desc)) => {
-                Ok((self.utf8(name)?.to_string(), self.utf8(desc)?.to_string()))
+                Ok((self.operand(name)?, self.operand(desc)?))
             }
             _ => Err(self.fail("expected a NameAndType constant")),
         }
     }
 
     /// A field or method reference: `(owner, name, desc, is InterfaceMethodref)`.
-    fn member(&self, index: u16) -> Result<(String, String, String, bool), MalformedCode> {
+    fn member(&self, index: u16) -> Result<(Operand, Operand, Operand, bool), MalformedCode> {
         let (class, signature, interface) = match self.pool.entry(index) {
             Some(PoolEntry::Fieldref(class, signature))
             | Some(PoolEntry::Methodref(class, signature)) => (class, signature, false),
@@ -123,7 +146,7 @@ impl<P: ConstantPoolView + ?Sized> SourcePool<'_, P> {
         Ok((self.class(class)?, name, desc, interface))
     }
 
-    pub(super) fn field(&self, index: u16) -> Result<(String, String, String), MalformedCode> {
+    pub(super) fn field(&self, index: u16) -> Result<(Operand, Operand, Operand), MalformedCode> {
         match self.pool.entry(index) {
             Some(PoolEntry::Fieldref(..)) => {
                 let (owner, name, desc, _) = self.member(index)?;
@@ -136,7 +159,7 @@ impl<P: ConstantPoolView + ?Sized> SourcePool<'_, P> {
     pub(super) fn method(
         &self,
         index: u16,
-    ) -> Result<(String, String, String, bool), MalformedCode> {
+    ) -> Result<(Operand, Operand, Operand, bool), MalformedCode> {
         match self.pool.entry(index) {
             Some(PoolEntry::Methodref(..)) | Some(PoolEntry::InterfaceMethodref(..)) => {
                 self.member(index)
@@ -177,7 +200,7 @@ impl<P: ConstantPoolView + ?Sized> SourcePool<'_, P> {
             Some(PoolEntry::Double(bits)) => Constant::Double(bits),
             Some(PoolEntry::String(value)) => Constant::String(self.string(value)?),
             Some(PoolEntry::Class(_)) => Constant::Class(self.class(index)?),
-            Some(PoolEntry::MethodType(desc)) => Constant::MethodType(self.utf8(desc)?.to_string()),
+            Some(PoolEntry::MethodType(desc)) => Constant::MethodType(self.operand(desc)?),
             Some(PoolEntry::MethodHandle(..)) => Constant::Handle(self.handle(index)?),
             _ => return Err(self.fail("expected a loadable constant")),
         })

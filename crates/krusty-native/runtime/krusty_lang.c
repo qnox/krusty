@@ -340,6 +340,21 @@ kt_int kt_count_leading_zero_bits_long(kt_long value) {
     return kt_count_leading_zero_bits_int((kt_int)(uint32_t)(bits >> 32));
 }
 
+/* `countOneBits`: the set bits of the value. */
+kt_int kt_count_one_bits_int(kt_int value) {
+    uint32_t bits = (uint32_t)value;
+    bits = bits - ((bits >> 1) & 0x55555555u);
+    bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
+    bits = (bits + (bits >> 4)) & 0x0F0F0F0Fu;
+    return (kt_int)((bits * 0x01010101u) >> 24);
+}
+
+kt_int kt_count_one_bits_long(kt_long value) {
+    uint64_t bits = (uint64_t)value;
+    return kt_count_one_bits_int((kt_int)(uint32_t)bits) +
+           kt_count_one_bits_int((kt_int)(uint32_t)(bits >> 32));
+}
+
 /* `countTrailingZeroBits`: the zero bits below the lowest set one. The standard library answers
  * the width for zero itself and asks the runtime only for a nonzero value. */
 kt_int Kotlin_Int_countTrailingZeroBits(kt_int value) {
@@ -1175,6 +1190,19 @@ void Kotlin_processUnhandledException(KRef thrown) {
     char name[20];
     size_t length = kt_current_thread_name(name);
     kt_report_and_terminate(raised, "Uncaught Kotlin exception: ", 27, name, length);
+}
+
+/* An exception left a function that C called: no Kotlin frame stands above it to catch the raise,
+   so the process ends with the report Kotlin/Native writes for it and the abort status. */
+void kt_end_on_uncaught_callback(void) {
+    if (kt_pending == NULL) {
+        return;
+    }
+    KRef uncaught = kt_pending;
+    kt_clear_pending();
+    kt_sys_write(2, "Uncaught Kotlin exception: ", 27);
+    kt_write_uncaught_exception(uncaught, "main", 4);
+    kt_sys_exit(134);
 }
 
 /* ---- kotlin.io ----------------------------------------------------------------------------- */

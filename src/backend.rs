@@ -32,6 +32,7 @@ pub mod enums;
 pub(crate) mod function_value_conversions;
 pub mod instance_links;
 pub mod interface_identity;
+pub mod ktype_objects;
 pub mod local_properties;
 mod module_facts;
 pub mod module_links;
@@ -241,6 +242,8 @@ pub enum CommonIrPreparationError {
     Suspend(coroutines::ContinuationDecline),
     /// A compiler-owned preparation invariant failed after source-shape validation.
     Invariant(String),
+    /// The target cannot lower a construct of the program, named for its capability decline.
+    Decline(String),
 }
 
 /// A target's lowering of checked files. One backend lowers the files of a module from several
@@ -282,9 +285,16 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) {
         match decline {
-            CommonIrPreparationError::Suspend(declined) => diags.error(
+            CommonIrPreparationError::Suspend(declined) => {
+                let mut message = self.capability_decline(declined.construct());
+                if let Some(function) = declined.function() {
+                    message.push_str(&format!(", in the function `{function}`"));
+                }
+                diags.error(crate::diag::Span::new(0, 0), message)
+            }
+            CommonIrPreparationError::Decline(construct) => diags.error(
                 crate::diag::Span::new(0, 0),
-                self.capability_decline(declined.construct()),
+                self.capability_decline(construct),
             ),
             CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
@@ -366,6 +376,16 @@ pub trait Backend: Sync {
     /// dispatch receiver, as a source call of it is; its KLIB body reads a class layout the target
     /// object does not have and is never lowered.
     fn represents_dependency_classifier(&self, _classifier: DependencyClassifier) -> bool {
+        false
+    }
+
+    /// Whether the target leaves this member of a classifier it represents to the library: the
+    /// target answers a member of such a classifier at its receiver only where it names the exact
+    /// declaration, so every other member runs its serialized body as a function of its receiver.
+    fn leaves_represented_member_to_library(
+        &self,
+        _declaration: DependencyCallableSignature<'_>,
+    ) -> bool {
         false
     }
 

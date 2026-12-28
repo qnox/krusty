@@ -205,12 +205,13 @@ pub(super) fn order_receivers_by_first_use(
 /// The same walk decides storage. kotlinc's constructor code (the primary constructor's defaults and
 /// super-constructor arguments, the property initializers and `init` blocks, and each secondary
 /// constructor's defaults, delegation arguments and body) reads a capture from its constructor
-/// parameter. A value capture whose every use is such a direct read needs no field. Every other use
-/// keeps one: a member, a lambda, a local function or classifier the class includes, a write, a
-/// captured delegated local, an implicit context argument, and an inner class (which reads the
+/// parameter. A value capture whose every use is such a direct read needs no field. Shared cells
+/// and captured delegated locals whose every use stays in constructor code (reads, writes, and
+/// constructor-included local functions/objects) also stay in their constructor parameters without
+/// backing fields. Every other use keeps a field: a member, a non-constructor lambda, an escaped
+/// local function or classifier, an implicit context argument, and an inner class (which reads the
 /// outer instance's storage). A data class's generated `copy` constructs the class again from its
-/// storage, so its captures all keep fields. A shared cell keeps its field as well; keeping one in
-/// its parameter alone is not modelled yet.
+/// storage, so its captures all keep fields.
 pub(super) struct AnonymousCaptureFinalization<'a> {
     pub(super) declaration: DeclId,
     pub(super) construction: ExprId,
@@ -459,10 +460,12 @@ impl super::Checker<'_> {
     /// binding of each capture in `captured`.
     pub(super) fn record_local_function_first_use(
         &mut self,
+        scope: &CheckerScope<'_>,
         statement: StmtId,
         function: &FunDecl,
         captured: &[(String, Ty, bool)],
         locals: &[Option<Local>],
+        outer_receivers: &[super::ImplicitReceiver],
     ) {
         let bindings = locals
             .iter()
@@ -479,14 +482,54 @@ impl super::Checker<'_> {
                 Some((local.as_ref()?.flow_identity, u32::try_from(capture).ok()?))
             })
             .collect::<Vec<_>>();
-        let span = self.file.stmt_spans[statement.0 as usize];
-        let context_uses = self.context_argument_captures(
-            &callable_roots(&function.params, &function.body),
-            &delegated
+        let receiver_uses = self.local_function_receiver_uses.get(statement).to_vec();
+        let mut capture_keys = bindings
+            .iter()
+            .map(|binding| binding.map(LocalFunctionCaptureKey::Lexical))
+            .collect::<Vec<_>>();
+        capture_keys.extend(
+            receiver_uses
                 .iter()
-                .map(|&(binding, field)| (ContextUseIdentity::Binding(binding), field))
-                .collect::<Vec<_>>(),
+                .map(|entry| Some(LocalFunctionCaptureKey::Receiver(entry.role))),
         );
+        let mut context_delegated = delegated
+            .iter()
+            .map(|&(binding, field)| (ContextUseIdentity::Binding(binding), field))
+            .collect::<Vec<_>>();
+        for (offset, entry) in receiver_uses.iter().enumerate() {
+            let field = u32::try_from(captured.len() + offset).expect("too many local captures");
+            context_delegated.push((ContextUseIdentity::Receiver(entry.role), field));
+            if let super::ReceiverDeclarationRole::ContextParameter(declaration) = entry.role {
+                if let Some(identity) = self.context_parameter_flow_identity(scope, declaration) {
+                    context_delegated.push((ContextUseIdentity::Binding(identity), field));
+                }
+            }
+        }
+        let span = self.file.stmt_spans[statement.0 as usize];
+        let roots = callable_roots(&function.params, &function.body);
+        let context_uses = self.context_argument_captures(&roots, &context_delegated);
+        let mut receiver_expression_uses: HashMap<ExprId, Vec<u32>> = HashMap::default();
+        if !receiver_uses.is_empty() {
+            for (&expression, &identity) in &self.implicit_receiver_identities {
+                let Some(role) = outer_receivers
+                    .iter()
+                    .find(|receiver| receiver.identity == identity)
+                    .and_then(|receiver| receiver.receiver_role)
+                    .or_else(|| scope.implicit_receiver_role(identity))
+                else {
+                    continue;
+                };
+                let Some(offset) = receiver_uses.iter().position(|entry| entry.role == role) else {
+                    continue;
+                };
+                let field =
+                    u32::try_from(captured.len() + offset).expect("too many local captures");
+                receiver_expression_uses
+                    .entry(expression)
+                    .or_default()
+                    .push(field);
+            }
+        }
         let mut uses = FirstUses {
             checker: self,
             statement: Some(statement),
@@ -497,11 +540,12 @@ impl super::Checker<'_> {
             span,
             captures: &[],
             bindings: &bindings,
+            capture_keys,
             lexical_reads: delegated,
             fields: Vec::new(),
             included: std::iter::once(Inclusion::LocalFunction(statement)).collect(),
             context_uses,
-            receiver_expression_uses: HashMap::default(),
+            receiver_expression_uses,
             delegate_reads: HashMap::default(),
             local_operator_callables: SelectedLocalOperatorCallables::from_checker(self),
             unordered: None,
@@ -509,11 +553,9 @@ impl super::Checker<'_> {
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         };
-        uses.collect(Closure::Callable(callable_roots(
-            &function.params,
-            &function.body,
-        )));
-        let (first_uses, included_unordered) = (uses.fields, uses.unordered);
+        uses.collect(Closure::Callable(roots));
+        let (first_uses, included_unordered, capture_keys) =
+            (uses.fields, uses.unordered, uses.capture_keys);
         let unordered = (0..captured.len()).find(|&capture| {
             bindings[capture].is_none() || !first_uses.contains(&(capture as u32))
         });
@@ -523,10 +565,19 @@ impl super::Checker<'_> {
                 function: function.name.clone(),
                 capture: Some(captured[capture].0.clone()),
             }),
-            (None, None) => Ok(first_uses
-                .iter()
-                .filter_map(|&capture| bindings[capture as usize])
-                .collect()),
+            (None, None) => {
+                let mut keys = first_uses
+                    .iter()
+                    .filter_map(|&capture| capture_keys.get(capture as usize).copied().flatten())
+                    .collect::<Vec<_>>();
+                for entry in &receiver_uses {
+                    let key = LocalFunctionCaptureKey::Receiver(entry.role);
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+                Ok(keys.into_boxed_slice())
+            }
         };
         self.class_capture_uses
             .function_orders
@@ -656,6 +707,12 @@ impl super::Checker<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LocalFunctionCaptureKey {
+    Lexical(u32),
+    Receiver(super::ReceiverDeclarationRole),
+}
+
 /// Resolver-only storage-use facts that order local-class captures.
 #[derive(Default)]
 pub(super) struct ClassCaptureUses {
@@ -663,9 +720,9 @@ pub(super) struct ClassCaptureUses {
     writes: HashMap<StmtId, StorageUse>,
     /// What gets published.
     pub(super) layouts: LocalClassCaptureLayouts,
-    /// Each local function's captured lexical identities in first-use order, which a class that
-    /// includes the function takes them in, or the capture no recorded use orders.
-    function_orders: HashMap<StmtId, Result<Box<[u32]>, UnorderedCapture>>,
+    /// Each local function's captured lexical and receiver identities in first-use order, which a
+    /// class that includes the function takes them in, or the capture no recorded use orders.
+    function_orders: HashMap<StmtId, Result<Box<[LocalFunctionCaptureKey]>, UnorderedCapture>>,
 }
 
 /// Where a local class or closure read occurs in checked code.
@@ -920,10 +977,7 @@ fn stored_captures(
                             | crate::fir::FirCapturedReceiver::Lambda(_)
                     )
                 ) && used.contains(&field));
-            class.is_data
-                || !constructor_value
-                || capture.storage_ty.is_some()
-                || stored.contains(&field)
+            class.is_data || !constructor_value || stored.contains(&field)
         })
         .collect()
 }
@@ -959,6 +1013,9 @@ enum Closure<'w> {
     /// A local superclass whose constructor receives this class's constructor-prefix parameters
     /// directly, without reading backing fields of this class.
     Superclass(DeclId),
+    /// Enclosing-instance receiver forwarded to an inner superclass constructor between default
+    /// parameters and explicit super-constructor arguments.
+    SuperOuter(u32, bool),
     /// A local function referenced or called in constructor code: its captures follow the
     /// enclosing closure's own reads, and unshared value captures come from the constructor
     /// parameters rather than storage fields.
@@ -1011,6 +1068,8 @@ struct FirstUses<'w, 'c> {
     captures: &'w [AnonymousObjectCapture],
     /// The lexical binding identity of each capture, parallel to `captures`.
     bindings: &'w [Option<u32>],
+    /// Semantic capture keys (lexical binding or outer receiver role) parallel to `captures`.
+    capture_keys: Vec<Option<LocalFunctionCaptureKey>>,
     /// Selected lexical reads: binding flow identity and capture field. Constructor arguments
     /// and delegated locals keep this identity instead of becoming class-storage reads.
     lexical_reads: Vec<(u32, u32)>,
@@ -1138,6 +1197,23 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         let receiver_expression_uses = receiver_expression_uses(checker, scope, captures);
         let delegate_reads = delegated_dispatch_reads(checker.file, checker, class, captures);
         let local_operator_callables = SelectedLocalOperatorCallables::from_checker(checker);
+        let capture_keys = captures
+            .iter()
+            .enumerate()
+            .map(|(field, capture)| {
+                if let Some(identity) = bindings.get(field).copied().flatten() {
+                    Some(LocalFunctionCaptureKey::Lexical(identity))
+                } else if matches!(
+                    capture.source,
+                    AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                        | AnonymousObjectCaptureSource::EnclosingInstance { .. }
+                ) {
+                    capture.receiver_role.map(LocalFunctionCaptureKey::Receiver)
+                } else {
+                    None
+                }
+            })
+            .collect();
         Self {
             checker,
             statement,
@@ -1148,6 +1224,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             span: class.span,
             captures,
             bindings,
+            capture_keys,
             lexical_reads,
             fields: Vec::new(),
             included: HashSet::default(),
@@ -1209,6 +1286,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Closure::Superclass(superclass) => {
                 self.superclass_captures(superclass, &mut closure_uses);
             }
+            Closure::SuperOuter(field, in_constructor) => {
+                if in_constructor {
+                    closure_uses.direct.push(field);
+                } else {
+                    self.stored_use(field, &mut closure_uses);
+                }
+            }
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
         closure_uses.nested.sort_by_key(|(position, _)| *position);
@@ -1252,6 +1336,14 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         u32::try_from(field).ok()
     }
 
+    fn captured_receiver_role(&self, role: super::ReceiverDeclarationRole) -> Option<u32> {
+        let field = self
+            .capture_keys
+            .iter()
+            .position(|key| *key == Some(LocalFunctionCaptureKey::Receiver(role)))?;
+        u32::try_from(field).ok()
+    }
+
     /// The field of the capture an outside declaration's capture `capture` (with lexical binding
     /// `binding`) is carried by.
     fn carried_capture(
@@ -1261,6 +1353,18 @@ impl<'w, 'c> FirstUses<'w, 'c> {
     ) -> Option<u32> {
         if let Some(identity) = binding {
             return self.captured_binding(identity);
+        }
+        if matches!(
+            capture.source,
+            AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                | AnonymousObjectCaptureSource::EnclosingInstance { .. }
+        ) {
+            if let Some(field) = capture
+                .receiver_role
+                .and_then(|role| self.captured_receiver_role(role))
+            {
+                return Some(field);
+            }
         }
         let field = self.captures.iter().position(|carried| {
             is_value_capture(carried)
@@ -1354,11 +1458,16 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         self.use_site = CaptureUseSite::Body;
         // The primary constructor is the class's first declaration. Its superclass constructor
         // call includes a local superclass.
-        let primary = class
+        let defaults = class
             .props
             .iter()
             .filter_map(|property| property.default)
-            .chain(class.base_args.iter().copied().filter(|argument| {
+            .collect::<Vec<_>>();
+        let base_args = class
+            .base_args
+            .iter()
+            .copied()
+            .filter(|argument| {
                 !declaration
                     .and_then(|declaration| {
                         self.checker
@@ -1366,15 +1475,38 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                             .get(&declaration)
                     })
                     .is_some_and(|forwarded| forwarded.contains(argument))
-            }))
-            .collect();
+            })
+            .collect::<Vec<_>>();
         let namespace = if anonymous {
             CaptureReadNamespace::ConstructionStorage
         } else {
             CaptureReadNamespace::OwnStorage
         };
-        uses.nested
-            .push((0, constructor_code(declaration, primary, namespace)));
+        if !defaults.is_empty() {
+            uses.nested
+                .push((0, constructor_code(declaration, defaults, namespace)));
+        }
+        if let Some(field) = declaration
+            .and_then(|declaration| {
+                self.checker
+                    .resolved_primary_ctor_delegations
+                    .get(&declaration)
+            })
+            .and_then(|delegation| match delegation.target {
+                super::ResolvedCtorDelegationTarget::Super {
+                    implicit_outer: Some(super_outer),
+                    ..
+                } => enclosing_classifier_capture_field(self.captures, super_outer),
+                _ => None,
+            })
+        {
+            uses.nested
+                .push((0, Closure::SuperOuter(field, declaration.is_some())));
+        }
+        if !base_args.is_empty() {
+            uses.nested
+                .push((0, constructor_code(declaration, base_args, namespace)));
+        }
         if let Some(superclass) = declaration.and_then(|declaration| {
             self.checker
                 .local_superclass_declaration(declaration, class)
@@ -1484,7 +1616,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             && fields.iter().all(|field| {
                 self.captures
                     .get(*field as usize)
-                    .is_some_and(|capture| capture.storage_ty.is_none() && !capture.shared_cell)
+                    .is_some_and(|capture| !capture.shared_cell)
             });
         if all_owned_and_unshared {
             if !fields.is_empty() {
@@ -1507,9 +1639,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         statement: StmtId,
         function: &FunDecl,
     ) -> Result<(Vec<u32>, usize), UnorderedCapture> {
-        external_local_function_order_for_bindings(
+        external_local_function_order_for_keys(
             &self.checker.class_capture_uses.function_orders,
-            self.bindings,
+            &self.capture_keys,
             statement,
             function,
         )
@@ -1533,8 +1665,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
 
     /// An anonymous object constructed in this class's constructor code. Each value it carries
     /// from this class is passed from the constructor parameter at `construction`, so it is a
-    /// construction read rather than a use of storage. A shared cell keeps its field, as a direct
-    /// read of one does.
+    /// construction read rather than a use of storage.
     fn constructed_classifier(
         &mut self,
         declaration: DeclId,
@@ -1545,17 +1676,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             return;
         }
         let carried = self.carried_fields(declaration, uses);
-        let unshared = carried.iter().all(|field| {
-            self.captures
-                .get(*field as usize)
-                .is_some_and(|capture| capture.storage_ty.is_none())
-        });
-        if !unshared {
-            for field in carried {
-                self.stored_use(field, uses);
-            }
-            return;
-        }
         if !carried.is_empty() {
             self.construction_reads
                 .push(ConstructionRead::Expr(construction));
@@ -1625,6 +1745,10 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                         == Some(storage.owner))
                     .then(|| self.logical_capture_field(storage.identity))
                     .flatten(),
+                    AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                    | AnonymousObjectCaptureSource::EnclosingInstance { .. } => capture
+                        .receiver_role
+                        .and_then(|role| self.captured_receiver_role(role)),
                     // A value the class captured, which the nested classifier captures again.
                     _ => bindings
                         .get(field)
@@ -1766,13 +1890,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         };
         if let Some(read) = read {
             match (self.storage_use(read), read) {
-                (Some(field), _)
-                    if self.use_site != CaptureUseSite::Body
-                        && self
-                            .captures
-                            .get(field as usize)
-                            .is_some_and(|capture| capture.storage_ty.is_none()) =>
-                {
+                (Some(field), _) if self.use_site != CaptureUseSite::Body => {
                     self.construction_reads
                         .push(ConstructionRead::Expr(expression));
                     uses.direct.push(field);
@@ -1870,6 +1988,19 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             _ => {}
         }
+        if let Some(super::StmtLowering::SuperPropertyWrite { target }) =
+            checker.stmt_lowers.get(&statement)
+        {
+            if let Some(field) = target.receiver.classifier.and_then(|declaration| {
+                enclosing_class_capture_field(checker, self.captures, declaration)
+            }) {
+                if self.use_site == CaptureUseSite::Constructor {
+                    uses.direct.push(field);
+                } else {
+                    self.stored_use(field, uses);
+                }
+            }
+        }
         if let Some(field) = checker
             .class_capture_uses
             .writes
@@ -1880,7 +2011,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 && self
                     .captures
                     .get(field as usize)
-                    .is_some_and(|capture| capture.shared_cell && capture.storage_ty.is_none())
+                    .is_some_and(|capture| capture.shared_cell || capture.storage_ty.is_some())
             {
                 uses.direct.push(field);
             } else {
@@ -1907,6 +2038,39 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         for child in children {
             self.expression(child, uses);
         }
+    }
+}
+
+fn enclosing_class_capture_field(
+    checker: &super::Checker<'_>,
+    captures: &[AnonymousObjectCapture],
+    declaration: crate::fir::DeclarationId,
+) -> Option<u32> {
+    let classifier = checker
+        .resolved_index?
+        .classifier_header(declaration)?
+        .classifier;
+    enclosing_classifier_capture_field(captures, classifier)
+}
+
+fn enclosing_classifier_capture_field(
+    captures: &[AnonymousObjectCapture],
+    classifier: crate::types::TypeName,
+) -> Option<u32> {
+    let role = super::ReceiverDeclarationRole::EnclosingClass(classifier);
+    let field = captures.iter().position(|capture| {
+        matches!(
+            capture.source,
+            AnonymousObjectCaptureSource::EnclosingInstance { .. }
+        ) && capture.receiver_role == Some(role)
+    })?;
+    u32::try_from(field).ok()
+}
+
+fn push_unique_capture_field(uses: &mut HashMap<ExprId, Vec<u32>>, expression: ExprId, field: u32) {
+    let fields = uses.entry(expression).or_default();
+    if !fields.contains(&field) {
+        fields.push(field);
     }
 }
 
@@ -1944,7 +2108,17 @@ fn receiver_expression_uses(
         uses.entry(expression).or_default().push(field);
     }
     for (&expression, &identity) in &checker.implicit_receiver_identities {
-        let Some(role) = scope.implicit_receiver_role(identity) else {
+        let Some(role) = scope.implicit_receiver_role(identity).or_else(|| {
+            let declaration = checker
+                .implicit_receiver_selections
+                .get(&expression)?
+                .classifier?;
+            let classifier = checker
+                .resolved_index?
+                .classifier_header(declaration)?
+                .classifier;
+            Some(super::ReceiverDeclarationRole::EnclosingClass(classifier))
+        }) else {
             continue;
         };
         if delegate_dispatch_matches(checker, expression, captures, Some(role)) {
@@ -1954,6 +2128,7 @@ fn receiver_expression_uses(
             matches!(
                 capture.source,
                 AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                    | AnonymousObjectCaptureSource::EnclosingInstance { .. }
             ) && capture.receiver_role == Some(role)
         }) else {
             continue;
@@ -1961,7 +2136,16 @@ fn receiver_expression_uses(
         let Some(field) = u32::try_from(field).ok() else {
             continue;
         };
-        uses.entry(expression).or_default().push(field);
+        push_unique_capture_field(&mut uses, expression, field);
+    }
+    for (&expression, target) in checker.resolved_super_calls.iter() {
+        let Some(declaration) = target.receiver.classifier else {
+            continue;
+        };
+        let Some(field) = enclosing_class_capture_field(checker, captures, declaration) else {
+            continue;
+        };
+        push_unique_capture_field(&mut uses, expression, field);
     }
     uses
 }
@@ -2092,9 +2276,9 @@ fn delegate_dispatch_capture(
         || capture.receiver.as_ref() == Some(role)
 }
 
-fn external_local_function_order_for_bindings(
-    function_orders: &HashMap<StmtId, Result<Box<[u32]>, UnorderedCapture>>,
-    bindings: &[Option<u32>],
+fn external_local_function_order_for_keys(
+    function_orders: &HashMap<StmtId, Result<Box<[LocalFunctionCaptureKey]>, UnorderedCapture>>,
+    capture_keys: &[Option<LocalFunctionCaptureKey>],
     statement: StmtId,
     function: &FunDecl,
 ) -> Result<(Vec<u32>, usize), UnorderedCapture> {
@@ -2102,10 +2286,10 @@ fn external_local_function_order_for_bindings(
         Some(Ok(order)) => {
             let fields = order
                 .iter()
-                .filter_map(|identity| {
-                    let field = bindings
+                .filter_map(|key| {
+                    let field = capture_keys
                         .iter()
-                        .position(|binding| *binding == Some(*identity))?;
+                        .position(|capture_key| *capture_key == Some(*key))?;
                     u32::try_from(field).ok()
                 })
                 .collect();
@@ -2144,8 +2328,14 @@ mod tests {
             .expect("source has local function");
 
         let mut orders = HashMap::default();
+        let keys = [
+            Some(LocalFunctionCaptureKey::Lexical(7)),
+            Some(LocalFunctionCaptureKey::Receiver(
+                crate::resolve::ReceiverDeclarationRole::Extension(Span { lo: 1, hi: 2 }),
+            )),
+        ];
         assert_eq!(
-            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
+            external_local_function_order_for_keys(&orders, &keys, statement, function),
             Err(UnorderedCapture {
                 function: "helper".to_string(),
                 capture: None,
@@ -2158,14 +2348,24 @@ mod tests {
         };
         orders.insert(statement, Err(recorded_error.clone()));
         assert_eq!(
-            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
+            external_local_function_order_for_keys(&orders, &keys, statement, function),
             Err(recorded_error)
         );
 
-        orders.insert(statement, Ok(vec![9, 7].into_boxed_slice()));
+        orders.insert(
+            statement,
+            Ok(vec![
+                LocalFunctionCaptureKey::Lexical(9),
+                LocalFunctionCaptureKey::Receiver(
+                    crate::resolve::ReceiverDeclarationRole::Extension(Span { lo: 1, hi: 2 }),
+                ),
+                LocalFunctionCaptureKey::Lexical(7),
+            ]
+            .into_boxed_slice()),
+        );
         assert_eq!(
-            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
-            Ok((vec![0], 2))
+            external_local_function_order_for_keys(&orders, &keys, statement, function),
+            Ok((vec![1, 0], 3))
         );
     }
 }

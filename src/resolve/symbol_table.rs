@@ -561,6 +561,15 @@ impl SymbolTable {
             &self
                 .native_plugins
                 .runtime_requirements(self.session.module_name()),
+        )
+        .with_overloads(
+            [
+                &crate::module_symbols::ModuleSymbols::new(&self),
+                &*self.libraries,
+            ],
+            &self
+                .native_plugins
+                .runtime_overload_requirements(self.session.module_name()),
         );
         let char_sequence_protocol = char_sequence_protocol::selected(&*self.libraries);
         let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);

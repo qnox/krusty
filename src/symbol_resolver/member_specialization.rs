@@ -233,7 +233,7 @@ pub(super) fn bind_member_return_from_call_args_tracking(
 /// Receiver substitution must preserve a caller's still-symbolic type parameter. General call
 /// inference intentionally ignores `T = T`, but a selected member on `Owner<T>` returning that same
 /// `T` must not erase it to its upper bound while the enclosing generic declaration is being checked.
-pub(super) fn preserve_receiver_identity_bindings(
+pub(crate) fn preserve_receiver_identity_bindings(
     declared: Ty,
     actual: Ty,
     bindings: &mut GSigBinds,

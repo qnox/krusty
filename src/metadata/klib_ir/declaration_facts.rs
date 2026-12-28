@@ -27,6 +27,10 @@ pub(super) struct FunctionFact {
     pub(super) signature: KlibIrSignature,
     /// The tree's own declaration, or an accessor of the property it declares.
     pub(super) top_level: bool,
+    /// The declaration flags the function is serialized with.
+    pub(super) flags: u64,
+    /// Whether any value parameter is serialized with a default value.
+    pub(super) parameter_defaults: bool,
     /// The signature of each annotation constructor the function is annotated with.
     pub(super) annotations: Vec<KlibIrSignature>,
 }
@@ -131,6 +135,11 @@ impl Scanner<'_, '_> {
         let function = declaration.required(1, "function base")?;
         let base = function.required(1, "declaration base")?;
         let signature = self.symbol(&base)?.signature;
+        let flags = base.varint(4, "declaration flags")?.unwrap_or(0);
+        let mut parameter_defaults = false;
+        for parameter in function.messages(6, "regular parameter")? {
+            parameter_defaults |= parameter.varint(4, "default value")?.is_some();
+        }
         let annotations = base
             .messages(5, "annotation")?
             .iter()
@@ -142,6 +151,8 @@ impl Scanner<'_, '_> {
         self.facts.functions.push(FunctionFact {
             signature: signature.clone(),
             top_level,
+            flags,
+            parameter_defaults,
             annotations,
         });
         Ok(signature)
@@ -277,6 +288,11 @@ pub(super) fn of_tree(tree: &KlibIrDeclarationTree) -> TreeFacts {
         facts.functions.push(FunctionFact {
             signature: function.base.symbol.signature.clone(),
             top_level,
+            flags: function.base.flags,
+            parameter_defaults: function
+                .regular_parameters
+                .iter()
+                .any(|parameter| parameter.default_value.is_some()),
             annotations: function
                 .base
                 .annotations
@@ -358,6 +374,11 @@ fn class_facts(
                 facts.functions.push(FunctionFact {
                     signature: function.base.symbol.signature.clone(),
                     top_level: false,
+                    flags: function.base.flags,
+                    parameter_defaults: function
+                        .regular_parameters
+                        .iter()
+                        .any(|parameter| parameter.default_value.is_some()),
                     annotations: function
                         .base
                         .annotations

@@ -168,7 +168,10 @@ compilation the arguments describe observes of its `-classpath` and `-Xfriend-pa
 class of a directory or jar enters by its declarations, not its method bodies, so a dependency's
 body-only edit leaves the digest unchanged. A class declaring an inline function, a synthetic class
 and an anonymous class enter by all their bytes, as a dependent can copy or reach their code.
-`--view-cache` keeps each jar's view under the digest of its bytes, so an unchanged jar is read once.
+`--view-cache` keeps each jar's view under the digest of its bytes, so an unchanged jar is parsed
+once. On Unix it also keeps the digest of each jar and of the compiler under the file's device,
+inode, size, modification time and status change time, so an unchanged file is not read again. A
+file changed in the two seconds before it was read is not recorded.
 Modules run as the toolchain runs its task graph (`src/compile/schedule.rs`): a module starts as
 soon as the modules it compiles against have finished, at most as many at once as the host has
 available processors (the toolchain bounds its task executor the same way and has no option for
