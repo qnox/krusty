@@ -227,6 +227,16 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        match self {
+            Self::Direct(source) => source.erases_collection_argument(declaration),
+            Self::Memoized(source) => source.erases_collection_argument(declaration),
+        }
+    }
+
     fn companion_protected_member_exposure(
         &self,
         member: crate::symbol_source::CompanionMember<'_>,
