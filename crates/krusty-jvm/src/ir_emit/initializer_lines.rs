@@ -27,6 +27,11 @@ impl ConstructorInitializerLines {
         );
     }
 
+    /// The entries and restored offsets an emitter of its own stores records into.
+    pub(super) fn recording(&mut self) -> (&mut Vec<(u16, u32)>, &mut Vec<u16>) {
+        (&mut self.entries, &mut self.restored)
+    }
+
     pub(super) fn record_restored(&mut self, code: &CodeBuilder, marks_before: usize) {
         record_restored_initializer_lines(
             code,

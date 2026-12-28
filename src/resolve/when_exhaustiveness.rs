@@ -324,7 +324,7 @@ impl Checker<'_> {
                 e,
                 arm_results.iter().map(|record| (record.body, record.ty)),
             );
-            self.complete_conditional_branches(
+            let result = self.complete_conditional_branches(
                 scope,
                 e,
                 expected,
@@ -357,7 +357,7 @@ impl Checker<'_> {
                 if !has_else {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
-                result.unwrap_or(Ty::Unit)
+                result
             } else if needs_else_for_expect {
                 self.diags.error_named(
                     keyword_span,
