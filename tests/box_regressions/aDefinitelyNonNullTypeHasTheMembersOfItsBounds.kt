@@ -1,6 +1,11 @@
 // WITH_STDLIB
 fun <T : Comparable<T>?> less(x: T & Any, y: T & Any) = x < y
 
+// A bound that mentions `T & Any` itself, with the result written and inferred.
+fun <T : Comparable<T & Any>?> lessSelf(x: T & Any, y: T & Any): Boolean = x < y
+
+fun <T : Comparable<T & Any>?> greaterSelf(x: T & Any, y: T & Any) = x > y
+
 fun <T : Int?> plus(x: T & Any) = x + 1
 
 fun <T : Int?> greater(x: T & Any) = x > 1
@@ -51,6 +56,8 @@ fun box(): String {
         hashCodeOf<Int?>(6),
         textOf<Int?>(8),
         same<String?>("a", "a"),
+        lessSelf<Int?>(1, 2),
+        greaterSelf<String?>("a", "b"),
     ).joinToString(",")
-    return if (results == "true,2,true,5,7,false,true,7,9,5,6,8,true") "OK" else results
+    return if (results == "true,2,true,5,7,false,true,7,9,5,6,8,true,true,false") "OK" else results
 }

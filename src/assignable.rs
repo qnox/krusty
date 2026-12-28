@@ -370,8 +370,14 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
     }
     // A type parameter's semantic identity is its key. The carried bound is constraint metadata and
     // may be normalized differently while a generic call is instantiated (`Any` versus `Any?`).
+    // The same holds of `T & Any`: a recursive bound (`T : Comparable<T & Any>?`) carries the
+    // parameter's bound unrolled to different depths.
+    let faces = match (sub.kind(), sup.kind()) {
+        (TyKind::DefinitelyNotNull(a), TyKind::DefinitelyNotNull(b)) => (a, b),
+        _ => (sub, sup),
+    };
     if matches!(
-        (sub.kind(), sup.kind()),
+        (faces.0.kind(), faces.1.kind()),
         (TyKind::TyParam(a, _), TyKind::TyParam(b, _)) | (TyKind::Var(a, _), TyKind::Var(b, _))
             if a == b
     ) {
