@@ -52,7 +52,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let declared_beside_cast = self.declared_members_beside_smart_cast(
+        let mut declared_beside_cast = self.declared_members_beside_smart_cast(
             scope,
             &tower_rung,
             rt,
@@ -136,32 +136,59 @@ impl Checker<'_> {
             }
         }
         // kotlinc lists a member level's constructors ahead of its functions.
-        let overloads = inner_constructors
-            .iter()
-            .chain(&member_overloads)
-            .chain(&extension_overloads)
-            .cloned()
-            .collect::<Vec<_>>();
-        let rejected_candidates = overloads.clone();
-        let extension_offset = inner_constructors.len() + member_overloads.len();
-        let extension_family = extension_offset..extension_offset + extension_overloads.len();
+        let (rejected_candidates, extension_offset, extension_family, mapping, selection) = loop {
+            let overloads = inner_constructors
+                .iter()
+                .chain(&member_overloads)
+                .chain(&extension_overloads)
+                .cloned()
+                .collect::<Vec<_>>();
+            let rejected_candidates = overloads.clone();
+            let extension_offset = inner_constructors.len() + member_overloads.len();
+            let extension_family = extension_offset..extension_offset + extension_overloads.len();
 
-        let mut mapping = MappingRecord::default();
-        let selection = self.select_callable_candidate(
-            scope,
-            CallArgs {
-                call,
-                args,
-                arg_tys: &arg_tys,
-            },
-            &type_arguments,
-            Some(rt),
-            CallResultConstraint::direct(expected),
-            RecordedFamily {
-                overloads,
-                mapping: Some(&mut mapping),
-            },
-        );
+            let mut mapping = MappingRecord::default();
+            let selection = self.select_callable_candidate(
+                scope,
+                CallArgs {
+                    call,
+                    args,
+                    arg_tys: &arg_tys,
+                },
+                &type_arguments,
+                Some(rt),
+                CallResultConstraint::direct(expected),
+                RecordedFamily {
+                    overloads,
+                    mapping: Some(&mut mapping),
+                },
+            );
+            // Candidates of the declared type are discriminated when they are ambiguous with the
+            // narrowed type's: the call keeps the smart-cast scope's.
+            if let (
+                Some(CallableCandidateSelection::Ambiguous(_, positions)),
+                Some((_, declared)),
+            ) = (&selection, &declared_beside_cast)
+            {
+                let declared_start =
+                    inner_constructors.len() + member_overloads.len() - declared.len();
+                let from_declared = |position: &usize| {
+                    (declared_start..declared_start + declared.len()).contains(position)
+                };
+                if positions.iter().any(from_declared) && !positions.iter().all(from_declared) {
+                    member_overloads.truncate(member_overloads.len() - declared.len());
+                    declared_beside_cast = None;
+                    continue;
+                }
+            }
+            break (
+                rejected_candidates,
+                extension_offset,
+                extension_family,
+                mapping,
+                selection,
+            );
+        };
         let selected = match selection {
             Some(CallableCandidateSelection::Selected(selected)) => {
                 if let Some(alias) = selected.info.constructor_alias() {
