@@ -10,6 +10,10 @@
 # master or of a parent pull request bring code their own runs already checked, so they select
 # nothing here.
 #
+# What would fail a run late is checked first (scripts/smoke-preflight.sh): a shallow clone is
+# completed, and a missing tool or JDK stops the run before any build. The reference toolchain and
+# the JDKs the tests use are provisioned before the build, and a failed download stops the run.
+#
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
@@ -73,8 +77,12 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 cd "$repo_root"
 source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
+source scripts/smoke-preflight.sh
 source scripts/build-lock.sh
 source scripts/rustc-memory-budget.sh
+
+# A shallow clone fails history checks deep into a run, so it is completed before anything else.
+require_full_history
 
 base="${1:-origin/master}"
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || {
@@ -179,6 +187,8 @@ if [ "${KRUSTY_SMOKE_PRINT_RUSTC_MEMORY:-}" = 1 ]; then
   exit 0
 fi
 
+require_smoke_tools "$lanes"
+
 step "attribution and outcome lists ($fork..HEAD)"
 bash scripts/check-attribution.sh "$fork..HEAD"
 bash scripts/check-outcome-lists.sh "$fork" HEAD
@@ -259,9 +269,10 @@ budget_rustc_memory
 # The lanes and the target lib tests read the exact reference toolchain of the version under test.
 v="${KRUSTY_LANGUAGE_VERSION:-$(just max-version)}"
 export KRUSTY_LANGUAGE_VERSION="$v"
-export KRUSTY_KOTLINC="${KRUSTY_KOTLINC:-$(just kotlinc "$v")}"
-export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
-export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+require_provisioned KRUSTY_KOTLINC just kotlinc "$v"
+require_provisioned KRUSTY_KOTLIN_BOX_DIR just box-corpus "$v"
+require_provisioned KRUSTY_KOTLIN_NATIVE just kotlin-native "$v"
+provision_smoke_jdks
 just platform-libraries "$v" >/dev/null
 export KRUSTY_DEPS_CACHE="${KRUSTY_DEPS_CACHE:-$PWD/target/cache/krusty-deps}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}"
@@ -406,11 +417,11 @@ esac
 cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
 # Every job is itself multi-threaded and several share one machine, so half the cores run at once
 # and the deadlines are CI's, not the plain gate's two minutes.
-# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, so the
-# parallel jobs are also bounded by what the host (or its container limit) holds, and never below
+# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, budgeted at
+# the 5632 MiB CI reserves for one (two jobs together peaked at 9.4 GiB), so the parallel jobs are also bounded by what the host (or its container limit) holds, and never below
 # one: a small host runs the jobs one after another, not into the kernel's OOM kill.
 cpu_jobs=$(( cores / 2 > 2 ? cores / 2 : 2 ))
-memory_jobs="$(bash scripts/memory-workers.sh 6144 2048)"
+memory_jobs="$(bash scripts/memory-workers.sh 5632 2048)"
 jobs_max="${KRUSTY_SMOKE_JOBS:-$(( memory_jobs < cpu_jobs ? memory_jobs : cpu_jobs ))}"
 # Each test process budgets its persistent server JVMs as if it owned the host (the host's memory
 # less the larger of 3.5 GiB and two fifths of it), so parallel jobs share that budget between them.
@@ -426,14 +437,6 @@ export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_
 # regression first runs the target's reference compiler as its oracle (5 to 8 seconds a case), and
 # the 2,384 wasm cases took over an hour on a 4-CPU host, so that run has a deadline of its own.
 regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
-
-# The JDKs the CLI corpus names (8, 11, 17, 21) and the box runner's 25, downloaded into
-# target/cache/jdks when no installed home provides them (scripts/provision-jdks.sh).
-# The helper's status is checked before any export, so a failed download leaves nothing half set.
-jdk_homes="$(scripts/provision-jdks.sh 8 11 17 21 25)" || exit 1
-while IFS='=' read -r name home; do
-  export "$name=$home"
-done <<<"$jdk_homes"
 
 export KRUSTY_BOX_CASE_TIMEOUT_MS="${KRUSTY_BOX_CASE_TIMEOUT_MS:-8000}"
 export KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE=1
