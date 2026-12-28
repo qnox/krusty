@@ -1,40 +1,9 @@
-use super::test_support::{checked_function_body, root_expression};
+use super::test_support::{
+    checked_function_body, expressions, local_delegate_access_plans, production_analysis,
+    root_expression, DELEGATE,
+};
 use super::*;
 use crate::fir::LocalDelegatedPropertyId;
-
-fn expressions(body: &FirBody) -> impl Iterator<Item = &FirExpr> {
-    (0..body.expression_count()).filter_map(|raw| {
-        body.expr(FirExprId::from_raw(
-            u32::try_from(raw).expect("too many FIR expressions"),
-        ))
-    })
-}
-
-fn production_analysis(
-    source: &str,
-    diagnostics: &mut crate::diag::DiagSink,
-) -> crate::frontend::SourceSetAnalysis {
-    let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("DelegateFir")];
-    let stems = ["DelegateFir".to_string()];
-    let mut paths = Vec::new();
-    if let Some(stdlib) = crate::jvm::kotlin_stdlib_jar() {
-        paths.push(stdlib);
-    }
-    if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
-        paths.push(jdk);
-    }
-    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
-    crate::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
-                .expect("JVM provider initialization"),
-        )),
-        &crate::features::Session::default(),
-        |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
-        diagnostics,
-    )
-}
 
 fn assert_production_frontend_accepts(source: &str) {
     let mut diagnostics = crate::diag::DiagSink::new();
@@ -42,49 +11,6 @@ fn assert_production_frontend_accepts(source: &str) {
     let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
-}
-
-fn checked_production_function_body(source: &str, function_name: &str) -> FirBody {
-    struct FunctionBody<'a> {
-        name: &'a str,
-        selected: Option<FirBody>,
-    }
-
-    impl crate::compiler::CheckedBodyObserver for FunctionBody<'_> {
-        fn begin_module(&mut self, _module: crate::compiler::ObservedModule<'_>) {}
-
-        fn observe(&mut self, observed: crate::compiler::ObservedBody<'_>) {
-            let declaration = DeclarationId::from_raw(observed.owner.raw());
-            if observed
-                .declarations
-                .function(observed.file, declaration)
-                .is_some_and(|function| function.name == self.name)
-            {
-                assert!(
-                    self.selected.is_none(),
-                    "one selected function body expected"
-                );
-                self.selected = Some(observed.body.clone());
-            }
-        }
-    }
-
-    let mut diagnostics = crate::diag::DiagSink::new();
-    let analysis = production_analysis(source, &mut diagnostics);
-    let mut observer = FunctionBody {
-        name: function_name,
-        selected: None,
-    };
-    crate::compiler::lower_analyzed_observing(
-        analysis,
-        &["DelegateFir".to_string()],
-        &mut observer,
-        &mut diagnostics,
-    );
-    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
-    observer
-        .selected
-        .expect("the production pass checks the selected body")
 }
 
 #[test]
@@ -418,83 +344,6 @@ fn local_class_inferred_callable_property_is_visible_to_the_enclosing_body() {
             return Local("O").read()
         }"#,
     );
-}
-
-#[test]
-fn an_anonymous_member_with_its_own_delegate_does_not_capture_an_unused_outer_delegate() {
-    let body = checked_production_function_body(
-        &format!(
-            "{DELEGATE}fun make(): String {{
-                val outer by Delegate(\"O\")
-                val holder = object {{
-                    fun read(): String {{ val inner by Delegate(\"K\"); return inner }}
-                }}
-                return outer + holder.read()
-            }}"
-        ),
-        "make",
-    );
-    let [outer] = body.local_delegate_plans() else {
-        panic!("the enclosing body retains its own delegate plan")
-    };
-    assert_eq!(outer.storage_type.get(), Ty::obj("Delegate"));
-    assert_eq!(outer.property_type.get(), Ty::String);
-    assert_eq!(local_delegate_access_plans(&body), [outer.declaration]);
-    let objects = expressions(&body)
-        .filter_map(|expression| match &expression.kind {
-            FirExprKind::AnonymousObject(object) => Some(object),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [object] = objects.as_slice() else {
-        panic!("one anonymous member owner expected")
-    };
-    assert!(object.captures.is_empty(), "{:?}", object.captures);
-}
-
-#[test]
-fn an_anonymous_member_read_captures_the_selected_delegate_storage_identity() {
-    let body = checked_production_function_body(
-        &format!(
-            "{DELEGATE}fun make(): Any {{
-                val outer by Delegate(\"OK\")
-                return object {{ fun read(): String = outer }}
-            }}"
-        ),
-        "make",
-    );
-    let [outer] = body.local_delegate_plans() else {
-        panic!("the selected outer property retains its semantic delegate plan")
-    };
-    assert_eq!(outer.storage_type.get(), Ty::obj("Delegate"));
-    assert_eq!(outer.property_type.get(), Ty::String);
-    let objects = expressions(&body)
-        .filter_map(|expression| match &expression.kind {
-            FirExprKind::AnonymousObject(object) => Some(object),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [object] = objects.as_slice() else {
-        panic!("one anonymous member owner expected")
-    };
-    let [capture] = object.captures.as_ref() else {
-        panic!(
-            "one selected delegate storage capture expected: {:?}",
-            object.captures
-        )
-    };
-    assert!(capture.stored);
-    assert!(!capture.shared_cell);
-    assert_eq!(capture.ty, outer.storage_type);
-    let FirExprKind::Block { statements, .. } = &body.expr(root_expression(&body)).unwrap().kind
-    else {
-        panic!("function body must remain a checked block")
-    };
-    let FirStatementKind::Local { target, .. } = &body.statement(statements[0]).unwrap().kind
-    else {
-        panic!("the first local owns the delegate storage")
-    };
-    assert_eq!(capture.source, FirLocalClassCaptureSource::Value(*target));
 }
 
 #[test]
@@ -841,24 +690,6 @@ fn local_delegate_plan_declarations(body: &FirBody) -> Vec<LocalDelegatedPropert
         .collect()
 }
 
-fn local_delegate_access_plans(body: &FirBody) -> Vec<LocalDelegatedPropertyId> {
-    let mut accesses = Vec::new();
-    for expression in expressions(body) {
-        match &expression.kind {
-            FirExprKind::LocalDelegateAccess { plan, .. } => accesses.push(*plan),
-            FirExprKind::Lambda { body, .. } => {
-                accesses.extend(local_delegate_access_plans(body));
-            }
-            _ => {}
-        }
-    }
-    accesses
-}
-
-const DELEGATE: &str = "class Delegate(val value: String) {\n\
-                            operator fun getValue(owner: Any?, property: Any?): String = value\n\
-                        }\n";
-
 #[test]
 fn same_named_local_delegates_in_sibling_scopes_are_different_properties() {
     let (body, _) = checked_function_body(
@@ -965,37 +796,6 @@ fn provide_read_write_and_lambda_name_one_local_property() {
 fn captured_member_extension_delegate_checks_both_classifier_forms() {
     assert_production_frontend_accepts(include_str!(
         "../../../tests/box_regressions/CapturedContextDelegate.kt"
-    ));
-}
-
-#[test]
-fn member_extension_delegate_preserves_enum_entry_instance_owner() {
-    let body = checked_production_function_body(
-        "class Delegate
-         enum class Scope {
-             ENTRY {
-                 override fun read(): String { val value by Delegate(); return value }
-             };
-             operator fun Delegate.getValue(owner: Any?, property: Any?): String = \"OK\"
-             abstract fun read(): String
-         }
-",
-        "read",
-    );
-    let [plan] = body.local_delegate_plans() else {
-        panic!("the entry's local delegated property retains one plan")
-    };
-    assert!(matches!(
-        &plan.get_value_dispatch,
-        Some(crate::fir::FirLocalDelegateDispatchParameter::ImplicitReceiver(
-            crate::fir::FirCapturedReceiver::Enclosing {
-                classifier,
-                owner: Some(crate::fir::EnclosingInstanceOwner {
-                    kind: crate::fir::EnclosingInstanceKind::EnumEntry,
-                    ..
-                }),
-            }
-        )) if *classifier == crate::types::type_name("Scope")
     ));
 }
 

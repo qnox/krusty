@@ -95,7 +95,7 @@ pub(crate) use string_plus::{is_string_plus_call, is_string_plus_extension_calla
 #[cfg(test)]
 mod sub_int_comparison_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod try_expressions;
 mod type_materialization;
 #[cfg(test)]
