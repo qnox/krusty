@@ -64,8 +64,12 @@ impl Emitter<'_> {
             self.mark_expression_start(expression, code);
             // The check of a platform value is a statement of its block as well: its line is the
             // one kotlinc gives the check of the block's result, as for a dropped value.
-            self.discarded_values
-                .dropped(self.ir.source_line(expression));
+            let line = self
+                .ir
+                .source_line(expression)
+                .filter(|&line| line != 0)
+                .map(|line| self.mapped_expression_line(expression, line));
+            self.discarded_values.dropped(line);
         }
         code.dup();
         // A platform value narrowed to a declared non-null type names the checked expression
