@@ -237,6 +237,7 @@ struct OwnInvokeParameters {
 
 impl OwnInvokeParameters {
     fn new(
+        ir: &IrFile,
         reference: &krusty::ir::IrCallableReference,
         signature: &krusty::types::FnSig,
     ) -> Result<Self, FunctionReferenceRealizationTarget> {
@@ -301,7 +302,7 @@ impl OwnInvokeParameters {
                 (!signature.suspend
                     && !platform_parameter
                     && ty.is_reference()
-                    && !ty.upper_bound_admits_null())
+                    && !crate::declared_type_nullability::admits_null_by_some_bound(ir, *ty))
                 .then_some(krusty::ir::IrParameterCheck::NonNull)
             })
             .collect();
@@ -433,7 +434,7 @@ fn realize_adapter_reference(
     let arity = u8::try_from(function_type.params.len())
         .map_err(|_| FunctionReferenceRealizationTarget::Invalid)?;
     let own_invoke_parameters = own_invoke
-        .then(|| OwnInvokeParameters::new(&reference, function_type))
+        .then(|| OwnInvokeParameters::new(ir, &reference, function_type))
         .transpose()?;
     // Values bound for context parameters live in the runtime's `boundContextArguments`, ahead
     // of the field captures.

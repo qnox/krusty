@@ -296,7 +296,6 @@ extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
-fir/functionsDifferInTypeParameterBounds3.kt
 fp/remainderMixedIntFp.kt
 fullValueClasses/construction.kt
 fullValueClasses/crossModuleRepresentationBridges.kt
