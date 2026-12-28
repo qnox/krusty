@@ -304,7 +304,6 @@ function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
 functions/kt47449.kt
 functions/kt47527.kt
-functions/localFunctions/callBetweenLocalFunctions.kt
 functions/localFunctions/localFunctionVsLocalVariable.kt
 ieee754/comparableTypeCast.kt
 increment/arrayElement.kt
