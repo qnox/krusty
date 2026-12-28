@@ -1399,6 +1399,12 @@ impl KlibDeclarationBodies {
             || self.is_private_member(identity)
     }
 
+    /// Whether `identity` is a function the library serializes, as opposed to a constructor.
+    pub(crate) fn is_serialized_function(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity)
+            .is_some_and(|(_, function)| !function.constructor)
+    }
+
     /// Whether `identity` is a member its class declares `private`. A class publishes no private
     /// member, so no provider declaration exists for one; the bodies of its own library call it.
     fn is_private_member(&self, identity: &KlibDependencyCallable) -> bool {

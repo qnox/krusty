@@ -477,9 +477,10 @@ pub(super) fn declarations(
         // leaf the walk records below.
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
-            && platform
-                .external_callable_by_dependency(&identity)
-                .is_none()
+            && (!bodies.is_serialized_function(&identity)
+                || platform
+                    .external_callable_by_dependency(&identity)
+                    .is_none())
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
