@@ -27,6 +27,7 @@ mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
+mod conditions;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
@@ -1765,16 +1766,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.coerce(cond, Ty::Boolean)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(condition) = condition else {
-            return Err("a loop condition of no value".into());
-        };
-        self.builder
-            .ins()
-            .brif(condition, body_block, &[], exit, &[]);
+        self.branch_on(cond, body_block, exit)?;
         Ok(())
     }
 
@@ -1877,18 +1869,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.coerce(*condition, Ty::Boolean)?;
-                    if self.terminated {
-                        break;
-                    }
-                    let Some(condition) = condition else {
-                        return Err("a condition of no value".into());
-                    };
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(condition, then_block, &[], else_block, &[]);
+                    if !self.branch_on(*condition, then_block, else_block)? {
+                        break;
+                    }
                     self.continue_in(then_block);
                     self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
