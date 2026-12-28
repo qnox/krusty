@@ -73,9 +73,10 @@ impl<'a> Checker<'a> {
             return None;
         }
         let bindings = self.member_receiver_type_bindings(captured, member);
-        let formals = bindings.keys().cloned().collect::<Vec<_>>();
+        // A source member keeps its declared result as its unerased physical one.
+        let declared_ret = member.declared_ret.unwrap_or(member.physical_ret);
         let publish = |declared: Ty, checked: Ty| {
-            let applied = crate::types::ty_subst_formals(declared, &formals, &bindings);
+            let applied = reapply_receiver_arguments(declared, checked, &bindings);
             if applied.mentions_capture() {
                 applied.approximate_published_captures(&|classifier, index| {
                     crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
@@ -90,11 +91,7 @@ impl<'a> Checker<'a> {
             let slot = params.get_mut(first + index)?;
             *slot = publish(declared, *slot);
         }
-        // A source member keeps its declared result as its unerased physical one.
-        let ret = publish(
-            member.declared_ret.unwrap_or(member.physical_ret),
-            signature.ret,
-        );
+        let ret = publish(declared_ret, signature.ret);
         (params != signature.params || ret != signature.ret)
             .then(|| signature.with_components(params, ret))
     }
@@ -185,5 +182,51 @@ impl<'a> Checker<'a> {
                 ))
             }
         }
+    }
+}
+
+/// `checked`, a selected member's parameter or result type, with the receiver's arguments put back
+/// wherever `declared` names one of its class's type parameters. Everything else is already
+/// instantiated in `checked`, including the method's own type arguments.
+fn reapply_receiver_arguments(
+    declared: Ty,
+    checked: Ty,
+    receiver: &crate::symbol_resolver::GSigBinds,
+) -> Ty {
+    let apply = |declared, checked| reapply_receiver_arguments(declared, checked, receiver);
+    match (declared.kind(), checked.kind()) {
+        (TyKind::TyParam(name, _) | TyKind::Var(name, _), _) => {
+            receiver.get(name.as_str()).copied().unwrap_or(checked)
+        }
+        (TyKind::Nullable(inner), _) => Ty::nullable(apply(inner, checked.non_null())),
+        (TyKind::DefinitelyNotNull(inner), _) => apply(inner, checked).definitely_non_null(),
+        (TyKind::Obj(classifier, declared), TyKind::Obj(applied, arguments))
+            if classifier == applied && declared.len() == arguments.len() =>
+        {
+            let arguments = declared
+                .iter()
+                .zip(arguments)
+                .map(|(&declared, &checked)| apply(declared, checked))
+                .collect::<Vec<_>>();
+            Ty::obj_args_name(classifier, &arguments)
+        }
+        (TyKind::InProjection(declared), TyKind::InProjection(checked)) => {
+            Ty::in_projection(apply(declared, checked))
+        }
+        (TyKind::OutProjection(declared), TyKind::OutProjection(checked)) => {
+            Ty::out_projection(apply(declared, checked))
+        }
+        (TyKind::Fun(declared), TyKind::Fun(signature))
+            if declared.params.len() == signature.params.len() =>
+        {
+            let params = declared
+                .params
+                .iter()
+                .zip(&signature.params)
+                .map(|(&declared, &checked)| apply(declared, checked))
+                .collect();
+            signature.with_components(params, apply(declared.ret, signature.ret))
+        }
+        _ => checked,
     }
 }

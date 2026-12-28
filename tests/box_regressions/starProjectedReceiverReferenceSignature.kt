@@ -16,6 +16,13 @@ class Sink<T> {
     fun result(): Inv<T>? = null
     fun direct(x: T): T = x
     val property: Inv<T>? = null
+    fun <R> generic(r: R): Pair<T, R>? = null
+    fun <R> genericBeside(x: Inv<T>, r: R): R = r
+}
+
+fun inferred(star: Sink<*>): Boolean {
+    val pair: (String) -> Pair<Any?, String>? = star::generic
+    return pair("K") == null
 }
 
 fun references(star: Sink<*>, projected: Sink<out CharSequence>): String {
@@ -40,5 +47,5 @@ fun box(): String {
     val names = references(Sink<String>(), Sink<String>())
     val expected = "invariant, contravariant, covariant, nested, result, direct, property, " +
         "invariant, result, invariant, result, property"
-    return if (names == expected) "OK" else names
+    return if (names == expected && inferred(Sink<String>())) "OK" else names
 }
