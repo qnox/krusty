@@ -9,12 +9,10 @@ use super::*;
 /// call or body more than once, so each rule reports an expression once.
 #[derive(Default)]
 pub(super) struct InlineAccessState {
-    /// How many public or protected `inline` functions are being checked. A call to a
-    /// non-public-API function inside one is rejected. An `internal` or `private` inline body is
-    /// not this boundary.
-    public_api_depth: u32,
     /// How many effectively public-API inline functions or accessors are active, considering
-    /// enclosing classifier visibility and `@PublishedApi`.
+    /// enclosing classifier visibility and `@PublishedApi`. A call to a non-public-API function
+    /// inside one is rejected; an `internal` or `private` inline body, or a public one inside a
+    /// non-public class, is not this boundary.
     effective_public_api_depth: u32,
     /// How many non-private inline functions or accessors are active (bodies whose call sites may
     /// inline outside the declaring class).
@@ -43,7 +41,6 @@ struct SavedClassBodyDepths {
 /// Depth flags pushed when checking an `inline` function or accessor body.
 #[derive(Clone, Copy, Default)]
 pub(super) struct InlineBodyFrame {
-    public_api_access: bool,
     effective_public_api: bool,
     non_private_inline: bool,
     inline_body: bool,
@@ -57,8 +54,8 @@ impl InlineAccessState {
 
     /// Save and reset `non_private_inline_depth` when entering a nested/anonymous class body.
     /// That class's own non-inline constructors and methods are compiled into the class itself
-    /// (so direct field loads of its own properties are valid), while `public_api_depth` and
-    /// `effective_public_api_depth` intentionally remain active because `kotlinc` still hides
+    /// (so direct field loads of its own properties are valid), while
+    /// `effective_public_api_depth` intentionally remains active because `kotlinc` still hides
     /// explicit backing-field types and rejects non-public-API calls inside them. When entering
     /// an anonymous object's body, also set aside `inline_body_depth`, because kotlinc does not
     /// treat an anonymous object's body as part of the enclosing `inline` body.
@@ -166,9 +163,6 @@ impl Checker<'_> {
         let effective_public_api = public_api_access && self.enclosing_classes_are_public_api();
         let non_private_inline = visibility != Visibility::Private;
         self.inline_access.inline_body_depth += 1;
-        if public_api_access {
-            self.inline_access.public_api_depth += 1;
-        }
         if effective_public_api {
             self.inline_access.effective_public_api_depth += 1;
             // The enclosing chain excludes the class the body is declared in, so its own
@@ -187,7 +181,6 @@ impl Checker<'_> {
             self.inline_access.non_private_inline_depth += 1;
         }
         InlineBodyFrame {
-            public_api_access,
             effective_public_api,
             non_private_inline,
             inline_body: true,
@@ -255,9 +248,6 @@ impl Checker<'_> {
         if frame.inline_body {
             self.inline_access.inline_body_depth -= 1;
         }
-        if frame.public_api_access {
-            self.inline_access.public_api_depth -= 1;
-        }
         if frame.effective_public_api {
             self.inline_access.effective_public_api_depth -= 1;
             self.inline_access.effective_public_api_label_depths.pop();
@@ -306,7 +296,7 @@ impl Checker<'_> {
         callee_is_public_api: bool,
         inline: InlineKind,
     ) {
-        if self.inline_access.public_api_depth == 0 || callee_is_public_api {
+        if self.inline_access.effective_public_api_depth == 0 || callee_is_public_api {
             return;
         }
         if !self.inline_access.reported_public_api_calls.insert(call) {
