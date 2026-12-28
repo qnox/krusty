@@ -394,12 +394,14 @@ impl BodyLowering<'_> {
                     array_type,
                     elements,
                     spreads,
+                    built_spreads,
                     source_line,
                 } => Some(super::checked_arguments::vararg_value(
                     self.ir,
                     array_type,
                     elements,
                     spreads,
+                    built_spreads,
                     source_line,
                 )),
                 CheckedArgumentSlot::Default(_) | CheckedArgumentSlot::Missing => None,
@@ -861,6 +863,7 @@ impl BodyLowering<'_> {
                         parameter,
                         array_type,
                         elements,
+                        built_spreads: Default::default(),
                         source_line: 0,
                     }
                 }

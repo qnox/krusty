@@ -368,6 +368,7 @@ pub(super) fn add_child_serializer_cache(
             spreads: vec![false; elems.len()],
             elements: elems,
             spreads_read_when_filled: Default::default(),
+            built_spreads: Default::default(),
         });
         let static_index = u32::try_from(ir.statics.len()).expect("too many statics");
         ir.statics.push(crate::ir::IrStatic {
@@ -569,6 +570,7 @@ impl ChildSerializersBody<'_> {
             spreads: vec![false; elements.len()],
             elements,
             spreads_read_when_filled: Default::default(),
+            built_spreads: Default::default(),
         });
         let ret = ir.add_expr(IrExpr::Return(Some(arr)));
         let mut stmts = Vec::with_capacity(2);

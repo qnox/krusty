@@ -289,6 +289,8 @@ pub enum IrCheckedArgument {
         parameter: u32,
         array_type: Ty,
         elements: Vec<(ExprId, bool)>,
+        /// [`IrExpr::Vararg::built_spreads`] of this fragment's elements.
+        built_spreads: Box<[bool]>,
         /// The source line the argument begins on: its first element's (kotlinc's `IrVararg`
         /// offsets). `0` for an argument the compiler generated, which has no position.
         source_line: u32,
@@ -985,6 +987,9 @@ pub enum IrExpr {
         /// Parallel to `elements`; a set entry contributes an array rather than one scalar element.
         spreads: Vec<bool>,
         elements: Vec<ExprId>,
+        /// Parallel to `elements`, or empty: a set entry spreads an array that an array
+        /// constructor (`Array(n) { … }`) builds right there, so no one else holds it.
+        built_spreads: Box<[bool]>,
         /// Where a spread's elements are taken when the array is filled, after the last element,
         /// rather than when the spread is reached ([`IrFile::record_klib_checks`]).
         spreads_read_when_filled: IrKlibChecks<bool>,
@@ -1998,8 +2003,6 @@ pub struct IrFile {
     /// left value). Recorded where they are lowered, so a backend lays the guard out as its platform
     /// compiler does without recognizing the shape again.
     pub null_guards: crate::fx_hash::HashSet<ExprId>,
-    /// The value blocks array constructors (`Array(n) { … }`) lowered to: each yields a new array.
-    pub constructed_arrays: crate::fx_hash::HashSet<ExprId>,
     /// The temporary `value as? T` evaluates its operand into, keyed by its `Variable`. Only the
     /// `is T` test and the matching branch's cast read it, so a backend may store the operand's
     /// physical value without first converting it to the operand's semantic type.

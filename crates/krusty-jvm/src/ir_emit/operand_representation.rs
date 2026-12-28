@@ -291,12 +291,14 @@ impl Emitter<'_> {
                 array_type,
                 elements,
                 spreads,
+                built_spreads,
                 ..
             } if super::vararg::produces_erased_reference_spread(
                 self.ir,
                 array_type,
                 elements,
                 spreads,
+                built_spreads,
             )
         ) {
             self.erased_results.insert(expression);

@@ -58,6 +58,7 @@ pub(super) fn emit(
     array: NewArray<'_>,
     elements: &[u32],
     spreads: &[bool],
+    built_spreads: &[bool],
     code: &mut CodeBuilder,
 ) {
     let array_type = array.ty;
@@ -68,8 +69,12 @@ pub(super) fn emit(
         return;
     }
     let ir = emitter.ir;
-    let (elements, spreads, components) = flatten_spread_inputs(ir, elements, spreads);
-    let (elements, spreads) = (elements.as_slice(), spreads.as_slice());
+    let flat = flatten_spread_inputs(ir, elements, spreads, built_spreads);
+    let sole_built = is_sole_built_spread(ir, &flat);
+    let values: Vec<u32> = flat.iter().map(|element| element.value).collect();
+    let spreads: Vec<bool> = flat.iter().map(|element| element.spread).collect();
+    let components: Vec<Option<Ty>> = flat.iter().map(|element| element.component).collect();
+    let (elements, spreads) = (values.as_slice(), spreads.as_slice());
     if !spreads.iter().any(|&spread| spread) {
         emit_packed_array(emitter, array, elements, &components, code);
         return;
@@ -78,7 +83,7 @@ pub(super) fn emit(
     let element_type = array_jvm_element(array_type);
     // A sole spread of an array built for this argument is that array. Every other sole spread is
     // `Arrays.copyOf(array, array.length)`, so the caller's array is not aliased.
-    if elements.len() == 1 && spreads[0] && is_built_for_spread(ir, elements[0]) {
+    if sole_built {
         emitter.emit_value(elements[0], code);
         return;
     }
@@ -163,6 +168,8 @@ struct FlatElement {
     /// adapted to that type, as the literal's own array would have stored it: an `Int` from
     /// `*arrayOf<Int>(1)` is boxed to `Integer` before it joins an `Object[]`.
     component: Option<Ty>,
+    /// The spread array is built by an array constructor where it is spread.
+    built: bool,
 }
 
 /// The elements of a reference vararg array, with the type each one is adapted to.
@@ -176,17 +183,21 @@ fn flatten_spread_inputs(
     ir: &IrFile,
     elements: &[u32],
     spreads: &[bool],
-) -> (Vec<u32>, Vec<bool>, Vec<Option<Ty>>) {
+    built_spreads: &[bool],
+) -> Vec<FlatElement> {
     let mut flat = Vec::with_capacity(elements.len());
-    flatten_spread_literals(ir, elements, spreads, None, &mut flat);
-    let values = flat.iter().map(|element| element.value).collect();
-    let flat_spreads = flat.iter().map(|element| element.spread).collect();
-    let components = flat.iter().map(|element| element.component).collect();
-    (values, flat_spreads, components)
+    flatten_spread_literals(ir, elements, spreads, built_spreads, None, &mut flat);
+    flat
 }
 
-/// Whether `expression` is an array kotlinc's `VarargLowering` sees built where it is spread: an
-/// array literal or factory, or an array constructor. `emptyArray()` is an ordinary call there.
+/// Whether the vararg is one spread of an array built for it, which is passed on without a copy.
+fn is_sole_built_spread(ir: &IrFile, flat: &[FlatElement]) -> bool {
+    matches!(flat, [sole] if sole.spread && (sole.built || is_built_for_spread(ir, sole.value)))
+}
+
+/// Whether `expression` is an array kotlinc's `VarargLowering` sees built where it is spread on
+/// its own: an array literal or factory. An array constructor is recorded on the spread instead,
+/// and `emptyArray()` is an ordinary call there.
 fn is_built_for_spread(ir: &IrFile, expression: ExprId) -> bool {
     match ir.expr(expression) {
         IrExpr::Vararg { elements, .. } => {
@@ -194,7 +205,7 @@ fn is_built_for_spread(ir: &IrFile, expression: ExprId) -> bool {
                 || crate::line_numbers::is_offsetless_empty_factory_array(ir, expression)
         }
         IrExpr::NewArray { .. } => true,
-        _ => ir.constructed_arrays.contains(&expression),
+        _ => false,
     }
 }
 
@@ -206,24 +217,34 @@ fn flatten_spread_literals(
     ir: &IrFile,
     elements: &[u32],
     spreads: &[bool],
+    built_spreads: &[bool],
     component: Option<Ty>,
     flat: &mut Vec<FlatElement>,
 ) {
-    for (&element, &spread) in elements.iter().zip(spreads) {
+    for (index, (&element, &spread)) in elements.iter().zip(spreads).enumerate() {
         match ir.expr(element) {
             IrExpr::Vararg {
                 array_type,
                 elements: literal,
                 spreads: literal_spreads,
+                built_spreads: literal_built,
                 ..
             } if spread && !literal.is_empty() && literal.len() == literal_spreads.len() => {
                 let literal_component = Some(array_jvm_element(array_type));
-                flatten_spread_literals(ir, literal, literal_spreads, literal_component, flat);
+                flatten_spread_literals(
+                    ir,
+                    literal,
+                    literal_spreads,
+                    literal_built,
+                    literal_component,
+                    flat,
+                );
             }
             _ => flat.push(FlatElement {
                 value: element,
                 spread,
                 component,
+                built: built_spreads.get(index).copied().unwrap_or(false),
             }),
         }
     }
@@ -270,20 +291,13 @@ pub(super) fn produces_erased_reference_spread(
     array_type: &Ty,
     elements: &[u32],
     spreads: &[bool],
+    built_spreads: &[bool],
 ) -> bool {
     if spreads.len() != elements.len() || array_jvm_element(array_type).is_jvm_scalar() {
         return false;
     }
-    let (values, flat_spreads, _) = flatten_spread_inputs(ir, elements, spreads);
-    if !flat_spreads.iter().any(|&spread| spread) {
-        return false;
-    }
-    !(values.len() == 1
-        && flat_spreads[0]
-        && matches!(
-            ir.expr(values[0]),
-            IrExpr::Vararg { .. } | IrExpr::NewArray { .. }
-        ))
+    let flat = flatten_spread_inputs(ir, elements, spreads, built_spreads);
+    flat.iter().any(|element| element.spread) && !is_sole_built_spread(ir, &flat)
 }
 
 fn emit_primitive_spread(
@@ -702,6 +716,7 @@ mod tests {
             spreads: vec![false],
             elements: vec![element],
             spreads_read_when_filled: IrKlibChecks::default(),
+            built_spreads: Default::default(),
         });
         let returned = ir.add_expr(IrExpr::Return(Some(array)));
         ir.add_fun(IrFunction {

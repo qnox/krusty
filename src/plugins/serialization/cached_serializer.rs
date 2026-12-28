@@ -451,6 +451,7 @@ pub(super) fn serial_info_annotations(
         spreads: Vec::new(),
         elements: Vec::new(),
         spreads_read_when_filled: Default::default(),
+        built_spreads: Default::default(),
     })
 }
 

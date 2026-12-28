@@ -2000,6 +2000,7 @@ impl BodyLowering<'_> {
                         elements: Vec::new(),
                         spreads: Vec::new(),
                         spreads_read_when_filled: Default::default(),
+                        built_spreads: Default::default(),
                     }));
                 }
                 None => {

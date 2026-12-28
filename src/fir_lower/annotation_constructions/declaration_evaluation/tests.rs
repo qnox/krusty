@@ -353,6 +353,7 @@ fn nested_spreads_and_coercions_keep_unsigned_identity_and_element_order() {
         elements: vec![conversion],
         spreads: Vec::new(),
         spreads_read_when_filled: Default::default(),
+        built_spreads: Default::default(),
     });
     let zero = ir.add_expr(IrExpr::Const(crate::ir::IrConst::UInt(0)));
     let outer = ir.add_expr(IrExpr::Vararg {
@@ -360,6 +361,7 @@ fn nested_spreads_and_coercions_keep_unsigned_identity_and_element_order() {
         elements: vec![inner, zero],
         spreads: vec![true, false],
         spreads_read_when_filled: Default::default(),
+        built_spreads: Default::default(),
     });
     let root = ir.add_expr(IrExpr::Block {
         stmts: vec![binding],

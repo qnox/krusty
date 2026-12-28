@@ -984,6 +984,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 spreads: vec![false; elements.len()],
                 elements,
                 spreads_read_when_filled: Default::default(),
+                built_spreads: Default::default(),
             });
             build_contextual_property_serializer(ir, classifier, fallback, arguments)
         }

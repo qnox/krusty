@@ -1487,6 +1487,7 @@ impl BodyLowering<'_> {
                     spreads,
                     elements,
                     spreads_read_when_filled: Default::default(),
+                    built_spreads: Default::default(),
                 }))
             }
             FirAnnotationDefaultValue::Annotation {
@@ -2292,12 +2293,14 @@ impl BodyLowering<'_> {
                     array_type,
                     elements,
                     spreads,
+                    built_spreads,
                     source_line,
                 } => Some(Some(super::checked_arguments::vararg_value(
                     self.ir,
                     array_type,
                     elements,
                     spreads,
+                    built_spreads,
                     source_line,
                 ))),
             })
