@@ -308,8 +308,14 @@ fn specialize_member_type_with_unbound(
                 if bound.upper_bound_admits_null() {
                     binding
                 } else {
-                    // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`).
-                    binding.non_null().definitely_non_null()
+                    let read = crate::types::binding_at_non_null_bound(binding);
+                    // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`); a
+                    // flexible binding keeps its mark.
+                    if read.is_platform_nullable() {
+                        read
+                    } else {
+                        read.definitely_non_null()
+                    }
                 }
             };
             match (position, binding.kind()) {

@@ -47,6 +47,7 @@ mod constructor_callable_references;
 mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
+mod indexed_operator_arguments;
 mod source_constructor_failure;
 use enclosing_receiver_labels::enclosing_receiver_labels;
 use intersection_receiver_selection::IndexedGetThroughIntersection;
@@ -484,8 +485,8 @@ mod selected_result_aliases;
 mod selected_result_publication;
 pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, CalleeDeclaration,
-    CalleeSignature, SelectedArgumentBinding, SelectedParameters,
+    indexed_operator_argument_slots, CalleeDeclaration, CalleeSignature, SelectedArgumentBinding,
+    SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -32768,30 +32769,29 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn expect_indexed_operator_params(
+    /// The value arguments of a selected non-vararg call whose `applied` parameter types are known
+    /// beside the `declared` ones, before the call's type variables are bound. A platform argument
+    /// is committed to non-null only when the declared type excludes null, so the applied type
+    /// alone (`T` bound to `BigDecimal!`) cannot decide it.
+    fn expect_call_args_declared(
         &mut self,
         scope: &CheckerScope<'_>,
-        params: &[Ty],
-        vararg_index: Option<usize>,
-        set: bool,
+        applied: &[Ty],
+        declared: &[Ty],
         args: &[ExprId],
         arg_tys: &[Ty],
-    ) -> bool {
-        let Some(parameters) =
-            indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
-        else {
-            return false;
-        };
-        for (source, parameter) in parameters.into_iter().enumerate() {
-            let declared = params[parameter];
-            let expected = if vararg_index == Some(parameter) {
-                declared.array_read_elem().unwrap_or(declared)
-            } else {
-                declared
-            };
-            self.expect_call_arg(scope, expected, args[source], arg_tys[source]);
+    ) {
+        for (i, (&expected, &actual)) in applied.iter().zip(arg_tys).enumerate() {
+            let declared = declared.get(i).copied().unwrap_or(expected);
+            self.expect_call_arg_labeled(
+                scope,
+                ParameterTypeExpectation::new(expected, declared),
+                args[i],
+                actual,
+                false,
+                None,
+            );
         }
-        true
     }
 
     /// Commit the expected type supplied by the selected declaration. Candidate probing is allowed
@@ -33450,7 +33450,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if !enhanced && !receiver_capture::parameter_admits_null(declared) {
-            self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
+            self.narrow_platform_argument(expected, argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
@@ -36349,9 +36349,15 @@ impl<'a> Checker<'a> {
                     .call_sig
                     .vararg_index
                     .and_then(|index| index.checked_sub(selected.context_count));
-                if !self
-                    .expect_indexed_operator_params(scope, &params, vararg, false, &indices, &its)
-                {
+                if !self.expect_indexed_operator_params(
+                    scope,
+                    &params,
+                    vararg,
+                    false,
+                    &indices,
+                    &its,
+                    selected.call_sig.erased_params,
+                ) {
                     return self.set(e, Ty::Error);
                 }
                 if !self.commit_indexed_operator_arguments(
