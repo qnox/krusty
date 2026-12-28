@@ -26,7 +26,9 @@ pub(in crate::ir_emit) fn emit(
     // reference without the variable-class coercion; peel that before the spill so the temporary
     // keeps the operand's class.
     let value = if ir_ty_to_jvm(&elem).is_reference() {
-        emitter.object_cell_stored_reference(value)
+        // A smart cast is kotlinc's implicit cast, which the `Object` element asks nothing of.
+        let value = emitter.object_cell_stored_reference(value);
+        emitter.uncast_for_declared_consumer(value).unwrap_or(value)
     } else {
         value
     };

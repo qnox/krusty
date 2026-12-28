@@ -90,6 +90,14 @@ impl Emitter<'_> {
             self.emit_value(value, code);
             self.erased_results.remove(&value);
             self.value_ty(value)
+        } else if let Some(operand) = (jt.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(self.value_ty(value), jt))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        {
+            // A smart cast is kotlinc's implicit cast, which the slot materializes at its own
+            // declared type.
+            self.emit_consumed_operand(operand, code)
         } else {
             self.emit_consumed_operand(value, code)
         };

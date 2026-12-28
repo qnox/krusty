@@ -1768,11 +1768,18 @@ impl Emitter<'_> {
             );
             code.getstatic(companion_field, 1);
         }
-        self.emit_value(value, code);
+        // A smart cast is kotlinc's implicit cast, which the stored slot materializes at its own
+        // declared type.
+        let stored = (jt.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(self.value_ty(value), jt))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        .unwrap_or(value);
+        self.emit_value(stored, code);
         if self.diverges(value) {
             return;
         }
-        self.coerce_reference_on_stack(self.value_ty(value), jt, code);
+        self.coerce_reference_on_stack(self.value_ty(stored), jt, code);
         super::debug_lines::restore_initializer_store_line(initializer_line, code);
         let words = slot_words(jt) as i32;
         match &target {
