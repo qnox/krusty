@@ -49,7 +49,7 @@ impl Checker<'_> {
     /// (`check(this is B); field = x`).
     fn receiver_view_with_proof(&self, declared: Ty, narrowed: Ty) -> Ty {
         match self.declared_constituent_beside_proof(declared, narrowed) {
-            Some(kept) => Ty::intersection(&[narrowed, kept]),
+            Some(kept) => self.intersection_of(&[narrowed, kept]),
             None => narrowed,
         }
     }
@@ -320,7 +320,11 @@ impl Checker<'_> {
         ty: Ty,
     ) {
         if let (PathRoot::Value(identity), true) = (&path.root, path.segments.is_empty()) {
-            if let Some((name, _)) = self.visible_flow_value(scope, *identity) {
+            if let Some((name, local)) = self.visible_flow_value(scope, *identity) {
+                if ty.is_platform_nullable() && local.ty == ty {
+                    self.record_path_narrowing(scope, path.clone(), ty);
+                    return;
+                }
                 crate::trace_compiler!("smartcast", "root narrowing shadows lexical value {name}");
                 self.declare_narrowing_shadow(scope, &name, ty);
                 scope.clear_local_flow_fact(&name);
@@ -520,7 +524,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let path = self.flow_read_path(argument)?;
         let constituents = self.lookup_intersection_narrowing(scope, &path);
-        (constituents.len() > 1).then(|| Ty::intersection(&constituents))
+        (constituents.len() > 1).then(|| self.intersection_of(&constituents))
     }
 }
 

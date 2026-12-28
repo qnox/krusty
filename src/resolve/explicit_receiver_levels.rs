@@ -328,8 +328,9 @@ impl Checker<'_> {
         );
         let ret = signature.ret;
         self.mark_local_function_call(
+            scope,
             call,
-            super::ResolvedLocalFunctionCall {
+            ResolvedLocalFunctionCall {
                 stmt_id: statement,
                 sig: signature,
                 provided_arg_count: args.len(),

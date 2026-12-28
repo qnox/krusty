@@ -152,9 +152,9 @@ fn enum_repoint(
                 } => vec![Node::Insn(method(INVOKESTATIC, &owner, &name, &descriptor))],
                 EnumEntriesRead::Mapping { class, field } => vec![Node::Insn(Insn::Field {
                     op: GETSTATIC,
-                    owner: class,
-                    name: field,
-                    desc: format!("L{ENUM_ENTRIES};"),
+                    owner: class.into(),
+                    name: field.into(),
+                    desc: format!("L{ENUM_ENTRIES};").into(),
                 })],
             },
             consumed: cast,
@@ -207,7 +207,7 @@ pub(super) fn specialize(
             } => {
                 let stub = node.nodes[*instruction].clone();
                 set_type_operand(&mut node.nodes[*instruction], class)?;
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
                 let target = ReifiedTarget {
                     class,
                     nullable: *nullable,
@@ -228,14 +228,14 @@ pub(super) fn specialize(
             }
             Repoint::Catch { class } => {
                 retarget_catch(node, marker.operation, class)?;
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
             }
             Repoint::Enum {
                 placeholder,
                 with,
                 consumed,
             } => {
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
                 replacements.push((*placeholder, with.clone()));
                 replacements.push((*consumed, Vec::new()));
             }
@@ -243,7 +243,7 @@ pub(super) fn specialize(
                 placeholder,
                 argument,
             } => {
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
                 let realization = arguments
                     .type_of
                     .get(argument)
@@ -370,9 +370,11 @@ fn plan(
     Ok(markers)
 }
 
-fn erase_marker(node: &mut MethodNode, marker: &Marker) {
+/// Remove the three instructions of a consumed marker, as kotlinc's `processReifyMarker` does.
+/// A `nop` left behind would stand between a catch handler and its store.
+fn erase_marker(replacements: &mut Vec<(usize, Vec<Node>)>, marker: &Marker) {
     for at in [marker.operation, marker.name, marker.call] {
-        node.nodes[at] = Node::Insn(Insn::Op(0x00));
+        replacements.push((at, Vec::new()));
     }
 }
 
@@ -433,7 +435,7 @@ fn retarget_catch(node: &mut MethodNode, operation: usize, class: &str) -> Resul
     let handler =
         handler_label_before(node, operation).ok_or(InlineError::MalformedReifiedMarker)?;
     for index in agreeing_typed_catches(node, handler)? {
-        node.try_catch_blocks[index].catch_type = Some(class.to_owned());
+        node.try_catch_blocks[index].catch_type = Some(class.to_owned().into());
     }
     Ok(())
 }
@@ -556,7 +558,7 @@ fn set_type_operand(node: &mut Node, class: &str) -> Result<(), InlineError> {
         Node::Insn(Insn::Type { class: target, .. })
         | Node::Insn(Insn::MultiANewArray { desc: target, .. })
         | Node::Insn(Insn::Ldc(Constant::Class(target))) => {
-            *target = class.to_owned();
+            *target = class.to_owned().into();
             Ok(())
         }
         _ => Err(InlineError::MalformedReifiedMarker),
@@ -591,12 +593,12 @@ fn type_of_realization(realization: &[TypeOfInsn], local_base: u16) -> (Vec<Node
 
 fn type_of_nodes(instruction: &TypeOfInsn) -> Vec<Node> {
     let instruction = match instruction {
-        TypeOfInsn::LdcClass(class) => Insn::Ldc(Constant::Class(class.clone())),
+        TypeOfInsn::LdcClass(class) => Insn::Ldc(Constant::Class(class.clone().into())),
         TypeOfInsn::PrimitiveClass(wrapper) => Insn::Field {
             op: 0xb2,
-            owner: (*wrapper).to_owned(),
-            name: "TYPE".to_owned(),
-            desc: "Ljava/lang/Class;".to_owned(),
+            owner: (*wrapper).to_owned().into(),
+            name: "TYPE".to_owned().into(),
+            desc: "Ljava/lang/Class;".to_owned().into(),
         },
         TypeOfInsn::LdcString(value) => Insn::Ldc(Constant::String(value.clone().into())),
         TypeOfInsn::PushInt(value) => push_int(*value),
@@ -604,11 +606,11 @@ fn type_of_nodes(instruction: &TypeOfInsn) -> Vec<Node> {
         TypeOfInsn::Dup => Insn::Op(0x59),
         TypeOfInsn::New(class) => Insn::Type {
             op: 0xbb,
-            class: (*class).to_owned(),
+            class: (*class).to_owned().into(),
         },
         TypeOfInsn::ANewArray(class) => Insn::Type {
             op: 0xbd,
-            class: (*class).to_owned(),
+            class: (*class).to_owned().into(),
         },
         TypeOfInsn::AAStore => Insn::Op(0x53),
         TypeOfInsn::GetStatic {
@@ -617,9 +619,9 @@ fn type_of_nodes(instruction: &TypeOfInsn) -> Vec<Node> {
             descriptor,
         } => Insn::Field {
             op: 0xb2,
-            owner: (*owner).to_owned(),
-            name: (*name).to_owned(),
-            desc: (*descriptor).to_owned(),
+            owner: (*owner).to_owned().into(),
+            name: (*name).to_owned().into(),
+            desc: (*descriptor).to_owned().into(),
         },
         TypeOfInsn::InvokeStatic {
             owner,
@@ -667,9 +669,9 @@ fn push_int(value: i32) -> Insn {
 fn method(op: u8, owner: &str, name: &str, desc: &str) -> Insn {
     Insn::Method {
         op,
-        owner: owner.to_owned(),
-        name: name.to_owned(),
-        desc: desc.to_owned(),
+        owner: owner.to_owned().into(),
+        name: name.to_owned().into(),
+        desc: desc.to_owned().into(),
         interface: false,
     }
 }
@@ -719,13 +721,13 @@ mod tests {
 
         specialize(&mut node, &arguments, &mut NoEnumEntriesReads).expect("specializes");
 
-        assert!(node.nodes[..3]
-            .iter()
-            .all(|node| matches!(node, Node::Insn(Insn::Op(0x00)))));
-        assert!(matches!(
-            &node.nodes[3],
-            Node::Insn(Insn::Type { op: 0xc1, class }) if class == "java/lang/String"
-        ));
+        assert_eq!(
+            node.nodes,
+            [Node::Insn(Insn::Type {
+                op: 0xc1,
+                class: "java/lang/String".into(),
+            })]
+        );
     }
 
     #[test]
@@ -760,13 +762,9 @@ mod tests {
             let mut fresh = MethodNode::new(0x0008, "isT", "(Ljava/lang/Object;)Z");
             let null = fresh.new_label();
             let end = fresh.new_label();
-            let nop = Node::Insn(Insn::Op(0x00));
             assert_eq!(
                 node.nodes,
                 vec![
-                    nop.clone(),
-                    nop.clone(),
-                    nop,
                     Node::Insn(Insn::Op(0x59)),
                     Node::Insn(Insn::Jump {
                         op: 0xc6,
@@ -817,13 +815,9 @@ mod tests {
         let mut fresh = MethodNode::new(0x0008, "isT", "(Ljava/lang/Object;)Z");
         let fail = fresh.new_label();
         let end = fresh.new_label();
-        let nop = Node::Insn(Insn::Op(0x00));
         assert_eq!(
             node.nodes,
             vec![
-                nop.clone(),
-                nop.clone(),
-                nop,
                 Node::Insn(Insn::Op(0x59)),
                 Node::Insn(Insn::Type {
                     op: 0xc1,
@@ -907,8 +901,8 @@ mod tests {
         specialize(&mut node, &arguments, &mut NoEnumEntriesReads).expect("specializes typeOf");
 
         assert!(matches!(
-            &node.nodes[3],
-            Node::Insn(Insn::Ldc(Constant::Class(class))) if class == "java/lang/String"
+            node.nodes.as_slice(),
+            [Node::Insn(Insn::Ldc(Constant::Class(class)))] if class == "java/lang/String"
         ));
     }
 
@@ -943,7 +937,7 @@ mod tests {
         else {
             unreachable!()
         };
-        *desc = "()V".to_owned();
+        *desc = "()V".to_owned().into();
         *interface = true;
         let original = node.clone();
 
@@ -1000,7 +994,7 @@ mod tests {
         let mut node = enum_value_of(method(INVOKESTATIC, ENUM, "valueOf", ERASED_VALUE_OF));
         specialize(&mut node, &concrete_enum(), &mut NoEnumEntriesReads).expect("specializes");
         assert_eq!(
-            node.nodes[3..],
+            node.nodes,
             [
                 Node::Insn(Insn::Var { op: ALOAD, slot: 0 }),
                 Node::Insn(method(
@@ -1062,7 +1056,7 @@ mod tests {
             Node::Insn(Insn::Op(ICONST_0)),
             Node::Insn(Insn::Type {
                 op: ANEWARRAY,
-                class: "java/lang/Object".to_owned(),
+                class: "java/lang/Object".to_owned().into(),
             }),
         ]);
         rejected_unchanged(node);
@@ -1076,7 +1070,7 @@ mod tests {
             Node::Insn(Insn::Op(ACONST_NULL)),
             Node::Insn(Insn::Type {
                 op: CHECKCAST,
-                class: class.to_owned(),
+                class: class.to_owned().into(),
             }),
         ]);
         node
@@ -1115,7 +1109,7 @@ mod tests {
             [(crate::types::type_name("Color"), "Color".to_owned())]
         );
         assert_eq!(
-            node.nodes[3..],
+            node.nodes,
             [Node::Insn(method(
                 INVOKESTATIC,
                 "Color",
@@ -1174,7 +1168,7 @@ mod tests {
                 start,
                 end,
                 handler,
-                catch_type: Some("java/lang/Throwable".to_owned()),
+                catch_type: Some("java/lang/Throwable".to_owned().into()),
             },
             TryCatchBlock {
                 start,
@@ -1186,7 +1180,7 @@ mod tests {
                 start,
                 end,
                 handler: other,
-                catch_type: Some("java/lang/Throwable".to_owned()),
+                catch_type: Some("java/lang/Throwable".to_owned().into()),
             },
         ];
         node
@@ -1206,12 +1200,13 @@ mod tests {
             node.try_catch_blocks[2].catch_type.as_deref(),
             Some("java/lang/Throwable")
         );
-        assert!(node.nodes[2..5]
-            .iter()
-            .all(|node| matches!(node, Node::Insn(Insn::Op(0x00)))));
         assert!(matches!(
-            &node.nodes[5],
-            Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            node.nodes.as_slice(),
+            [
+                Node::Label(_),
+                Node::Line { line: 4, .. },
+                Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            ]
         ));
     }
 
@@ -1265,7 +1260,7 @@ mod tests {
             start,
             end,
             handler,
-            catch_type: Some("java/lang/Throwable".to_owned()),
+            catch_type: Some("java/lang/Throwable".to_owned().into()),
         }];
 
         specialize(&mut node, &child_failure(), &mut NoEnumEntriesReads).expect("specializes");
@@ -1274,12 +1269,14 @@ mod tests {
             node.try_catch_blocks[0].catch_type.as_deref(),
             Some("ChildFailure")
         );
-        assert!(node.nodes[3..6]
-            .iter()
-            .all(|node| matches!(node, Node::Insn(Insn::Op(0x00)))));
         assert!(matches!(
-            &node.nodes[6],
-            Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            node.nodes.as_slice(),
+            [
+                Node::Label(_),
+                Node::Label(_),
+                Node::Line { line: 4, .. },
+                Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            ]
         ));
     }
 
@@ -1287,7 +1284,7 @@ mod tests {
     fn an_ambiguous_catch_handler_is_rejected_unchanged() {
         let mut node = catch_handler("E");
         let mut second = node.try_catch_blocks[0].clone();
-        second.catch_type = Some("java/lang/Exception".to_owned());
+        second.catch_type = Some("java/lang/Exception".to_owned().into());
         node.try_catch_blocks.insert(1, second);
         let original = node.clone();
 
@@ -1399,13 +1396,13 @@ mod tests {
                 start,
                 end,
                 handler,
-                catch_type: Some("java/lang/Throwable".to_owned()),
+                catch_type: Some("java/lang/Throwable".to_owned().into()),
             },
             TryCatchBlock {
                 start: later,
                 end,
                 handler,
-                catch_type: Some("java/lang/Throwable".to_owned()),
+                catch_type: Some("java/lang/Throwable".to_owned().into()),
             },
             TryCatchBlock {
                 start,

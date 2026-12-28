@@ -637,6 +637,27 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     self.runtime_call("kt_string_range_equals", &params, ret, &arguments)
                 })());
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::StringReplaceChar) => {
+                let operands = match (receiver, args, extension_receiver_parameter) {
+                    (Some(this), [old_char, new_char], None) => [this, *old_char, *new_char],
+                    (None, &[this, old_char, new_char], Some(0)) => [this, old_char, new_char],
+                    _ => {
+                        return Some(Err("a String replacement with malformed operands".into()));
+                    }
+                };
+                let string = Ty::obj("kotlin/String");
+                if ret != string {
+                    return Some(Err("a String replacement with a non-String result".into()));
+                }
+                let params = [string, Ty::Char, Ty::Char];
+                return Some((|| {
+                    let arguments = self.arguments(&operands, &params)?;
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                    self.runtime_call("kt_string_replace_char", &params, ret, &arguments)
+                })());
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::StringIndexOf { sought, last }) => {
                 let operands = match (receiver, args, extension_receiver_parameter) {
                     (Some(this), [value, from], None) => [this, *value, *from],

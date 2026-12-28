@@ -254,7 +254,7 @@ impl Checker<'_> {
         &self,
         resolution: &ImplicitPropertyWriteResolution,
     ) -> ImplicitPropertyWriteTarget {
-        let receiver = self.implicit_receiver_selection(resolution.receiver);
+        let receiver = self.implicit_write_receiver_selection(resolution.receiver);
         if let Some(access) = &resolution.extension {
             ImplicitPropertyWriteTarget::Extension {
                 receiver,

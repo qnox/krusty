@@ -80,7 +80,7 @@ impl super::Checker<'_> {
 
 /// Branch values of a conditional integer constant: an `if` that has an `else`, a `when` that has
 /// an `else` arm, or a block through its trailing expression. A missing `else` is not a value.
-fn integer_constant_branches(file: &File, expression: ExprId) -> Option<Vec<ExprId>> {
+pub(super) fn integer_constant_branches(file: &File, expression: ExprId) -> Option<Vec<ExprId>> {
     match file.expr(expression) {
         Expr::If {
             then_branch,

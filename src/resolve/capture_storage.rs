@@ -311,6 +311,13 @@ pub(super) fn anonymous_body_expressions(
             expressions.push(observed);
         }
     }
+    // The constructor evaluates each delegate expression, so what it reads is captured.
+    expressions.extend(
+        class
+            .interface_delegations
+            .iter()
+            .map(|delegation| delegation.value),
+    );
     expressions
 }
 
@@ -369,17 +376,25 @@ fn anonymous_body_uses_name(
     let Decl::Class(class) = file.decl(declaration) else {
         return false;
     };
-    let base_arguments = class
+    // What the constructor evaluates outside the class body: the superclass arguments it keeps
+    // and every delegate expression.
+    let constructor_expressions = class
         .base_args
         .iter()
         .filter_map(|argument| {
             anonymous_super_argument_constructor_use(file, declaration, *argument, constructor_uses)
         })
+        .chain(
+            class
+                .interface_delegations
+                .iter()
+                .map(|delegation| delegation.value),
+        )
         .collect::<Vec<_>>();
     capture_analysis::anonymous_class_uses_name(
         file,
         class,
-        &base_arguments,
+        &constructor_expressions,
         name,
         matches!(ty.kind(), TyKind::Fun(signature) if signature.has_receiver),
         constructor_uses,
@@ -389,7 +404,6 @@ fn anonymous_body_uses_name(
 
 pub(super) fn anonymous_descendant_uses_name(
     file: &File,
-    declaration: DeclId,
     mut descendants: impl Iterator<Item = DeclId>,
     name: &str,
     ty: Ty,
@@ -399,18 +413,14 @@ pub(super) fn anonymous_descendant_uses_name(
 ) -> bool {
     descendants.any(|candidate| {
         enclosing_value_visible_beside_member(file, candidate, name, function_local)
-            && (anonymous_body_uses_name(
+            && anonymous_body_uses_name(
                 file,
                 candidate,
                 name,
                 ty,
                 constructor_uses,
                 drops_name_reads,
-            ) || candidate != declaration
-                && matches!(file.decl(candidate), Decl::Class(class) if class
-                        .interface_delegations
-                        .iter()
-                        .any(|delegation| file.expr_uses_name_deep(delegation.value, name))))
+            )
     })
 }
 
@@ -433,7 +443,6 @@ pub(super) fn enclosing_value_visible_beside_member(
 
 pub(super) fn anonymous_descendant_writes_name(
     file: &File,
-    declaration: DeclId,
     mut descendants: impl Iterator<Item = DeclId>,
     name: &str,
     function_local: bool,
@@ -441,12 +450,7 @@ pub(super) fn anonymous_descendant_writes_name(
 ) -> bool {
     descendants.any(|candidate| {
         enclosing_value_visible_beside_member(file, candidate, name, function_local)
-            && (anonymous_body_writes_name(file, candidate, name, constructor_uses)
-                || candidate != declaration
-                    && matches!(file.decl(candidate), Decl::Class(class) if class
-                        .interface_delegations
-                        .iter()
-                        .any(|delegation| expression_writes_name(file, delegation.value, name))))
+            && anonymous_body_writes_name(file, candidate, name, constructor_uses)
     })
 }
 

@@ -1251,6 +1251,26 @@ KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_off
     return destination;
 }
 
+/* Kotlin/Native's `Kotlin_String_replace`, behind `String.replace(oldChar, newChar)`: every UTF-16
+   unit equal to `old_char` becomes `new_char`. Units, not code points, so a surrogate half is
+   replaced like any other and the pair around it is cut. A string with no such unit comes back
+   as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char) {
+    kt_int length = kt_string_length(self);
+    if (kt_string_index_of_char(self, old_char, 0) < 0) {
+        return self;
+    }
+    KRef chars = kt_array_new(&kt_type_char_array, length);
+    kt_string_to_char_array(self, chars, 0, 0, length);
+    kt_char *units = (kt_char *)((KArray *)kt_array_storage(chars) + 1);
+    for (kt_int at = 0; at < length; at++) {
+        if (units[at] == old_char) {
+            units[at] = new_char;
+        }
+    }
+    return kt_string_from_char_array(chars, 0, length);
+}
+
 /* Render any value as bytes. `*storage` receives the heap object that owns the bytes (NULL when
    they are in static storage); a caller that allocates before it has finished with the bytes
    must keep it in a local, so the collector sees a root. */
