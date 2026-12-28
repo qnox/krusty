@@ -979,12 +979,6 @@ jobs:
       - name: e2e
         env:
           RUST_MIN_STACK: "134217728"
-          # One box() call's deadline, as `just smoke` sets it. native_runtime_e2e's
-          # range_contains_unsigned walks about 430 million progression elements in kotlinc's JVM
-          # program: 0.45s alone on one core, 1.9s sharing it with three others and 3.8s with
-          # seven. Here it shares four cores with every test thread's compiles and other box()
-          # calls, and on 2026-11-28 it ran past the 10s default.
-          KRUSTY_BOX_TIMEOUT_MS: "60000"
           # Self-hosted workers can take more than an hour with a restored archive.
           # A cold archive needs the same longer deadline for live kotlinc compilation.
           KRUSTY_E2E_TIMEOUT_SECONDS: ${{ (runner.environment == 'self-hosted' || steps.recorded-bytes.outputs.cache-matched-key == '') && '6000' || '3600' }}
@@ -1167,7 +1161,6 @@ jobs:
       # The Native row's package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
     env:
-      KRUSTY_BOX_CASE_TIMEOUT_MS: '8000'
       # Every target row reads the reference plugin and runtime jars the plugin corpora name from
       # here; the "provision plugin jars" step below fills it before any test runs.
       KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
@@ -1664,10 +1657,6 @@ jobs:
           # Required serialization/reference CLI toolchains can be cold. Keep the local
           # 120-second default; this complete CI pass includes their provisioning and compilation.
           KRUSTY_CONFORMANCE_TIMEOUT_SECONDS: "600"
-          # box_selection_reference runs the upstream test generators' selection over the whole
-          # Kotlin test-data tree as one BoxRunner call: about 1s locally, past the 10s default on a
-          # busy 8 GB runner while the step's other tests share its cores.
-          KRUSTY_BOX_TIMEOUT_MS: "60000"
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_RECORD_CLASS_DUMPS: "0"
           KRUSTY_CLASS_DUMP_WRITE: "1"

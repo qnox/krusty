@@ -88,8 +88,6 @@ mod native_dependency_super_secondary_constructor;
 mod native_dependency_suspend_value_when_in_try;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
-#[path = "program_deadline.rs"]
-mod program_deadline;
 #[path = "common/reference_targets/recorded_library.rs"]
 mod reference_invocation_support;
 #[path = "common/reference_recording.rs"]
