@@ -592,7 +592,9 @@ fn a_postfix_update_in_an_inline_body_is_serialized_with_the_function() {
         );
     }
     assert_eq!(
-        serialized.matches("VAR IR_TEMPORARY_VARIABLE name:").count(),
+        serialized
+            .matches("VAR IR_TEMPORARY_VARIABLE name:")
+            .count(),
         2,
         "{serialized}"
     );
