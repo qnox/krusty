@@ -1025,9 +1025,26 @@ impl super::Emitter<'_> {
                         self.emit_value(args[0], code);
                         code.newarray(prim_newarray_atype(*element));
                     }
-                    krusty::ir::IrIntrinsic::GeneratedPropertyEquals { .. } => {
+                    krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty } => {
                         let left = args[0];
                         let right = args[1];
+                        let scalar = ty.non_null();
+                        if !ty.is_nullable() && matches!(scalar, Ty::Float | Ty::Double) {
+                            // The total order of a generated `equals`: `<Box>.compare(a, b) == 0`,
+                            // materialized as kotlinc's `ifne F; iconst_1; goto E; F: iconst_0`.
+                            self.emit_value(left, code);
+                            self.emit_value(right, code);
+                            let (owner, descriptor) = match scalar {
+                                Ty::Float => ("java/lang/Float", "(FF)I"),
+                                _ => ("java/lang/Double", "(DD)I"),
+                            };
+                            let method = self.cw.methodref(owner, "compare", descriptor);
+                            code.invokestatic(method, (slot_words(scalar) * 2) as i32, 1);
+                            let unequal = code.new_label();
+                            code.ifne(unequal);
+                            self.materialize_cmp_bool(unequal, code);
+                            return;
+                        }
                         self.emit_value(left, code);
                         self.box_scalar_operand(self.value_ty(left), code);
                         self.emit_value(right, code);

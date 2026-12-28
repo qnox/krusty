@@ -55,8 +55,12 @@ private class RecordingEncoder(private val encodeDefaults: Boolean) : Encoder, C
         tokens.add("$index=$value")
     }
     override fun encodeLongElement(descriptor: SerialDescriptor, index: Int, value: Long): Unit = error("unused")
-    override fun encodeFloatElement(descriptor: SerialDescriptor, index: Int, value: Float): Unit = error("unused")
-    override fun encodeDoubleElement(descriptor: SerialDescriptor, index: Int, value: Double): Unit = error("unused")
+    override fun encodeFloatElement(descriptor: SerialDescriptor, index: Int, value: Float) {
+        tokens.add("$index=$value")
+    }
+    override fun encodeDoubleElement(descriptor: SerialDescriptor, index: Int, value: Double) {
+        tokens.add("$index=$value")
+    }
     override fun encodeStringElement(descriptor: SerialDescriptor, index: Int, value: String) {
         tokens.add(value)
     }
@@ -76,6 +80,17 @@ data class Point(val x: Int, val y: Int)
 @Serializable
 data class Marker(val label: Int, val at: Point = Point(0, 0))
 
+// A floating-point property is compared with its default by `Double.compare` and `Float.compare`,
+// not by IEEE equality: `-0.0` differs from the default `0.0` and `NaN` equals the default `NaN`.
+@Serializable
+class Reading(val level: Double = 0.0, val ratio: Float = Float.NaN)
+
+private fun writtenReading(value: Reading): List<Any?> {
+    val encoder = RecordingEncoder(false)
+    Reading.serializer().serialize(encoder, value)
+    return encoder.tokens.toList()
+}
+
 private fun written(value: Marker, encodeDefaults: Boolean): List<Any?> {
     val encoder = RecordingEncoder(encodeDefaults)
     Marker.serializer().serialize(encoder, value)
@@ -91,5 +106,13 @@ fun box(): String {
     if (changed != listOf<Any?>("0=1", "0=2", "1=3")) return "FAIL changed written: $changed"
     val forced = written(Marker(1), true)
     if (forced != listOf<Any?>("0=1", "0=0", "1=0")) return "FAIL defaults forced: $forced"
+    val negativeZero = writtenReading(Reading(-0.0))
+    if (negativeZero != listOf<Any?>("0=-0.0")) return "FAIL negative zero written: $negativeZero"
+    val allDefault = writtenReading(Reading())
+    if (allDefault != listOf<Any?>()) return "FAIL default reading omitted: $allDefault"
+    val nanDefault = writtenReading(Reading(0.0, Float.NaN))
+    if (nanDefault != listOf<Any?>()) return "FAIL NaN default omitted: $nanDefault"
+    val changedRatio = writtenReading(Reading(0.0, 1.5f))
+    if (changedRatio != listOf<Any?>("1=1.5")) return "FAIL changed ratio written: $changedRatio"
     return "OK"
 }

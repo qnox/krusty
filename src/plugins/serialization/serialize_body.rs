@@ -538,12 +538,33 @@ impl SerializeBody<'_> {
                 };
                 // The comparison a source `value.x != default` is: the checked mode of the
                 // property's own type, so a reference compares structurally on every backend.
-                let neq = ir.add_expr(IrExpr::Equality {
-                    op: crate::ir::IrBinOp::Ne,
-                    mode: crate::types::EqualityMode::of_source_operands(*ty, *ty),
-                    lhs: cur,
-                    rhs: def,
-                });
+                // A `Float` or `Double` is compared as the plugin compares it, with `compare`,
+                // the total order of a data class's generated `equals`: `-0.0` differs from
+                // `0.0` and `NaN` equals `NaN` here, where a source `==` is IEEE.
+                let floating = ty
+                    .canonical_semantic()
+                    .scalar_value_repr()
+                    .filter(|scalar| matches!(*scalar, Ty::Float | Ty::Double));
+                let neq = if let Some(scalar) = floating {
+                    let equal = ir.add_expr(IrExpr::Call {
+                        callee: Box::new(crate::ir::Callee::Intrinsic {
+                            operation: crate::ir::IrIntrinsic::GeneratedPropertyEquals {
+                                ty: scalar,
+                            },
+                            ret: Ty::Boolean,
+                        }),
+                        dispatch_receiver: None,
+                        args: vec![cur, def],
+                    });
+                    ir.add_negation(equal)
+                } else {
+                    ir.add_expr(IrExpr::Equality {
+                        op: crate::ir::IrBinOp::Ne,
+                        mode: crate::types::EqualityMode::of_source_operands(*ty, *ty),
+                        lhs: cur,
+                        rhs: def,
+                    })
+                };
                 // kotlinc's generated comparison carries the class's own line, which marks the
                 // call that decides it after a default that stands on a later line.
                 let class_line = ir.classes[foo_id as usize].decl_start_line;
