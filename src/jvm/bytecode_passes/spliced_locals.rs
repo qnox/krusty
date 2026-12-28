@@ -415,7 +415,9 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
         return;
     }
     let mut method = body.snapshot();
-    let (changed, boundaries) = sort_ranges(&mut method, false);
+    // The order is the one kotlinc's sorter meets after `preprocessNodeBeforeInline`: a temporary
+    // folded later (an elvis temporary whose slot a following local reuses) must not be met first.
+    let (changed, boundaries) = sort_ranges(&mut method, true);
     if !changed {
         // No splice moved its locals here. A splice whose temporaries are not folded yet kept the
         // accesses kotlinc's preprocessed body no longer has, so the layout sorts it once they
