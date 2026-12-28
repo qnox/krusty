@@ -92,6 +92,7 @@ impl BodyLowering<'_> {
         self.ir.whens.exhaustive.insert(guard, elvis_ty);
         self.ir.set_logical_type(guard, elvis_ty);
         self.ir.set_logical_type(safe_call, elvis_ty);
+        self.ir.whens.inlined_chain_links.insert(guard, chain_start);
         Ok(safe_call)
     }
 }

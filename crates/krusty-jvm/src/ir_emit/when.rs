@@ -331,9 +331,24 @@ impl Emitter<'_> {
             self.unassigned_values.extend(temporaries);
         }
         code.restore_stack(&emission.entry_stack);
-        if self.ir.elvis_safe_call_guards.contains(&expression) {
+        let next_link = self.is_elvis_chain_link(null_result);
+        let chain_end = self
+            .ir
+            .whens
+            .inlined_chain_links
+            .get(&expression)
+            .copied()
+            .filter(|&line| line != 0 && !next_link);
+        if let Some(line) = chain_end {
+            // The chain's last link, folded into its safe call's guard, marks the line the chain
+            // starts on at the fold's condition, as an elvis of its own would.
+            self.mark_expression_line(expression, line, code);
+            code.nop();
+        } else if self.ir.elvis_safe_call_guards.contains(&expression) && !next_link {
             // kotlinc emits the folded Elvis condition before the fallback's line. Keep that
-            // boundary so folding the null test puts its pop before the fallback line mark.
+            // boundary so folding the null test puts its pop before the fallback line mark. A
+            // link whose fallback is the chain's next link has no such condition: the pop stands
+            // after the link's own line row.
             code.nop();
         }
         // A folded chain's shared null exit is the innermost guard's `null`.
@@ -706,6 +721,25 @@ impl Emitter<'_> {
     /// The right side's branch is the fold's `irTrue` condition at the elvis's own position, which
     /// `visitConst` marks on a `nop` as every Boolean constant: the right side's line therefore
     /// starts after the `pop` the temporary's elimination puts at the null target, never on it.
+    /// Whether `value` is the next link of an elvis chain, through the conversions and the block
+    /// that declares its temporary.
+    fn is_elvis_chain_link(&self, mut value: u32) -> bool {
+        loop {
+            if self.ir.whens.elvis_chain_links.contains(&value)
+                || self.ir.whens.inlined_chain_links.contains_key(&value)
+            {
+                return true;
+            }
+            match self.ir.expr(value) {
+                IrExpr::TypeOp { arg, .. } => value = *arg,
+                IrExpr::Block {
+                    value: Some(inner), ..
+                } => value = *inner,
+                _ => return false,
+            }
+        }
+    }
+
     fn emit_folded_elvis(
         &mut self,
         expression: u32,
