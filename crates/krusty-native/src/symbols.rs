@@ -4,9 +4,11 @@
 //! only once it is free of both: the runtime's own symbols are reserved first, and a repeat gets a
 //! numbered suffix whose own spelling is checked in turn.
 
-use krusty::fx_hash::HashSet;
-
+use krusty::backend::instance_links::InstanceEntry;
+use krusty::backend::DependencyExportSignatures;
+use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::IrFile;
+use krusty::types::TypeName;
 
 /// A symbol-safe spelling of a Kotlin name: every non-alphanumeric character becomes `_`.
 /// Symbol both files of a module use for one top-level function.
@@ -216,6 +218,24 @@ fn class_symbol_family(base: &str) -> [String; 9] {
 /// answers its instance.
 pub(super) fn singleton_slot_symbol(entry: &str) -> String {
     format!("{entry}__slot")
+}
+
+/// The slot symbol of each object another file reads, by the object. `instances` holds the linked
+/// symbol of each of `exports`' instance entries, in the same order, and the declaring and the
+/// reading file both derive the slot's name from that one link.
+pub(super) fn singleton_slot_exports(
+    exports: &DependencyExportSignatures,
+    instances: &[(krusty::ir::FunId, String)],
+) -> HashMap<TypeName, String> {
+    exports
+        .instance_entries()
+        .iter()
+        .zip(instances)
+        .filter_map(|((instance, _), (_, symbol))| match instance {
+            InstanceEntry::Object(classifier) => Some((*classifier, singleton_slot_symbol(symbol))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// One step of initializing a class, as another file of the module reaches it.

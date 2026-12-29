@@ -12,6 +12,8 @@ pub(super) struct PlannedUnit {
         std::collections::BTreeMap<krusty::ir::FunId, DependencyExportDefinition>,
     pub(super) instance_reads:
         krusty::fx_hash::HashMap<krusty::backend::instance_links::InstanceEntry, String>,
+    /// The slot symbol of each object another unit reads, by the object.
+    pub(super) singleton_slot_exports: krusty::fx_hash::HashMap<krusty::types::TypeName, String>,
     pub(super) dependency_interface_numbers: lower::ModuleInterfaceNumbers,
     pub(super) class_model: ClassModel,
     pub(super) class_slots: krusty::fx_hash::HashMap<
