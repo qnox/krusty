@@ -7,11 +7,14 @@
 
 use super::*;
 use crate::callable_references::{AccessorShape, PropertyAccess};
+use crate::codegen::classes::{tested_operands, WasmRepresentation};
 use crate::encode::{CompositeType, SubType};
 use crate::function_value_names;
 use crate::objects::immutable;
+use krusty::backend::class_tables::argument_checks::{checked_entries, CheckedEntry, TablePlaces};
 use krusty::backend::class_tables::planned_itable::{InterfaceEntry, ModuleBody};
 use krusty::backend::class_tables::Slot;
+use krusty::ir::function_bridge_parameters::OverrideOperandTests;
 
 /// Whether the dependency call `expression` is, by its checked selection, the invocation of a
 /// function value: its declaration or its call edge carries the Kotlin function invocation role.
@@ -698,6 +701,22 @@ impl Body<'_> {
             .function_carriers(PlanKey::Callable(method))
             .map(|(params, result)| (params.to_vec(), result))
             .ok_or("an interface member with no carriers")?;
+        let checks = checked_entries(
+            &WasmRepresentation {
+                classifiers: self.classifiers,
+                callables: self.callables,
+            },
+            OverrideOperandTests {
+                ir: self.ir,
+                classifiers: self.classifiers,
+            },
+            &TablePlaces {
+                numbers: self.numbers,
+                slots: None,
+                members: None,
+            },
+            object.interfaces.iter().rev().copied(),
+        );
         for (number, entry) in object.entries {
             let (member, function) = match entry {
                 LambdaEntry::Lambda => {
@@ -728,7 +747,9 @@ impl Body<'_> {
                         self.sam_dispatch_thunk(invoke, member, forwarded, result, target.suspend)?;
                     (member, thunk)
                 }
-                LambdaEntry::Supplied(entry) => self.sam_default(number, entry)?,
+                LambdaEntry::Supplied(entry) => {
+                    self.sam_default(number, entry, checks.interface.get(&number))?
+                }
             };
             self.runtime
                 .objects
@@ -739,11 +760,12 @@ impl Body<'_> {
     }
 
     /// The member at `number` of an object a lambda becomes, and the function of the interface
-    /// default `entry` holds there.
+    /// default `entry` holds there, behind the tests its arguments need.
     fn sam_default(
         &mut self,
         number: u32,
         entry: InterfaceEntry,
+        check: Option<&CheckedEntry>,
     ) -> Result<(crate::interface_dispatch::MemberRef, u32), Unsupported> {
         let ir = self.ir;
         let local = |function: krusty::ir::FunId| {
@@ -785,10 +807,16 @@ impl Body<'_> {
             _ => return Err("a functional interface member whose body is no function".into()),
         };
         let member = self.sam_numbered_member(number, declared.0.to_vec(), declared.1)?;
-        let function = if declared == carried {
+        let source = match &entry {
+            InterfaceEntry::Slot(Slot::DeclaredBridge { target, .. }) => Some(*target),
+            _ => None,
+        };
+        let operands = declared.0.iter().copied().zip(carried.0.iter().copied());
+        let tested = tested_operands(ir, self.classifiers, (source, operands.collect()), check);
+        let function = if declared == carried && tested.is_empty() {
             body
         } else {
-            self.sam_default_bridge(body, member, declared, carried)?
+            self.sam_default_bridge(body, member, declared, carried, &tested)?
         };
         Ok((member, function))
     }
@@ -867,23 +895,31 @@ impl Body<'_> {
     /// A function taking `ancestor`'s receiver and parameters that calls the interface default
     /// `function`, which takes `default`'s, and answers `ancestor`'s result: each operand and the
     /// result cross between the two carriers a generic ancestor's and its redeclaration's types
-    /// give them.
+    /// give them. The operands `tested` names are tested first.
     fn sam_default_bridge(
         &mut self,
         function: u32,
         member: crate::interface_dispatch::MemberRef,
         ancestor: MemberShape<'_>,
         default: MemberShape<'_>,
+        tested: &[Option<Ty>],
     ) -> Result<u32, Unsupported> {
         if ancestor.0.len() != default.0.len() {
             return Err(
                 "an ancestor member of a different parameter count than its default".into(),
             );
         }
-        let mut code = Code::default();
-        let mut locals = Vec::new();
-        code.local_get(0);
         let first = ancestor.0.len() as u32 + 1;
+        let (checked, mut code, mut locals) = self.synthetic_code(first, |entry| {
+            for (index, tested) in tested.iter().enumerate() {
+                if let Some(tested) = *tested {
+                    entry.check_function_argument(index as u32 + 1, tested)?;
+                }
+            }
+            Ok::<_, Unsupported>(())
+        });
+        checked?;
+        code.local_get(0);
         for (index, (&from, &to)) in ancestor.0.iter().zip(default.0).enumerate() {
             code.local_get(index as u32 + 1);
             self.bridge_value(&mut code, &mut locals, first, from, to)?;

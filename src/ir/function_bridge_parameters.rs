@@ -22,6 +22,32 @@ pub enum BridgeArgumentCheck {
     },
 }
 
+/// What an override recorded in one file tests of the arguments a caller of the overridden member
+/// passes: the file with the declarations its types name.
+#[derive(Clone, Copy)]
+pub struct OverrideOperandTests<'a> {
+    pub ir: &'a IrFile,
+    pub classifiers: &'a dyn crate::classifier_facts::BackendClassifierSource,
+}
+
+impl OverrideOperandTests<'_> {
+    /// See [`IrFile::narrowed_operand`].
+    pub fn narrowed(
+        &self,
+        function: Option<FunId>,
+        declared: Ty,
+        implementation: Ty,
+    ) -> Option<Ty> {
+        self.ir
+            .narrowed_operand(self.classifiers, function, declared, implementation)
+    }
+
+    /// See [`IrFile::special_collection_bridge`].
+    pub fn special_collection_bridge(&self, edge: &super::IrFunctionOverride) -> bool {
+        IrFile::special_collection_bridge(self.classifiers, edge)
+    }
+}
+
 impl IrFile {
     /// Freeze the bridge checks after common lowering has installed every function value adapter
     /// and completed its declaration signature. Targets only realize the selected tests.
@@ -89,6 +115,20 @@ impl IrFile {
         }
     }
 
+    /// What an argument a caller passes as `declared`, the overridden member's own parameter,
+    /// is tested against before `function` takes it as `implementation`: `None` where the two
+    /// erase alike, so that every argument the caller may pass is one `function` takes.
+    pub fn narrowed_operand(
+        &self,
+        classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
+        function: Option<FunId>,
+        declared: Ty,
+        implementation: Ty,
+    ) -> Option<Ty> {
+        self.override_entry_test(classifiers, function, implementation)
+            .filter(|&tested| Self::erased_differs_from_declared(tested, declared))
+    }
+
     /// The check a bridge entering `function`, which implements the member `edge` overrides,
     /// applies to each argument in the member's parameter order. kotlinc's bridge casts an argument
     /// only where the member declares the operand as a type that erases differently from the
@@ -107,12 +147,12 @@ impl IrFile {
             .iter()
             .zip(&edge.implementation_parameters)
             .map(|(&declared, &implementation)| {
-                let erased = self.override_entry_test(classifiers, function, implementation);
-                let tested =
-                    erased.filter(|&tested| Self::erased_differs_from_declared(tested, declared));
+                let tested = self.narrowed_operand(classifiers, function, declared, implementation);
                 if special {
                     let rejects_null = !implementation.upper_bound_admits_null()
-                        || erased.is_some_and(|ty| !ty.is_nullable());
+                        || self
+                            .override_entry_test(classifiers, function, implementation)
+                            .is_some_and(|ty| !ty.is_nullable());
                     if tested.is_none() && !rejects_null {
                         BridgeArgumentCheck::None
                     } else {
@@ -180,6 +220,18 @@ fn parameter_test_type(
     function: Option<FunId>,
     parameter: Ty,
 ) -> Option<Ty> {
+    // A function this file does not declare has no signature here to read a type parameter's
+    // erasure from, so the bound its occurrence carries answers.
+    if let (None, TyKind::TyParam(_, bound) | TyKind::Var(_, bound)) =
+        (function, parameter.non_null().kind())
+    {
+        let tested = parameter_test_type(ir, declarations, None, bound)?;
+        return Some(if parameter.is_nullable() {
+            Ty::nullable(tested)
+        } else {
+            tested
+        });
+    }
     let tested = if let TyKind::DefinitelyNotNull(inner) = parameter.kind() {
         ir.declared_parameter_erasure(inner, function, None)?
             .non_null()
@@ -436,6 +488,26 @@ mod tests {
                 BridgeArgumentCheck::Cast(Ty::String),
                 BridgeArgumentCheck::None,
             ]
+        );
+    }
+
+    #[test]
+    fn a_member_of_another_file_is_tested_against_the_bound_its_type_carries() {
+        let ir = IrFile::default();
+        let top = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let bounded = Ty::ty_param("B", Ty::String);
+        assert_eq!(
+            ir.narrowed_operand(&StubClassifiers, None, Ty::ty_param("T", top), bounded),
+            Some(Ty::String)
+        );
+        assert_eq!(
+            ir.narrowed_operand(
+                &StubClassifiers,
+                None,
+                Ty::ty_param("T", top),
+                Ty::ty_param("A", top)
+            ),
+            None
         );
     }
 }

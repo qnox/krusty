@@ -26,6 +26,7 @@ use super::interface_records::SamDependencyMember;
 use super::*;
 use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
 use krusty::backend::class_tables::module_slots::PlanKey;
+use krusty::backend::class_tables::Representation;
 
 /// A declaration marker is shared only within the scope that authenticates its identity.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -827,7 +828,13 @@ impl<'a> FileLowering<'a> {
             };
         }
         self.declare_synthesized(itable_template.iter().cloned(), &HashMap::default())?;
-        let mut itable = self.table_functions(&itable_template, None)?;
+        let itable = self.table_functions(&itable_template, None)?;
+        let checks = self.interface_argument_checks(&object.interfaces);
+        let mut itable: Vec<FuncId> = self
+            .check_entries(itable, &checks.interface, None, &format!("{base}_checked"))?
+            .iter()
+            .map(|entry| entry.function)
+            .collect();
         for number in lambda_numbers {
             itable[number as usize] = thunk;
         }
@@ -1087,6 +1094,23 @@ impl<'a> FileLowering<'a> {
         "a lambda whose body has no code".to_string()
     }
 
+    /// What a functional interface method's argument, passed as `incoming`, is tested against
+    /// before the lambda `impl_fn` takes it as `declared`: a caller holding the object as a wider
+    /// type passes anything `incoming` admits. One the two carry differently is tested by its
+    /// conversion.
+    fn sam_argument_test(&self, impl_fn: u32, incoming: Ty, declared: Ty) -> Option<Ty> {
+        model::NativeRepresentation {
+            values: self.values,
+            callables: self.callables,
+        }
+        .same(incoming, declared)
+        .then(|| {
+            self.ir
+                .narrowed_operand(self.classifiers, Some(impl_fn), incoming, declared)
+        })
+        .flatten()
+    }
+
     /// A SAM object's entry point: the captures it carries, then the interface method's own
     /// arguments converted to what the lambda body declares.
     fn define_sam_thunk(
@@ -1137,8 +1161,12 @@ impl<'a> FileLowering<'a> {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
                 // The checked SAM entry supplies its declared carrier, which can already be an
                 // unboxed value-class payload. The erased FunctionN entry checks boxed arguments.
+                let mut value = params[index + 1];
+                if let Some(tested) = body.file.sam_argument_test(impl_fn, incoming[index], *ty) {
+                    value = body.check_function_argument(value, Ty::nullable(tested))?;
+                }
                 let Some(value) = body.convert(
-                    params[index + 1],
+                    value,
                     Some(parameter_slot(incoming[index])),
                     parameter_slot(*ty),
                 )?

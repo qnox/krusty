@@ -12,6 +12,7 @@
 
 use krusty::fx_hash::HashMap;
 
+use krusty::backend::class_tables::argument_checks::CheckedEntry;
 use krusty::backend::class_tables::LaidOutSuperclass;
 use krusty::backend::CheckedBackendCallables;
 use krusty::fir::CallableId;
@@ -153,6 +154,8 @@ pub(super) enum DependencyImplementation {
         declared: Signature,
         implemented: Signature,
         adapters: SignatureAdapters,
+        /// What the member's entry tests of its arguments before they are carried.
+        check: Option<Box<CheckedEntry>>,
     },
     /// A function no class slot holds: a default.
     Function(u32),

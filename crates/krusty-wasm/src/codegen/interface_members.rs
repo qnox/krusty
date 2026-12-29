@@ -19,6 +19,7 @@
 
 use krusty::fx_hash::HashMap;
 
+use krusty::backend::class_tables::argument_checks::CheckedEntry;
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::{carried, PlanKey};
 use krusty::backend::class_tables::planned_itable::{InterfaceEntry, ModuleBody};
@@ -30,7 +31,7 @@ use krusty::fir::{
     ResolvedPropertyOverrideTarget,
 };
 use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
-use krusty::ir::{ClassId, IrFile, IrLocalPropertyLayout};
+use krusty::ir::{ClassId, FunId, IrFile, IrLocalPropertyLayout};
 use krusty::types::{SemanticCallRole, Ty};
 
 use super::super::boxes::BoxForm;
@@ -40,8 +41,8 @@ use super::super::objects::REFERENCE;
 use super::super::runtime::Runtime;
 use super::callable_registry::CallableRegistry;
 use super::classes::{
-    accessor_function, field_carrier, field_getter_results, Accessor, BridgedMember, FileClasses,
-    OverrideBridge,
+    accessor_function, bridge_function, checked_function, field_carrier, field_getter_results,
+    tested_operands, Accessor, BridgedMember, FileClasses, OverrideBridge,
 };
 use super::laid_out_classes::{
     BridgeRejection, DependencyImplementation, ParameterAdapter, ResultAdapter, SignatureAdapters,
@@ -124,6 +125,8 @@ struct Carried {
     implemented: Signature,
     /// Exact box operations selected while the implementation's logical types were live.
     adapters: SignatureAdapters,
+    /// What the member's entry tests of its arguments.
+    check: Option<Box<CheckedEntry>>,
 }
 
 /// A member of a dependency's interface a class implements.
@@ -382,10 +385,13 @@ impl FileRecorder<'_, '_, '_> {
     /// Record the function at every number of the class's interface table; the placed functions
     /// by number, for a dependency member a default of this module stands for.
     fn module_implementations(&mut self) -> Result<HashMap<u32, Placed>, Unsupported> {
+        let checks = std::mem::take(&mut self.classes.interface_checks[self.id as usize]);
         let entries = self.classes.tables.interface_tables.tables[self.id as usize].clone();
         let mut placed = HashMap::default();
         for (number, entry) in entries.iter().enumerate() {
-            let Some((function, signature)) = self.entry(number as u32, entry)? else {
+            let Some((function, signature)) =
+                self.entry(number as u32, entry, checks.get(&(number as u32)))?
+            else {
                 continue;
             };
             let member = numbered(
@@ -412,6 +418,7 @@ impl FileRecorder<'_, '_, '_> {
                         declared: signature.clone(),
                         implemented: signature.clone(),
                         adapters: SignatureAdapters::none(signature.0.len()),
+                        check: checks.get(&(number as u32)).cloned().map(Box::new),
                     },
                     None => DependencyImplementation::Function(function),
                 };
@@ -422,11 +429,13 @@ impl FileRecorder<'_, '_, '_> {
         Ok(placed)
     }
 
-    /// The function the interface table entry at `number` holds, or `None` for an abstract one.
+    /// The function the interface table entry at `number` holds, testing the arguments `check`
+    /// names, or `None` for an abstract one.
     fn entry(
         &mut self,
         number: u32,
         entry: &InterfaceEntry,
+        check: Option<&CheckedEntry>,
     ) -> Result<Option<Placed>, Unsupported> {
         let ir = self.recording.ir;
         match entry {
@@ -453,11 +462,13 @@ impl FileRecorder<'_, '_, '_> {
                     None => self.slot_entry(&Slot::Function(*target))?,
                 };
                 let declared = &ir.functions[*declared as usize];
-                let target = &ir.functions[*target as usize];
+                let target_function = &ir.functions[*target as usize];
                 self.thunk(
                     (&declared.params, declared.ret),
-                    (&target.params, target.ret),
+                    (&target_function.params, target_function.ret),
+                    Some(*target),
                     implementation,
+                    check,
                 )
                 .map(Some)
             }
@@ -471,11 +482,13 @@ impl FileRecorder<'_, '_, '_> {
                     Some(slot) => self.slot_function(*slot)?,
                     None => self.slot_entry(&Slot::Function(*target))?,
                 };
-                let target = &ir.functions[*target as usize];
+                let target_function = &ir.functions[*target as usize];
                 self.thunk(
                     (parameters, *result),
-                    (&target.params, target.ret),
+                    (&target_function.params, target_function.ret),
+                    Some(*target),
                     implementation,
+                    check,
                 )
                 .map(Some)
             }
@@ -500,7 +513,9 @@ impl FileRecorder<'_, '_, '_> {
                 self.thunk(
                     (&declared_params, declared_result),
                     (&implemented_params, implemented_result),
+                    None,
                     implementation,
+                    check,
                 )
                 .map(Some)
             }
@@ -515,14 +530,20 @@ impl FileRecorder<'_, '_, '_> {
                 self.thunk(
                     (declared, *declared_result),
                     (implemented, *implemented_result),
+                    None,
                     implementation,
+                    check,
                 )
                 .map(Some)
             }
-            InterfaceEntry::Slot(slot) => self.slot_entry(slot).map(Some),
+            InterfaceEntry::Slot(slot) => {
+                let placed = self.slot_entry(slot)?;
+                Ok(Some(self.checked(placed, check)))
+            }
             InterfaceEntry::Module(body) => {
                 let (params, result) = self.module_body_carriers(*body)?;
-                self.module_body(*body, (&params, result)).map(Some)
+                let placed = self.module_body(*body, (&params, result))?;
+                Ok(Some(self.checked(placed, check)))
             }
             InterfaceEntry::ModuleBridge {
                 parameters,
@@ -531,8 +552,14 @@ impl FileRecorder<'_, '_, '_> {
             } => {
                 let (params, answered) = self.module_body_carriers(*body)?;
                 let implementation = self.module_body(*body, (&params, answered))?;
-                self.thunk((parameters, *result), (&params, answered), implementation)
-                    .map(Some)
+                self.thunk(
+                    (parameters, *result),
+                    (&params, answered),
+                    None,
+                    implementation,
+                    check,
+                )
+                .map(Some)
             }
         }
     }
@@ -683,17 +710,49 @@ impl FileRecorder<'_, '_, '_> {
     /// reference. A collection bridge answers `false` or `-1` when its narrower reference
     /// argument is a different type; any other narrower reference is cast. A scalar the
     /// implementation carries itself (`next(): Int` implementing `Iterator<T>.next(): T`) is
-    /// read out of its box, or boxed as the result.
+    /// read out of its box, or boxed as the result. A reference `implementation`, the function
+    /// that runs where this file holds it, takes as a narrower type is tested first, as are the
+    /// arguments `check` names.
     fn thunk(
         &mut self,
         declared: (&[Ty], Ty),
         implemented: (&[Ty], Ty),
+        implementation: Option<FunId>,
         (function, carried): Placed,
+        check: Option<&CheckedEntry>,
     ) -> Result<Placed, Unsupported> {
         // A member this file declares is never a collection's special bridge.
         let signature = member_signature(declared.0, declared.1)?;
         let implementation_signature = member_signature(implemented.0, implemented.1)?;
         let placed = (function, carried);
+        let operands = declared
+            .0
+            .iter()
+            .copied()
+            .zip(implemented.0.iter().copied());
+        let tested = tested_operands(
+            self.recording.ir,
+            self.recording.classifiers,
+            (implementation, operands.collect()),
+            check,
+        );
+        if !tested.is_empty() {
+            // What already takes the member's own operands is entered as it stands.
+            let implemented = if placed.1 == signature {
+                declared
+            } else if placed.1 == implementation_signature {
+                implemented
+            } else {
+                return Err(self.declined("an interface member implemented with other carriers"));
+            };
+            let entered = BridgedMember::Entered {
+                declared: (declared.0.into(), declared.1),
+                implemented: (implemented.0.into(), implemented.1),
+                function,
+            };
+            let function = self.checked_bridge(entered, tested, &signature);
+            return Ok((function, signature));
+        }
         let adapters = self.adapters_for_placed(
             declared,
             implemented,
@@ -1123,6 +1182,7 @@ impl FileRecorder<'_, '_, '_> {
                     declared,
                     implemented,
                     adapters,
+                    check,
                 } => {
                     let placed = self.slot_function(slot)?;
                     self.implement_carried(
@@ -1133,6 +1193,7 @@ impl FileRecorder<'_, '_, '_> {
                             declared,
                             implemented,
                             adapters,
+                            check,
                         },
                     )?;
                 }
@@ -1317,11 +1378,15 @@ impl FileRecorder<'_, '_, '_> {
                 target_slot: dispatch_slot,
                 target,
             };
-            let placed = (self.checked_bridge(member, &declared), declared.clone());
+            let placed = (
+                self.checked_bridge(member, Vec::new(), &declared),
+                declared.clone(),
+            );
             // A subclass inherits the bridge itself: it dispatches through the override's slot,
             // whose function takes the override's own carriers rather than the member's.
             return Ok(Some(Carried {
                 placed,
+                check: None,
                 slot: None,
                 adapters: SignatureAdapters::none(declared.0.len()),
                 implemented: declared.clone(),
@@ -1338,6 +1403,7 @@ impl FileRecorder<'_, '_, '_> {
         )?;
         Ok(Some(Carried {
             placed,
+            check: None,
             slot,
             declared,
             implemented,
@@ -1347,24 +1413,31 @@ impl FileRecorder<'_, '_, '_> {
 
     /// The function of the bridge `member` of this class, declared once; the lowering of the
     /// file's bridges defines its body.
-    fn checked_bridge(&mut self, member: BridgedMember, signature: &Signature) -> u32 {
+    fn checked_bridge(
+        &mut self,
+        member: BridgedMember,
+        tested: Vec<Option<Ty>>,
+        signature: &Signature,
+    ) -> u32 {
         let bridge = OverrideBridge {
             class: self.id,
             member,
+            tested,
         };
-        if let Some((_, function, _)) = self
-            .classes
-            .bridges
-            .iter()
-            .find(|(known, ..)| *known == bridge)
-        {
-            return *function;
-        }
         let module = &mut *self.program.module;
         let ty = module.func_type(signature.0.clone(), signature.1.clone());
-        let function = module.declare();
-        self.classes.bridges.push((bridge, function, ty));
-        function
+        bridge_function(module, &mut self.classes.bridges, bridge, ty)
+    }
+
+    /// `placed` behind the tests `check` asks of its arguments.
+    fn checked(&mut self, (function, signature): Placed, check: Option<&CheckedEntry>) -> Placed {
+        let module = &mut *self.program.module;
+        let ty = module.func_type(signature.0.clone(), signature.1.clone());
+        let bridges = &mut self.classes.bridges;
+        (
+            checked_function(module, bridges, self.id, function, check, ty),
+            signature,
+        )
     }
 
     /// A final member of a superclass whose layout the runtime owns is emitted as a function
@@ -1449,6 +1522,7 @@ impl FileRecorder<'_, '_, '_> {
             }
             _ => None,
         };
+        let ir = self.recording.ir;
         let (placed, slot) = match interface_number {
             Some(number) => (numbered.get(&number).cloned(), None),
             None => {
@@ -1494,8 +1568,35 @@ impl FileRecorder<'_, '_, '_> {
             &placed,
             &[],
         )?;
+        let accessor = if setter {
+            edge.implementation_setter
+        } else {
+            edge.implementation_getter
+        };
+        let tested: Vec<Option<Ty>> = declared_types
+            .0
+            .iter()
+            .zip(&implemented_types.0)
+            .map(|(&declared, &implementation)| {
+                ir.narrowed_operand(
+                    self.recording.classifiers,
+                    accessor,
+                    declared,
+                    implementation,
+                )
+            })
+            .collect();
+        let check = tested
+            .iter()
+            .any(Option::is_some)
+            .then_some(Box::new(CheckedEntry {
+                parameters: declared_types.0,
+                result: declared_types.1,
+                tested,
+            }));
         Ok(Carried {
             placed,
+            check,
             slot,
             declared,
             implemented,
@@ -1565,6 +1666,7 @@ impl FileRecorder<'_, '_, '_> {
             declared,
             implemented,
             adapters,
+            check,
         }: Carried,
     ) -> Result<(), Unsupported> {
         if self.implements(member) {
@@ -1576,6 +1678,7 @@ impl FileRecorder<'_, '_, '_> {
             adapters.clone(),
             placed,
         )?;
+        let (function, signature) = self.checked((function, signature), check.as_deref());
         let ty = self
             .program
             .module
@@ -1591,6 +1694,7 @@ impl FileRecorder<'_, '_, '_> {
                 declared,
                 implemented,
                 adapters,
+                check,
             },
             None => DependencyImplementation::Function(function),
         };

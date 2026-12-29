@@ -43,6 +43,7 @@
 //! override of a method declared outside the file that the module plan does not number, decline,
 //! so the file declines with a diagnostic instead of emitting something unverified.
 
+pub mod argument_checks;
 mod class_vtable;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;

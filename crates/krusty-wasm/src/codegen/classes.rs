@@ -49,6 +49,9 @@ use super::laid_out_classes::PlannedLayout;
 use krusty::fx_hash::HashMap;
 
 use krusty::backend::class_names::source_class_names;
+use krusty::backend::class_tables::argument_checks::{
+    checked_entries, overriding_types, CheckedEntries, CheckedEntry, TablePlaces,
+};
 use krusty::backend::class_tables::module_classes::ModuleClasses;
 use krusty::backend::class_tables::module_slots::ModuleSlotPlan;
 use krusty::backend::class_tables::{
@@ -70,7 +73,9 @@ use super::super::interface_dispatch::{ClassRef, MemberRef};
 use super::super::objects::{immutable, ObjectRoot, ITABLE_FIELD, REFERENCE};
 use super::super::runtime::Runtime;
 use super::laid_out_classes::{DependencyImplementation, LaidOutClass, LaidOutClasses, Placed};
-use super::lower::{carrier, cell_reference, parameter_carrier, Unsupported, STRING};
+use super::lower::{
+    carrier, cell_reference, parameter_carrier, parameter_carrier_of, Unsupported, STRING,
+};
 
 mod constructor_prefix;
 mod published_slots;
@@ -84,9 +89,9 @@ mod companion_construction_tests;
 mod constructor_prefix_tests;
 
 /// How the WasmGC form carries values, as the shared tables ask it.
-struct WasmRepresentation<'a> {
-    classifiers: &'a dyn BackendClassifierSource,
-    callables: &'a krusty::backend::CheckedBackendCallables,
+pub(super) struct WasmRepresentation<'a> {
+    pub(super) classifiers: &'a dyn BackendClassifierSource,
+    pub(super) callables: &'a krusty::backend::CheckedBackendCallables,
 }
 
 impl Representation for WasmRepresentation<'_> {
@@ -155,6 +160,24 @@ pub(super) struct Accessor {
 pub(super) struct OverrideBridge {
     pub(super) class: ClassId,
     pub(super) member: BridgedMember,
+    /// The type each operand after the receiver is tested against before it is converted, if any.
+    pub(super) tested: Vec<Option<Ty>>,
+}
+
+/// The function `bridge` stands for, of the type `ty`: declared the first time it is named, and
+/// defined with the file's bodies.
+pub(super) fn bridge_function(
+    module: &mut Module,
+    bridges: &mut Vec<(OverrideBridge, u32, u32)>,
+    bridge: OverrideBridge,
+    ty: u32,
+) -> u32 {
+    if let Some((_, function, _)) = bridges.iter().find(|(known, ..)| *known == bridge) {
+        return *function;
+    }
+    let function = module.declare();
+    bridges.push((bridge, function, ty));
+    function
 }
 
 /// The member a bridge wears the base's signature of, and where it forwards.
@@ -198,6 +221,13 @@ pub(super) enum BridgedMember {
         operands: Vec<(Ty, Ty)>,
         setter: bool,
         target_slot: u32,
+    },
+    /// A function a table entry enters, called with the operands of `declared` converted to those
+    /// of `implemented`.
+    Entered {
+        declared: (Box<[Ty]>, Ty),
+        implemented: (Box<[Ty]>, Ty),
+        function: u32,
     },
     /// The erased `FunctionN.invoke` entry, forwarded through the concrete member slot.
     Function {
@@ -301,6 +331,8 @@ pub(super) struct FileClasses {
     /// The representation bridges the tables hold, each with its function and that function's
     /// type, likewise defined with the file's bodies.
     pub(super) bridges: Vec<(OverrideBridge, u32, u32)>,
+    /// The entries of each class's interface table that test their arguments, by number.
+    pub(super) interface_checks: Vec<HashMap<u32, CheckedEntry>>,
     /// The `equals`, `hashCode` and `toString` bodies an annotation class's table holds, each with
     /// its function and that function's type, defined over the class's members.
     pub(super) annotation_members: Vec<(ClassId, AnyMember, u32, u32)>,
@@ -952,11 +984,12 @@ pub(super) fn declare(
         check_supported(ir, class as ClassId)?;
         check_function_invocation_support(ir, classifiers, class as ClassId)?;
     }
+    let representation = WasmRepresentation {
+        classifiers,
+        callables,
+    };
     let tables = class_tables::build_numbered(
-        &WasmRepresentation {
-            classifiers,
-            callables,
-        },
+        &representation,
         ir,
         plan,
         &mut module_tables.extended,
@@ -1140,6 +1173,7 @@ pub(super) fn declare(
     let mut entries: Vec<Vec<Option<u32>>> = vec![Vec::new(); ir.classes.len()];
     let mut ancestry: Vec<Vec<u32>> = vec![Vec::new(); ir.classes.len()];
     let mut refusals: Vec<Option<Unsupported>> = vec![None; ir.classes.len()];
+    let mut interface_checks = vec![HashMap::default(); ir.classes.len()];
     for &id in &tables.order {
         let class = &ir.classes[id as usize];
         if class.is_interface || class.ownership == krusty::ir::ClassOwnership::EarlierUnit {
@@ -1161,6 +1195,7 @@ pub(super) fn declare(
             ancestors.extend(superclass.ancestors.iter().copied());
         }
         let table = tables.table(id);
+        let class_checks = class_argument_checks(&representation, classifiers, ir, &tables, id);
         let resolved = TableEntries {
             ir,
             functions,
@@ -1168,6 +1203,8 @@ pub(super) fn declare(
             slot_types: &slot_types,
             laid_out: laid_out_superclass(id),
             base: bases[id as usize],
+            classifiers,
+            checks: &class_checks.class,
         }
         .resolve(
             id,
@@ -1246,6 +1283,7 @@ pub(super) fn declare(
             forms[id as usize].record = runtime.unsigned_array_record(module, array);
         }
         entries[id as usize] = functions_here;
+        interface_checks[id as usize] = class_checks.interface;
         ancestry[id as usize] = ancestors;
     }
     let classes = ir.classes.len();
@@ -1255,6 +1293,7 @@ pub(super) fn declare(
         slot_types,
         accessors,
         bridges,
+        interface_checks,
         annotation_members,
         properties: properties
             .iter()
@@ -1293,6 +1332,9 @@ struct TableEntries<'a> {
     laid_out: Option<&'a LaidOutClass>,
     /// The base no file declares that the class extends.
     base: OwnedBase,
+    classifiers: &'a dyn BackendClassifierSource,
+    /// The entries that test their arguments, by slot.
+    checks: &'a HashMap<u32, CheckedEntry>,
 }
 
 impl TableEntries<'_> {
@@ -1313,6 +1355,8 @@ impl TableEntries<'_> {
             slot_types,
             laid_out,
             base,
+            classifiers,
+            checks,
         } = *self;
         let Synthesized {
             accessors,
@@ -1369,6 +1413,7 @@ impl TableEntries<'_> {
                     }
                 },
             };
+            let check = checks.get(&(slot as u32));
             let function = match entry {
                 // An annotation instance equals, hashes and prints by its members, which no class
                 // body declares: the table holds the body synthesized over the class's members.
@@ -1388,21 +1433,25 @@ impl TableEntries<'_> {
                 }
                 Slot::ThrowableMember(member) => runtime.exceptions.reader(*member),
                 Slot::Abstract => runtime.objects.trap(module, ty),
-                Slot::Function(function) => functions
-                    .get(*function as usize)
-                    .copied()
-                    .ok_or_else(|| "an invalid function in a class dispatch table".to_string())?
-                    .ok_or_else(|| {
-                        "an inline-only function that remained in a class dispatch table"
-                            .to_string()
-                    })?,
+                Slot::Function(function) => {
+                    let function = functions
+                        .get(*function as usize)
+                        .copied()
+                        .ok_or_else(|| "an invalid function in a class dispatch table".to_string())?
+                        .ok_or_else(|| {
+                            "an inline-only function that remained in a class dispatch table"
+                                .to_string()
+                        })?;
+                    checked_function(module, bridges, id, function, check, ty)
+                }
                 Slot::FieldGetter { class, field } | Slot::FieldSetter { class, field } => {
                     let accessor = Accessor {
                         class: *class,
                         field: *field,
                         setter: matches!(entry, Slot::FieldSetter { .. }),
                     };
-                    accessor_function(module, accessors, accessor, ty)
+                    let function = accessor_function(module, accessors, accessor, ty);
+                    checked_function(module, bridges, id, function, check, ty)
                 }
                 Slot::LaidOutBridge { .. } => {
                     return Err(format!(
@@ -1414,6 +1463,8 @@ impl TableEntries<'_> {
                 | Slot::DeclaredBridge { .. }
                 | Slot::AccessorBridge { .. }
                 | Slot::FunctionBridge { .. } => {
+                    let tested =
+                        tested_operands(ir, classifiers, bridged_operands(ir, entry), check);
                     let member = BridgedMember::of(entry).ok_or_else(|| {
                         format!(
                             "an override carried differently from the member it overrides (`{}`)",
@@ -1435,16 +1486,11 @@ impl TableEntries<'_> {
                     let bridge = OverrideBridge {
                         class: introducer,
                         member,
+                        tested,
                     };
-                    match bridges.iter().find(|(known, ..)| *known == bridge) {
-                        Some((_, function, _)) => *function,
-                        None => {
-                            let function = module.declare();
-                            bridges.push((bridge, function, ty));
-                            function
-                        }
-                    }
+                    bridge_function(module, bridges, bridge, ty)
                 }
+                // The superclass's entry tests what its body takes.
                 Slot::Inherited { slot } => laid_out
                     .and_then(|superclass| {
                         superclass.entries.get(*slot as usize).copied().flatten()
@@ -1461,6 +1507,118 @@ impl TableEntries<'_> {
         }
         Ok(resolved)
     }
+}
+
+/// `function`, which an entry of `class`'s tables of the type `ty` holds, behind the tests `check`
+/// asks of its arguments.
+pub(super) fn checked_function(
+    module: &mut Module,
+    bridges: &mut Vec<(OverrideBridge, u32, u32)>,
+    class: ClassId,
+    function: u32,
+    check: Option<&CheckedEntry>,
+    ty: u32,
+) -> u32 {
+    let Some(check) = check else {
+        return function;
+    };
+    let declared = (check.parameters.clone().into_boxed_slice(), check.result);
+    let bridge = OverrideBridge {
+        class,
+        member: BridgedMember::Entered {
+            declared: declared.clone(),
+            implemented: declared,
+            function,
+        },
+        tested: check.tested.clone(),
+    };
+    bridge_function(module, bridges, bridge, ty)
+}
+
+/// The operands a bridge converts, as the member it stands for declares them and as the function it
+/// enters takes them, and that function where this file holds it.
+pub(super) type BridgedOperands = (Option<FunId>, Vec<(Ty, Ty)>);
+
+/// The operands the bridge `entry` converts; none for the erased `invoke` of a function type, whose
+/// target tests them.
+fn bridged_operands(ir: &IrFile, entry: &Slot) -> BridgedOperands {
+    let method = |declared: &[Ty], target: FunId| {
+        let taken = &ir.functions[target as usize].params;
+        let operands = declared.iter().copied().zip(taken.iter().copied());
+        (Some(target), operands.collect())
+    };
+    match entry {
+        Slot::Bridge {
+            declared, target, ..
+        } => method(&ir.functions[*declared as usize].params, *target),
+        Slot::DeclaredBridge {
+            parameters, target, ..
+        } => method(parameters, *target),
+        Slot::AccessorBridge {
+            declared,
+            implemented,
+            operands,
+            setter,
+            ..
+        } => {
+            let value = setter.then_some((*declared, *implemented));
+            (None, operands.iter().copied().chain(value).collect())
+        }
+        _ => (None, Vec::new()),
+    }
+}
+
+/// What a bridge tests each of its operands against before it converts it: a narrowing conversion
+/// traps on a value of another type, which no program can catch. `check` is what its entry tests of
+/// the operands the two carry alike. Empty when it tests nothing.
+pub(super) fn tested_operands(
+    ir: &IrFile,
+    classifiers: &dyn BackendClassifierSource,
+    (function, operands): BridgedOperands,
+    check: Option<&CheckedEntry>,
+) -> Vec<Option<Ty>> {
+    let tested: Vec<Option<Ty>> = operands
+        .into_iter()
+        .enumerate()
+        .map(|(index, (declared, taken))| {
+            let asked = check.and_then(|check| check.tested.get(index).copied().flatten());
+            let reference = matches!(parameter_carrier_of(declared), Ok(ValType::Ref { .. }));
+            asked.or_else(|| {
+                reference
+                    .then(|| ir.narrowed_operand(classifiers, function, declared, taken))
+                    .flatten()
+            })
+        })
+        .collect();
+    if tested.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    tested
+}
+
+/// The entries of `class`'s tables that test their arguments.
+fn class_argument_checks(
+    representation: &WasmRepresentation<'_>,
+    classifiers: &dyn BackendClassifierSource,
+    ir: &IrFile,
+    tables: &NumberedClassTables,
+    class: ClassId,
+) -> CheckedEntries {
+    checked_entries(
+        representation,
+        krusty::ir::function_bridge_parameters::OverrideOperandTests { ir, classifiers },
+        &TablePlaces {
+            numbers: &tables.numbers,
+            slots: Some(&tables.table(class).slots),
+            members: Some(&tables.members[class as usize]),
+        },
+        overriding_types(
+            ir,
+            &tables.interface_tables.implemented[class as usize],
+            class,
+            |class| tables.table(class).superclass,
+        ),
+    )
 }
 
 /// The body the table of `class` holds for `kotlin.Any`'s `member`, which the class inherits

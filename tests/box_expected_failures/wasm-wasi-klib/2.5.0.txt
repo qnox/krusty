@@ -22,10 +22,6 @@ bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/overridesTwoDeclarations/abstractDeclarationOverridesAbstractAndConcreteDeclarations.kt
 bridges/test15.kt
-bridges/test19.kt
-bridges/test22.kt
-bridges/test23.kt
-bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
 callableReference/function/booleanNotIntrinsic.kt
