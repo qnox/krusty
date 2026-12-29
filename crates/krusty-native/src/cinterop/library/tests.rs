@@ -12,7 +12,7 @@ use super::super::preprocessor::IncludeDir;
 use super::{interop_library, InteropRequest};
 use crate::{Arch, NativeTarget, Os};
 use krusty::klib::write::KlibStamp;
-use krusty::kotlin_version::KotlinVersion;
+use krusty::kotlin_version::{KotlinVersion, QuirkFixes};
 use krusty::language_version::LanguageVersion;
 use krusty::metadata::decode::Pb;
 use krusty::metadata::fragment_text::render_fragment;
@@ -29,6 +29,10 @@ const HEADERS: &[(&str, &str)] = &[
         "globalcollision.h",
         include_str!("testdata/globalcollision.h"),
     ),
+    (
+        "externredeclared.h",
+        include_str!("testdata/externredeclared.h"),
+    ),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
 ];
@@ -41,6 +45,11 @@ fn build(name: &str, def: &str) -> PathBuf {
 
 /// [`build`] of a library whose `.def` file `depends` on the libraries at `libraries`.
 fn build_depending_on(name: &str, def: &str, libraries: &[&Path]) -> PathBuf {
+    build_fixing(name, def, libraries, QuirkFixes::NONE)
+}
+
+/// [`build_depending_on`] reproducing kotlinc-native's cinterop but for the quirks `fixes` names.
+fn build_fixing(name: &str, def: &str, libraries: &[&Path], fixes: QuirkFixes) -> PathBuf {
     let def = DefFile::parse(def);
     let depends = def
         .list("depends", "linux", "linux_x64")
@@ -59,6 +68,7 @@ fn build_depending_on(name: &str, def: &str, libraries: &[&Path]) -> PathBuf {
         stamp: KlibStamp::new(KotlinVersion::V2_4_21, LanguageVersion::V2_4),
         extra_headers: Vec::new(),
         extra_compiler_options: Vec::new(),
+        fixes,
         dependencies: super::super::tool::dependencies(&depends, &libraries)
             .expect("reads the dependencies"),
     })
@@ -143,6 +153,64 @@ fn assert_rendering_matches(name: &str, root: PathBuf, expected: &str) {
             dump.display()
         );
     }
+}
+
+/// A function a header defines `extern inline` has a symbol the C library defines, which
+/// `cinterop -Xccall-mode direct` does not say: unless the build reproduces kotlinc-native, the
+/// function is callable by that symbol, and a `static inline` one stays without one.
+#[test]
+fn an_extern_inline_function_is_callable_unless_kotlinc_native_is_reproduced() {
+    let direct = |name: &str, fixes: QuirkFixes, function: &str| {
+        let root = build_fixing(name, include_str!("testdata/layouts.def"), &[], fixes);
+        let rendered = render_library(&root);
+        std::fs::remove_dir_all(&root).expect("removes the library");
+        let entry = rendered
+            .split("  function {\n")
+            .find(|entry| entry.starts_with(&format!("    name: {function}\n")))
+            .unwrap_or_else(|| panic!("the library declares {function}"))
+            .lines()
+            .find(|line| line.contains("CCall.Direct"))
+            .unwrap_or_else(|| panic!("{function} is bound by a direct call"))
+            .trim()
+            .to_owned();
+        entry
+    };
+    let symbol = |name: &str| {
+        format!("annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string(\"{name}\"))")
+    };
+    let uncallable = |name: &str| {
+        symbol(&format!(
+            "{name} unsupported: function is defined in a header file"
+        ))
+    };
+    let fixed = QuirkFixes::contract();
+    assert_eq!(
+        direct("externfixed", fixed, "extern_inline_helper"),
+        symbol("extern_inline_helper")
+    );
+    assert_eq!(
+        direct("externreproduced", QuirkFixes::NONE, "extern_inline_helper"),
+        uncallable("extern_inline_helper")
+    );
+    // A declaration without a storage class before the `extern inline` definition is the same
+    // externally linked function.
+    let redeclared = |fixes: QuirkFixes| {
+        let root = build_fixing(
+            "redeclared",
+            "headers = externredeclared.h\npackage = redeclared\n",
+            &[],
+            fixes,
+        );
+        let rendered = render_library(&root);
+        std::fs::remove_dir_all(&root).expect("removes the library");
+        rendered.contains("CCall.Direct(name = string(\"redeclared_helper\"))")
+    };
+    assert!(redeclared(fixed));
+    assert!(!redeclared(QuirkFixes::NONE));
+    assert_eq!(
+        direct("staticfixed", fixed, "inline_helper"),
+        uncallable("inline_helper")
+    );
 }
 
 #[test]

@@ -198,6 +198,7 @@ impl Checker<'_> {
     pub(super) fn enhanced_value_heads(&self) -> crate::fx_hash::HashSet<ExprId> {
         self.resolved_calls
             .keys()
+            .chain(self.resolved_super_calls.keys())
             .copied()
             .filter(|&call| self.value_enhancement(call).head())
             .collect()
@@ -222,6 +223,13 @@ impl Checker<'_> {
         }
         if let Some(constructor) = self.resolved_constructors.get(&e) {
             return self.constructor_result_enhancement(e, constructor);
+        }
+        if let Some(call) = self.resolved_super_calls.get(&e) {
+            return if call.enhanced_result {
+                TypeEnhancement::NONE.with_head(true)
+            } else {
+                TypeEnhancement::NONE
+            };
         }
         let Some(call) = self.resolved_calls.get(&e) else {
             // A Java getter read as a property produces the getter's result, marked where the
