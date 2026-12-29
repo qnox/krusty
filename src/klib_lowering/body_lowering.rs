@@ -401,6 +401,14 @@ pub(super) trait CallLinker {
         self.link_accessor(ir, callee)
     }
 
+    /// Whether `callee`, a member no library serializes, is the invocation at `arity` of a
+    /// builtin function classifier its class inherits: `ComposableLambda.invoke` inherits the
+    /// invocation of the `Function2` its class declares. Common lowering realizes it as a
+    /// function-value invocation.
+    fn inherits_function_invocation(&self, _callee: &KlibPublicIdSignature, _arity: usize) -> bool {
+        false
+    }
+
     fn link_reference(
         &mut self,
         _ir: &mut IrFile,
@@ -688,6 +696,19 @@ pub(super) trait CallLinker {
         Ok(Vec::new())
     }
 
+    /// Publish the edge by which a member overrides the `invoke` of the function type `symbol`
+    /// names, when it names one. A linker with no declaration source cannot realize that
+    /// declaration.
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Lowered<()> {
+        let _ = (ir, symbol, member);
+        Ok(())
+    }
+
     /// The provider callable `identity` publishes an override edge as.
     fn external_override(
         &self,
@@ -844,6 +865,30 @@ pub(super) struct StaticField {
     pub(super) writable: bool,
 }
 
+/// The body of the function that stores `value`, a top-level property's initial value, in the
+/// property's static.
+pub(super) fn static_store_body(ir: &mut IrFile, field: StaticField, value: ExprId) -> ExprId {
+    let store = match field.storage {
+        StaticStorage::Local(index) => ir.add_expr(IrExpr::SetStatic { index, value }),
+        StaticStorage::External { module, file, slot } => ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                entry: crate::ir::DependencySupportEntry::StaticWrite { module, file, slot },
+                params: vec![field.ty],
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: None,
+            args: vec![value],
+        }),
+    };
+    ir.set_logical_type(store, Ty::Unit);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![store],
+        value: None,
+    });
+    ir.callable_scopes.insert(body);
+    body
+}
+
 /// What an accessor call reaches.
 pub(super) enum LinkedAccessorCall {
     /// The provider's property, read or written through its accessor.
@@ -900,6 +945,9 @@ pub(super) struct BodyLowering<'a> {
     /// The coercions of an erased body's values to their erasure, which a conversion back to the
     /// declared type cancels.
     erasure_coercions: HashSet<ExprId>,
+    /// The precise result type of a lowered call whose serialized type approximates an
+    /// intersection of bounds, which the call is typed by instead.
+    approximated_calls: HashMap<ExprId, Ty>,
     instance_storage: Option<instance_storage::InstanceStorageFrame<'a>>,
     /// Enclosing values a member of an object literal reads through its constructor fields.
     captures: HashMap<KlibIrSymbol, object_literals::CaptureField>,
@@ -961,6 +1009,7 @@ impl<'a> BodyLowering<'a> {
             loops: Vec::new(),
             breakable_loops: HashSet::default(),
             erasure_coercions: HashSet::default(),
+            approximated_calls: HashMap::default(),
             instance_storage: None,
             captures: HashMap::default(),
             member_return: None,
@@ -1070,7 +1119,7 @@ impl<'a> BodyLowering<'a> {
                     .ty
                     .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
                 let ty = self.call_result_semantic(arena, ty, access)?;
-                if let Some(qualifier) = super_qualifier {
+                let (lowered, ty) = if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
                     let call = self.call(access, ty)?;
@@ -1085,7 +1134,9 @@ impl<'a> BodyLowering<'a> {
                         _ => ty,
                     };
                     (call, ty)
-                }
+                };
+                let ty = self.approximated_calls.remove(&lowered).unwrap_or(ty);
+                (lowered, ty)
             }
             KlibIrExprKind::Return { target, value } => {
                 let ty = self.ty(expression, "`return`")?;
