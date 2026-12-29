@@ -12,6 +12,7 @@ use super::super::extension_reference_selection::{
 };
 use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
+use crate::module_symbols::ModuleSymbols;
 use crate::resolve::classifier_capture_types::restore_captured_type_arguments as restore;
 use crate::resolve::implicit_rungs::ImplicitRung;
 use crate::types::TyKind;
@@ -40,7 +41,7 @@ impl ProductionSignatureSemantics<'_> {
         for rung in self.implicit_rungs(scope) {
             let receiver = match rung {
                 ImplicitRung::PrioritizedClassifierProperties(_) => continue,
-                crate::resolve::implicit_rungs::ImplicitRung::StaticScope(classifier) => {
+                ImplicitRung::StaticScope(classifier) => {
                     if let Some(selected) = self.select_static_scope_reference(
                         scope,
                         (classifier, spelling),
@@ -51,7 +52,7 @@ impl ProductionSignatureSemantics<'_> {
                     }
                     continue;
                 }
-                crate::resolve::implicit_rungs::ImplicitRung::Receiver(receiver) => receiver,
+                ImplicitRung::Receiver(receiver) => receiver,
             };
             let receiver = crate::fir::ResolvedTy::new(receiver).map_err(|_| Self::failure())?;
             let receiver = NamedReceiver::implicit(receiver);
@@ -201,8 +202,7 @@ impl ProductionSignatureSemantics<'_> {
                 let Some(declaration) = self.table.classes.get(&classifier) else {
                     return Err(failure);
                 };
-                let module =
-                    crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+                let module = ModuleSymbols::for_file(self.table, scope.source.raw());
                 let source = self.source_over(&module);
                 if let Some(sam) = crate::symbol_resolver::semantic_sam_signature(
                     &source,
@@ -265,15 +265,14 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
         origin: crate::fir::OriginId,
-        receiver: NamedReceiver,
-        expected: &crate::fir::SigCallArgumentExpectation,
-        demand: &mut crate::fir::SignatureDemand<'_>,
-    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        let NamedReceiver {
+        NamedReceiver {
             ty: receiver,
             unbound,
             implicit,
-        } = receiver;
+        }: NamedReceiver,
+        expected: &crate::fir::SigCallArgumentExpectation,
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let integer_literal_bounds = &expected.integer_literal_bounds;
         let expected = expected.ty;
         // `Outer::Nested` and `Outer::Inner` select a nested classifier's constructor through the
@@ -305,8 +304,7 @@ impl ProductionSignatureSemantics<'_> {
                     && !classifier.is_abstract()
                     && !classifier.is_annotation()
             }) {
-                let module =
-                    crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+                let module = ModuleSymbols::for_file(self.table, scope.source.raw());
                 let source = self.source_over(&module);
                 let declaration = crate::symbol_source::SymbolSource::classifier(&source, nested)
                     .ok_or_else(Self::failure)?;
@@ -513,10 +511,7 @@ impl ProductionSignatureSemantics<'_> {
             Ok(steps) => steps,
             Err(_failure) if unbound => {
                 if let Some(alias) = self.applied_source_alias_expansion(scope, spelling, &[]) {
-                    let module = crate::module_symbols::ModuleSymbols::for_file(
-                        self.table,
-                        scope.source.raw(),
-                    );
+                    let module = ModuleSymbols::for_file(self.table, scope.source.raw());
                     let source = self.source_over(&module);
                     if matches!(
                         crate::symbol_resolver::apply_inner_alias_outer_in_source(
@@ -609,8 +604,7 @@ impl ProductionSignatureSemantics<'_> {
                         candidate.callable.ret = signature.result.get();
                     }
                 }
-                let module =
-                    crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+                let module = ModuleSymbols::for_file(self.table, scope.source.raw());
                 let source = self.source_over(&module);
                 let oracle = crate::symbol_resolver::SourceOracle(&source);
                 let context = crate::assignable::TyCtx::new();
@@ -671,8 +665,7 @@ impl ProductionSignatureSemantics<'_> {
             // Candidates of one rung that remain apart are ordered by specificity like any overload
             // set: `String::reversed` selects the `String` extension over the `CharSequence` one.
             if candidates.len() > 1 {
-                let module =
-                    crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+                let module = ModuleSymbols::for_file(self.table, scope.source.raw());
                 let source = self.source_over(&module);
                 candidates =
                     crate::symbol_resolver::declaration_specificity::retain_most_specific_functions(
@@ -772,10 +765,8 @@ impl ProductionSignatureSemantics<'_> {
                 )?
                 .into_iter()
                 .filter_map(|mut step| {
-                    if implicit {
-                        step.overloads
-                            .retain(|function| !site_hides_member(&site, function));
-                    }
+                    step.overloads
+                        .retain(|f| !implicit || !site_hides_member(&site, f));
                     let step_receiver = crate::fir::ResolvedTy::new(step.receiver).ok()?;
                     Some((
                         step_receiver,
@@ -853,7 +844,7 @@ impl ProductionSignatureSemantics<'_> {
                 }
             }
         }
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let module = ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let rules = SignatureReferenceRules {
             oracle: crate::symbol_resolver::SourceOracle(&source),
@@ -946,7 +937,7 @@ impl ProductionSignatureSemantics<'_> {
             }
             candidates_with_finalized_signatures.push(candidate);
         }
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let module = ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let context = crate::assignable::TyCtx::new();
@@ -1068,7 +1059,7 @@ impl ProductionSignatureSemantics<'_> {
         crate::fir::ResolvedTy,
         Option<crate::fir::ResolvedTypeAbbreviation>,
     )> {
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let module = ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let (result, inferred_arguments) =
             crate::symbol_resolver::selected_constructor::bind_alias_constructor_result(
@@ -1101,7 +1092,7 @@ impl ProductionSignatureSemantics<'_> {
         let TyKind::Fun(expected_function) = expected.get().non_null().kind() else {
             return None;
         };
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let module = ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let alias = self.applied_source_alias_expansion(scope, spelling, &[]);
         crate::trace_compiler!(
@@ -1389,10 +1380,7 @@ impl super::super::access_control::SourceMemberSite for SignatureMemberSite<'_, 
     }
 
     fn module_owns(&self, owner: crate::types::TypeName) -> bool {
-        let module = crate::module_symbols::ModuleSymbols::for_file(
-            self.semantics.table,
-            self.scope.source.raw(),
-        );
+        let module = ModuleSymbols::for_file(self.semantics.table, self.scope.source.raw());
         super::super::access_control::module_declares_classifier(&module, owner)
     }
 
@@ -1452,10 +1440,7 @@ impl super::super::access_control::SourceMemberSite for SignatureMemberSite<'_, 
 
 impl SignatureMemberSite<'_, '_> {
     fn with_oracle<T>(&self, body: impl FnOnce(&dyn crate::assignable::TypeOracle) -> T) -> T {
-        let module = crate::module_symbols::ModuleSymbols::for_file(
-            self.semantics.table,
-            self.scope.source.raw(),
-        );
+        let module = ModuleSymbols::for_file(self.semantics.table, self.scope.source.raw());
         let source = crate::symbol_source::CompositeSource::new(vec![
             &module as &dyn crate::symbol_source::SymbolSource,
             &*self.semantics.table.libraries as &dyn crate::symbol_source::SymbolSource,
@@ -1538,7 +1523,7 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         f: impl FnOnce(&mut dyn FnMut(Ty, Ty) -> bool) -> R,
     ) -> R {
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let module = ModuleSymbols::for_file(self.table, scope.source.raw());
         let (source, context) = (self.source_over(&module), crate::assignable::TyCtx::new());
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         f(&mut |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target))
