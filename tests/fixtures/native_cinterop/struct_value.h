@@ -12,3 +12,13 @@ SvFloats sv_make_floats(float x, float y, float z);
 float sv_floats_sum(SvFloats floats);
 SvBig sv_make_big(long a, long b, long c);
 long sv_big_sum(long scale, SvBig big, long offset);
+
+/* C calls back into Kotlin with a struct of each class, and takes the struct the callback returns. */
+typedef SvPair (*SvPairFn)(SvPair);
+typedef SvMixed (*SvMixedFn)(SvMixed);
+typedef SvFloats (*SvFloatsFn)(SvFloats);
+typedef SvBig (*SvBigFn)(long, SvBig);
+double sv_apply_pair(SvPairFn f, double x, double y);
+double sv_apply_mixed(SvMixedFn f, long a, double b);
+float sv_apply_floats(SvFloatsFn f, float x, float y, float z);
+long sv_apply_big(SvBigFn f, long scale, long a, long b, long c);

@@ -22,12 +22,12 @@ pub struct FileInitializationPlan {
 
 impl FileInitializationPlan {
     pub fn new(ir: &IrFile) -> Self {
-        let entered_functions = ir
-            .package_functions
-            .iter()
-            .map(|declared| declared.function)
-            .collect();
-        Self { entered_functions }
+        Self::entering(
+            has_top_level_storage(ir),
+            ir.package_functions
+                .iter()
+                .map(|declared| declared.function),
+        )
     }
 
     /// The plan Kotlin/Wasm follows: a release with
@@ -35,18 +35,33 @@ impl FileInitializationPlan {
     /// one of its ordinary lambda literals runs. Suspend lambda bodies initialize it at top-level
     /// accesses, like declared methods.
     pub fn for_wasm(ir: &IrFile) -> Self {
-        let mut plan = Self::new(ir);
-        if ir.reproduces_wasm_lambda_run_file_initialization() {
-            plan.entered_functions.extend(
-                ir.lambda_origins
-                    .iter()
-                    .filter(|(function, origin)| {
-                        origin.form == IrLambdaForm::Literal && !ir.suspend_funs.contains(function)
-                    })
-                    .map(|(function, _)| *function as FunId),
-            );
-        }
-        plan
+        let lambdas = ir
+            .lambda_origins
+            .iter()
+            .filter(|(function, origin)| {
+                origin.form == IrLambdaForm::Literal && !ir.suspend_funs.contains(function)
+            })
+            .map(|(function, _)| *function as FunId)
+            .filter(|_| ir.reproduces_wasm_lambda_run_file_initialization());
+        Self::entering(
+            has_top_level_storage(ir),
+            ir.package_functions
+                .iter()
+                .map(|declared| declared.function)
+                .chain(lambdas),
+        )
+    }
+
+    /// The plan of a file whose initialization is entered through `functions`, when it has
+    /// anything to initialize. A file that stores nothing has no initializer to run and no
+    /// property an initializer could be observed through, so entering its functions asks nothing.
+    fn entering(initializes: bool, functions: impl IntoIterator<Item = FunId>) -> Self {
+        let entered_functions = if initializes {
+            functions.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
+        Self { entered_functions }
     }
 
     /// Whether entering `function` initializes the file: it is a top-level function of it,
@@ -54,6 +69,12 @@ impl FileInitializationPlan {
     pub fn function_initializes(&self, function: FunId) -> bool {
         self.entered_functions.contains(&function)
     }
+}
+
+/// Whether the file declares storage its initialization sets up: a top-level property, or a
+/// static a class of the file keeps there.
+fn has_top_level_storage(ir: &IrFile) -> bool {
+    !ir.statics.is_empty()
 }
 
 #[cfg(test)]
@@ -65,5 +86,17 @@ mod tests {
     fn a_file_without_top_level_declarations_enters_nothing() {
         let plan = FileInitializationPlan::new(&IrFile::default());
         assert!(!plan.function_initializes(0));
+    }
+
+    #[test]
+    fn entering_a_function_initializes_only_a_file_with_storage() {
+        let stores = FileInitializationPlan::entering(true, [3, 5]);
+        assert!(stores.function_initializes(3));
+        assert!(stores.function_initializes(5));
+        assert!(!stores.function_initializes(4));
+
+        let stores_nothing = FileInitializationPlan::entering(false, [3, 5]);
+        assert!(!stores_nothing.function_initializes(3));
+        assert!(!stores_nothing.function_initializes(5));
     }
 }
