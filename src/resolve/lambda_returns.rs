@@ -547,7 +547,7 @@ impl Checker<'_> {
                 Some(_)
                     if only_open_returns && self.open_producer_formals(body, tail).is_none() =>
                 {
-                    tail
+                    self.solve_open_returns_from_tail(lambda, body, tail)
                 }
                 Some(_) if tail == Ty::Error => Ty::Error,
                 Some(Ty::Error) => Ty::Error,
@@ -599,6 +599,25 @@ impl Checker<'_> {
         } else {
             joined
         }
+    }
+
+    /// The result of a lambda whose returned values are all unconstrained producers and whose
+    /// tail states the result: each producer keeps its own classifier with its variables bound by
+    /// the tail seen as that classifier (`none(): List<T>` beside `mutableListOf("a")` is
+    /// `List<String>`), and the results join with the tail.
+    fn solve_open_returns_from_tail(&self, lambda: ExprId, body: ExprId, tail: Ty) -> Ty {
+        let mut values = Vec::new();
+        self.lambda_return_values(lambda, body, &mut values);
+        values
+            .into_iter()
+            .filter_map(|value| {
+                self.unbound_call_result_signature(value)
+                    .map(|producer| (producer.ret, producer.formals.clone()))
+            })
+            .fold(tail, |result, (ret, formals)| {
+                let producer = self.open_producer_result(tail, ret, &formals);
+                self.join_returned_type(Some(result), producer)
+            })
     }
 
     /// The variables of the unconstrained producer that ends the lambda body, when `tail` is its
