@@ -11293,9 +11293,25 @@ impl<'a> Checker<'a> {
                                                 declared
                                             };
                                             generic.formals.iter().any(|formal| {
+                                                // A formal only a projected expectation bound stays
+                                                // open for the evidence of another parameter; with
+                                                // this argument its only source, the expectation
+                                                // contextualizes it, as `toArray(arrayOfNulls(n))`
+                                                // under `Array<out Any?>` needs.
                                                 (!known_generic_bindings
                                                     .contains_key(formal.as_str())
-                                                    || projected_result_formals.contains(formal))
+                                                    || (projected_result_formals.contains(formal)
+                                                        && generic.params.iter().enumerate().any(
+                                                            |(other, &parameter)| {
+                                                                other != pi
+                                                                    && ty_mentions_param(
+                                                                        parameter,
+                                                                        std::slice::from_ref(
+                                                                            formal,
+                                                                        ),
+                                                                    )
+                                                            },
+                                                        )))
                                                     && ty_mentions_param(
                                                         declared,
                                                         std::slice::from_ref(formal),

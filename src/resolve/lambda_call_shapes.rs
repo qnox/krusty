@@ -1868,15 +1868,15 @@ impl Checker<'_> {
                 (inputs.known_argument_parameters, inputs.args),
                 result_bindings,
             );
-            let unprojected = crate::symbol_resolver::unprojected_expected_result_formals(
+            let projected_formals = crate::symbol_resolver::projected_expected_result_formals(
                 &self.fed_source(),
                 generic,
                 expected,
                 &result_bindings,
             );
-            let (unprojected_bindings, projected): (Vec<_>, Vec<_>) = result_bindings
+            let (projected, unprojected_bindings): (Vec<_>, Vec<_>) = result_bindings
                 .into_iter()
-                .partition(|(formal, _)| unprojected.contains(formal.as_str()));
+                .partition(|(formal, _)| projected_formals.contains(formal.as_str()));
             projected_expected.extend(projected);
             expected_only_formals = super::lambda_returns::merge_expected_result_bindings(
                 &mut bindings,

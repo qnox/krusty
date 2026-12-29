@@ -22,6 +22,7 @@ pub(crate) use declaration_comparison::generic_declaration_accepts_parameters_of
 mod intersection_fixation;
 pub(crate) use intersection_fixation::with_intersection_upper_types;
 mod constructor_result_seed;
+mod expected_occurrence;
 mod postponed_result;
 mod receiver_constraints;
 pub(crate) use receiver_constraints::unify_receiver_from_symbols;
@@ -48,6 +49,11 @@ pub(crate) use conditional_result::{
 };
 pub(crate) use constructor_result_seed::{
     classifier_result_signature, seed_unbound_constructor_result_from_symbols,
+};
+use expected_occurrence::formal_has_unprojected_expected_occurrence;
+pub(crate) use expected_occurrence::{
+    expected_constrained_result_formals, projected_expected_result_formals,
+    unprojected_expected_result_formals,
 };
 pub(crate) use postponed_result::{
     completed_constructor_result_arguments, instantiate_unconstrained_result,
@@ -811,165 +817,6 @@ fn formal_has_nested_flexible_expected_occurrence(
     }
 
     visit(declared, expected, formal, false)
-}
-
-/// Result formals whose matching expected occurrence is not a use-site projection. These may be
-/// used to contextualize a postponed nested producer before its argument constraint is materialized;
-/// a star/`in`/`out` expectation remains only an upper/lower bound and must not become an equality.
-pub(crate) fn unprojected_expected_result_formals(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    expected: Ty,
-    expected_bindings: &GSigBinds,
-) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
-        return crate::fx_hash::HashSet::default();
-    };
-    signature
-        .formals
-        .iter()
-        .filter(|formal| {
-            expected_bindings.get((*formal).as_str()).is_some()
-                && formal_has_unprojected_expected_occurrence(declared, expected, formal)
-        })
-        .cloned()
-        .collect()
-}
-
-/// Whether at least one occurrence of `formal` in the declared result is paired with an
-/// unprojected expected type. Inference bindings have already stripped use-site projections, so
-/// inspecting the bound value cannot distinguish invariant `Box<Any?>` from `Box<out Any?>`.
-fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal: &str) -> bool {
-    // An occurrence under a projection is only bounded by it (`List<T>` against `out List<String>`
-    // is `T <: String`), never equal to the expected argument.
-    formal_has_expected_occurrence(declared, expected, formal, false, &|expected| {
-        expected.projection_inner().is_none()
-    })
-}
-
-/// Result formals the expected type constrains: at least one occurrence in the declared result is
-/// paired with something other than a star projection. A star states only the formal's own
-/// declared bound, so a formal it alone meets has no constraint from the expected result and
-/// stays open (`val s: Set<*> = mutableSetOf()` cannot infer the element type).
-pub(crate) fn expected_constrained_result_formals(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    expected: Ty,
-) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
-        return crate::fx_hash::HashSet::default();
-    };
-    signature
-        .formals
-        .iter()
-        .filter(|formal| {
-            formal_has_expected_occurrence(declared, expected, formal, true, &|expected| {
-                !expected.is_star_projection()
-            })
-        })
-        .cloned()
-        .collect()
-}
-
-/// The expected type a nested declared shape is compared against: a use-site `in`/`out` projection
-/// only bounds the argument, so the shape inside it (`out List<String>` for `List<T>`) still
-/// constrains the formals it mentions. A star states nothing about the shape and stays as is.
-fn nested_expected(expected: Ty, inside_projections: bool) -> Ty {
-    let expected = expected.non_null();
-    match expected.kind() {
-        TyKind::InProjection(inner) | TyKind::OutProjection(inner) if inside_projections => {
-            inner.non_null()
-        }
-        _ => expected,
-    }
-}
-
-/// Whether at least one occurrence of `formal` in the declared result is paired with an expected
-/// type that `accepts`. `inside_projections` is whether the shape inside an `in`/`out` projection
-/// is compared too, which a caller wanting equalities leaves off.
-fn formal_has_expected_occurrence(
-    declared: Ty,
-    expected: Ty,
-    formal: &str,
-    inside_projections: bool,
-    accepts: &dyn Fn(Ty) -> bool,
-) -> bool {
-    match declared.kind() {
-        TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal => accepts(expected),
-        TyKind::Obj(declared_name, declared_args) => {
-            match nested_expected(expected, inside_projections).kind() {
-                TyKind::Obj(expected_name, expected_args)
-                    if declared_name == expected_name
-                        && declared_args.len() == expected_args.len() =>
-                {
-                    declared_args
-                        .iter()
-                        .zip(expected_args)
-                        .any(|(&declared, &expected)| {
-                            formal_has_expected_occurrence(
-                                declared,
-                                expected,
-                                formal,
-                                inside_projections,
-                                accepts,
-                            )
-                        })
-                }
-                _ => false,
-            }
-        }
-        TyKind::Fun(declared) => {
-            match nested_expected(expected, inside_projections).kind() {
-                TyKind::Fun(expected)
-                    if declared.params.len() == expected.params.len()
-                        && declared.context_count == expected.context_count
-                        && declared.has_receiver == expected.has_receiver
-                        && declared.suspend == expected.suspend =>
-                {
-                    declared.params.iter().zip(expected.params.iter()).any(
-                        |(&declared, &expected)| {
-                            formal_has_expected_occurrence(
-                                declared,
-                                expected,
-                                formal,
-                                inside_projections,
-                                accepts,
-                            )
-                        },
-                    ) || formal_has_expected_occurrence(
-                        declared.ret,
-                        expected.ret,
-                        formal,
-                        inside_projections,
-                        accepts,
-                    )
-                }
-                _ => false,
-            }
-        }
-        TyKind::Nullable(declared)
-        | TyKind::PlatformNullable(declared)
-        | TyKind::MutabilityFlexible(declared)
-        | TyKind::DefinitelyNotNull(declared) => formal_has_expected_occurrence(
-            declared,
-            expected.non_null(),
-            formal,
-            inside_projections,
-            accepts,
-        ),
-        TyKind::InProjection(declared) | TyKind::OutProjection(declared) => {
-            expected.projection_inner().is_some_and(|expected| {
-                formal_has_expected_occurrence(
-                    declared,
-                    expected,
-                    formal,
-                    inside_projections,
-                    accepts,
-                )
-            })
-        }
-        _ => false,
-    }
 }
 
 /// [`merge_generic_bindings`] with the symbol source its completion steps need. Re-solving a
