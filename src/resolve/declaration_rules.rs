@@ -178,7 +178,7 @@ impl Checker<'_> {
         }) else {
             return;
         };
-        if !self.file.is_local_declaration(declaration) {
+        if !self.file.is_local_classifier(declaration) {
             return;
         }
         // A local classifier's prefix is not recorded: the parser consumes it before the enum
@@ -204,6 +204,42 @@ impl Checker<'_> {
             crate::diag::names::WRONG_MODIFIER_TARGET,
             "Modifier 'enum' is not applicable to 'local class'.",
         );
+    }
+
+    /// A named object or an interface cannot be declared by a function body. A companion object is
+    /// reported for its modifier or its nesting instead, and an interface that is a
+    /// member of a local classifier is reported as a nested classifier instead.
+    pub(super) fn report_local_object_or_interface(
+        &mut self,
+        class: &ClassDecl,
+        declaration: DeclId,
+        is_anonymous_object: bool,
+    ) {
+        if !self.file.is_local_classifier(declaration) {
+            return;
+        }
+        if class.is_singleton()
+            && !is_anonymous_object
+            && !self.file.is_companion_object(declaration)
+        {
+            self.diags.error(
+                class.span,
+                format!(
+                    "named object '{}' cannot be local. Try to use an anonymous object instead.",
+                    super::class_declaration_label(&class.name)
+                ),
+            );
+        }
+        if class.is_interface() && !self.file.is_member_classifier(declaration) {
+            self.diags.error(
+                class.span,
+                format!(
+                    "interface '{}' cannot be local. Try to use an anonymous object or abstract \
+                     class instead.",
+                    super::class_declaration_label(&class.name)
+                ),
+            );
+        }
     }
 
     /// Check a top-level function, whose `@JvmStatic` has no host.

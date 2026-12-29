@@ -28,6 +28,30 @@ pub(super) fn companion_declarations(file: &File) -> crate::fx_hash::HashSet<Dec
         .collect()
 }
 
+/// The identity of a companion's stub, which its owning classifier emits. The recorded ownership
+/// edge names that owner; a local owner is not found by source containment.
+pub(super) fn companion_identity(
+    file: &File,
+    source: SourceFileId,
+    ids: &mut DeclarationIds,
+    declaration: DeclId,
+    owners: &crate::fx_hash::HashMap<DeclId, DeclarationId>,
+) -> Option<DeclarationId> {
+    let Some(&owner) = owners.get(&declaration) else {
+        return classifier_identity(file, source, ids, declaration);
+    };
+    let Decl::Class(class) = file.decl(declaration) else {
+        return None;
+    };
+    Some(ids.intern(DeclarationAnchor {
+        source,
+        range: class.span,
+        owner: Some(owner),
+        kind: DeclarationKind::Classifier,
+        sibling: 0,
+    }))
+}
+
 pub(super) fn classifier_identity(
     file: &File,
     source: SourceFileId,
@@ -126,7 +150,7 @@ pub(super) fn nested_classifier_owners(
         let Decl::Class(class) = file.decl(declaration) else {
             unreachable!("filtered to classifiers")
         };
-        let sibling = if !local_set.contains(&declaration) && companions.contains(&declaration) {
+        let sibling = if companions.contains(&declaration) {
             0
         } else {
             file.decls
