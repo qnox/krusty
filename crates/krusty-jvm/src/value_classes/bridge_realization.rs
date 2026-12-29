@@ -81,10 +81,7 @@ pub(super) fn realize(
                 b.erased_ret,
                 callable_under,
             );
-            if b.target_name.is_none()
-                && target_mentions_vc
-                && b.kind != krusty::ir::BridgeKind::PropertyGetter
-            {
+            if b.target_name.is_none() && target_mentions_vc {
                 let mut mangle_params = b.concrete_params.clone();
                 if mangle_params.len() == 1
                     && mangle_params[0].is_nullable()
