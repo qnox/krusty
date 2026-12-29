@@ -64,8 +64,12 @@ impl Parser<'_> {
     }
 
     /// The bounds, kind and operator token of a container written as a range with `..`, `..<`,
-    /// `until` or `downTo`.
+    /// `until` or `downTo`. A parenthesized container is an ordinary expression whatever it
+    /// contains, so `x in (a until b)` checks the call it holds and calls `contains` on its result.
     fn range_operands(&self, container: ExprId) -> Option<(ExprId, ExprId, RangeKind, Span)> {
+        if self.parenthesized_expressions.contains(&container.0) {
+            return None;
+        }
         match self.file.expr(container) {
             Expr::RangeTo { lo, hi, kind } => {
                 let token = *self.file.operator_token_spans.get(&container.0)?;
@@ -143,6 +147,24 @@ mod tests {
                     .count(),
                 1,
                 "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parenthesized_container_is_a_plain_container() {
+        for source in [
+            "fun f(x: Int) = x in (1 until 10)",
+            "fun f(x: Int) = x in (1..10)",
+        ] {
+            let file = parse_file(source);
+            assert!(
+                !expressions(&file).any(|expr| matches!(expr, Expr::InRange { .. })),
+                "{source}"
+            );
+            assert_eq!(
+                member_call_names(&file).last().map(String::as_str),
+                Some("contains")
             );
         }
     }
