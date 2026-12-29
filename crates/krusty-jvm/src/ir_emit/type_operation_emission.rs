@@ -1309,11 +1309,13 @@ impl Emitter<'_> {
 
     /// The value a consumer that casts at its own declared type reads in place of a smart cast of
     /// `expression`: the operand beneath every smart cast, unless that operand leaves an erased
-    /// slot (a shared cell, a generic or suspension result) whose narrowing the cast itself owns.
+    /// slot (a shared cell, a generic or suspension result) whose narrowing the cast itself owns,
+    /// whether `expression` is that narrowing or a cast over it.
     pub(super) fn uncast_for_declared_consumer(&self, expression: ExprId) -> Option<ExprId> {
         self.consumed_implicit_cast_operand(expression)
             .filter(|&operand| {
-                self.erased_reference_result(operand).is_none()
+                self.erased_reference_result(expression).is_none()
+                    && self.erased_reference_result(operand).is_none()
                     && self.transformed_result(operand).is_none()
                     // The success branch of a safe cast writes the cast the safe cast itself is.
                     && !matches!(
