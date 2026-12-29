@@ -187,6 +187,26 @@ impl BodyGraph {
                     crate::klib_lowering::emitted_body(bodies, &identity).map_err(|reason| {
                         CheckedKlibBodyError::Body(Box::new((identity.clone(), reason)))
                     })?;
+                // A member that overrides the `invoke` of a function type draws an edge to the
+                // language's declaration, whose builtin implementations the unit carries: the
+                // walked function's own, and those of the local classes the body materializes.
+                let overridden = bodies
+                    .function(&identity)
+                    .into_iter()
+                    .flat_map(|(_, function)| function.overridden.iter())
+                    .chain(&emitted.local_class_overridden);
+                let invokes = crate::klib_lowering::function_type_invoke_targets(
+                    source,
+                    bodies,
+                    &identity.module,
+                    overridden,
+                )
+                .map_err(|reason| {
+                    CheckedKlibBodyError::Body(Box::new((identity.clone(), reason)))
+                })?;
+                for invoke in invokes {
+                    note_member(source, members, implementations, invoke)?;
+                }
                 classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
                 classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
                 for (signature, name) in emitted.sam_classifiers.iter().cloned() {
@@ -233,9 +253,13 @@ impl BodyGraph {
                     crate::klib_lowering::EMITTED_CALL_FORMS,
                 ));
 
-                let Some((external, realization)) =
-                    source.external_callable_by_dependency(&identity)
-                else {
+                // A constructor of a class private to its library is the unit's, whether or not the
+                // provider publishes the class, as the emission closure walks it.
+                let provider = source.external_callable_by_dependency(&identity);
+                let Some((external, realization)) = provider.filter(|_| {
+                    !(bodies.is_library_private(&identity)
+                        && bodies.is_lowered_by_the_unit(&identity, true))
+                }) else {
                     // A constructor of a class private to its library has no provider declaration:
                     // its delegation to a public superclass constructor is the one edge to that
                     // declaration, which the class's initialization walks read from.
@@ -442,7 +466,8 @@ impl BodyGraph {
                 let facts = with_chain(
                     crate::klib_lowering::KlibCalleeFacts::new([selected])
                         .with_enum_entries_factory(entries_factory.clone())
-                        .with_type_oracle(&hierarchy),
+                        .with_type_oracle(&hierarchy)
+                        .with_unadmitted_superclass_as_target_boundary(),
                     &chain,
                 );
                 // A plan that does not admit the class contributes nothing. Emission declines that
