@@ -347,9 +347,21 @@ impl BodyFirChecker<'_> {
                 )
             })
             .transpose()?;
+        // kotlinc compares a value of an unsigned-bounded type parameter as a reference, so both
+        // operands of such an equality are consumed as `Any?`.
+        let compares_references = matches!(
+            operation,
+            FirBinaryOperation::Equal | FirBinaryOperation::NotEqual
+        ) && [lhs_type, rhs_type]
+            .iter()
+            .any(|ty| ty.get().is_unsigned_bounded_type_parameter());
         // Without a common numeric type, an operand of a scalar-bounded type parameter is still
         // consumed as that scalar. Unsigned values keep the reference they are compared as.
         let target = |ty: ResolvedTy| -> Result<Option<ResolvedTy>, BodyCheckFailure> {
+            if compares_references {
+                let any = ResolvedTy::new(Ty::nullable(Ty::obj("kotlin/Any")));
+                return Ok(Some(any.expect("Any? is a publishable FIR type")));
+            }
             let scalar = ty.get().through_scalar_bound();
             if promoted.is_some() || scalar == ty.get() || scalar.is_unsigned() {
                 return Ok(promoted);

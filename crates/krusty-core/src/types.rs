@@ -1165,6 +1165,12 @@ impl Ty {
         }
     }
 
+    /// Whether this is a type parameter bounded by an unsigned type. Its values travel as the
+    /// unsigned carrier but are compared and appended as the unsigned values they are.
+    pub fn is_unsigned_bounded_type_parameter(self) -> bool {
+        self.ty_param_bound().is_some() && self.through_scalar_bound().is_unsigned()
+    }
+
     /// The upper bound carried by an occurrence of the type parameter identified by `name`.
     pub fn type_parameter_occurrence_bound(self, name: &str) -> Option<Ty> {
         match self.kind() {
