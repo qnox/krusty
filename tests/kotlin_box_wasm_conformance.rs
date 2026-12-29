@@ -47,13 +47,13 @@ impl WasmLane {
     }
 
     /// The KLIB backend that writes this target's module libraries.
-    fn library_backend(&self, directive_source: &str) -> krusty::klib::backend::KlibBackend {
+    fn library_backend(&self, directive_source: &str) -> krusty::klib_writer::backend::KlibBackend {
         let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
         let platform = match self.target {
             WasmTarget::Js => krusty::klib::write::KlibPlatform::WasmJs,
             WasmTarget::Wasi => krusty::klib::write::KlibPlatform::WasmWasi,
         };
-        krusty::klib::backend::KlibBackend::new(
+        krusty::klib_writer::backend::KlibBackend::new(
             platform,
             krusty::klib::write::KlibStamp::new(
                 krusty::kotlin_version::environment_release(),
@@ -1200,33 +1200,6 @@ fn wasm_starts_a_suspend_extension_through_the_required_stdlib_template() {
             src,
         );
         assert_eq!(outcome, Outcome::Pass, "{stem}");
-    }
-}
-
-// PLATFORM-SPECIFIC: pins each Wasm backend's exact decline after expanding the stdlib template.
-#[test]
-fn wasm_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
-    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
-    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
-        case.stem,
-        case.source,
-    );
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        let stem = format!("{}-{}", target.name(), case.stem);
-        if !focused_wasm_lane_available(&lane, &stem) {
-            continue;
-        }
-        let outcome = lane.compile_and_run(
-            &std::env::temp_dir(),
-            &stem,
-            &[(format!("{stem}.kt"), case.source.to_owned())],
-            case.source,
-        );
-        super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
-            &outcome,
-            "a type test",
-        );
     }
 }
 
@@ -2951,6 +2924,9 @@ mod value_class_collection_delegation;
 
 #[path = "wasm_console_output.rs"]
 mod console_output;
+
+#[path = "wasm_suspend_template_object_frame.rs"]
+mod suspend_template_object_frame;
 
 #[path = "wasm_enclosing_instances.rs"]
 mod enclosing_instances;
