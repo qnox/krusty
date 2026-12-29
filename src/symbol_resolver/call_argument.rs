@@ -167,6 +167,16 @@ impl CallArgKind {
         }
     }
 
+    /// [`Self::function_type`], or the function type a plain value implements. A checked body
+    /// states that type on the argument ([`Self::FunctionValue`]); a signature being inferred
+    /// passes the value as typed.
+    pub(super) fn implemented_function_type(&self, source: &dyn SymbolSource) -> Option<Ty> {
+        self.function_type().or_else(|| match self {
+            Self::Typed(ty) => super::callable_shapes::value_function_type(source, *ty),
+            _ => None,
+        })
+    }
+
     pub(super) fn allows_sam_unit_coercion(&self) -> bool {
         matches!(
             self,
@@ -263,7 +273,7 @@ impl CallArgKind {
             if already {
                 return (parameter, nominal);
             }
-            if let Some(function) = self.function_type() {
+            if let Some(function) = self.implemented_function_type(source) {
                 return (sam.function_shape(), function);
             }
             return (parameter, self.type_for(parameter));

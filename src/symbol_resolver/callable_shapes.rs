@@ -57,6 +57,17 @@ pub(crate) fn classifier_callable_signatures(source: &dyn SymbolSource, ty: Ty) 
     signatures
 }
 
+/// The function type a value of type `ty` implements through its classifier, or through its type
+/// parameter's bound, with the value's own nullability.
+pub(crate) fn value_function_type(source: &dyn SymbolSource, ty: Ty) -> Option<Ty> {
+    let mut classifier = ty.non_null();
+    while let Some(bound) = classifier.ty_param_bound() {
+        classifier = bound.non_null();
+    }
+    classifier_callable_signature(source, classifier)
+        .map(|function| ty.rewrap_nullability(function))
+}
+
 /// One callable shape for consumers whose declaration is known to represent exactly one function
 /// type. Expected-shape consumers must use [`classifier_callable_signatures`] instead.
 pub(crate) fn classifier_callable_signature(source: &dyn SymbolSource, ty: Ty) -> Option<Ty> {

@@ -91,9 +91,12 @@ pub(crate) fn sam_arg_matches(
     // A nullable function value converts to a functional interface that admits `null`, and stays
     // `null` through the conversion; it never converts to a non-null interface.
     let function = argument.function_type().or_else(|| {
-        let nullable = argument.ty();
-        (nullable.is_nullable() && parameter.admits_null() && nullable.non_null().is_fun())
-            .then(|| nullable.non_null())
+        let value = argument
+            .implemented_function_type(source)
+            .unwrap_or_else(|| argument.ty());
+        (value.is_fun()
+            || (value.is_nullable() && parameter.admits_null() && value.non_null().is_fun()))
+        .then(|| value.non_null())
     });
     let postponed = argument.is_lambda_literal() && argument.ty() == Ty::Error;
     if function.is_none() && !postponed {
