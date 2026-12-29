@@ -23477,23 +23477,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         c.report_unresolved_command_line_opt_ins();
     }
 
-    // Typealiases have no `Decl` node, so their declaration type-parameter annotations enter the
-    // same checker path explicitly at file scope. Capture discovery is a scratch expression pass;
-    // the authoritative check below owns annotation validation and folded values.
-    if !capture_discovery && !fragment.publishes_annotation_metadata() {
-        for &declaration_start in &file.type_alias_declaration_starts {
-            c.check_declaration_type_parameter_annotations(scope, declaration_start);
-        }
-    }
-    // A typealias has no `Decl` node. The annotation-publication fragment folds the applications
-    // of each selected one here, and the metadata handoff reads them back by declaration identity.
-    if fragment.is_declaration_annotations() && !capture_discovery {
-        for alias in file.type_alias_decls.clone() {
-            if selected_declarations.is_some_and(|selected| selected.contains(&alias.span)) {
-                c.fold_type_alias_annotations(scope, &alias);
-            }
-        }
-    }
+    c.check_type_alias_file_annotations(scope, selected_declarations);
     if fragment.is_type_use_annotations() {
         c.check_owned_type_use_annotations(scope, None);
     }

@@ -1023,11 +1023,34 @@ impl Checker<'_> {
             .record_element_defaults(owner, defaults);
     }
 
-    /// Fold a top-level function's or property's annotations for the declaration-annotation
-    /// fragment, as [`Self::fold_classifier_declaration_annotations`] folds a member's.
+    /// Validate file-scope typealias declaration type-parameter annotations and fold selected
+    /// typealias annotation applications, since a typealias has no `Decl` node.
+    pub(super) fn check_type_alias_file_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        selected_declarations: Option<&crate::fx_hash::HashSet<Span>>,
+    ) {
+        if self.discover_anonymous_captures {
+            return;
+        }
+        let file = self.file;
+        if !self.fragment.publishes_annotation_metadata() {
+            for &declaration_start in &file.type_alias_declaration_starts {
+                self.check_declaration_type_parameter_annotations(scope, declaration_start);
+            }
+        }
+        if self.fragment.is_declaration_annotations() {
+            for alias in &file.type_alias_decls {
+                if selected_declarations.is_some_and(|selected| selected.contains(&alias.span)) {
+                    self.fold_type_alias_annotations(scope, alias);
+                }
+            }
+        }
+    }
+
     /// Fold a typealias's bound annotations. The diagnostics wait for the alias's own check, once
     /// every annotation classifier has published its target policy.
-    pub(super) fn fold_type_alias_annotations(
+    fn fold_type_alias_annotations(
         &mut self,
         scope: &CheckerScope<'_>,
         alias: &crate::ast::TypeAliasDecl,
@@ -1047,6 +1070,8 @@ impl Checker<'_> {
         self.diags.diags.truncate(diagnostics_before);
     }
 
+    /// Fold a top-level function's or property's annotations for the declaration-annotation
+    /// fragment, as [`Self::fold_classifier_declaration_annotations`] folds a member's.
     pub(super) fn fold_top_level_declaration_annotations(
         &mut self,
         scope: &CheckerScope<'_>,
