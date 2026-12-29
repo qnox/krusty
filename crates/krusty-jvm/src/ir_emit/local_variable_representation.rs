@@ -762,7 +762,11 @@ impl Emitter<'_> {
                                         .loads_value_class_local_receiver(declaration, initializer);
                                     let saved = self.operand_lines.suppress_unsigned_local_line;
                                     self.operand_lines.suppress_unsigned_local_line |=
-                                        value_class_receiver;
+                                        value_class_receiver
+                                            || self
+                                                .operand_lines
+                                                .value_class_receiver_line
+                                                .is_some_and(|(owner, ..)| owner == declaration);
                                     let adaptation = self.emit_initializer_operand(
                                         initializer,
                                         slot_ty,
@@ -770,10 +774,14 @@ impl Emitter<'_> {
                                         code,
                                     );
                                     self.operand_lines.suppress_unsigned_local_line = saved;
-                                    if let Some((block, line)) =
-                                        self.operand_lines.value_class_receiver_line.take()
+                                    if let Some((_, block, line)) = self
+                                        .operand_lines
+                                        .value_class_receiver_line
+                                        .take_if(|(owner, ..)| *owner == declaration)
                                     {
                                         self.mark_expression_line(block, line, code);
+                                        self.operand_lines.receiver_line_written =
+                                            Some(declaration);
                                     }
                                     adaptation
                                 }
@@ -858,7 +866,18 @@ impl Emitter<'_> {
         let marks_line = self.copied_operand_binding != Some(declaration)
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
-        if marks_line {
+        // A call line still pending for this store, for an initializer that took another path.
+        if let Some((_, block, line)) = self
+            .operand_lines
+            .value_class_receiver_line
+            .take_if(|(owner, ..)| *owner == declaration)
+        {
+            self.mark_expression_line(block, line, code);
+            self.operand_lines.receiver_line_written = Some(declaration);
+        }
+        let receiver_line_written =
+            self.operand_lines.receiver_line_written.take() == Some(declaration);
+        if marks_line && !receiver_line_written {
             // A chained external inline call's receiver load starts on the call line. The
             // declaration's initializer mark repeats that line after the inline frame closes.
             if let Some(line) = named
@@ -889,7 +908,7 @@ impl Emitter<'_> {
                 self.coerce_invoke_parameter(declaration, coerced, semantic_ty, slot_ty, code);
             }
         }
-        if marks_line {
+        if marks_line && !receiver_line_written {
             self.mark_declaration_line(declaration, code);
         }
     }
