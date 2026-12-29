@@ -296,6 +296,13 @@ impl Emitter<'_> {
                     expression: selector_boundary,
                     non_null_local,
                 });
+        if let Some((elvis_index, elvis_ty)) = self
+            .safe_call_chains
+            .take_elvis_temporary_for_guard(expression)
+        {
+            self.frame
+                .enter_without_peak(super::frame_map::FrameKey::Value(elvis_index), elvis_ty);
+        }
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
@@ -471,6 +478,10 @@ impl Emitter<'_> {
             } else {
                 (is_stmt, result_ty, keeps_value, terminal_target)
             };
+            // The line goes through the inline mapping like every other mark of this expression.
+            plan.switch_line = self
+                .if_type_switch_line(expression)
+                .map(|line| self.mapped_expression_line(expression, line));
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
