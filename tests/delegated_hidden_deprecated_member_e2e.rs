@@ -24,6 +24,7 @@ fn a_delegating_class_forwards_a_hidden_deprecated_member() {
         fun box(): String {\n\
         \x20   val wrapper = Wrapper()\n\
         \x20   val hidden = Wrapper::class.java.getMethod(\"cancel\", Throwable::class.java)\n\
+        \x20   if (!hidden.isSynthetic) return \"FAIL: forwarder is not synthetic\"\n\
         \x20   if (hidden.invoke(wrapper, null) != true) return \"FAIL: hidden member not forwarded\"\n\
         \x20   if (wrapper.cancel(null as Any?)) return \"FAIL: visible member\"\n\
         \x20   return if (wrapper.name() == \"wrapped-plain\") \"OK\" else \"FAIL: \" + wrapper.name()\n\

@@ -1238,6 +1238,7 @@ fn delegation_members(
                     overridden: overridden.into_boxed_slice(),
                     parameter_enhancements: parameter_enhancements.into_boxed_slice(),
                     call,
+                    hidden: representative.flags.deprecated_hidden,
                 },
             ));
         }

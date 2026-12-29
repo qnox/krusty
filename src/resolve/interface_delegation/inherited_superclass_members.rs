@@ -139,5 +139,6 @@ fn forwarder(
         parameter_enhancements: vec![crate::libraries::TypeEnhancement::NONE; parameter_count]
             .into_boxed_slice(),
         call,
+        hidden: false,
     })
 }
