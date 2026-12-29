@@ -213,13 +213,10 @@ compiler/testData/diagnostics/tests/annotations/options/assignment.kt
 compiler/testData/diagnostics/tests/annotations/options/forParam.kt
 compiler/testData/diagnostics/tests/annotations/options/functions.kt
 compiler/testData/diagnostics/tests/annotations/options/multiDeclaration.kt
-compiler/testData/diagnostics/tests/annotations/options/prefix.kt
 compiler/testData/diagnostics/tests/annotations/options/setterParam.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/empty.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/expr.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/file.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/funtypeargs.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/incorrect.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/mixedTargeting.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/returntype.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/typeargs.kt
@@ -1359,7 +1356,6 @@ compiler/testData/diagnostics/tests/dataFlowInfoTraversal/Return.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/TryFinally.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/UnaryExpression.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/When.kt
-compiler/testData/diagnostics/tests/dataFlowInfoTraversal/WhenEntryAs.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/WhileCondition.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/smartcasts/SmartcastAmbiguitites.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/smartcasts/SmartcastsForStableIdentifiers.kt
@@ -1575,7 +1571,6 @@ compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenCallableR
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenGetClassLHS.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenObjectVsContextProperty.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenObjectVsStarImported.kt
-compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenTypealiasedUsedAsQualifier.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/enumClassWithDeprecatedHiddenCompanionAndValueOfCall.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/hiddenCompanionInClassVsContextProperty.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/nestedClassesChainWithDeprecatedCompanion.kt
@@ -1968,7 +1963,6 @@ compiler/testData/diagnostics/tests/extraCheckers/unused/localVariable.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/manyLocalVariables.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/valueIsNeverRead.kt
 compiler/testData/diagnostics/tests/fakeExpression.kt
-compiler/testData/diagnostics/tests/fakeRecursiveTypealias.kt
 compiler/testData/diagnostics/tests/falseAlwaysTrueIsCheck.kt
 compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues1.kt
 compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues1_error.kt
@@ -2623,8 +2617,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt63841.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt64222.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67875.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67993.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt72238.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt72272.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
 compiler/testData/diagnostics/tests/inference/pcla/lambdaBelongsToOuterCallUnitConstraint.kt
 compiler/testData/diagnostics/tests/inference/pcla/lambdaParameterForBareTypeEarlyFixationAffectsBehavior.kt
@@ -2653,7 +2645,6 @@ compiler/testData/diagnostics/tests/inference/pcla/stubTypes/nullability.kt
 compiler/testData/diagnostics/tests/inference/pcla/stubTypes/stubTypeReceiverRestriction.kt
 compiler/testData/diagnostics/tests/inference/pcla/stubTypes/stubTypeReceiverRestrictionDisabled.kt
 compiler/testData/diagnostics/tests/inference/pcla/substitutedSyntheticPropertyUsage.kt
-compiler/testData/diagnostics/tests/inference/pcla/unitElvisWithRun.kt
 compiler/testData/diagnostics/tests/inference/possibleCycleOnConstraints.kt
 compiler/testData/diagnostics/tests/inference/publicApproximation/intersectionAfterSmartCastInLambdaReturn.kt
 compiler/testData/diagnostics/tests/inference/publicApproximation/intersectionLocations.kt
@@ -3610,7 +3601,6 @@ compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAna
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsInComplexModuleStructure.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsIncorrectExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsIncorrectNonExpect.kt
-compiler/testData/diagnostics/tests/multiplatform/hmpp/recursiveActualTypealiasExpansion_1.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/actualWithoutExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/defaultParameters.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/doubleActuals.kt
@@ -4258,7 +4248,6 @@ compiler/testData/diagnostics/tests/resolve/constructorVsCompanion.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/annotatedFunctionType.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/annotatedTypeArgument.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/behaviorIfApplicabilityIsResolveWithError.kt
-compiler/testData/diagnostics/tests/resolve/dslMarker/dslMarkerWithTypealiasRecursion.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/insideTopLevelExtensionAnnotatedType.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/markersIntersection.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/properties.kt
