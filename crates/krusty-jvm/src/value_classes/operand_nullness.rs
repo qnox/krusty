@@ -44,6 +44,8 @@ fn operand_nonnull(
         // An array allocation is a fresh non-null reference. Treating `newarray` as nullable
         // dropped the `box-impl` a null-safe coercion to a supertype has to emit.
         IrExpr::New { .. } | IrExpr::NewArray { .. } | IrExpr::Vararg { .. } => true,
+        // An operation over primitives computes a primitive, which is never null.
+        IrExpr::PrimitiveBinOp { .. } => true,
         // A read of a non-nullable field yields a non-null value (a `val a: X` data-class property is
         // never null — box it with the plain `box-impl`, no null guard).
         IrExpr::GetField { class, index, .. } => fields

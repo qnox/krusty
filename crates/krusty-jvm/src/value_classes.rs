@@ -3782,6 +3782,11 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
             )
             .map_or(Repr::NotVc, |t| repr_of_ty(t, under)),
         IrExpr::GetValue(i) => slots.get(i).map_or(Repr::NotVc, |t| repr_of_ty(t, under)),
+        // A computed primitive (a bitwise or shift operation) is carried bare; its checked type
+        // says whether it is a value of an unsigned class. A comparison's is `Boolean`.
+        IrExpr::PrimitiveBinOp { .. } => types
+            .get(&id)
+            .map_or(Repr::NotVc, |ty| repr_of_ty(&ty, under)),
         IrExpr::Const(IrConst::UByte(_)) => repr_of_ty(&Ty::UByte, under),
         IrExpr::Const(IrConst::UShort(_)) => repr_of_ty(&Ty::UShort, under),
         IrExpr::Const(IrConst::UInt(_)) => repr_of_ty(&Ty::UInt, under),
