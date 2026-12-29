@@ -38,7 +38,7 @@ impl super::Linker<'_, '_> {
         let function = match self.functions.get(identity) {
             Some(&function) => function,
             None => {
-                let function = declare_js_import(ir, declaration);
+                let function = declare_js_external(ir, declaration);
                 // A function whose whole body is `js(…)` is a function of its library file: the
                 // file's initialization runs before it, as before any function of the file. Its
                 // callers reach the function that calls the import after that initialization.
@@ -52,6 +52,9 @@ impl super::Linker<'_, '_> {
                 } else {
                     function
                 };
+                if let Some(receiver) = declaration.receiver {
+                    self.member_receivers.insert(identity.clone(), receiver);
+                }
                 self.functions.insert(identity.clone(), function);
                 function
             }
@@ -73,8 +76,12 @@ impl super::Linker<'_, '_> {
     }
 }
 
-/// The import function that is `declaration`, a host function without a body.
-fn declare_js_import(ir: &mut IrFile, declaration: &JsExternalDeclaration) -> FunId {
+/// The static function the host implements for `declaration`: no body, the operation recorded for
+/// the backend's import.
+pub(super) fn declare_js_external(
+    ir: &mut IrFile,
+    declaration: &super::super::js_externals::JsExternalDeclaration,
+) -> crate::ir::FunId {
     let params: Vec<_> = declaration
         .receiver
         .into_iter()
@@ -165,5 +172,28 @@ impl super::DependencyBodyUnit {
     /// is that call.
     pub fn is_js_code_wrapper(&self, function: FunId) -> bool {
         self.js_code_wrappers.contains(&function)
+    }
+
+    /// The imports of this unit that realize a public member of a library's `external` class: what
+    /// a source call of such a member targets, as it targets the body of any other member.
+    pub fn js_external_members(
+        &self,
+    ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
+        let mut imports = self
+            .functions
+            .iter()
+            .filter(|(identity, function)| {
+                matches!(identity.declaration, KlibDeclarationSignature::Public(_))
+                    && self.ir.js_externals.get(*function).is_some_and(|external| {
+                        matches!(
+                            external.operation,
+                            crate::ir::IrJsExternalOperation::Method { .. }
+                        )
+                    })
+            })
+            .map(|(identity, &function)| (identity, function))
+            .collect::<Vec<_>>();
+        imports.sort_unstable_by_key(|&(_, function)| function);
+        imports.into_iter()
     }
 }

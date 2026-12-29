@@ -77,7 +77,6 @@ use self::method_body_cache::{
     global_entry_body_cache, global_entry_class_bodies_cache, BodyCache, ClassBodiesCache,
 };
 pub use self::process_caches::forget_entries;
-pub(in crate::jvm) use self::process_caches::track as track_process_cache;
 use self::process_caches::EntryCache;
 use self::property_access::*;
 use self::value_class_erasure::metadata_value_class_underlying;
@@ -90,9 +89,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::jvm::classreader::{parse_class, ClassBodies, ClassInfo, MethodCode, ReadError};
-use crate::jvm::compilation_inputs::{
-    classify_classpath_entry, JvmClasspathEntryKind, JvmCompilationInputInventory,
-};
+use crate::jvm::compilation_inputs::{classify_classpath_entry, JvmClasspathEntryKind};
 use crate::libraries::{GenericSig, ReturnInfo};
 use crate::name_tree::{NameId, NameTree};
 use crate::symbol_source::SymbolNamespace;
@@ -1216,7 +1213,6 @@ pub struct Classpath {
     cache_key: Vec<EntryKey>,
     /// Common-expectation metadata paired with the selected stdlib. Discovery performs filesystem
     /// validation once when this reusable classpath is constructed, never once per source module.
-    common_expectation_klib: Option<PathBuf>,
     // Two-level parsed-class cache: `local_cache` is a per-thread L1 (a `WorkerCell`, never contended —
     // serves the hot repeated lookups) holding the whole-classpath search result. Backing it,
     // `entry_caches` (parallel to `entries`) are process-global PER-ENTRY L2 caches (`RwLock`), so a
@@ -1334,30 +1330,15 @@ impl Classpath {
         }
     }
 
-    /// Common declaration metadata distributed beside the selected Kotlin stdlib. The JVM stdlib
-    /// intentionally omits optional expectations with no JVM actual; the sibling KLIB retains their
-    /// common `expect` headers. Discovery is anchored to the explicit classpath entry, never to an
-    /// ambient compiler installation.
-    pub(super) fn common_expectation_klib(&self) -> Option<PathBuf> {
-        self.common_expectation_klib.clone()
-    }
-
     /// Whether `internal` is supplied by the entry whose declarations are the compiler's stdlib.
-    /// This is dependency provenance, not an owner-name test: a copied or shadowing jar cannot
-    /// claim the compiler operations or common identities of the selected stdlib.
+    /// This is dependency provenance, not an owner-name test: a jar that declares the same owner
+    /// behind the stdlib cannot claim the compiler operations.
     pub(super) fn compiler_stdlib_owns(&self, internal: TypeName) -> bool {
         let Some(expected) = self.builtins_stdlib_entry() else {
             return false;
         };
         let physical = super::jvm_class_map::to_jvm_type_name(internal);
         self.owning_entry(physical) == Some(expected)
-    }
-
-    /// Exact classpath entry paired with the selected common stdlib KLIB.
-    fn paired_stdlib_entry(&self) -> Option<usize> {
-        let directory = self.common_expectation_klib.as_ref()?.parent()?;
-        let stdlib = directory.join("kotlin-stdlib.jar");
-        self.entries.iter().position(|entry| entry.path() == stdlib)
     }
 
     /// Declaration evidence from the selected stdlib itself, independent of ordinary alias lookup
@@ -1401,10 +1382,6 @@ impl Classpath {
             .iter()
             .map(|path| friend_paths.contains(path))
             .collect::<Vec<_>>();
-        let common_expectation_klib =
-            JvmCompilationInputInventory::from_effective_classpath(&paths)
-                .common_expectation_klib()
-                .map(Path::to_path_buf);
         let entries: Vec<Entry> = paths
             .into_iter()
             .map(|path| match classify_classpath_entry(&path, jdk_release) {
@@ -1496,7 +1473,6 @@ impl Classpath {
             source_friend_entries: Default::default(),
             snapshot,
             cache_key: cache_key.clone(),
-            common_expectation_klib,
             local_cache: WorkerCell::new(|| crate::lru::LruCache::new(CLASS_CAP)),
             class_load_error: SharedCell::new(None),
             entry_caches: cache_key.iter().map(global_entry_class_cache).collect(),

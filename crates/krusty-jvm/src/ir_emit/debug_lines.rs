@@ -39,9 +39,13 @@ pub(super) struct OperandLines {
     /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
     /// lambda node marks that closing line on its own return instruction instead.
     pub(super) omitted_evaluated_result_end: Option<ExprId>,
-    /// The call line a value class local receiver marks at its store, the block it belongs to
-    /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
-    pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
+    /// The call line marked at a receiver's or lambda parameter's store: the declaration that
+    /// takes it (an operand of the receiver that declares locals of its own does not), the block
+    /// it belongs to and the line (see [`Emitter::loads_value_class_local_receiver`]).
+    pub(super) value_class_receiver_line: Option<(ExprId, ExprId, u32)>,
+    /// The receiver variable whose store the call line was just marked at: its initializer's own
+    /// line is not marked again ahead of the store.
+    pub(super) receiver_line_written: Option<ExprId>,
     /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
@@ -108,7 +112,7 @@ impl Emitter<'_> {
     /// a condition, or by the elvis whose left value is a safe call (kotlinc's
     /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
     pub(super) fn restores_line_after_inline(&self) -> bool {
-        self.inside_condition || self.inside_folded_elvis_safe_call.is_some()
+        self.inside_condition || self.inside_folded_elvis_safe_call
     }
 
     /// Mark the line a catch-all finalizer copy's block emission marks first.

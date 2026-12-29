@@ -413,6 +413,25 @@ fn suspend_coroutine_role(libraries: &JvmLibraries) -> Option<crate::types::Sema
     function.callable.semantic_role
 }
 
+/// How many `rangeTo`, `rangeUntil` and `enumEntries` overloads carry their compiler operation.
+fn floating_range_and_enum_entries_operations(libraries: &JvmLibraries) -> [usize; 3] {
+    use crate::libraries::CompilerIntrinsic::{EnumEntries, FloatingRangeMembership};
+    [
+        ("kotlin/ranges", "rangeTo", FloatingRangeMembership),
+        ("kotlin/ranges", "rangeUntil", FloatingRangeMembership),
+        ("kotlin/enums", "enumEntries", EnumEntries),
+    ]
+    .map(|(package, name, operation)| {
+        libraries
+            .symbols(SymbolNamespace::Package(type_name(package)), name)
+            .callables
+            .functions()
+            .iter()
+            .filter(|function| function.callable.compiler_intrinsic == Some(operation))
+            .count()
+    })
+}
+
 /// A build tool's stdlib has its repository file name and no Kotlin distribution beside it. Its
 /// builtins are still the compiler's: `kotlin.plus` has no JVM class to call.
 #[test]
@@ -444,30 +463,28 @@ fn a_repository_named_stdlib_owns_its_builtins() {
         suspend_coroutine_role(&libraries),
         Some(crate::types::SemanticCallRole::KotlinSuspendCoroutine)
     );
+    // Nor do these need the distribution's common KLIB beside the jar.
+    assert_eq!(
+        required_closed_range_contains_roles(&libraries),
+        vec![Some(crate::libraries::CompilerIntrinsic::ClosedRangeContains); 4]
+    );
+    assert_eq!(
+        floating_range_and_enum_entries_operations(&libraries),
+        [2, 2, 1]
+    );
     drop(libraries);
     std::fs::remove_dir_all(directory).expect("remove repository stdlib");
 }
 
+/// kotlinc treats whichever copy of a stdlib declaration the classpath selects as the stdlib's, so
+/// a second stdlib, or a distribution behind the first, takes nothing away from it.
 #[test]
-fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not() {
+fn the_first_stdlib_on_the_classpath_owns_the_compiler_operations() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let trusted = initialized_libraries(std::sync::Arc::new(
-        crate::jvm::classpath::Classpath::new(vec![stdlib.clone()]),
-    ));
-    assert_eq!(
-        required_closed_range_contains_roles(&trusted),
-        vec![Some(crate::libraries::CompilerIntrinsic::ClosedRangeContains); 4],
-        "the exact mixed numeric stdlib overloads carry the intrinsic role"
-    );
-    assert_eq!(
-        nullable_string_plus_role(&trusted),
-        Some(crate::libraries::CompilerIntrinsic::StringPlus)
-    );
-
     let directory = std::env::temp_dir().join(format!(
-        "krusty-provider-builtins-origin-{}-{}",
+        "krusty-provider-duplicate-stdlib-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -475,41 +492,31 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
             .as_nanos()
     ));
     std::fs::create_dir_all(&directory).expect("create dependency directory");
-    let dependency = directory.join("dependency.jar");
-    std::fs::copy(&stdlib, &dependency).expect("copy stdlib as an ordinary dependency");
+    let first = directory.join("kotlin-stdlib-2.3.20.jar");
+    std::fs::copy(&stdlib, &first).expect("copy stdlib under its repository name");
 
-    // Pair the real common declarations with an otherwise empty selected stdlib. The earlier exact
-    // stdlib copy supplies both physical facades and .kotlin_builtins declarations, but its ordinary
-    // dependency name must keep every one of those declarations untrusted.
-    let paired = directory.join("paired");
-    std::fs::create_dir_all(&paired).expect("create paired stdlib directory");
-    let selected_stdlib = paired.join("kotlin-stdlib.jar");
-    zip::ZipWriter::new(std::fs::File::create(&selected_stdlib).expect("create empty stdlib"))
-        .finish()
-        .expect("finish empty stdlib");
-    let common_name = "kotlin-stdlib-wasm-js.klib";
-    let common = stdlib.parent().expect("stdlib directory").join(common_name);
-    let paired_common = paired.join(common_name);
-    std::fs::hard_link(&common, &paired_common)
-        .or_else(|_| std::fs::copy(&common, &paired_common).map(|_| ()))
-        .expect("pair the selected stdlib with common declarations");
-
-    let shadowed = initialized_libraries(std::sync::Arc::new(
-        crate::jvm::classpath::Classpath::new(vec![dependency, selected_stdlib]),
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![first, stdlib]),
     ));
     assert_eq!(
-        required_closed_range_contains_roles(&shadowed),
-        vec![None; 4],
-        "an earlier full stdlib copy has identical declarations but no selected-stdlib authority"
+        required_closed_range_contains_roles(&libraries),
+        vec![Some(crate::libraries::CompilerIntrinsic::ClosedRangeContains); 4]
     );
     assert_eq!(
-        nullable_string_plus_role(&shadowed),
-        None,
-        "an earlier stdlib copy's builtins have no selected-stdlib authority"
+        nullable_string_plus_role(&libraries),
+        Some(crate::libraries::CompilerIntrinsic::StringPlus)
+    );
+    assert_eq!(
+        suspend_coroutine_role(&libraries),
+        Some(crate::types::SemanticCallRole::KotlinSuspendCoroutine)
+    );
+    assert_eq!(
+        floating_range_and_enum_entries_operations(&libraries),
+        [2, 2, 1]
     );
 
-    drop(shadowed);
-    std::fs::remove_dir_all(directory).expect("remove copied builtins");
+    drop(libraries);
+    std::fs::remove_dir_all(directory).expect("remove duplicate stdlib");
 }
 
 #[test]
@@ -1470,5 +1477,134 @@ fn jvmstatic_object_members_attach_receiverless_default_realization() {
             "overloaded$default",
             "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
         ))
+    );
+}
+
+#[test]
+fn paired_stdlib_provider_publishes_only_the_exact_floating_range_identities() {
+    let Some(stdlib) = crate::toolchain::stdlib_jar() else {
+        return;
+    };
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
+    for (name, range) in [
+        ("rangeTo", "kotlin/ranges/ClosedFloatingPointRange"),
+        ("rangeUntil", "kotlin/ranges/OpenEndRange"),
+    ] {
+        let symbols = libraries.symbols(
+            SymbolNamespace::Package(crate::types::wk::kotlin_ranges_package()),
+            name,
+        );
+        let functions = match &symbols.callables {
+            crate::libraries::Callables::Functions(functions)
+            | crate::libraries::Callables::Both { functions, .. } => functions,
+            _ => panic!("{name} is missing from the paired stdlib provider"),
+        };
+
+        for scalar in [Ty::Double, Ty::Float] {
+            let expected_range = Ty::obj_args(range, &[scalar]);
+            let matches = functions
+                .overloads
+                .iter()
+                .filter(|function| {
+                    function.generic_sig.as_ref().is_some_and(|signature| {
+                        signature.receiver == Some(scalar)
+                            && signature.params == [scalar]
+                            && signature.ret == expected_range
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(matches.len(), 1, "one exact {scalar:?}.{name} identity");
+            assert_eq!(
+                matches[0].callable.compiler_intrinsic,
+                Some(crate::libraries::CompilerIntrinsic::FloatingRangeMembership),
+            );
+        }
+        assert_eq!(
+            functions
+                .overloads
+                .iter()
+                .filter(|function| {
+                    function.callable.compiler_intrinsic
+                        == Some(crate::libraries::CompilerIntrinsic::FloatingRangeMembership)
+                })
+                .count(),
+            2,
+            "generic Comparable.{name} and unrelated overloads remain ordinary declarations",
+        );
+    }
+}
+
+#[test]
+fn paired_stdlib_provider_publishes_only_the_zero_argument_enum_entries_identity() {
+    let Some(stdlib) = crate::toolchain::stdlib_jar() else {
+        return;
+    };
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("kotlin/enums")),
+        "enumEntries",
+    );
+    let functions = match &symbols.callables {
+        crate::libraries::Callables::Functions(functions)
+        | crate::libraries::Callables::Both { functions, .. } => functions,
+        _ => panic!("enumEntries is missing from the paired stdlib provider"),
+    };
+    let realized = functions
+        .overloads
+        .iter()
+        .filter(|function| {
+            function.callable.compiler_intrinsic
+                == Some(crate::libraries::CompilerIntrinsic::EnumEntries)
+        })
+        .collect::<Vec<_>>();
+    let described = functions
+        .overloads
+        .iter()
+        .map(|function| {
+            (
+                function.generic_sig.clone(),
+                function.flags.reified,
+                function.flags.inline,
+                function.callable.compiler_intrinsic,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        realized.len(),
+        1,
+        "only the zero-argument declaration is the intrinsic; signatures: {described:?}"
+    );
+    assert!(
+        crate::libraries::StdlibKlibIntrinsic::EnumEntries.accepts_source(realized[0]),
+        "the paired JVM declaration keeps the exact source-shaped common signature"
+    );
+    assert!(
+        !crate::libraries::StdlibKlibIntrinsic::EnumEntries.accepts_normalized_klib(realized[0]),
+        "a paired JVM declaration must not be reinterpreted as provider-normalized KLIB metadata"
+    );
+    let signature = realized[0]
+        .generic_sig
+        .as_ref()
+        .expect("the realized declaration has a generic signature");
+    assert!(signature.params.is_empty());
+    assert_eq!(signature.formals, ["T"]);
+    let ordinary_one_argument = functions
+        .overloads
+        .iter()
+        .filter(|function| {
+            function.callable.compiler_intrinsic.is_none()
+                && function
+                    .generic_sig
+                    .as_ref()
+                    .is_some_and(|signature| signature.params.len() == 1)
+        })
+        .count();
+    assert_eq!(
+        ordinary_one_argument, 2,
+        "the array and provider overloads stay ordinary; signatures: {described:?}"
     );
 }
