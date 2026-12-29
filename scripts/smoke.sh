@@ -71,6 +71,7 @@
 # each of its two sources, default 3600),
 # KRUSTY_SMOKE_NO_BUILD_LOCK=1 (skip the machine-wide build lock, below),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
+# CARGO_INCREMENTAL (default 0: the builds keep no incremental state; 1 keeps it, at about 20 GB).
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,6 +83,15 @@ source scripts/smoke-preflight.sh
 source scripts/build-lock.sh
 source scripts/smoke-lint.sh
 source scripts/rustc-memory-budget.sh
+
+# A run builds each checkout once, so it keeps no incremental state: that state took over 20 GB of a
+# sandbox's disk, more than the rest of the build together, and filled it.
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+# The setting alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_INCREMENTAL:-}" = 1 ]; then
+  printf '%s\n' "$CARGO_INCREMENTAL"
+  exit 0
+fi
 
 # A shallow clone fails history checks deep into a run, so it is completed before anything else.
 require_full_history

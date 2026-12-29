@@ -968,6 +968,8 @@ Performance-relevant harness state:
   the harness is compiled without incremental state, which otherwise adds to its peak on a rebuild. The wrapper chains
   an existing `RUSTC_WRAPPER` and does not change artifact identity, so a plain `cargo` build reuses
   what it built. `KRUSTY_RUSTC_MEMORY_MIB=<n>` sets the budget; without `flock` compiles start at once.
+- `scripts/smoke.sh` builds without incremental state (`CARGO_INCREMENTAL=0` unless set): a run builds
+  each checkout once, and the state took over 20 GB of a sandbox's disk.
 - `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on
   `${XDG_RUNTIME_DIR:-/tmp}/krusty-build.lock`, or `KRUSTY_BUILD_LOCK`) around each of its heavy cargo
   runs (the test binaries, the CLI, the clippy baseline; `scripts/build-lock.sh`), so smoke runs that

@@ -173,5 +173,11 @@ expect_rustc_memory "a full host still has a budget" 100000 1
 actual=$(KRUSTY_RUSTC_MEMORY_MIB=2000 MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_RUSTC_MEMORY=1 bash scripts/smoke.sh master)
 [ "$actual" = 2000 ] || fail "an explicit KRUSTY_RUSTC_MEMORY_MIB is kept: got '$actual'"
 
+# Smoke builds keep no incremental state unless the caller asks for it.
+actual=$(env -u CARGO_INCREMENTAL KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/smoke.sh master)
+[ "$actual" = 0 ] || fail "smoke builds without incremental state: got '$actual'"
+actual=$(CARGO_INCREMENTAL=1 KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/smoke.sh master)
+[ "$actual" = 1 ] || fail "an explicit CARGO_INCREMENTAL is kept: got '$actual'"
+
 [ "$failures" -eq 0 ] || exit 1
 echo "smoke selection tests passed"
