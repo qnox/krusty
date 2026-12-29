@@ -30,6 +30,8 @@ pub(crate) struct SynthesizedLambdaDeclaration {
     pub enclosing_name: String,
     /// How many plugin lambdas enclose this one.
     pub parent_lambdas: usize,
+    /// How the enclosing declaration's own class is named, when it is a source lambda.
+    pub enclosing_lambda: Option<IrLocalClassNameProvenance>,
     pub source: IrModuleSource,
 }
 
@@ -46,6 +48,7 @@ pub(crate) fn declare_synthesized_lambda(
         lexical_owner,
         enclosing_name,
         parent_lambdas,
+        enclosing_lambda,
         source,
     } = declaration;
     let param_count = params.len();
@@ -73,20 +76,32 @@ pub(crate) fn declare_synthesized_lambda(
             form: IrLambdaForm::Literal,
             explicit_suspend: false,
             restricted_receiver: false,
+            result_spelling: Default::default(),
         },
     );
-    let segments = vec![enclosing_name.clone()];
+    // A lambda written in a lambda is numbered within that lambda's class.
+    let (lexical_owner, segments, parents) = match enclosing_lambda {
+        Some(enclosing) => {
+            let mut segments = enclosing.segments.into_vec();
+            segments.extend(enclosing.ordinal.map(|ordinal| ordinal.to_string()));
+            let mut parents = enclosing.parents.into_vec();
+            parents.push(EnclosingDeclaration::Lambda);
+            (enclosing.lexical_owner, segments, parents)
+        }
+        None => {
+            let mut parents = vec![EnclosingDeclaration::Function(enclosing_name.clone())];
+            parents.extend(std::iter::repeat_n(
+                EnclosingDeclaration::Lambda,
+                parent_lambdas,
+            ));
+            (lexical_owner, vec![enclosing_name], parents)
+        }
+    };
     let ordinal = ir.next_local_class_name_ordinal(
         IrLocalClassNameRoot::Source(source),
         lexical_owner,
         &segments,
     );
-    let mut parents = Vec::with_capacity(1 + parent_lambdas);
-    parents.push(EnclosingDeclaration::Function(enclosing_name));
-    parents.extend(std::iter::repeat_n(
-        EnclosingDeclaration::Lambda,
-        parent_lambdas,
-    ));
     let provenance = IrLocalClassNameProvenance {
         source: IrLocalClassNameRoot::Source(source),
         lexical_owner,
@@ -99,19 +114,23 @@ pub(crate) fn declare_synthesized_lambda(
 }
 
 /// A literal that is expanded where it is invoked writes no class, so it takes no ordinal from the
-/// lambdas declared beside it. Called before the lambda it now stands in is named.
-pub(crate) fn release_expanded_lambda_name(ir: &mut IrFile, invocation: ExprId) {
+/// lambdas declared beside it. Called before the lambda it now stands in is named, which takes the
+/// implementation ordinal answered here.
+pub(crate) fn release_expanded_lambda_name(ir: &mut IrFile, invocation: ExprId) -> Option<u32> {
     let IrExpr::InvokeFunction { func, .. } = ir.expr(invocation) else {
-        return;
+        return None;
     };
     let func = *func;
     let IrExpr::Lambda { impl_fn, .. } = *ir.expr(func) else {
-        return;
+        return None;
     };
     ir.callable_reference_provenance.remove(&func);
-    if let Some(origin) = ir.lambda_origins.get_mut(&impl_fn) {
-        origin.class_provenance = None;
-    }
+    let origin = ir.lambda_origins.get_mut(&impl_fn)?;
+    origin.class_provenance = None;
+    let ordinal = origin.implementation_ordinal;
+    // Nor does it take a place among the callables lifted out of the enclosing declaration.
+    ir.flatten_inlined_immediate_lambda(impl_fn);
+    Some(ordinal)
 }
 
 /// Expand the invocation of a lambda literal inside the body of a declared plugin lambda, as a
@@ -123,6 +142,9 @@ pub(crate) fn expand_synthesized_invocation(
     values: u32,
     origin: OriginId,
 ) -> Result<(), FirLoweringFailure> {
+    let &IrExpr::InvokeFunction { ret, .. } = ir.expr(invocation) else {
+        unreachable!("only an invocation is expanded");
+    };
     // The plugin's lambda has no checked body: the expansion reads only common IR.
     let body = FirBody::new(BodyOwnerId::from_raw(0));
     let index = ResolvedModuleIndex::default();
@@ -146,9 +168,8 @@ pub(crate) fn expand_synthesized_invocation(
     let expanded = ir.add_expr(expanded);
     ir.copy_types(invocation, expanded);
     ir.copy_position(invocation, expanded);
-    ir.exprs[invocation as usize] =
-        IrExpr::type_op(IrTypeOp::ImplicitCoercion, expanded, Ty::obj("kotlin/Any"));
-    ir.set_logical_type(invocation, Ty::obj("kotlin/Any"));
+    ir.exprs[invocation as usize] = IrExpr::type_op(IrTypeOp::ImplicitCoercion, expanded, ret);
+    ir.set_logical_type(invocation, ret);
     Ok(())
 }
 

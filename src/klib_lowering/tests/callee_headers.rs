@@ -1439,6 +1439,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
     record.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(classifier));
     record.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
         struct_type: None,
+        struct_layout: None,
         module: "demo".into(),
         signature: box_classifier(),
         classifier,
@@ -1467,6 +1468,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
     let demo_package = ["demo".to_owned()];
     crate::libraries::KlibBodyClassContract {
         struct_type: None,
+        struct_layout: None,
         module: "demo".into(),
         signature: metadata_class_signature(
             MetadataContainer {
@@ -1994,7 +1996,7 @@ fn stdlib_calls_reach_header_declared_callees() {
     // Distributions can contain a stdlib built by a development compiler. Key the measured
     // counts by the producer identity embedded in that archive.
     let (generics, members, unserialized) = match manifest.compiler_version() {
-        Some("2.4.20-dev-7885") => (168, 103, 10),
+        Some("2.4.20-dev-7885") => (168, 113, 10),
         Some("2.5.0-dev-9169") => (157, 118, 10),
         producer => panic!("no measured Native stdlib callee counts for {producer:?}"),
     };

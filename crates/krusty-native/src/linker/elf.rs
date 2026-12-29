@@ -26,6 +26,7 @@ use object::{
     SymbolKind, SymbolSection,
 };
 
+use super::super::associated_objects::{ASSOCIATED_OBJECTS_SECTION, SECTION_START, SECTION_STOP};
 use super::super::interface_calls::is_implementations_section;
 use super::super::prebuilt;
 use super::abi;
@@ -227,6 +228,17 @@ fn placement(kind: SectionKind) -> Option<Placement> {
     })
 }
 
+/// Where the input section `name` of `kind` goes. The associated-object rows are always data: an
+/// input may write its rows as read-only data (the runtime's anchor row is `static const`) or as
+/// plain data (the rows codegen writes), and the two symbols that bound the rows only name them
+/// when every input's rows lie side by side in one segment.
+fn section_placement(name: &str, kind: SectionKind) -> Option<Placement> {
+    if name == ASSOCIATED_OBJECTS_SECTION {
+        return Some(Placement::Data);
+    }
+    placement(kind)
+}
+
 /// One input section's place in the output.
 #[derive(Clone, Copy)]
 struct Placed {
@@ -316,7 +328,7 @@ impl Layout {
                     || name == ".eh_frame"
                     || is_implementations_section(name);
                 if sh_flags.contains(object::elf::SHF_ALLOC)
-                    && placement(section.kind()).is_none()
+                    && section_placement(name, section.kind()).is_none()
                     && !unread
                 {
                     return Err(ProgramLinkError::Unsupported(format!(
@@ -395,58 +407,66 @@ impl Layout {
         mut cursor: u64,
         locate: impl Fn(u64) -> (u64, Option<u64>),
     ) -> Result<u64, ProgramLinkError> {
-        for (file_index, file) in files.iter().enumerate() {
-            for section in file.sections() {
-                let name = section.name().unwrap_or("?");
-                if placement(section.kind()) != Some(wanted)
-                    || is_implementations_section(name)
-                    || self.discarded.contains(&(file_index, section.index()))
-                {
-                    continue;
-                }
-                let align = section.align().max(1);
-                if !align.is_power_of_two() {
-                    return Err(ProgramLinkError::Parse(format!(
-                        "section `{name}` of input {file_index} has alignment {align}, which is \
+        // The associated-object rows of every input end up side by side, after everything else,
+        // so the two symbols that bound them name exactly those rows.
+        let mut inputs: Vec<_> = files
+            .iter()
+            .enumerate()
+            .flat_map(|(file_index, file)| {
+                file.sections().map(move |section| (file_index, section))
+            })
+            .collect();
+        inputs.sort_by_key(|(_, section)| section.name() == Ok(ASSOCIATED_OBJECTS_SECTION));
+        for (file_index, section) in inputs {
+            let name = section.name().unwrap_or("?");
+            if section_placement(name, section.kind()) != Some(wanted)
+                || is_implementations_section(name)
+                || self.discarded.contains(&(file_index, section.index()))
+            {
+                continue;
+            }
+            let align = section.align().max(1);
+            if !align.is_power_of_two() {
+                return Err(ProgramLinkError::Parse(format!(
+                    "section `{name}` of input {file_index} has alignment {align}, which is \
                          not a power of two"
-                    )));
-                }
-                // The writable segment starts on a page, so it can honour no stricter alignment.
-                if align > self.page {
-                    return Err(ProgramLinkError::Unsupported(format!(
-                        "section `{name}` of input {file_index} asks for {align:#x}-byte \
+                )));
+            }
+            // The writable segment starts on a page, so it can honour no stricter alignment.
+            if align > self.page {
+                return Err(ProgramLinkError::Unsupported(format!(
+                    "section `{name}` of input {file_index} asks for {align:#x}-byte \
                          alignment; krusty's linker aligns to at most the target's maximum page \
                          size, {:#x} bytes",
-                        self.page
-                    )));
-                }
-                // A section with file bytes is sized by the bytes actually present, so the output
-                // is never allocated from a size the input merely claims.
-                let size = if wanted == Placement::Bss {
-                    section.size()
-                } else {
-                    section.data().map_err(parse_error)?.len() as u64
-                };
-                cursor = align_up(cursor, align);
-                let (vaddr, file_offset) = locate(cursor);
-                self.placed.insert(
-                    (file_index, section.index()),
-                    Placed {
-                        vaddr,
-                        file_offset,
-                        size,
-                    },
-                );
-                cursor = cursor
-                    .checked_add(size)
-                    .filter(|end| *end <= IMAGE_LIMIT)
-                    .ok_or_else(|| {
-                        ProgramLinkError::Unsupported(format!(
-                            "section `{name}` of input {file_index} takes the program past the \
-                             4 GiB its code model can address"
-                        ))
-                    })?;
+                    self.page
+                )));
             }
+            // A section with file bytes is sized by the bytes actually present, so the output
+            // is never allocated from a size the input merely claims.
+            let size = if wanted == Placement::Bss {
+                section.size()
+            } else {
+                section.data().map_err(parse_error)?.len() as u64
+            };
+            cursor = align_up(cursor, align);
+            let (vaddr, file_offset) = locate(cursor);
+            self.placed.insert(
+                (file_index, section.index()),
+                Placed {
+                    vaddr,
+                    file_offset,
+                    size,
+                },
+            );
+            cursor = cursor
+                .checked_add(size)
+                .filter(|end| *end <= IMAGE_LIMIT)
+                .ok_or_else(|| {
+                    ProgramLinkError::Unsupported(format!(
+                        "section `{name}` of input {file_index} takes the program past the \
+                             4 GiB its code model can address"
+                    ))
+                })?;
         }
         Ok(cursor)
     }
@@ -550,7 +570,40 @@ impl Symbols {
                 }
             }
         }
+        symbols.define_associated_object_bounds(files, layout)?;
         Ok(symbols)
+    }
+
+    /// `__start_kt_associated` and `__stop_kt_associated`: the first byte of the associated-object
+    /// rows of every input and the byte after the last. With no rows they are one address, so the
+    /// runtime's scan is empty.
+    fn define_associated_object_bounds(
+        &mut self,
+        files: &[Elf],
+        layout: &Layout,
+    ) -> Result<(), ProgramLinkError> {
+        let mut start = u64::MAX;
+        let mut stop = 0;
+        for (file_index, file) in files.iter().enumerate() {
+            for section in file.sections() {
+                if section.name() != Ok(ASSOCIATED_OBJECTS_SECTION) {
+                    continue;
+                }
+                if let Some(place) = layout.placed.get(&(file_index, section.index())) {
+                    start = start.min(place.vaddr);
+                    stop = stop.max(place.vaddr + place.size);
+                }
+            }
+        }
+        if start > stop {
+            (start, stop) = (BASE, BASE);
+        }
+        for (name, address) in [(SECTION_START, start), (SECTION_STOP, stop)] {
+            if self.strong.insert(name.to_string(), address).is_some() {
+                return Err(ProgramLinkError::DuplicateSymbol(name.to_string()));
+            }
+        }
+        Ok(())
     }
 
     /// A global name's address: the strong definition, else the first weak one.
@@ -1400,6 +1453,65 @@ mod tests {
         object.reloc(data, 0, marker, 0, 1);
         let bytes = linked(Arch::X86_64, &[&object]);
         assert_eq!(Image(&bytes).u64(0x40_1000), 0x40_1008);
+    }
+
+    /// The associated-object rows of every input are laid end to end after the other data, and
+    /// the two symbols the runtime scans between name exactly those rows.
+    #[test]
+    fn the_associated_object_rows_of_every_input_lie_between_the_start_and_stop_symbols() {
+        let (mut first, _) = x86_64_start(&[0xc3]);
+        let bounds = first.section(".data", SectionKind::Data, &[0; 16], 8);
+        let start = first.undefined(SECTION_START);
+        let stop = first.undefined(SECTION_STOP);
+        first.reloc(bounds, 0, start, 0, 1);
+        first.reloc(bounds, 8, stop, 0, 1);
+        first.section(ASSOCIATED_OBJECTS_SECTION, SectionKind::Data, &[1; 24], 8);
+        let mut second = Obj::new(Arch::X86_64);
+        second.section(ASSOCIATED_OBJECTS_SECTION, SectionKind::Data, &[2; 24], 8);
+        second.section(".data", SectionKind::Data, &[0; 8], 8);
+        let bytes = linked(Arch::X86_64, &[&first, &second]);
+        // `.data` of both inputs first, then the rows of the first input and the second.
+        assert_eq!(Image(&bytes).u64(0x40_1000), 0x40_1018);
+        assert_eq!(Image(&bytes).u64(0x40_1008), 0x40_1048);
+    }
+
+    /// The runtime writes its anchor row as `static const`, so the section arrives as read-only data
+    /// from it and as plain data from codegen. Both lie between the symbols all the same.
+    #[test]
+    fn rows_written_as_read_only_data_lie_between_the_start_and_stop_symbols_too() {
+        let (mut first, _) = x86_64_start(&[0xc3]);
+        let bounds = first.section(".data", SectionKind::Data, &[0; 16], 8);
+        let start = first.undefined(SECTION_START);
+        let stop = first.undefined(SECTION_STOP);
+        first.reloc(bounds, 0, start, 0, 1);
+        first.reloc(bounds, 8, stop, 0, 1);
+        first.section(
+            ASSOCIATED_OBJECTS_SECTION,
+            SectionKind::ReadOnlyDataWithRel,
+            &[1; 24],
+            8,
+        );
+        let mut second = Obj::new(Arch::X86_64);
+        second.section(ASSOCIATED_OBJECTS_SECTION, SectionKind::Data, &[2; 24], 8);
+        let bytes = linked(Arch::X86_64, &[&first, &second]);
+        let (start, stop) = (Image(&bytes).u64(0x40_1000), Image(&bytes).u64(0x40_1008));
+        assert_eq!(stop - start, 48, "both inputs' rows, side by side");
+        assert!(
+            start >= 0x40_1000,
+            "in the writable segment, not the text one: {start:#x}"
+        );
+    }
+
+    #[test]
+    fn with_no_associated_object_rows_the_start_and_stop_symbols_are_one_address() {
+        let (mut object, _) = x86_64_start(&[0xc3]);
+        let bounds = object.section(".data", SectionKind::Data, &[0; 16], 8);
+        let start = object.undefined(SECTION_START);
+        let stop = object.undefined(SECTION_STOP);
+        object.reloc(bounds, 0, start, 0, 1);
+        object.reloc(bounds, 8, stop, 0, 1);
+        let bytes = linked(Arch::X86_64, &[&object]);
+        assert_eq!(Image(&bytes).u64(0x40_1000), Image(&bytes).u64(0x40_1008));
     }
 
     #[test]
