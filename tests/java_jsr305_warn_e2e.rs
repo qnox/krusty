@@ -869,3 +869,35 @@ fn a_member_of_an_implicit_receiver_and_a_bound_reference_see_the_mark() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
+
+/// A local takes the marks of the value it is copied from, a lambda's `this` or parameter
+/// included.
+#[test]
+fn a_local_copied_from_a_lambda_input_keeps_the_mark() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        fun copied() {\n\
+        \x20   keep(maybe().let { x -> val y = x; y }.length)\n\
+        \x20   keep(maybe().run { val y = this; y }.length)\n\
+        \x20   with(maybe()) { val y = this; keep(y.length) }\n\
+        \x20   maybe().let { val y = it; keep(y.length) }\n\
+        \x20   maybe().let { var y = it; keep(y.length) }\n\
+        \x20   maybe().run { val y = this; val z = y; keep(z.length) }\n\
+        \x20   maybe().let { val y = it; y!!; keep(y.length) }\n\
+        \x20   \"\".let { val y = it; keep(y.length) }\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("6:10", "String?"),
+        unsafe_receiver("7:10", "String?"),
+        unsafe_receiver("8:40", "String?"),
+        unsafe_receiver("9:36", "String?"),
+        unsafe_receiver("10:36", "String?"),
+        unsafe_receiver("11:49", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}

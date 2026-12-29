@@ -136,11 +136,13 @@ impl Checker<'_> {
         uses
     }
 
-    /// Whether `read` reads a lambda parameter or receiver, whose marks are known only once the lambda's call
-    /// is committed.
+    /// Whether `read` reads a lambda parameter or receiver, or a local copied from one, whose marks
+    /// are known only once the lambda's call is committed.
     pub(in crate::resolve) fn reads_lambda_input(&self, read: ExprId) -> bool {
         let inputs = &self.enhanced_locals.lambda_inputs;
-        inputs.reads.contains_key(&read) || inputs.properties.contains_key(&read)
+        inputs.reads.contains_key(&read)
+            || inputs.properties.contains_key(&read)
+            || self.enhanced_locals.copies.contains_key(&read)
     }
 
     /// Defer a property read through a lambda input, whose marks are not known yet, or one that

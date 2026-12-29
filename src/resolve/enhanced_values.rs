@@ -33,6 +33,9 @@ pub(super) struct EnhancedLocals {
     declarations: HashMap<u32, EnhancedLocalDeclaration>,
     /// The marks of each read of such a local.
     reads: HashMap<ExprId, TypeEnhancement>,
+    /// Reads of a local copied from a lambda's `this` or parameter, each with the initializer whose
+    /// marks it takes. Those marks are known only once the lambda's call is committed.
+    copies: HashMap<ExprId, ExprId>,
     /// The marks of a checked lambda's terminal result, before the function value is passed to a
     /// generic call. The lambda expression owns this handoff; call substitution consumes it from
     /// the function type's result position without reopening the body.
@@ -45,7 +48,16 @@ struct EnhancedLocalDeclaration {
     /// The semantic storage type this publication fact describes. Mutable-local assignments may
     /// change the value's marks, but they cannot change this inferred declaration type.
     declared: Ty,
-    value: TypeEnhancement,
+    value: LocalMarks,
+}
+
+/// Where an inferred local's marks come from.
+#[derive(Clone)]
+enum LocalMarks {
+    /// Read from the initializer when the local was declared.
+    Known(TypeEnhancement),
+    /// Those of an initializer that reads a lambda input, asked for when the local is read.
+    Initializer(ExprId),
 }
 
 impl Checker<'_> {
@@ -57,18 +69,19 @@ impl Checker<'_> {
         initializer: ExprId,
         declared: Ty,
     ) {
-        let marks = self.value_enhancement(initializer).declared();
-        if marks.is_none() {
-            self.enhanced_locals.declarations.remove(&flow_identity);
-            return;
-        }
-        self.enhanced_locals.declarations.insert(
-            flow_identity,
-            EnhancedLocalDeclaration {
-                declared,
-                value: marks,
-            },
-        );
+        let value = if self.reads_lambda_input(initializer) {
+            LocalMarks::Initializer(initializer)
+        } else {
+            let marks = self.value_enhancement(initializer).declared();
+            if marks.is_none() {
+                self.enhanced_locals.declarations.remove(&flow_identity);
+                return;
+            }
+            LocalMarks::Known(marks)
+        };
+        self.enhanced_locals
+            .declarations
+            .insert(flow_identity, EnhancedLocalDeclaration { declared, value });
     }
 
     /// Record the marks the loop variable takes from the elements of `iterable`.
@@ -91,7 +104,7 @@ impl Checker<'_> {
             flow_identity,
             EnhancedLocalDeclaration {
                 declared,
-                value: marks,
+                value: LocalMarks::Known(marks),
             },
         );
     }
@@ -124,27 +137,37 @@ impl Checker<'_> {
         read: ExprId,
         local: &Local,
     ) {
+        self.enhanced_locals.copies.remove(&read);
         if !matches!(local.origin, ReceiverFnValueOrigin::Local) || local.ty != local.declared_ty {
             self.enhanced_locals.reads.remove(&read);
             return;
         }
-        if let Some(fact) = self
+        let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
+        let proven = self.lookup_path_narrowing(scope, &path).is_some();
+        let Some(fact) = self
             .enhanced_locals
             .declarations
             .get(&local.flow_identity)
             .filter(|fact| fact.declared == local.declared_ty)
-        {
-            let mut marks = fact.value.clone();
-            let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
-            if self.lookup_path_narrowing(scope, &path).is_some() {
-                marks = marks.proven_present();
-            }
-            self.enhanced_locals.reads.insert(read, marks);
-        } else {
+        else {
             self.enhanced_locals.reads.remove(&read);
-            let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
-            let proven = self.lookup_path_narrowing(scope, &path).is_some();
             self.record_lambda_input_read(read, local.lexical_declaration, local, proven);
+            return;
+        };
+        match &fact.value {
+            LocalMarks::Known(marks) => {
+                let mut marks = marks.clone();
+                if proven {
+                    marks = marks.proven_present();
+                }
+                self.enhanced_locals.reads.insert(read, marks);
+            }
+            &LocalMarks::Initializer(initializer) => {
+                self.enhanced_locals.reads.remove(&read);
+                if !proven {
+                    self.enhanced_locals.copies.insert(read, initializer);
+                }
+            }
         }
     }
 
@@ -213,6 +236,9 @@ impl Checker<'_> {
     pub(super) fn value_enhancement(&self, e: ExprId) -> TypeEnhancement {
         if let Some(marks) = self.enhanced_locals.reads.get(&e) {
             return marks.clone();
+        }
+        if let Some(&initializer) = self.enhanced_locals.copies.get(&e) {
+            return self.value_enhancement(initializer).declared();
         }
         if let Some(marks) = self
             .lambda_input_enhancement(e)
