@@ -53,6 +53,7 @@ mod return_unboxing;
 mod sam_names;
 mod sole_property_concat;
 mod source_call_parameters;
+mod static_storage;
 mod substitution_coercions;
 mod suspend_results;
 mod synth_members;
@@ -3088,6 +3089,12 @@ pub(crate) fn lower_value_classes(
                     Some(t) => vec![(*value, *t)],
                     None => continue,
                 },
+                IrExpr::SetStatic { index, value } => {
+                    match static_storage::supertype_slot(ir, *index, &under) {
+                        Some(ty) => vec![(*value, ty)],
+                        None => continue,
+                    }
+                }
                 // A shared-cell write/init (`Ref$ObjectRef.element = <vc>`): boundary ONLY when the
                 // cell's pre-erasure element is the BOXED nullable `X?` form — a NON-null element is
                 // the value's own unboxed underlying (even an `Object` underlying: the cell is the
@@ -3155,6 +3162,26 @@ pub(crate) fn lower_value_classes(
                 target = Ty::nullable(boxed);
             }
             record_value_boundary(&mut ops, &ir.exprs, &repr_ctx, default, target, &under);
+        }
+    }
+    // A static's initializer is stored by `<clinit>` with no write node: adapt its root here.
+    for (index, slots) in orig_static_slots.iter().enumerate() {
+        let init = ir.statics[index].init;
+        if let Some((init, ty)) = init.zip(static_storage::supertype_slot(ir, index as u32, &under))
+        {
+            let repr_ctx = ReprCtx {
+                exprs: &ir.exprs,
+                funcs: &ir.functions,
+                rets: &orig_rets,
+                fields: &orig_fields,
+                slots,
+                under: &under,
+                types: CallTypes::of(ir),
+                physical: ir.node_types(),
+                field_getters: &field_getters,
+                carrier_unboxes: &carrier_unboxes,
+            };
+            record_value_boundary(&mut ops, &ir.exprs, &repr_ctx, init, ty, &under);
         }
     }
     // A constructor delegation is not an IR `Call` node: superclass and secondary `this(...)`/
@@ -3293,28 +3320,7 @@ pub(crate) fn lower_value_classes(
     // boundary decisions above are complete; emission reads them as physical descriptors.
     constructor_bodies::erase_delegation_targets(ir, &under);
 
-    // Execute the storage realization decided above. A facade property marked erased takes the
-    // carrier; every other value-class-typed static keeps the boxed field (`box_tail` only boxes
-    // an unboxed `constructor-impl`/`unbox-impl` tail). Facade setter mangling covers every value
-    // class in `callable_under` (built-in unsigned types included): a value-class parameter always
-    // contributes to the JVM setter name even when storage stays boxed or natively carried.
-    for si in 0..ir.statics.len() {
-        let declared = ir.statics[si].ty;
-        if let Some(x) = declared
-            .non_null()
-            .obj_internal()
-            .filter(|fq| under.contains_key(fq))
-        {
-            let erased = ir.statics[si].erased_declared_ty.is_some();
-            if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
-                box_tail(ir, root, x);
-            }
-            if erased {
-                ir.statics[si].ty = erase(&declared, &under);
-            }
-        }
-        accessor_names::stamp_facade_setter(ir, si as u32, declared, &callable_under);
-    }
+    static_storage::realize(ir, &under, &callable_under);
 
     let lambda_implementation_ids: HashSet<u32> = ir
         .exprs
