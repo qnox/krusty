@@ -112,6 +112,7 @@ pub(super) const COMPOSITE_ENCODER: &str = "kotlinx/serialization/encoding/Compo
 pub(super) const DECODER: &str = "kotlinx/serialization/encoding/Decoder";
 pub(super) const COMPOSITE_DECODER: &str = "kotlinx/serialization/encoding/CompositeDecoder";
 
+pub(super) const POLYMORPHIC_SERIALIZER: &str = "kotlinx/serialization/PolymorphicSerializer";
 pub(super) const REFERENCE_ARRAY_SERIALIZER: &str =
     "kotlinx/serialization/internal/ReferenceArraySerializer";
 
@@ -148,6 +149,16 @@ fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
         vec![
             Ty::obj_args("kotlin/reflect/KClass", &[element_class]),
             Ty::obj_args(KSERIALIZER, &[element]),
+        ],
+    ));
+    // `PolymorphicSerializer<T : Any>(KClass<T>, Array<Annotation>)`, the constructor the plugin
+    // calls with the class's serial-info annotations.
+    let base_class = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    signatures.push((
+        POLYMORPHIC_SERIALIZER,
+        vec![
+            Ty::obj_args("kotlin/reflect/KClass", &[base_class]),
+            Ty::obj_args("kotlin/Array", &[Ty::obj("kotlin/Annotation")]),
         ],
     ));
     signatures
