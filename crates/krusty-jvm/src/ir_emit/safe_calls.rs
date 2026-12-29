@@ -272,6 +272,7 @@ impl Emitter<'_> {
                 (self.is_call_result_boundary(current, arg)
                     || (matches!(self.ir.expr(arg), IrExpr::MethodCall { .. })
                         && super::jvm_is_erased_top(self.value_ty(arg))))
+                    && self.value_ty(arg).is_reference()
                     && !self.value_ty(arg).is_jvm_scalar()
                     && !krusty::jvm::names::same_type_descriptor(self.value_ty(arg), *narrowed)
             }) {
