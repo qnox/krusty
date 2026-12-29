@@ -1078,8 +1078,13 @@ void kt_thread_join(KThreadHandle *handle) {
 
 /* ---- roots -------------------------------------------------------------------------------------- */
 
+/* The bottom of the calling thread's stack. A thread in a window is not the holder `kt_running`
+   names, so it answers from its own record; a throwable a dispatch table's method raises walks its
+   stack there. */
 uintptr_t kt_threads_running_bottom(void) {
-    return kt_running == NULL ? 0 : kt_running->stack_bottom;
+    KThread *window = kt_parallel ? kt_window_of_caller() : NULL;
+    KThread *thread = window != NULL ? window : kt_running;
+    return thread == NULL ? 0 : thread->stack_bottom;
 }
 
 void kt_threads_scan_released(void) {

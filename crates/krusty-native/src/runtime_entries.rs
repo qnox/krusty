@@ -184,6 +184,10 @@ fn indirect_callers() -> BTreeSet<String> {
 /// The one entry that allocates.
 const ALLOCATOR: &str = "kt_gc_allocate";
 
+/// The bound of the calling thread's stack walk. It reads the holder's record only for a caller
+/// that is not in a window.
+const CALLER_STACK_BOTTOM: &str = "kt_threads_running_bottom";
+
 /// The allocator's path for a thread in a window.
 const WINDOW_ALLOCATOR: &str = ":kt_gc_allocate_from_window";
 
@@ -259,7 +263,7 @@ fn a_runtime_table_method_reaches_shared_state_only_through_the_allocator() {
         })
         .collect();
     for reached in edges.values_mut() {
-        reached.retain(|target| target != ALLOCATOR);
+        reached.retain(|target| target != ALLOCATOR && target != CALLER_STACK_BOTTOM);
     }
     let mut unsafe_methods = Vec::new();
     for method in &targets {

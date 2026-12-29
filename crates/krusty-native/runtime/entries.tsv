@@ -210,6 +210,8 @@ kt_iterator_has_next	yields
 kt_iterator_next	yields
 kt_iterator_next_int	yields
 kt_iterator_remove	yields
+kt_job_window_close	yields
+kt_job_window_open	yields
 kt_ktype_argument_types	yields
 kt_ktype_argument_variances	yields
 kt_ktype_classifier	yields
@@ -463,8 +465,6 @@ kt_walk_next_long	yields
 kt_window_close	yields
 kt_window_open	yields
 kt_window_poll	yields
-kt_window_poll_preserved	yields
-kt_window_poll_slow	yields
 kt_worker_execute	yields
 kt_workers_thread_ended	locked
 kt_wrap_initialization_failure	yields
