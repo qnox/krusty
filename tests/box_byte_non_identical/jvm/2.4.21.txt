@@ -27,8 +27,6 @@ basics/spread_operator_0.kt
 bce/bceCases.kt
 bce/forEachIndexedTest.kt
 binaryOp/divisionByZero.kt
-boxingOptimization/checkcastAndInstanceOf.kt
-boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
@@ -225,11 +223,9 @@ delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
 delegatedProperty/useKPropertyLater.kt
-delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegatedAnonymousObject_someParametersOnDelegate.kt
 delegation/delegationToIntersectionType.kt
 delegation/delegationToIntersectionType3.kt
-delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
 diagnostics/functions/tailRecursion/kt47084_lambdaInDefaultArgument.kt
@@ -285,7 +281,6 @@ increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
 inference/capturedSelfInsideIntersection.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
-inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
@@ -307,7 +302,6 @@ initializers/initializers9.kt
 inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
 inline/callableReferenceOfLocalFun.kt
-inline/coercionToUnit.kt
 inline/defaultArgsLateinitLowering.kt
 inline/defaultArgsLowering.kt
 inline/defaultArgsLoweringWithIntraModuleInliner.kt
@@ -327,7 +321,6 @@ inlineArgsInPlace/suspensionPointInsideArgument.kt
 inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/UIntSafeAsInt.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
@@ -385,8 +378,6 @@ inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
 inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
 inlineClasses/resultRunCatchingOrElse.kt
-inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
-inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
 inlineClasses/toStringOfUnboxedNullableGeneric.kt
@@ -419,7 +410,6 @@ multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
-multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt

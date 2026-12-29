@@ -1,7 +1,7 @@
 //! Installing a same-library class into the unit that lowers its bodies, and linking calls of
 //! the members it installs.
 
-use super::super::function_type_invoke::{FunctionTypeInvoke, InvokeImplementation};
+use super::super::function_type_invoke::InvokeImplementation;
 use super::*;
 use crate::ir::{IrExpr, IrFile};
 use crate::klib_libraries::FileLocalFunctionKind;
@@ -310,7 +310,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
-                member.function,
+                &member.function_type_invokes,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -388,11 +388,13 @@ impl<'s> Linker<'_, 's> {
             let implementation = &ir.functions[function as usize];
             let parameters = super::super::klib_types::KlibTypeParameters::default();
             let classes = self.declared_classes();
-            if !overrides_without_bridge(
-                &|sub, sup| classes.is_subtype(&parameters, sub, sup),
-                (&declared.params, declared.ret),
-                (&implementation.params, implementation.ret),
-            ) {
+            if ir.suspend_funs.contains(&member.function) != ir.suspend_funs.contains(&function)
+                || !overrides_without_bridge(
+                    &|sub, sup| classes.is_subtype(&parameters, sub, sup),
+                    (&declared.params, declared.ret),
+                    (&implementation.params, implementation.ret),
+                )
+            {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "an override of a non-public interface member with another signature",
                 ));
@@ -584,7 +586,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
-                member.function,
+                &member.function_type_invokes,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -756,18 +758,30 @@ impl<'s> Linker<'_, 's> {
                 "a type-parameter bound `{name:?}` has no exact serialized class declaration"
             ))
         };
+        // A bound a library whose bodies are not read declares (`Any` among them) is answered by
+        // its published metadata, as the provider answers for every other classifier.
+        let published = || {
+            self.sources
+                .declarations
+                .classifier(name)
+                .map(|record| record.is_interface())
+                .ok_or_else(missing)
+        };
         let bodies = self.sources.bodies;
-        let class = match types.bound_classifier(name).ok_or_else(missing)? {
-            KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {
-                LocatedClass::One(class) => class,
-                LocatedClass::Missing => return Err(missing()),
-                LocatedClass::Several => {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "multiple libraries serialize type-parameter bound `{name:?}`"
-                    )));
+        let class = match types.bound_classifier(name) {
+            None => return published(),
+            Some(KlibIrSignature::Public(signature)) => {
+                match bodies.public_class(module, signature) {
+                    LocatedClass::One(class) => class,
+                    LocatedClass::Missing => return published(),
+                    LocatedClass::Several => {
+                        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                            "multiple libraries serialize type-parameter bound `{name:?}`"
+                        )));
+                    }
                 }
-            },
-            signature => bodies
+            }
+            Some(signature) => bodies
                 .module_declared_class(module, signature)
                 .map(|(_, class)| class)
                 .ok_or_else(missing)?,
@@ -1095,7 +1109,7 @@ fn publish_overrides(
     ir: &mut IrFile,
     owner: crate::types::TypeName,
     function: crate::ir::FunId,
-    klib_function: &KlibIrFunction,
+    function_type_invokes: &[KlibPublicIdSignature],
     overrides: &[super::super::same_library_class::MemberOverride],
     externals: &HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
     declarations: &dyn crate::symbol_source::SymbolSource,
@@ -1110,12 +1124,11 @@ fn publish_overrides(
             ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
         })
         .collect::<Vec<_>>();
-    for symbol in &klib_function.overridden {
-        let Some(invoke) = FunctionTypeInvoke::of(declarations, symbol)? else {
-            continue;
-        };
-        invoke.publish(
+    for signature in function_type_invokes {
+        super::super::function_type_invoke::publish_signature(
+            declarations,
             ir,
+            signature,
             InvokeImplementation {
                 implementation: None,
                 function: Some(function),
@@ -1130,6 +1143,11 @@ fn publish_overrides(
     }
     for edge in overrides {
         let external = registered_override_handle(&edge.identity, externals, declarations)?;
+        if edge.suspend != suspend {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "an override's suspend modifier differs from its member declaration".to_owned(),
+            ));
+        }
         if edge.declared_parameters.len() != implementation_parameters.len()
             || edge.applied_parameters.len() != implementation_parameters.len()
         {
@@ -1181,7 +1199,7 @@ fn publish_overrides(
                     edge.declared_parameter_identities.clone()
                 },
                 implementation_result,
-                suspend: ir.suspend_funs.contains(&function),
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 1,
             });
