@@ -68,7 +68,6 @@ inline/typeParameterSymbolIsUnbound.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
 innerNested/passingOuterRef.kt
-ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/innerClassInEnumEntryClass.kt
 jdk/iteratingOverHashMap.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
