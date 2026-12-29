@@ -371,3 +371,28 @@ fun captured(holder: Holder<*>) {
         ]
     );
 }
+
+/// The kind is part of an override's signature, and a diagnostic names it.
+#[test]
+fn an_override_keeps_the_kind_of_a_function_type() {
+    const PROGRAM: &str = "\
+package p
+
+@Target(AnnotationTarget.TYPE)
+annotation class Marked
+
+interface Taker {
+    fun take(block: @Marked () -> Unit)
+}
+
+abstract class Wrong : Taker {
+    override fun take(block: () -> Unit) {}
+}
+";
+    assert_eq!(
+        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
+        [
+            "'take' overrides nothing. Potential signatures for overriding:\nfun take(block: MarkedFunction0<Unit>): Unit",
+        ]
+    );
+}

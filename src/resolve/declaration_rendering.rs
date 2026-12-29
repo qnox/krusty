@@ -733,6 +733,17 @@ pub(super) fn readable_type(source: &dyn SymbolSource, ty: Ty) -> String {
             classifier_display(source, name, arguments.as_slice(), false)
         }
         TyKind::Fun(function) => {
+            if let Some(kind) = function.kind {
+                let arguments = function
+                    .params
+                    .iter()
+                    .chain([&function.ret])
+                    .map(|&ty| readable_type(source, ty))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let arity = function.params.len();
+                return format!("{}{arity}<{arguments}>", kind.segment_ref());
+            }
             let context = if function.context_count == 0 {
                 String::new()
             } else {
