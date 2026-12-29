@@ -93,6 +93,21 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// A capture field keeps the type of the value it was constructed from, as kotlinc stores it;
+    /// a read the checker typed at the narrower class its smart cast proved is cast to it.
+    pub(super) fn capture_read_at_narrowed_type(&mut self, read: ExprId, narrowed: Ty) -> ExprId {
+        let IrExpr::GetField { class, index, .. } = *self.ir.expr(read) else {
+            return read;
+        };
+        let stored = self.ir.classes[class as usize].fields[index as usize].ty;
+        if !narrows_stored_capture(stored, narrowed) {
+            return read;
+        }
+        self.ir.add_expr(
+            IrExpr::type_op(IrTypeOp::smart_cast(narrowed), read, narrowed).with_flow_proven(true),
+        )
+    }
+
     /// A property read has no call to carry the declaration's result type, so the read carries
     /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
     /// which the storage type a target gives the read cannot say.
@@ -126,4 +141,14 @@ impl BodyLowering<'_> {
             self.ir.set_logical_type_if_absent(read, declared);
         }
     }
+}
+
+/// Whether `narrowed` is a class narrower than the type a capture field stores.
+fn narrows_stored_capture(stored: Ty, narrowed: Ty) -> bool {
+    stored != narrowed
+        && !stored.mentions_ty_param()
+        && !matches!(stored.kind(), TyKind::PlatformNullable(_))
+        && !narrowed.is_nullable()
+        && matches!(stored.non_null().kind(), TyKind::Obj(..))
+        && matches!(narrowed.kind(), TyKind::Obj(..))
 }
