@@ -226,7 +226,7 @@ pub fn struct_bridge(provider: &dyn SemanticPlatform) -> Option<StructBridge> {
             found.next().is_none().then_some(function)?;
             Some(IrRuntimeFunction {
                 function: function.callable.external_identity?,
-                parameters: function.callable.params.clone(),
+                parameters: function.callable.params.to_vec(),
                 result: function.callable.ret,
             })
         };
