@@ -3169,30 +3169,12 @@ pub(crate) fn lower_value_classes(
             record_value_boundary(&mut ops, &ir.exprs, &repr_ctx, default, target, &under);
         }
     }
-    // A static's initializer is stored by `<clinit>` with no write node: adapt its root here.
-    for (index, slots) in orig_static_slots.iter().enumerate() {
-        let init = ir.statics[index].init;
-        if let Some((init, ty)) = init.zip(static_storage::supertype_slot(ir, index as u32, &under))
-        {
-            let repr_ctx = ReprCtx {
-                exprs: &ir.exprs,
-                funcs: &ir.functions,
-                rets: &orig_rets,
-                fields: &orig_fields,
-                slots,
-                under: &under,
-                types: CallTypes::of(ir),
-                physical: ir.node_types(),
-                field_getters: &field_getters,
-                carrier_unboxes: &carrier_unboxes,
-            };
-            record_value_boundary(&mut ops, &ir.exprs, &repr_ctx, init, ty, &under);
-        }
-    }
     // A constructor delegation is not an IR `Call` node: superclass and secondary `this(...)`/
     // `super(...)` arguments are emitted directly by the constructor. Apply the same semantic boundary
-    // operation using the checker-selected parameter types retained beside those arguments.
-    for (slots, arguments, parameters) in constructor_slots.delegations(ir) {
+    // operation using the checker-selected parameter types retained beside those arguments. A static
+    // initializer, which `<clinit>` stores with no write node, is the same boundary.
+    let initializers = static_storage::initializer_stores(ir, &orig_static_slots, &under);
+    for (slots, arguments, parameters) in constructor_slots.delegations(ir).chain(initializers) {
         for (&argument, &parameter) in arguments.iter().zip(parameters) {
             let repr_ctx = ReprCtx {
                 exprs: &ir.exprs,
