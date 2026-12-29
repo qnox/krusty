@@ -359,7 +359,6 @@ impl Builder<'_> {
                         spreads: vec![false; projections.len()],
                         elements: projections,
                         spreads_read_when_filled: Default::default(),
-                        built_spreads: Default::default(),
                     },
                     array,
                 );

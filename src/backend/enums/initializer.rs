@@ -590,7 +590,6 @@ pub(super) fn values_array(ir: &mut IrFile, classifier: TypeName, slots: &[u32])
         spreads: vec![false; elements.len()],
         elements,
         spreads_read_when_filled: Default::default(),
-        built_spreads: Default::default(),
     });
     ir.set_logical_type(array, array_type);
     array

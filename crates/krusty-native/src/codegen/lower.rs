@@ -2208,7 +2208,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 spreads,
                 elements,
                 spreads_read_when_filled,
-                ..
             } => self.vararg(
                 array_type,
                 &spreads,

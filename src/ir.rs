@@ -49,7 +49,6 @@ mod compiled_inline_calls;
 mod unit_only_scaffolding;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
 mod constants;
-mod constructions;
 mod constructors;
 mod default_arguments;
 mod endless_loops;
@@ -129,6 +128,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -289,8 +289,6 @@ pub enum IrCheckedArgument {
         parameter: u32,
         array_type: Ty,
         elements: Vec<(ExprId, bool)>,
-        /// [`IrExpr::Vararg::built_spreads`] of this fragment's elements.
-        built_spreads: Box<[bool]>,
         /// The source line the argument begins on: its first element's (kotlinc's `IrVararg`
         /// offsets). `0` for an argument the compiler generated, which has no position.
         source_line: u32,
@@ -987,9 +985,6 @@ pub enum IrExpr {
         /// Parallel to `elements`; a set entry contributes an array rather than one scalar element.
         spreads: Vec<bool>,
         elements: Vec<ExprId>,
-        /// Parallel to `elements`, or empty: a set entry spreads an array that an array
-        /// constructor (`Array(n) { … }`) builds right there, so no one else holds it.
-        built_spreads: Box<[bool]>,
         /// Where a spread's elements are taken when the array is filled, after the last element,
         /// rather than when the spread is reached ([`IrFile::record_klib_checks`]).
         spreads_read_when_filled: IrKlibChecks<bool>,
@@ -1136,7 +1131,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
@@ -2878,6 +2873,48 @@ impl IrFile {
         })
     }
 
+    pub fn new_external(
+        &mut self,
+        internal: &str,
+        ctor_desc: impl Into<String>,
+        args: Vec<ExprId>,
+    ) -> ExprId {
+        self.new_external_name(crate::types::type_name(internal), ctor_desc, args)
+    }
+
+    /// An external construction whose classifier is already resolved.
+    pub fn new_external_name(
+        &mut self,
+        internal: TypeName,
+        ctor_desc: impl Into<String>,
+        args: Vec<ExprId>,
+    ) -> ExprId {
+        self.add_expr(IrExpr::New {
+            internal,
+            args,
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: Some(ctor_desc.into().into_boxed_str()),
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        })
+    }
+
+    pub fn new_cross_file(&mut self, internal: &str, params: Vec<Ty>, args: Vec<ExprId>) -> ExprId {
+        let internal = crate::types::type_name(internal);
+        self.add_expr(IrExpr::New {
+            internal,
+            args,
+            ctor_params: Some(params),
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        })
+    }
+
     /// The in-IR (same-file) `ClassId` for `internal`, or `None` when the name is an external/other-module
     /// class not compiled in this file. The bridge from the unified [`IrExpr::New`]'s owner name back to a
     /// `ClassId` for consumers that need the in-IR class (emit, function/property-reference detection).
@@ -2904,6 +2941,26 @@ impl IrFile {
     }
     pub fn expr(&self, id: ExprId) -> &IrExpr {
         &self.exprs[id as usize]
+    }
+
+    /// The selected constructor declaration's own parameter types a construction carries; `None`
+    /// for a construction synthesized without a checked declaration, or for another node.
+    pub fn construction_declared_params(&self, construction: ExprId) -> Option<&[Ty]> {
+        match self.expr(construction) {
+            IrExpr::New {
+                declared_params, ..
+            } => declared_params.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The checker-selected constructor a source construction reaches; `None` for a construction
+    /// synthesized without a checked selection.
+    pub fn construction_target(
+        &self,
+        construction: ExprId,
+    ) -> Option<crate::ir::IrConstructorTarget> {
+        self.construction_targets.get(&construction).copied()
     }
 
     pub fn add_expr(&mut self, mut e: IrExpr) -> ExprId {

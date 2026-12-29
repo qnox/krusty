@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -1835,19 +1835,13 @@ impl super::Emitter<'_> {
                     }
                     _ => {
                         // kotlinc declares the checked value's temporary before evaluating it, so
-                        // the locals the operand allocates sit above that slot. A checked
-                        // extension receiver declares none.
-                        let reserved = matches!(
-                            check,
-                            NullCheck::Named {
-                                site: NullCheckSite::Value,
-                                ..
-                            }
-                        )
-                        .then(|| {
-                            self.frame
-                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
-                        });
+                        // the locals the operand allocates sit above that slot.
+                        let reserved = (matches!(check, NullCheck::Named { .. })
+                            && self.receivers_ahead_evaluating == 0)
+                            .then(|| {
+                                self.frame
+                                    .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                            });
                         self.emit_value(*operand, code);
                         if let Some(reserved) = reserved {
                             self.frame.leave_temp(reserved);
@@ -1886,7 +1880,6 @@ impl super::Emitter<'_> {
                 array_type,
                 elements,
                 spreads,
-                built_spreads,
                 ..
             } => {
                 let marker = self.ir.reified_markers.arrays.get(&e).cloned();
@@ -1895,7 +1888,7 @@ impl super::Emitter<'_> {
                     reified_marker: marker.as_deref(),
                     source: Some(e),
                 };
-                vararg::emit(self, array, elements, spreads, built_spreads, code);
+                vararg::emit(self, array, elements, spreads, code);
             }
             IrExpr::NewArray { array_type, size } => {
                 let et = array_jvm_element(array_type);

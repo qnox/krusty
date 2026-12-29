@@ -354,14 +354,12 @@ mod tests {
             elements: vec![elements[1]],
             spreads: Vec::new(),
             spreads_read_when_filled: Default::default(),
-            built_spreads: Default::default(),
         });
         let outer = ir.add_expr(IrExpr::Vararg {
             array_type: array,
             elements: vec![elements[0], middle, elements[2]],
             spreads: vec![false, true, false],
             spreads_read_when_filled: Default::default(),
-            built_spreads: Default::default(),
         });
         assert_eq!(
             format!("{:?}", element_value(&ir, outer, array)),
@@ -372,7 +370,6 @@ mod tests {
             elements: vec![elements[0]],
             spreads: vec![true],
             spreads_read_when_filled: Default::default(),
-            built_spreads: Default::default(),
         });
         assert!(element_value(&ir, malformed, array).is_none());
     }

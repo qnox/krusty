@@ -2265,7 +2265,6 @@ impl<'a> Body<'a> {
                 spreads,
                 elements,
                 spreads_read_when_filled,
-                ..
             } => {
                 self.array_literal(
                     array_type,

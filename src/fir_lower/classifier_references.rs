@@ -239,7 +239,6 @@ impl BodyLowering<'_> {
                                 parameter,
                                 array_type,
                                 elements,
-                                built_spreads: Default::default(),
                                 source_line: 0,
                             }
                         }
