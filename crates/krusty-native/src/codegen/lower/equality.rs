@@ -14,6 +14,7 @@ impl BodyLowering<'_, '_, '_> {
     /// not lost in the truncation to `Int`, and `Double` does the same to its bits. A `Float` is
     /// its bits. The smaller integers are themselves, widened.
     pub(super) fn field_hash(&mut self, value: u32, ty: Ty) -> Result<Option<Value>, Unsupported> {
+        let ty = self.field_operand_type(ty);
         if self.carrier(ty) == Carrier::Ref {
             // Including a nullable primitive, which is a box and hashes through its own type.
             let value = self.reference(value)?;
@@ -23,7 +24,7 @@ impl BodyLowering<'_, '_, '_> {
             return self.generated_property_hash(value, ty).map(Some);
         }
         let Some(operand) = self.coerce(value, ty)? else {
-            return Err("a `Unit` data-class field".into());
+            return Ok(None);
         };
         if self.terminated {
             return Ok(None);
@@ -126,6 +127,17 @@ impl BodyLowering<'_, '_, '_> {
         self.builder.ins().ireduce(types::I32, folded)
     }
 
+    /// The type a data-class field is hashed and compared at. A `Unit` field holds the `Unit`
+    /// instance, a reference like any other, whether the copy of a generated member spells its
+    /// type as the classifier or as the `Unit` primitive.
+    fn field_operand_type(&self, ty: Ty) -> Ty {
+        if self.carrier(ty) == Carrier::Void {
+            any()
+        } else {
+            ty
+        }
+    }
+
     /// Whether two data-class fields are equal, which is `equals`, not `==` on the machine.
     ///
     /// A reference field is the runtime's null-safe `equals`, which is Kotlin's. A floating-point
@@ -137,6 +149,7 @@ impl BodyLowering<'_, '_, '_> {
         right: u32,
         ty: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        let ty = self.field_operand_type(ty);
         // An address field is compared as the word it is, so it is read unboxed.
         if self.carrier(ty) != Carrier::Ref || self.is_address_word(self.file.values.project(ty)) {
             let left = self.coerce(left, ty)?;
@@ -145,7 +158,7 @@ impl BodyLowering<'_, '_, '_> {
                 return Ok(None);
             }
             let (Some(left), Some(right)) = (left, right) else {
-                return Err("a `Unit` data-class field".into());
+                return Ok(None);
             };
             return self.values_equal(left, right, ty).map(Some);
         }
