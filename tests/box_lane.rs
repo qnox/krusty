@@ -1035,7 +1035,7 @@ pub fn compile_modules_from_klibs<B: Backend>(
     directive_source: &str,
     target: TestTarget,
     backend: &B,
-    library: &krusty::klib::backend::KlibBackend,
+    library: &krusty::klib_writer::backend::KlibBackend,
     decline_prefix: &str,
 ) -> Result<CompiledProgram, Outcome> {
     let ModuleCase {

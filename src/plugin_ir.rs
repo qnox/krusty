@@ -10,6 +10,7 @@ mod call_spans;
 mod encoder;
 mod function;
 mod operators;
+mod property;
 pub(crate) mod types;
 
 pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};

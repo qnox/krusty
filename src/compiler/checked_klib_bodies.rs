@@ -253,9 +253,13 @@ impl BodyGraph {
                     crate::klib_lowering::EMITTED_CALL_FORMS,
                 ));
 
-                let Some((external, realization)) =
-                    source.external_callable_by_dependency(&identity)
-                else {
+                // A constructor of a class private to its library is the unit's, whether or not the
+                // provider publishes the class, as the emission closure walks it.
+                let provider = source.external_callable_by_dependency(&identity);
+                let Some((external, realization)) = provider.filter(|_| {
+                    !(bodies.is_library_private(&identity)
+                        && bodies.is_lowered_by_the_unit(&identity, true))
+                }) else {
                     // A constructor of a class private to its library has no provider declaration:
                     // its delegation to a public superclass constructor is the one edge to that
                     // declaration, which the class's initialization walks read from.
