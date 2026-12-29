@@ -15,7 +15,7 @@ fun here(cond: Boolean, msg: String) {
 
 fun elsewhere(cond: Boolean) {}
 
-fun elsewhere(cond: Boolean, msg: String) {
+fun elsewhere(cond: Boolean, msg: String?) {
     if (!cond) log = "$log<$msg>"
 }
 
@@ -52,6 +52,13 @@ fun box(): String {
     }
     elsewhere(a == 16)
     here(a == 1, "passing ${next()}")
+    elsewhere(a == 17, "n")
+    elsewhere(a == 18, null)
+    elsewhere(msg = "named2", cond = a == 19)
+    here(msg = "t ${next()}", cond = a == 20)
+    here(msg = variable, cond = a == 21)
+    here(msg = variable.trim(), cond = a == 22)
+    here(msg = "c" + next(), cond = a == next())
     val expected =
         "[literal\nhere(a == 2, \"literal\")\n     | |\n     | false\n     1\n]" +
             "[variable\nhere(a == 3, variable)\n     | |\n     | false\n     1\n]" +
@@ -67,6 +74,12 @@ fun box(): String {
             "[by name\nhere(a == 13, msg = \"by name\")\n     | |\n     | false\n     1\n]" +
             "(next)[both paths 7\nhere(a == 14 && a > 0, \"both paths \${next()}\")\n     | |\n     | false\n     1\n]{\nrequire(a == 15, make())\n        | |\n        | false\n        1\n}" +
             "<\nelsewhere(a == 16)\n          | |\n          | false\n          1\n>" +
-            "(next)"
+            "(next)<n\nelsewhere(a == 17, \"n\")\n          | |\n          | false\n          1\n>" +
+            "<null\nelsewhere(a == 18, null)\n          | |\n          | false\n          1\n>" +
+            "<named2\nelsewhere(msg = \"named2\", cond = a == 19)\n                                 |\n                                 false\n>" +
+            "(next)[t 7\nhere(msg = \"t \${next()}\", cond = a == 20)\n                                 |\n                                 false\n]" +
+            "[variable\nhere(msg = variable, cond = a == 21)\n                            |\n                            false\n]" +
+            "[variable\nhere(msg = variable.trim(), cond = a == 22)\n                                   |\n                                   false\n]" +
+            "(next)(next)[c7\nhere(msg = \"c\" + next(), cond = a == next())\n                                |\n                                false\n]"
     return if (log == expected) "OK" else "FAIL: " + log
 }

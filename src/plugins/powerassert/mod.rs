@@ -8,7 +8,9 @@
 mod diagram;
 mod transform;
 
-use crate::ir::{Callee, ClassId, ExprId, IrConcatForm, IrConcatStep, IrExpr, IrFile};
+use crate::ir::{
+    Callee, ClassId, ExprId, IrConcatForm, IrConcatStep, IrConst, IrExpr, IrFile, IrTypeOp,
+};
 use crate::plugins::cli::PluginOption;
 use crate::plugins::runtime_declarations::{PluginLambda, PluginRuntime, RuntimeOverloads};
 use crate::plugins::{IrPlugin, PluginRejection, PluginSourceView};
@@ -311,6 +313,15 @@ fn transform_call(
     };
     let parameter = MessageParameter::of(message_type).ok_or("this signature")?;
     // kotlinc's plugin drops a message argument it cannot reuse, without evaluating it.
+    // A `String` widened to a `String?` parameter is still the message kotlinc's plugin sees.
+    let written = written.map(|message| match ir.exprs[message as usize] {
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if matches!(ir.exprs[arg as usize], IrExpr::Const(_)) => arg,
+        _ => message,
+    });
     let written = match written {
         Some(message) if parameter.keeps(ir, source, message) => Some(message),
         Some(message) if declares_a_function(ir, message) => {
@@ -599,6 +610,10 @@ impl AppendedMessage {
         };
         match &ir.exprs[value as usize] {
             IrExpr::StringConcat(parts, _) => parts.clone(),
+            // kotlinc writes the `null` of a `String?` message into the diagram's own text.
+            IrExpr::Const(IrConst::Null) => {
+                vec![ir.add_expr(IrExpr::Const(IrConst::String("null".into())))]
+            }
             _ => vec![value],
         }
     }
