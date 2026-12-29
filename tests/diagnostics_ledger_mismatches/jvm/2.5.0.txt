@@ -2828,7 +2828,6 @@ compiler/testData/diagnostics/tests/inline/nonLocalReturns/propertyAccessorsAndC
 compiler/testData/diagnostics/tests/inline/nonLocalReturns/toOnlyLocal.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/delegatedConstructorOfPrivateClass.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/inNonPublicClass.kt
-compiler/testData/diagnostics/tests/inline/nonPublicMember/inNonPublicInnerClass.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/inPackage.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/inPublicClass.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/kt14887.kt
