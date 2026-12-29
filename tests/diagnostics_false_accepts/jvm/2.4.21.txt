@@ -270,7 +270,6 @@ compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/error.kt
 compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/hidden.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/callableReferencesWithDeprecatedCompanion.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenCallableReferenceLHS.kt
-compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenTypealiasedUsedAsQualifier.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentKClassLiteralTypeError.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentRegex.kt
 compiler/testData/diagnostics/tests/diagnostics/classInSupertypeForEnum.kt
