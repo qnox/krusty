@@ -28,12 +28,15 @@ pub enum ReturnTarget {
 }
 
 /// Implementation details published by the checker for a source lambda.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct LambdaBodyFacts {
     /// The body's own result before coercion to the selected function type's return.
     pub inferred_result: Ty,
     /// The suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub restricted_receiver: bool,
+    /// The source attributes (`@ParameterName` of a reflective result) the lambda's checked
+    /// function type keeps.
+    pub result_spelling: crate::spelling::Spelled,
 }
 
 /// Where the lambda's result constraint came from. An open call-inference variable can currently
@@ -97,6 +100,11 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// Tail expressions of lambda bodies checked against their fixed result: the lambda's result
+    /// is joined and converted once at its return, so a conditional tail keeps its joined type.
+    pub(super) fixed_result_tails: HashSet<ExprId>,
+    /// The operands of labelled returns to lambdas.
+    pub(super) returned_values: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
     /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
     /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
@@ -123,6 +131,8 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            fixed_result_tails: HashSet::default(),
+            returned_values: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
         }
@@ -155,6 +165,12 @@ struct LambdaExitForms {
 }
 
 impl LambdaReturnScopes {
+    /// Whether `expression` is a value some lambda produces: the body of the one being checked,
+    /// or the operand of a labelled return to one.
+    pub(super) fn is_result_value(&self, expression: ExprId) -> bool {
+        self.active_bodies.last() == Some(&expression) || self.returned_values.contains(&expression)
+    }
+
     /// The active lambda, its root body, and selected result contract.
     ///
     /// A conditional at this body's value edge may be owned by an enclosing postponed inference
@@ -784,6 +800,7 @@ impl Checker<'_> {
             LambdaBodyFacts {
                 inferred_result: inferred,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
             },
         );
         match result_constraint {
@@ -955,7 +972,13 @@ impl Checker<'_> {
         }
         match result_constraint {
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
-                self.expr_declared(scope, body, expected)
+                let tail = super::conditional_branch::branch_value_expression(self.file, body);
+                let inserted = self.lambda_returns.fixed_result_tails.insert(tail);
+                let checked = self.expr_declared(scope, body, expected);
+                if inserted {
+                    self.lambda_returns.fixed_result_tails.remove(&tail);
+                }
+                checked
             }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
                 self.expr(scope, body)

@@ -141,8 +141,8 @@ fn specialize(
     let selector = handler.selector();
     let shift = u32::from(selector.is_some());
     // kotlinc's copy reads each declared value parameter through a new reference at the
-    // parameter's own declaration line, in an inlined lambda that captures it too. It builds an
-    // expression body's return without offsets.
+    // parameter's own declaration line, in an inlined lambda that captures it too. It builds every
+    // return of the copy without offsets.
     let position = ir.function_position(source);
     let declared = declaration.params.len() as u32;
     for (value, copy) in parameter_value_reads(ir, body, 1..declared) {
@@ -159,11 +159,11 @@ fn specialize(
         }
     }
     for copy in crate::ir::value_namespace_expressions(ir, body) {
-        if matches!(ir.exprs[copy as usize], IrExpr::Return(_))
-            && ir.implicit_return_end_line(copy).is_some()
-        {
+        if matches!(ir.exprs[copy as usize], IrExpr::Return(_)) {
             ir.clear_implicit_return_end_line(copy);
+            ir.clear_fallthrough_return_line(copy);
             ir.clear_position(copy);
+            ir.take_statement_line(copy);
         }
     }
     crate::ir::shift_value_indices(ir, body, 1, shift);
@@ -249,6 +249,8 @@ fn specialize(
     // The copy is inlined like the declaration, and follows the file's declarations.
     ir.inline_fns.insert(function);
     ir.facts_mut(function).source_order.take();
+    // Nor does the copy have a closing brace for a `Unit` body's appended return to mark.
+    ir.function_position_mut(function).close_line = None;
     if let Some(signature) = ir.signatures.get_mut(&function) {
         signature.params = std::iter::once(handler_ty)
             .chain(selector.map(|(_, ty)| ty))

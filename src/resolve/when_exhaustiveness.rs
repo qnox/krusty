@@ -8,7 +8,7 @@ use super::{
     conditional_branch, control_flow_join, Checker, CheckerScope, CompletedFlow,
     DeclinedFlowNarrowing, ExprLowering, NarrowPath, ScopeKind, Wanted,
 };
-use crate::ast::{Expr, ExprId, WhenArm};
+use crate::ast::{Expr, ExprId, WhenArm, WhenCondition};
 use crate::diag::{names, Span};
 use crate::fx_hash::HashSet;
 use crate::kotlin_version::KotlinVersion;
@@ -34,6 +34,28 @@ impl ExhaustiveWhens {
 }
 
 impl Checker<'_> {
+    /// The type of one `when` condition, checked where `scope` stands. Subject predicates
+    /// (`is`, `in`, and their negations) are complete Boolean tests, not values to compare with
+    /// the subject through `==`.
+    fn when_condition_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        subject: Option<Ty>,
+        condition: WhenCondition,
+    ) -> Ty {
+        let cnd = condition.expression();
+        match (subject, condition.is_predicate()) {
+            // A call's result is typed as an `==` operand is: the subject's type binds it only
+            // where the call can take that expectation, so a generic `run { "yes" }` stays
+            // `String`. Literals and names keep the expectation the plans are recorded against.
+            (Some(subject), false) if matches!(self.file.expr(cnd), Expr::Call { .. }) => {
+                self.equality_operand_type(scope, subject, cnd)
+            }
+            (Some(subject), false) => self.expr_expected(scope, cnd, subject),
+            _ => self.expr(scope, cnd),
+        }
+    }
+
     pub(super) fn expr_inner_when(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -78,6 +100,13 @@ impl Checker<'_> {
             // Carry those false-branch facts into its conditions and body. Arms are alternative
             // edges, so each one is checked from the `when`'s entry facts; a write in an earlier
             // arm must not leak into a later arm.
+            // The first condition is evaluated on every path, so what evaluating it proves (a
+            // `!!`, a smart-casting call) holds in every arm and after the `when`: it is checked
+            // in the `when`'s own scope, ahead of the facts the arms start from.
+            let first_condition = arms
+                .first()
+                .and_then(|arm| arm.conditions.first())
+                .map(|&first| (first, self.when_condition_type(scope, subj_ty, first)));
             let entry = scope.flow_snapshot();
             let locals = self.stable_local_vars(scope);
             let declared = locals
@@ -110,21 +139,10 @@ impl Checker<'_> {
                 let cond_scope = &arm_scope;
                 for &condition in &arm.conditions {
                     let cnd = condition.expression();
-                    // Subject predicates (`is`, `in`, and their negations) are complete Boolean
-                    // tests, not values to compare with the subject through `==`.
                     let is_predicate = condition.is_predicate();
-                    let ct = match (subj_ty, is_predicate) {
-                        // A call's result is typed as an `==` operand is: the subject's type
-                        // binds it only where the call can take that expectation, so a generic
-                        // `run { "yes" }` stays `String`. Literals and names keep the expectation
-                        // the plans below are recorded against.
-                        (Some(subject), false)
-                            if matches!(self.file.expr(cnd), Expr::Call { .. }) =>
-                        {
-                            self.equality_operand_type(cond_scope, subject, cnd)
-                        }
-                        (Some(subject), false) => self.expr_expected(cond_scope, cnd, subject),
-                        _ => self.expr(cond_scope, cnd),
+                    let ct = match first_condition {
+                        Some((first, ct)) if first.expression() == cnd => ct,
+                        _ => self.when_condition_type(cond_scope, subj_ty, condition),
                     };
                     self.record_when_condition_subject_plan(
                         cond_scope, cnd, subject, subj_ty, condition, ct,
@@ -324,7 +342,7 @@ impl Checker<'_> {
                 e,
                 arm_results.iter().map(|record| (record.body, record.ty)),
             );
-            self.complete_conditional_branches(
+            let result = self.complete_conditional_branches(
                 scope,
                 e,
                 expected,
@@ -357,7 +375,13 @@ impl Checker<'_> {
                 if !has_else {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
-                result.unwrap_or(Ty::Unit)
+                conditional_branch::declared_conditional_result(
+                    self,
+                    e,
+                    fixed,
+                    result,
+                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                )
             } else if needs_else_for_expect {
                 self.diags.error_named(
                     keyword_span,

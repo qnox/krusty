@@ -10,7 +10,7 @@ use crate::features::LanguageVersionPolicy;
 use crate::kotlin_version::KotlinVersion;
 
 /// A stable Kotlin source-language level, written as `major.minor` on the command line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LanguageVersion {
     pub major: u16,
     pub minor: u16,

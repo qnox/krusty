@@ -195,7 +195,16 @@ impl Checker<'_> {
             &branch_types,
             result,
         );
-        self.complete_conditional_branches(
+        if wanted.value_required {
+            result = conditional_branch::declared_conditional_result(
+                self,
+                e,
+                fixed,
+                result,
+                conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+            );
+        }
+        let result = self.complete_conditional_branches(
             scope,
             e,
             wanted.expected,
