@@ -176,8 +176,11 @@ impl Emitter<'_> {
             discard_after_scope,
         } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
         let mut discard_after_frame = discard_after_frame;
-        self.operand_lines.frame_joined_only_by_jumps =
-            code.is_dead() && self.unit_lambda_brace_depth() > brace_join_depth;
+        // A frame that ends its loop's body is followed by the loop's back jump, not by code on the
+        // resumed line, so kotlinc's `nop` for the lambda's last return is not written.
+        self.operand_lines.frame_joined_only_by_jumps = code.is_dead()
+            && terminal_target.is_none()
+            && self.unit_lambda_brace_depth() > brace_join_depth;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
             if let Some(words) = discard_after_frame.take() {
