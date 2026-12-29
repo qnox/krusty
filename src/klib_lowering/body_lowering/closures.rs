@@ -147,6 +147,7 @@ impl<'a> BodyLowering<'a> {
                 "a closure's declaration disagrees with its function type",
             ));
         }
+        let proven_parameters = widened_parameters(function, declared, &signature.params);
         // A suspend lambda's invocation takes its continuation after its parameters; common CPS
         // lowering adds that parameter to the implementation it records as a suspend function.
         let arity = signature
@@ -156,9 +157,15 @@ impl<'a> BodyLowering<'a> {
             .and_then(|arity| u8::try_from(arity).ok())
             .ok_or_else(|| mismatch("a closure has too many invocation parameters"))?;
         let type_parameters = self.closure_type_parameters(ty)?;
+        let captured_type_parameters = self.closure_captured_type_parameters(
+            &header.params()[..inputs.captures.len()],
+            &type_parameters,
+        )?;
         let implementation = declare_function(self.ir, &header);
         self.ir
             .record_lambda_type_parameters(implementation, type_parameters);
+        self.ir
+            .record_lambda_closure_type_parameters(implementation, captured_type_parameters);
         if signature.suspend {
             self.ir.suspend_funs.push(implementation);
         }
@@ -188,6 +195,7 @@ impl<'a> BodyLowering<'a> {
             &header,
             statements,
             enclosing_returns,
+            proven_parameters,
         )?;
         self.ir.functions[implementation as usize].body = Some(body);
         let lambda = self.ir.add_expr(IrExpr::Lambda {
@@ -389,6 +397,7 @@ impl<'a> BodyLowering<'a> {
         header: &FunctionHeader,
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+        proven_parameters: Vec<KlibIrSymbol>,
     ) -> Lowered<ExprId> {
         let inherited = self.inherited_null_proofs();
         let mut lowering = BodyLowering::new(
@@ -417,6 +426,7 @@ impl<'a> BodyLowering<'a> {
         // body sits inside the block's frame, and the exit it records leaves that frame.
         lowering.returnable_frames = self.returnable_frames.clone();
         lowering.inherited_frames = lowering.returnable_frames.len();
+        lowering.proven_parameters = proven_parameters;
         lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
@@ -431,6 +441,37 @@ impl<'a> BodyLowering<'a> {
     fn closure_type_parameters(&mut self, ty: Ty) -> Lowered<Vec<IrTypeParameter>> {
         let mut names = Vec::new();
         type_parameters_named_by(ty, &mut names);
+        self.close_over_bounds(&mut names, true)
+    }
+
+    /// The declarations of the formals the closure's captured values name that its function type
+    /// does not, as checked FIR records a source lambda's closure parameters: the callable around
+    /// the lambda declares them, and the frame the lambda runs in publishes them. A formal no
+    /// enclosing declaration of this body declares is left out.
+    fn closure_captured_type_parameters(
+        &mut self,
+        captured: &[Ty],
+        declared: &[IrTypeParameter],
+    ) -> Lowered<Vec<IrTypeParameter>> {
+        let mut names = Vec::new();
+        for &ty in captured {
+            type_parameters_named_by(ty, &mut names);
+        }
+        names.retain(|name| {
+            !declared
+                .iter()
+                .any(|parameter| parameter.semantic_name == *name)
+        });
+        self.close_over_bounds(&mut names, false)
+    }
+
+    /// The declarations of `names`, followed by those their bounds name. `strict` declines a name
+    /// no enclosing declaration declares; otherwise such a name is skipped.
+    fn close_over_bounds(
+        &mut self,
+        names: &mut Vec<&'static str>,
+        strict: bool,
+    ) -> Lowered<Vec<IrTypeParameter>> {
         let header = self.header;
         let types = header.type_parameters();
         let mut parameters = Vec::with_capacity(names.len());
@@ -438,13 +479,16 @@ impl<'a> BodyLowering<'a> {
         while let Some(&name) = names.get(next) {
             next += 1;
             let Some(declared) = types.declared_bounds(name) else {
-                return Err(mismatch(
-                    "a closure's function type names a formal no enclosing declaration declares",
-                ));
+                if strict {
+                    return Err(mismatch(
+                        "a closure's function type names a formal no enclosing declaration declares",
+                    ));
+                }
+                continue;
             };
             let mut bounds = Vec::with_capacity(declared.len());
             for &bound in declared {
-                type_parameters_named_by(bound, &mut names);
+                type_parameters_named_by(bound, names);
                 // A bound naming another type parameter names no classifier.
                 let interface = match bound.non_null().kotlin_class_internal() {
                     Some(classifier) => self.linker.is_interface(classifier)?,
@@ -465,5 +509,64 @@ impl<'a> BodyLowering<'a> {
             });
         }
         Ok(parameters)
+    }
+}
+
+/// The parameters of the closure `function` that its function type states non-null although the
+/// closure declares them nullable: the function value is invoked only with the type's arguments.
+/// A type argument that admits `null` proves nothing.
+fn widened_parameters(
+    function: &KlibIrFunction,
+    declared: &[Ty],
+    expected: &[Ty],
+) -> Vec<KlibIrSymbol> {
+    if function.regular_parameters.len() != declared.len() || declared.len() != expected.len() {
+        return Vec::new();
+    }
+    function
+        .regular_parameters
+        .iter()
+        .zip(declared.iter().zip(expected))
+        .filter(|(_, (&declared, &expected))| widens_to_non_null(declared, expected))
+        .map(|(parameter, _)| parameter.base.symbol.clone())
+        .collect()
+}
+
+/// Whether a closure parameter declared `declared` is invoked non-null: the function type states
+/// its argument `expected`, which must not admit `null` itself.
+fn widens_to_non_null(declared: crate::types::Ty, expected: crate::types::Ty) -> bool {
+    declared != expected && declared.is_nullable() && !expected.is_nullable()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::widens_to_non_null;
+    use crate::types::Ty;
+
+    #[test]
+    fn a_nullable_declaration_over_a_non_null_argument_is_proven() {
+        assert!(widens_to_non_null(Ty::nullable(Ty::String), Ty::String));
+        assert!(widens_to_non_null(Ty::nullable(Ty::Int), Ty::Int));
+    }
+
+    #[test]
+    fn an_argument_that_admits_null_proves_nothing() {
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::Int),
+            Ty::nullable(Ty::Int)
+        ));
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::String),
+            Ty::nullable(Ty::Int)
+        ));
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::String),
+            Ty::nullable(Ty::String)
+        ));
+    }
+
+    #[test]
+    fn a_non_null_declaration_is_not_a_widening() {
+        assert!(!widens_to_non_null(Ty::String, Ty::String));
     }
 }
