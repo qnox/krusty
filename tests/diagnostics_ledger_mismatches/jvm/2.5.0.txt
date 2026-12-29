@@ -2451,11 +2451,7 @@ compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt45461_7.k
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt45461_8.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt45461_9.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48765.kt
-compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48935.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48935_2.kt
-compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48935_3.kt
-compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48935_4.kt
-compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48935_5.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48935_6.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48987.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt49661.kt
