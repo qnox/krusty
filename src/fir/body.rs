@@ -8,9 +8,11 @@ use super::local_delegated_properties::{
 use crate::fx_hash::{HashMap, HashSet};
 
 mod annotation_constructions;
+mod call_operators;
 mod context_parameters;
 mod equality_bound;
 pub use annotation_constructions::{FirAnnotationConstruction, FirAnnotationDefaultValue};
+pub use call_operators::FirArithmeticOperator;
 pub use equality_bound::FirEqualityBoundGuard;
 pub(super) mod value_parameters;
 pub use value_parameters::{FirDefaultValue, FirValueParameter, FirVarargParameter};
@@ -527,16 +529,6 @@ pub struct FirCall {
     /// The arithmetic operator this convention call was written as (`a + b`); `None` for a call
     /// written as one and for the operators that have a checked expression of their own.
     pub operator: Option<FirArithmeticOperator>,
-}
-
-/// The arithmetic source operators whose selected convention call keeps its operator form.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FirArithmeticOperator {
-    Plus,
-    Minus,
-    Times,
-    Div,
-    Rem,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
