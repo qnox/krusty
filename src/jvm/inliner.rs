@@ -265,6 +265,8 @@ fn preprocess_lambda_before_inline(
     node: MethodNode,
     parameters: &Parameters,
 ) -> Result<MethodNode, InlineError> {
+    let mut node = node;
+    spliced_locals::preprocess_spliced_bodies_before_inline(&mut node);
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
     let mut node = editable.finish();
