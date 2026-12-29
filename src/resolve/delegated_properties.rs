@@ -667,8 +667,9 @@ impl DelegateGetValueTarget {
     fn refine_delegate_receiver(&self, delegate_ty: Ty, actual_first_arg: Ty) -> Option<Ty> {
         if !actual_first_arg.mentions_error() {
             if let Some(param0) = self.first_value_param() {
-                if let Some(refined) = refined_delegate_ty(param0, actual_first_arg, delegate_ty)
-                    .filter(|refined| *refined != delegate_ty && !refined.mentions_error())
+                if let Some(refined) =
+                    refined_delegate_ty(param0, actual_first_arg, delegate_ty, None)
+                        .filter(|refined| *refined != delegate_ty && !refined.mentions_error())
                 {
                     return Some(refined);
                 }
@@ -716,10 +717,42 @@ fn constrain_declared_receiver(declared_receiver: Ty, declared_slot: Ty, actual:
         .then(|| crate::symbol_resolver::ty_subst_keep_unbound(declared_receiver, &bindings))
 }
 
-fn refined_delegate_ty(pattern: Ty, actual: Ty, target: Ty) -> Option<Ty> {
+/// `target` with the type parameters fixed by unifying `pattern` with `actual`.
+///
+/// `signature` is the delegate expression's own generic call, when its result is still open. A
+/// formal of that call which the unification does not fix, but whose bound names one that it does,
+/// takes the instantiated bound: `<X : Delegate<Y>, Y> mat(): P<X, Delegate<Y>>` with `Y := String`
+/// has `X := Delegate<String>`, as the bound `X` was declared under no longer holds otherwise.
+fn refined_delegate_ty(
+    pattern: Ty,
+    actual: Ty,
+    target: Ty,
+    signature: Option<&crate::libraries::GenericSig>,
+) -> Option<Ty> {
     let mut bindings = crate::symbol_resolver::GSigBinds::default();
     crate::symbol_resolver::unify_ty(pattern, actual, &mut bindings);
-    (!bindings.is_empty()).then(|| crate::symbol_resolver::ty_subst_keep_unbound(target, &bindings))
+    if bindings.is_empty() {
+        return None;
+    }
+    let instantiate = |ty, bindings: &crate::symbol_resolver::GSigBinds| {
+        crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
+    };
+    if let Some(signature) = signature {
+        // A bound may name a formal fixed only by an earlier round.
+        for _ in 0..signature.formals.len() {
+            for (formal, bounds) in signature.formals.iter().zip(&signature.formal_bounds) {
+                let Some(&bound) = bounds.first() else {
+                    continue;
+                };
+                let formal = crate::types::TyParamName::new(formal);
+                let instantiated = instantiate(bound, &bindings);
+                if instantiated != bound && !bindings.contains_key(formal.as_str()) {
+                    bindings.insert(formal, instantiated);
+                }
+            }
+        }
+    }
+    Some(instantiate(target, &bindings))
 }
 
 fn refinable_applied_receiver(delegate_ty: Ty, receiver: Option<Ty>) -> Option<Ty> {
@@ -733,7 +766,7 @@ fn refinable_applied_receiver(delegate_ty: Ty, receiver: Option<Ty>) -> Option<T
     if delegate_ty.type_args().is_empty() && !receiver.type_args().is_empty() {
         return Some(receiver);
     }
-    refined_delegate_ty(delegate_ty, receiver, delegate_ty)
+    refined_delegate_ty(delegate_ty, receiver, delegate_ty, None)
         .filter(|refined| *refined == receiver)
         .map(|_| receiver)
 }
@@ -1628,6 +1661,15 @@ impl Checker<'_> {
             (Some(provide), None) => (provide.ret(), expected_property),
             (None, _) => (delegate_ty, expected_property),
         };
+        // A formal the delegate call leaves open has nothing but its declared bound to offer the
+        // convention lookup.
+        let get_value_receiver = self
+            .unbound_call_result_signature(delegate)
+            .as_deref()
+            .and_then(|signature| {
+                target_refinement::open_formal_bound(signature, get_value_receiver)
+            })
+            .unwrap_or(get_value_receiver);
         let diagnostic_delegate_ty = provide_target
             .as_ref()
             .map_or(delegate_ty, |target| target.ret());
@@ -1797,7 +1839,13 @@ impl Checker<'_> {
                     return DelegateGetValueAttempt::RetryWithReceiver(refined);
                 }
             }
-            let refined = refined_delegate_ty(ret, expected, delegate_ty).unwrap_or(delegate_ty);
+            let refined = refined_delegate_ty(
+                ret,
+                expected,
+                delegate_ty,
+                self.unbound_call_result_signature(delegate).as_deref(),
+            )
+            .unwrap_or(delegate_ty);
             let refined = match refined.kind() {
                 TyKind::Obj(name, arguments) if arguments.contains(&ret) => Ty::obj_args_name(
                     name,

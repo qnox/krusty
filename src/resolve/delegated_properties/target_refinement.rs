@@ -2,9 +2,20 @@
 //! property's expected type and receiver substitutions.
 
 use super::DelegateGetValueTarget;
+use crate::libraries::GenericSig;
 use crate::symbol_resolver::GSigBinds;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyParamName};
+
+/// The declared bound of `ty`, when `ty` is one of the delegate call's own formals.
+pub(super) fn open_formal_bound(signature: &GenericSig, ty: Ty) -> Option<Ty> {
+    let name = ty.ty_param_name()?;
+    let index = signature
+        .formals
+        .iter()
+        .position(|formal| *formal == name)?;
+    signature.formal_bounds.get(index)?.first().copied()
+}
 
 impl DelegateGetValueTarget {
     pub(super) fn unbound_own_type_parameters(&self) -> Vec<TyParamName> {
