@@ -65,11 +65,19 @@ struct KObject {
 typedef struct KString {
     KObject object;
     uint64_t cursor;
-    /* A table of checkpoints (see `kt_string_checkpoints`) that bounds the walk of any lookup on
-       non-ASCII text, or NULL until a lookup far from every other known place builds it. It is a
-       reference the collector traces, written once with release ordering when complete. */
+    /* The side table of non-ASCII text (see `kt_string_checkpoints`): the string's kept hash, then
+       the checkpoints that bound the walk of any lookup. NULL until such a lookup, or the hash of a
+       long string, builds it. It is a reference the collector traces, published with release
+       ordering when complete. */
     KRef checkpoints;
 } KString;
+
+/* The hash kept for non-ASCII text, whose `cursor` is taken: its `hashCode` of `self` into `hash`
+   when one is kept. Only strings longer than a short constant keep one, so that hashing any other
+   reads a bounded number of bytes and allocates nothing. */
+bool kt_string_kept_long_hash(KRef self, uint32_t *hash);
+/* Keep `hash` as the `hashCode` of the non-ASCII string `self`, if it is long enough to. */
+void kt_string_keep_long_hash(KRef self, uint32_t hash);
 
 /* A `StringBuilder`: a growable UTF-8 buffer. `units_plus_one` and `cursor` serve it the way the
    same-named facts serve a string (`KObject.as.string.units_plus_one`, `KString.cursor`), but its
