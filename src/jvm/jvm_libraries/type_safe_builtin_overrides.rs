@@ -123,13 +123,13 @@ impl JvmLibraries {
         name: &str,
         descriptor: &str,
     ) -> Option<(TypeName, String)> {
-        if let Some((declaration, _)) = self.type_safe_builtin_declaration(owner, name, descriptor)
+        if let Some((declaration, ..)) = self.type_safe_builtin_declaration(owner, name, descriptor)
         {
             return Some((declaration, descriptor.to_owned()));
         }
         let erased = generic_erasure(descriptor).filter(|erased| erased != descriptor)?;
         let class = self.cp.find_name(owner)?;
-        let (declaration, _) = self.type_safe_builtin_declaration(owner, name, &erased)?;
+        let (declaration, ..) = self.type_safe_builtin_declaration(owner, name, &erased)?;
         let applied = self.type_safe_builtin_override_params(
             &class,
             &self.member_class_formal_bounds(&class),
