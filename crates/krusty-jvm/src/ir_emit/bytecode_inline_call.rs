@@ -2026,7 +2026,16 @@ impl Emitter<'_> {
                         inliner::non_local_return_name(node).and_then(Self::inlined_loop_jump);
                     match leaves {
                         Some((position, brk)) => {
-                            self.emit_inlined_loop_jump(position, brk, code);
+                            // A `break` or `continue` that runs `finally` copies ends the
+                            // locals the same way a return does.
+                            let start = code.bytes.len();
+                            if self.emit_inlined_loop_jump(position, brk, code) {
+                                if let (Ok(start), Ok(end)) =
+                                    (u16::try_from(start), u16::try_from(code.bytes.len()))
+                                {
+                                    finally_gaps.push(start..end);
+                                }
+                            }
                             jumped = true;
                         }
                         None => {
@@ -2122,12 +2131,22 @@ impl Emitter<'_> {
                 if let Some((start, length)) = segments.next() {
                     code.add_local_entry(start, length, local.slot, &name, &local.desc);
                 }
-                resumed.extend(segments.map(|(start, length)| {
-                    (start, length, local.slot, name.clone(), local.desc.clone())
+                resumed.extend(segments.map(|(resumes, length)| {
+                    (
+                        resumes,
+                        start,
+                        length,
+                        local.slot,
+                        name.clone(),
+                        local.desc.clone(),
+                    )
                 }));
             }
         }
-        for (start, length, slot, name, desc) in resumed.into_iter().rev() {
+        // The segments after a `finally` copy follow in the order they resume, the locals that
+        // resume together in the order they were declared.
+        resumed.sort_by_key(|(resumes, declared, ..)| (*resumes, *declared));
+        for (start, _, length, slot, name, desc) in resumed {
             code.add_local_entry(start, length, slot, &name, &desc);
         }
         left_by_lambda
