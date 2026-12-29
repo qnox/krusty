@@ -32,7 +32,7 @@ impl ProductionSignatureSemantics<'_> {
             call.type_arguments,
             alias.as_ref().map(|alias| {
                 let formals = crate::types::TyParamName::all(&alias.formals);
-                SamAliasApplication::new(alias.expansion, &formals, self.table.reference())
+                SamAliasApplication::new(alias.expansion, &formals, &self.table.reference())
             }),
         )?;
         Some(self.named_construction_result(
