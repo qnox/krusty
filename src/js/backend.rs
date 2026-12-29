@@ -121,7 +121,7 @@ fun box(): String {\n\
         let js = String::from_utf8(outputs[0].1.clone()).expect("utf8 javascript");
         assert_eq!(
             js,
-            "class Token {\n  constructor(v1) {\n    this.label = v1;\n  }\n}\nclass Item {\n  constructor() {\n  }\n}\nlet check = check$fir_4_0_3;\nfunction defineFunc() {\n  check = defineFunc$fir_5_0_2;\n}\nfunction box() {\n  $fir_inline$5_0:\n  while (true) {\n    check = defineFunc$fir_5_0_2$box$1;\n    break $fir_inline$5_0;\n  }\n  undefined;\n  return ((check)(new Token(\"t\")) ? \"OK\" : \"Fail\");\n}\nfunction defineFunc$fir_5_0_2(v0) {\n  return (() => {\n  return (v0 instanceof Item);\n})();\n}\nfunction check$fir_4_0_3(v0) {\n  return (() => {\n  return false;\n})();\n}\nfunction defineFunc$fir_5_0_2$box$1(v0) {\n  return (() => {\n  return (v0 instanceof Token);\n})();\n}\n"
+            "class Token {\n  constructor(v1) {\n    this.label = v1;\n  }\n}\nclass Item {\n  constructor() {\n  }\n}\nlet check = check$fir_4_0_3;\nfunction defineFunc() {\n  check = defineFunc$fir_5_0_2;\n}\nfunction box() {\n  $fir_inline$5_0:\n  while (true) {\n    check = defineFunc$fir_5_0_2$box$1;\n    break $fir_inline$5_0;\n  }\n  return ((check)(new Token(\"t\")) ? \"OK\" : \"Fail\");\n}\nfunction defineFunc$fir_5_0_2(v0) {\n  return (() => {\n  return (v0 instanceof Item);\n})();\n}\nfunction check$fir_4_0_3(v0) {\n  return (() => {\n  return false;\n})();\n}\nfunction defineFunc$fir_5_0_2$box$1(v0) {\n  return (() => {\n  return (v0 instanceof Token);\n})();\n}\n"
         );
     }
 

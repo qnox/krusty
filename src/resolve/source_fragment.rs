@@ -94,6 +94,7 @@ impl SourceFragmentMode {
     pub(in crate::resolve) fn settle_generated_class_names(
         self,
         file: &crate::ast::File,
+        converted_sam_operands: impl Iterator<Item = crate::ast::ExprId>,
         selected_function_value_conversions: &crate::fx_hash::HashMap<
             crate::ast::ExprId,
             (crate::types::Ty, crate::types::Ty, bool),
@@ -105,6 +106,7 @@ impl SourceFragmentMode {
             converted: selected_function_value_conversions
                 .keys()
                 .copied()
+                .chain(converted_sam_operands)
                 .collect(),
             contract_descriptions,
             name_reads: super::constant_evaluation::reference_name_reads(file, expr_lowers),

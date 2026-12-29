@@ -213,11 +213,17 @@ impl Checker<'_> {
             Some((signature, bindings, invariant_expected_result_constraints))
         };
 
+        // A level holds only what the written arguments apply to, so a declaration they rule out
+        // neither ends the walk there nor outranks one that fits.
+        let applies = |signature: &Signature, receiver: Ty| {
+            select_level(vec![signature.clone()], Some(receiver)).is_some()
+        };
+
         // Callable-reference arguments need an expected signature before their own resolution, but
         // that does not change the ordinary scope tower. Probe one candidate level at a time: each
-        // implicit receiver's members, its local extensions, then the other extensions applicable
-        // to it one scope level at a time, and only then package-level callables. Every provider
-        // supplies the same `FunctionInfo` structure here.
+        // implicit receiver's members, its local extensions, its member extensions, then the other
+        // extensions applicable to it one scope level at a time, and only then package-level
+        // callables. Every provider supplies the same `FunctionInfo` structure here.
         for receiver in self.implicit_receiver_types(scope) {
             let callables = self.stable_receiver_callables(receiver, name);
             let (members, extensions): (Vec<_>, Vec<_>) = callables
@@ -228,9 +234,14 @@ impl Checker<'_> {
             if let Some(selected) = select_level(self.visible_signatures(&members), None) {
                 return (!local_extensions_only).then_some(selected);
             }
-            let local = self.local_extension_level(scope, name, receiver);
+            let local = self.local_extension_level(scope, name, receiver, &applies);
             if let Some(selected) = select_level(local, Some(receiver)) {
                 return Some(selected);
+            }
+            let member_extensions =
+                self.maximal_member_extension_signatures(scope, receiver, name, &applies);
+            if let Some(selected) = select_level(member_extensions, Some(receiver)) {
+                return (!local_extensions_only).then_some(selected);
             }
             for level in extensions.chunk_by(|left, right| {
                 (left.scope_rung, left.scope_rank) == (right.scope_rung, right.scope_rank)
@@ -261,12 +272,13 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// The local extensions of the nearest block that declares any applying to `receiver`.
+    /// The local extensions of the nearest block that declares any the call applies to.
     fn local_extension_level(
         &self,
         scope: &CheckerScope<'_>,
         name: &str,
         receiver: Ty,
+        applies: &impl Fn(&Signature, Ty) -> bool,
     ) -> Vec<Signature> {
         let source = self.fed_source();
         self.lookup_local_fun_overload_rungs(scope, name)
@@ -285,10 +297,54 @@ impl Checker<'_> {
                                 |actual, expected| self.receiver_is_assignable(actual, expected),
                             )
                             .is_some()
+                            && applies(signature, receiver)
                     })
                     .collect::<Vec<_>>()
             })
             .find(|level| !level.is_empty())
             .unwrap_or_default()
+    }
+
+    /// The accessible member extensions of `receiver` the call applies to, ranked among
+    /// themselves as an ordinary member-extension call ranks them.
+    fn maximal_member_extension_signatures(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+        applies: &impl Fn(&Signature, Ty) -> bool,
+    ) -> Vec<Signature> {
+        let receivers = member_extension_selection::ordinary_dispatch_first(
+            scope,
+            self.implicit_receivers(scope),
+        );
+        let candidates =
+            member_extension_function_shapes_in(&self.fed_source(), &receivers, receiver, name)
+                .into_iter()
+                .filter(|shape| {
+                    // Accessible as the member it is, not as a file's extension.
+                    let candidate = &shape.diagnostic_candidate;
+                    self.receiver_callable_accessible(
+                        candidate.visibility,
+                        shape.owner,
+                        shape.dispatch_receiver.ty,
+                        candidate.callable.external_identity,
+                    )
+                })
+                .map(|shape| {
+                    let signature = signature_from_resolved_function(&shape.diagnostic_candidate);
+                    (shape.priority, signature)
+                })
+                .filter(|(_, signature)| applies(signature, receiver))
+                .collect::<Vec<_>>();
+        let maximal = member_extension_selection::maximal_member_extensions(
+            self,
+            &candidates,
+            |(priority, _)| *priority,
+        );
+        maximal
+            .into_iter()
+            .map(|index| candidates[index].1.clone())
+            .collect()
     }
 }

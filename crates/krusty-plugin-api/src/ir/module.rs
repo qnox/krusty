@@ -20,6 +20,7 @@ pub struct FileIr {
     /// offsets are measured in it.
     pub text: String,
     pub functions: Vec<FunctionIr>,
+    pub properties: Vec<PropertyIr>,
     pub classes: Vec<ClassIr>,
 }
 
@@ -79,6 +80,21 @@ pub struct ClassIr {
     pub modality: Modality,
     pub super_types: Vec<TypeIdentity>,
     pub functions: Vec<FunctionIr>,
+    pub properties: Vec<PropertyIr>,
+}
+
+/// A `val` or `var` with a backing field and the default accessors over it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyIr {
+    pub span: Span,
+    /// The declaration without its initializer, which kotlinc gives the default accessors.
+    pub accessors: Span,
+    pub name: String,
+    pub visibility: Visibility,
+    pub mutable: bool,
+    pub ty: TypeIdentity,
+    /// The backing field's initializer.
+    pub initializer: ExpressionIr,
 }
 
 /// A top-level function with a body.

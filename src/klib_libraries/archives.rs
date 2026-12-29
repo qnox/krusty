@@ -446,6 +446,13 @@ impl<'a> OpenedKlibLibraries<'a> {
         }
         let stock_only = stock_only_declarations(records)?;
         let mut inventory = PackageInventory::of_archives(indexes.iter().map(|index| &**index));
+        for record in records {
+            let manifest = record
+                .archive
+                .manifest()
+                .map_err(KlibLibrariesOpenError::Archive)?;
+            inventory.attach_forward_declarations(manifest.forward_declarations());
+        }
         // The serialized IR is what authenticates intrinsics and holds parameter defaults. A
         // package reads both when it is merged, so they are attached before anything merges one.
         let mut main_trees = Vec::with_capacity(records.len());

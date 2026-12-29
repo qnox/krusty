@@ -47,7 +47,64 @@ fn retain_rejections(
     }
 }
 
+/// The class a constructor header is still initializing, as the last rung of a bare call.
+pub(super) struct UnavailableCallRung<'a> {
+    pub(super) receivers: &'a [ImplicitReceiver],
+    pub(super) expected: Option<Ty>,
+    pub(super) span: Span,
+}
+
 impl Checker<'_> {
+    /// Select the class under construction once no other rung or callable form applied, so the
+    /// selection is reported as an instance access before the super call.
+    pub(super) fn call_unavailable_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call_args: CallArgs<'_>,
+        (callee, name): (ExprId, &str),
+        rung: UnavailableCallRung<'_>,
+        retained: &mut Option<ReceiverCallRejections>,
+    ) -> Option<Ty> {
+        // kotlinc ranks a receiver that is not available yet above a candidate whose arguments do
+        // not map, and below one that maps but has the wrong types: that candidate gives the
+        // diagnostic.
+        if retained
+            .as_ref()
+            .is_some_and(|rejected| !rejected.type_rejected_candidates().is_empty())
+        {
+            return None;
+        }
+        for receiver in rung.receivers.iter().copied() {
+            if let Some(ret) = self.this_member_call_ret(
+                scope,
+                call_args,
+                MemberCallTowerRung::implicit(receiver),
+                name,
+                rung.expected,
+                retained,
+            ) {
+                return Some(ret);
+            }
+            match self.record_implicit_callable_property_read(scope, callee, name, receiver) {
+                Ok(Some(ty)) => {
+                    if let Some(ret) = self.record_invoke_or_report(
+                        scope,
+                        call_args,
+                        callee,
+                        ty,
+                        rung.span,
+                        CallResultConstraint::direct(rung.expected),
+                    ) {
+                        return Some(ret);
+                    }
+                }
+                Ok(None) => {}
+                Err(()) => return Some(Ty::Error),
+            }
+        }
+        None
+    }
+
     /// Commit the call to the hidden member a receiver rung retained, reporting the access.
     pub(super) fn commit_unseen_member_call(
         &mut self,
