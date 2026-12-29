@@ -10,6 +10,9 @@
 //!   or the companion's name, or implied by a companion member or extension) from the entries'
 //!   arguments and bodies and the enum class's own property initializers and `init` blocks.
 //!   Constructors are not part of that init section, so a companion use there is not reported.
+//!   As in `FirEnumCompanionInEnumConstructorCallChecker`, a use is a call, property read or
+//!   operator applied to the companion object. Naming it as a value or before `::`, calling a
+//!   static member or a property's value through it, and assigning a property are not reported.
 //!
 //! The code that runs during initialization is the code evaluated in place: expressions, the bodies
 //! of anonymous objects (their property initializers and `init` blocks) and lambdas whose callee
@@ -18,9 +21,12 @@
 
 use std::collections::BTreeSet;
 
-use super::{Checker, ExprLowering};
+use super::expression_qualifiers::QualifierBinding;
+use super::{
+    Checker, CheckerScope, ExprLowering, ImplicitPropertyWriteTarget, ResolvedCall, StmtLowering,
+};
 use crate::ast::{
-    ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, PropDecl, Stmt, StmtId,
+    BinOp, ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, PropDecl, Stmt, StmtId,
 };
 use crate::contracts::Effect;
 use crate::diag::Span;
@@ -62,6 +68,14 @@ struct Found {
     access: Access,
 }
 
+/// Whether `op` applies no function to its left operand: kotlinc reports no companion read there.
+fn compares_identity_or_joins(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Eq | BinOp::Ne | BinOp::RefEq | BinOp::RefNe | BinOp::And | BinOp::Or
+    )
+}
+
 struct Walk<'c, 'a> {
     checker: &'c Checker<'a>,
     enum_class: TypeName,
@@ -71,18 +85,28 @@ struct Walk<'c, 'a> {
     /// initializers belong to the init section for entries only: it is built where it is
     /// instantiated, not where it is declared.
     companion_in_section: bool,
+    /// Callees whose call has already decided what they read.
+    callees: crate::fx_hash::HashSet<ExprId>,
     found: Vec<Found>,
     seen: BTreeSet<(u32, u32)>,
 }
 
 impl Checker<'_> {
-    /// Report the entries and the companion object of enum `class` that its initialization code
-    /// reads before they exist.
-    pub(super) fn check_uninitialized_enum_accesses(
+    /// Check the entry constructor calls of enum `class`, then report the entries and the companion
+    /// object that its initialization code reads before they exist.
+    pub(super) fn check_enum_entry_initialization(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: &ClassDecl,
+        declaration: DeclId,
         owner: Option<TypeName>,
+        default_owned_class: bool,
     ) {
+        self.check_enum_entry_constructors(scope, class, declaration, owner, default_owned_class);
+        self.check_uninitialized_enum_accesses(class, owner);
+    }
+
+    fn check_uninitialized_enum_accesses(&mut self, class: &ClassDecl, owner: Option<TypeName>) {
         // A fragment that released its neighbours' syntax keeps no bodies to walk, and an
         // inference-only pass checks no initialization code.
         if self.fragment.has_released_syntax() || self.inference_only {
@@ -102,6 +126,7 @@ impl Checker<'_> {
             companion,
             context: InitContext::Instance,
             companion_in_section: true,
+            callees: Default::default(),
             found: Vec::new(),
             seen: BTreeSet::new(),
         };
@@ -220,6 +245,7 @@ impl Walk<'_, '_> {
 
     fn statement(&mut self, statement: StmtId) {
         let file = self.checker.file;
+
         match file.stmt(statement) {
             Stmt::LocalFun(_) => return,
             Stmt::LocalClass(class) => {
@@ -228,6 +254,14 @@ impl Walk<'_, '_> {
                 self.companion_in_section = section;
                 return;
             }
+            _ => {}
+        }
+        match file.stmt(statement) {
+            Stmt::AssignIndex { array, .. } => self.receiver(*array),
+            Stmt::CompoundAssign { target, .. } => self.receiver(*target),
+            Stmt::ForEach { iterable, .. } => self.receiver(*iterable),
+            // `name++` reads the property it writes without an expression for the read.
+            Stmt::IncDec { .. } => self.implicit_increment(statement),
             _ => {}
         }
         let mut children = Vec::new();
@@ -267,23 +301,128 @@ impl Walk<'_, '_> {
                 );
             }
         }
-        if !self.context.is_init_section() || !self.companion_in_section {
-            return;
+        match checker.file.expr(expression) {
+            // `::member` names the companion without reading it.
+            Expr::CallableRef { .. } => return,
+            // A callee is the receiver of its call, which decides for both.
+            Expr::Member { receiver, .. } if !self.callees.contains(&expression) => {
+                self.member_read(expression, *receiver)
+            }
+            Expr::Call { callee, .. } => self.call(expression, *callee),
+            Expr::ExtensionAccess { receiver, .. } => self.receiver(*receiver),
+            Expr::Binary { op, lhs, .. } if !compares_identity_or_joins(*op) => self.receiver(*lhs),
+            Expr::Unary { operand, .. } => self.receiver(*operand),
+            Expr::Index { array, .. } => self.receiver(*array),
+            Expr::RangeTo { lo, .. } => self.receiver(*lo),
+            Expr::InRange { start, .. } => self.receiver(*start),
+            _ => {}
         }
-        let Some(companion) = self.companion else {
-            return;
-        };
-        let singleton = match checker.expr_lowers.get(&expression) {
-            Some(ExprLowering::SingletonValue(singleton)) => Some(singleton),
-            _ => None,
-        }
-        .or_else(|| {
-            checker
+        if self.reads_companion_here()
+            && !self.callees.contains(&expression)
+            && checker
                 .implicit_receiver_selections
                 .get(&expression)
                 .and_then(|selection| selection.singleton.as_ref())
-        });
-        if singleton.is_some_and(|singleton| singleton.classifier == companion) {
+                .is_some_and(|singleton| Some(singleton.classifier) == self.companion)
+        {
+            self.record(self.access_span(expression), Access::Companion);
+        }
+    }
+
+    fn call(&mut self, call: ExprId, callee: ExprId) {
+        // A static member (`values()`, `valueOf`) dispatches on no object.
+        if matches!(
+            self.checker.resolved_calls.get(&call),
+            Some(ResolvedCall::Companion(member)) if member.singleton_dispatch.is_none()
+        ) {
+            self.callees.insert(callee);
+            return;
+        }
+        // Calling a property's value, as `companion.property()` does, is no companion read in
+        // kotlinc.
+        if matches!(
+            self.checker.expr_lowers.get(&callee),
+            Some(
+                ExprLowering::MemberPropertyRead { .. }
+                    | ExprLowering::AssociatedPropertyRead { .. }
+                    | ExprLowering::ClassifierPropertyRead { .. }
+            )
+        ) {
+            self.callees.insert(callee);
+            return;
+        }
+        let Expr::Member { receiver, .. } = self.checker.file.expr(callee) else {
+            self.receiver(callee);
+            return;
+        };
+        self.callees.insert(callee);
+        self.receiver(*receiver);
+    }
+
+    /// `receiver.name` read as a value. A constant or property selected through the enum's or the
+    /// companion's name never types that name as a value, so the recorded qualifier decides.
+    fn member_read(&mut self, read: ExprId, receiver: ExprId) {
+        let through_companion_property = matches!(
+            self.checker.expr_lowers.get(&read),
+            Some(
+                ExprLowering::AssociatedPropertyRead { owner, .. }
+                    | ExprLowering::ClassifierPropertyRead { owner, .. }
+            ) if Some(*owner) == self.companion
+        );
+        let constant = self.checker.resolved_constants.contains_key(&read)
+            && self
+                .checker
+                .bound_qualifier_segment(receiver)
+                .is_some_and(|segment| {
+                    matches!(segment.binding, QualifierBinding::Classifier(named)
+                        if named == self.enum_class || Some(named) == self.companion)
+                });
+        if through_companion_property || constant {
+            if self.reads_companion_here() {
+                self.record(self.access_span(receiver), Access::Companion);
+            }
+        } else {
+            self.receiver(receiver);
+        }
+    }
+
+    fn implicit_increment(&mut self, statement: StmtId) {
+        let Some(StmtLowering::ImplicitPropertyWrite(target)) =
+            self.checker.stmt_lowers.get(&statement)
+        else {
+            return;
+        };
+        let (ImplicitPropertyWriteTarget::Member { receiver, .. }
+        | ImplicitPropertyWriteTarget::Extension { receiver, .. }) = target.as_ref();
+        if self.reads_companion_here()
+            && receiver
+                .singleton
+                .as_ref()
+                .is_some_and(|singleton| Some(singleton.classifier) == self.companion)
+        {
+            self.record(
+                self.checker.file.stmt_spans[statement.0 as usize],
+                Access::Companion,
+            );
+        }
+    }
+
+    fn reads_companion_here(&self) -> bool {
+        self.context.is_init_section() && self.companion_in_section
+    }
+
+    /// `expression` is what a call, property read or operator is applied to. Naming the companion
+    /// object there reads it; naming it as a value, such as an argument, is not reported.
+    fn receiver(&mut self, expression: ExprId) {
+        if !self.reads_companion_here() {
+            return;
+        }
+        let denotes_companion = matches!(
+            self.checker.expr_lowers.get(&expression),
+            Some(ExprLowering::SingletonValue(singleton))
+                if Some(singleton.classifier) == self.companion
+        );
+        if denotes_companion {
             self.record(self.access_span(expression), Access::Companion);
         }
     }
@@ -291,6 +430,14 @@ impl Walk<'_, '_> {
     /// The name an access is reported on: a call's callee, a member access's selected name.
     fn access_span(&self, expression: ExprId) -> Span {
         let checker = self.checker;
+        // The read `target op= value` makes is reported on the written target.
+        if let Some(&span) = checker
+            .file
+            .compound_assignment_read_spans
+            .get(&expression.0)
+        {
+            return span;
+        }
         match checker.file.expr(expression) {
             Expr::Call { callee, .. } => checker.callee_name_span(*callee),
             _ => checker.callee_name_span(expression),
