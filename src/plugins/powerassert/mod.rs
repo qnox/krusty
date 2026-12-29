@@ -318,8 +318,9 @@ fn transform_call(
         IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
+            type_operand,
             ..
-        } if matches!(ir.exprs[arg as usize], IrExpr::Const(_)) => arg,
+        } if type_operand == Ty::nullable(Ty::String) => arg,
         _ => message,
     });
     let written = match written {

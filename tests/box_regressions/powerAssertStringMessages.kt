@@ -59,6 +59,11 @@ fun box(): String {
     here(msg = variable, cond = a == 21)
     here(msg = variable.trim(), cond = a == 22)
     here(msg = "c" + next(), cond = a == next())
+    elsewhere(a == 23, variable)
+    elsewhere(a == 24, "m${next()}")
+    elsewhere(msg = "q" + next(), cond = a == next())
+    elsewhere(a == 25, "r" + next())
+    elsewhere(a == 26, variable.trim())
     val expected =
         "[literal\nhere(a == 2, \"literal\")\n     | |\n     | false\n     1\n]" +
             "[variable\nhere(a == 3, variable)\n     | |\n     | false\n     1\n]" +
@@ -80,6 +85,10 @@ fun box(): String {
             "(next)[t 7\nhere(msg = \"t \${next()}\", cond = a == 20)\n                                 |\n                                 false\n]" +
             "[variable\nhere(msg = variable, cond = a == 21)\n                            |\n                            false\n]" +
             "[variable\nhere(msg = variable.trim(), cond = a == 22)\n                                   |\n                                   false\n]" +
-            "(next)(next)[c7\nhere(msg = \"c\" + next(), cond = a == next())\n                                |\n                                false\n]"
+            "(next)(next)[c7\nhere(msg = \"c\" + next(), cond = a == next())\n                                |\n                                false\n]<variable\nelsewhere(a == 23, variable)\n          | |\n          | false\n          1\n>" +
+            "(next)<m7\nelsewhere(a == 24, \"m\${next()}\")\n          | |\n          | false\n          1\n>" +
+            "(next)(next)<q7\nelsewhere(msg = \"q\" + next(), cond = a == next())\n                                     |\n                                     false\n>" +
+            "<\nelsewhere(a == 25, \"r\" + next())\n          | |\n          | false\n          1\n>" +
+            "<\nelsewhere(a == 26, variable.trim())\n          | |\n          | false\n          1\n>"
     return if (log == expected) "OK" else "FAIL: " + log
 }
