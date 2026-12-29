@@ -16,9 +16,22 @@ use crate::ir::Callee;
 
 /// The most expressions a function's body may have to be expanded at each of its calls.
 const EXPANDED_BODY_NODES: usize = 24;
-/// The largest body expanded because it has a single call site: the original stays, but its
-/// allocations then belong to its one caller.
+/// The most expressions one caller receives from functions expanded only because it is their
+/// single call site. The original stays, so such a copy is worth its compile time only where the
+/// caller gains objects it can see; without a bound, a function that calls many of them grows until
+/// compiling it dominates the build.
 const SINGLE_CALL_BODY_NODES: usize = 600;
+/// The most expressions one caller receives from all the calls expanded into it. A backend's
+/// register allocation grows faster than linearly with the size of one function.
+const CALLER_GROWTH_NODES: usize = 2000;
+
+/// A function a call may expand.
+#[derive(Clone, Copy)]
+struct Expandable {
+    body: ExprId,
+    /// Expandable only as its single call site, so bounded by [`SINGLE_CALL_BODY_NODES`].
+    single_call_only: bool,
+}
 
 impl IrFile {
     /// Expand every call of a small same-file function in place. Returns how many it expanded.
@@ -41,23 +54,28 @@ impl IrFile {
                 continue;
             }
             let holders = self.ref_holder_slots(body);
-            let allocated = super::exact_local_calls::allocated_slots(self, body);
-            for site in self.call_sites_in(body) {
-                if matches!(self.expr(site), IrExpr::New { .. }) {
-                    if self.expand_construction(
-                        site,
-                        &mut next_temporary,
-                        not_allocatable,
-                        &holders,
-                    ) {
-                        expanded += 1;
-                    }
-                    continue;
+            let (constructions, calls): (Vec<ExprId>, Vec<ExprId>) = self
+                .call_sites_in(body)
+                .into_iter()
+                .partition(|&site| matches!(self.expr(site), IrExpr::New { .. }));
+            // Constructions first, so a call sees which of its operands the caller allocates.
+            for site in constructions {
+                if self.expand_construction(site, &mut next_temporary, not_allocatable, &holders) {
+                    expanded += 1;
                 }
+            }
+            let allocated = super::exact_local_calls::allocated_slots(self, body);
+            let mut single_call_budget = SINGLE_CALL_BODY_NODES;
+            let mut growth_budget = CALLER_GROWTH_NODES;
+            for site in calls {
                 let Some((function, operands)) = self.known_target(site) else {
                     continue;
                 };
-                let Some(&inner) = candidates.get(&function) else {
+                let Some(&Expandable {
+                    body: inner,
+                    single_call_only,
+                }) = candidates.get(&function)
+                else {
                     continue;
                 };
                 let target = &self.functions[function as usize];
@@ -73,6 +91,26 @@ impl IrFile {
                         .is_some_and(|class| self.classes[class as usize].is_value)
                 }) {
                     continue;
+                }
+                let mut nodes = HashSet::default();
+                crate::inline_expansion::mark_subtree(self, inner, &mut nodes);
+                let charge = nodes.len();
+                if charge > growth_budget {
+                    continue;
+                }
+                if single_call_only {
+                    let exposes_objects = operands
+                        .iter()
+                        .any(|&operand| self.is_allocated_here(operand, &allocated))
+                        || nodes.iter().any(|&node| {
+                            matches!(
+                                self.expr(node),
+                                IrExpr::New { .. } | IrExpr::Allocation { .. }
+                            )
+                        });
+                    if !exposes_objects || charge > single_call_budget {
+                        continue;
+                    }
                 }
                 let statement = self.functions[function as usize].ret == crate::types::Ty::Unit;
                 let mut operands = operands;
@@ -117,6 +155,10 @@ impl IrFile {
                 };
                 self.inline_regions.insert(site);
                 self.mark_inline_result_boundary(site);
+                growth_budget -= charge;
+                if single_call_only {
+                    single_call_budget -= charge;
+                }
                 expanded += 1;
             }
         }
@@ -127,9 +169,23 @@ impl IrFile {
     /// allocation, or a local that holds one.
     fn is_known_non_null(&self, caller: usize, value: ExprId, allocated: &HashSet<u32>) -> bool {
         match self.expr(value) {
+            IrExpr::GetValue(0) => {
+                self.functions[caller].dispatch_receiver.is_some()
+                    || self.is_allocated_here(value, allocated)
+            }
+            _ => self.is_allocated_here(value, allocated),
+        }
+    }
+
+    /// Whether `value` is an object its function allocates: an allocation, a block producing one,
+    /// or a local that holds one.
+    fn is_allocated_here(&self, value: ExprId, allocated: &HashSet<u32>) -> bool {
+        match self.expr(value) {
             IrExpr::Allocation { .. } => true,
-            IrExpr::GetValue(slot) if allocated.contains(slot) => true,
-            IrExpr::GetValue(0) => self.functions[caller].dispatch_receiver.is_some(),
+            IrExpr::Block {
+                value: Some(value), ..
+            } => self.is_allocated_here(*value, allocated),
+            IrExpr::GetValue(slot) => allocated.contains(slot),
             _ => false,
         }
     }
@@ -404,11 +460,10 @@ impl IrFile {
         }
     }
 
-    /// The functions a call may expand, with the body expression each is copied from: a body of at
-    /// most [`EXPANDED_BODY_NODES`] expressions that calls no function of this file by
-    /// `Callee::Local` (so one round of expansion is the whole expansion), is not suspend, and is
-    /// no `tailrec` loop.
-    fn expandable_functions(&self) -> HashMap<u32, ExprId> {
+    /// The functions a call may expand: a body of at most [`EXPANDED_BODY_NODES`] expressions that
+    /// calls no function of this file by `Callee::Local` (so one round of expansion is the whole
+    /// expansion), or a function with a single call site; neither suspend nor a `tailrec` loop.
+    fn expandable_functions(&self) -> HashMap<u32, Expandable> {
         let suspend: HashSet<u32> = self.suspend_funs.iter().copied().collect();
         let call_counts = self.known_call_counts();
         let mut candidates = HashMap::default();
@@ -441,12 +496,8 @@ impl IrFile {
             let mut nodes = HashSet::default();
             crate::inline_expansion::mark_subtree(self, body, &mut nodes);
             let single_call = call_counts.get(&(index as u32)) == Some(&1);
-            let limit = if single_call {
-                SINGLE_CALL_BODY_NODES
-            } else {
-                EXPANDED_BODY_NODES
-            };
-            if nodes.len() > limit {
+            let small = nodes.len() <= EXPANDED_BODY_NODES;
+            if !small && !single_call {
                 continue;
             }
             let calls_local = nodes.iter().any(|&node| {
@@ -470,7 +521,13 @@ impl IrFile {
                     .is_some_and(|(target, _)| target == index as u32)
             });
             if !calls_itself && (single_call || !calls_local) {
-                candidates.insert(index as u32, body);
+                candidates.insert(
+                    index as u32,
+                    Expandable {
+                        body,
+                        single_call_only: !small || calls_local,
+                    },
+                );
             }
         }
         candidates
@@ -506,5 +563,78 @@ impl IrFile {
             .collect();
         sites.sort_unstable();
         sites
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fir_lower::single_source_lowering::lower_single_source_with_jvm_stdlib;
+
+    fn expanded(source: &str) -> IrFile {
+        let mut ir = lower_single_source_with_jvm_stdlib(source, "KnownCallExpansion");
+        let none = vec![false; ir.classes.len()];
+        ir.expand_known_calls(&none);
+        ir
+    }
+
+    /// The functions `function` still calls by name, one entry per call.
+    fn calls_left(ir: &IrFile, function: &str) -> usize {
+        let index = ir
+            .functions
+            .iter()
+            .position(|f| f.name == function)
+            .unwrap();
+        let body = ir.functions[index].body.unwrap();
+        ir.call_sites_in(body)
+            .into_iter()
+            .filter(|&site| ir.known_target(site).is_some())
+            .count()
+    }
+
+    #[test]
+    fn a_single_call_that_exposes_no_object_keeps_its_call() {
+        let ir = expanded(
+            "fun total(n: Int): Int { var s = 0; var i = 0; \
+             while (i < n) { s += i * 3 + i / 2; i += 1 }; return s }\n\
+             fun run(): Int = total(10)\n",
+        );
+        assert_eq!(calls_left(&ir, "run"), 1);
+    }
+
+    #[test]
+    fn copies_of_small_functions_stop_at_the_callers_growth_budget() {
+        let mut source = String::new();
+        let mut calls = String::from("fun run(): Int { var t = 0\n");
+        for i in 0..400 {
+            source += &format!("fun f{i}(n: Int): Int = n * {i} + n / 3\n");
+            calls += &format!("t += f{i}({i})\n");
+        }
+        source += &calls;
+        source += "return t }\n";
+        let ir = expanded(&source);
+        let left = calls_left(&ir, "run");
+        assert!((1..400).contains(&left), "{left} of the 400 calls are left");
+    }
+
+    #[test]
+    fn single_call_copies_stop_at_the_callers_budget() {
+        let mut source = String::from("class P(var a: Int, var b: Int)\n");
+        let mut calls = String::from("fun run(): Int { var t = 0\n");
+        for i in 0..100 {
+            source += &format!(
+                "fun f{i}(n: Int): Int {{ val p = P(n, {i}); p.a += g{i}(n); return p.a * p.b }}\n\
+                 fun g{i}(n: Int): Int = n * {i}\n"
+            );
+            calls += &format!("t += f{i}({i})\n");
+        }
+        source += &calls;
+        source += "return t }\n";
+        let ir = expanded(&source);
+        let left = calls_left(&ir, "run");
+        assert!(
+            (50..100).contains(&left),
+            "{left} of the 100 calls are left"
+        );
     }
 }
