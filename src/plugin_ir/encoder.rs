@@ -141,6 +141,7 @@ impl<'p> ModuleIrEncoder<'p> {
                     modality: header.modality,
                     super_types: header.super_types,
                     functions: member_fns,
+                    properties: Vec::new(),
                 });
                 meta_classes.push(EncodedClass {
                     classifier: class.classifier,
@@ -313,6 +314,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     package,
                     text: kotlinc_text(source.text),
                     functions: Vec::new(),
+                    properties: Vec::new(),
                     classes: Vec::new(),
                 },
                 raw_text: source.text.to_string(),

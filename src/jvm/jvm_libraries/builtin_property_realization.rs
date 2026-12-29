@@ -69,10 +69,12 @@ impl JvmLibraries {
             (getter.physical_name().to_owned(), getter.descriptor.clone());
         let return_value_status = function.flags.return_value_status;
         let visibility = function.visibility;
+        let overrides = self.overrides_superclass_function(owner, &physical_name, &descriptor);
         functions.overloads.retain(|candidate| {
             !candidate.callable.params.is_empty()
                 || candidate.callable.physical_name() != physical_name
                 || candidate.callable.descriptor != descriptor
+                || (overrides && candidate.flags.realizes_kotlin_property)
         });
         Some(PropertyInfo {
             stores_backing_field: false,

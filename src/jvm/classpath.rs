@@ -77,7 +77,6 @@ use self::method_body_cache::{
     global_entry_body_cache, global_entry_class_bodies_cache, BodyCache, ClassBodiesCache,
 };
 pub use self::process_caches::forget_entries;
-pub(in crate::jvm) use self::process_caches::track as track_process_cache;
 use self::process_caches::EntryCache;
 use self::property_access::*;
 use self::value_class_erasure::metadata_value_class_underlying;
@@ -788,10 +787,9 @@ pub struct ExtCandidate {
     /// the bytecode inliner can splice it, but the resolver admits it only for inline-only selection,
     /// never as a callable (an `invokestatic` to a package-private method would `IllegalAccessError`).
     pub public: bool,
-    /// This physical callable comes from the JVM library paired with the selected common KLIB.
-    /// Only that pairing may actualize a common declaration identity; another jar with the same
-    /// owner or method shape remains unrelated.
-    pub(super) paired_common: bool,
+    /// This physical callable comes from the compiler's stdlib. Only its declarations are compiler
+    /// operations; another jar with the same owner or method shape remains unrelated.
+    pub(super) compiler_stdlib: bool,
     /// The public multifile facade a non-public candidate's part names in its own Kotlin metadata
     /// (`@Metadata.xs`), where kotlinc reflects the function. `None` for a public candidate, whose
     /// owner is the facade already.
@@ -1343,11 +1341,11 @@ impl Classpath {
         self.common_expectation_klib.clone()
     }
 
-    /// Whether `internal` is supplied by the JVM stdlib entry whose sibling common KLIB was selected
-    /// for this classpath. This is dependency provenance, not an owner-name test: a copied or
-    /// shadowing jar cannot actualize identities from a different library's KLIB.
-    pub(super) fn common_metadata_owns(&self, internal: TypeName) -> bool {
-        let Some(expected) = self.paired_stdlib_entry() else {
+    /// Whether `internal` is supplied by the entry whose declarations are the compiler's stdlib.
+    /// This is dependency provenance, not an owner-name test: a copied or shadowing jar cannot
+    /// claim the compiler operations or common identities of the selected stdlib.
+    pub(super) fn compiler_stdlib_owns(&self, internal: TypeName) -> bool {
+        let Some(expected) = self.builtins_stdlib_entry() else {
             return false;
         };
         let physical = super::jvm_class_map::to_jvm_type_name(internal);
@@ -1363,11 +1361,11 @@ impl Classpath {
 
     /// Declaration evidence from the selected stdlib itself, independent of ordinary alias lookup
     /// priority. A shadowing dependency's same-named alias cannot change a compiler realization.
-    pub(super) fn paired_stdlib_type_alias_expansion(
+    pub(super) fn stdlib_type_alias_expansion(
         &self,
         identity: TypeName,
     ) -> Option<crate::libraries::AliasExpansion> {
-        let entry = self.paired_stdlib_entry()?;
+        let entry = self.builtins_stdlib_entry()?;
         let aliases = self.entry_package_types(entry, identity.namespace());
         if self.class_load_error.borrow().is_some() {
             return None;
@@ -1979,7 +1977,7 @@ impl Classpath {
         let mut visited = crate::fx_hash::HashSet::default();
         visited.insert(root);
         while let Some((current, ci)) = cur.take() {
-            let paired_common = self.common_metadata_owns(current);
+            let compiler_stdlib = self.compiler_stdlib_owns(current);
             for m in &ci.methods {
                 // Static methods of this name only — never `<init>`/`<clinit>` (the eager scan excluded
                 // `<`-prefixed names; a real call name never starts with `<`, so this only hardens the path).
@@ -1999,7 +1997,7 @@ impl Classpath {
                     ret_desc,
                     signature: m.signature.clone(),
                     public: root_public && m.is_public(),
-                    paired_common,
+                    compiler_stdlib,
                     facade: if root_public && m.is_public() {
                         None
                     } else {
@@ -3063,7 +3061,7 @@ impl Classpath {
                 break;
             }
             let Some(ci) = self.find_name(cn) else { break };
-            let paired_common = self.common_metadata_owns(cn);
+            let compiler_stdlib = self.compiler_stdlib_owns(cn);
             for m in &ci.methods {
                 if !m.is_static() || m.name.starts_with('<') {
                     continue;
@@ -3085,7 +3083,7 @@ impl Classpath {
                     ret_desc,
                     signature: m.signature.clone(),
                     public,
-                    paired_common,
+                    compiler_stdlib,
                     facade: if public {
                         None
                     } else {
@@ -4148,7 +4146,7 @@ mod fq_tests {
             ret_desc: "Ljava/util/List;".to_string(),
             signature: None,
             public: true,
-            paired_common: false,
+            compiler_stdlib: false,
             facade: None,
         };
 
@@ -4177,7 +4175,7 @@ mod fq_tests {
             ret_desc: "I".to_string(),
             signature: None,
             public: true,
-            paired_common: false,
+            compiler_stdlib: false,
             facade: None,
         });
         members

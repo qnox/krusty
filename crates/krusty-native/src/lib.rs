@@ -19,6 +19,7 @@
 //! generator whose objects it links follows.
 
 mod associated_objects;
+pub mod bitcode;
 mod c_abi;
 mod captures;
 pub mod cinterop;
@@ -35,6 +36,8 @@ mod platform_libraries;
 mod prebuilt;
 mod runtime;
 mod runtime_quirks;
+#[cfg(test)]
+mod runtime_state;
 mod symbols;
 
 #[cfg(feature = "test-support")]
