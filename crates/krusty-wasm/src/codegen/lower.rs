@@ -49,6 +49,7 @@ mod objects;
 mod scalar_instructions;
 mod scalar_value_classes;
 mod shared_cells;
+mod singleton_getters;
 mod string_builders;
 mod string_slices;
 pub(super) use shared_cells::cell_reference;

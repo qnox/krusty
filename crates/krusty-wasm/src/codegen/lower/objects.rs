@@ -20,7 +20,6 @@ use krusty::ir::{
     Callee, ClassId, CtorDelegateTarget, FunId, IrExpr, IrFile, IrLocalPropertyLayout,
     IrSuperCallKind, IrTypeOp, IrVirtualTarget,
 };
-use krusty::kotlin_version::{KotlincPlatform, Quirk};
 use krusty::types::{Ty, TyKind, TypeName};
 
 use super::super::super::encode::{
@@ -301,7 +300,7 @@ impl Body<'_> {
     }
 
     /// Push a new instance of `class`: its identity hash, and every field at its default value.
-    fn allocate(&mut self, class: ClassId) -> Result<(), Unsupported> {
+    pub(super) fn allocate(&mut self, class: ClassId) -> Result<(), Unsupported> {
         let classes = self
             .classes
             .ok_or_else(|| "an object of a class declared in another file".to_string())?;
@@ -2112,73 +2111,7 @@ pub(super) fn define_class_functions(
                     ))
                 }
             };
-            let started = (!ir.reference.has_on(
-                Quirk::WasmReentersSingletonConstruction,
-                KotlincPlatform::WasmJs,
-            ))
-            .then(|| module.global(ValType::I32));
-            let mut body = Body::new(
-                context,
-                module,
-                runtime,
-                &[],
-                krusty::fx_hash::HashMap::default(),
-                Ty::Unit,
-            );
-            // A companion's getter is its owner's initialization: the owner's superclasses
-            // initialize first, then the companion's own superclasses, then the companion. The
-            // owner itself is in progress here, so the companion's chain does not re-enter it.
-            let owner = class
-                .is_companion
-                .then(|| {
-                    ir.classes
-                        .iter()
-                        .position(|owner| owner.companion_class == Some(class.fq_name_id()))
-                })
-                .flatten()
-                .map(|owner| owner as ClassId);
-            if let Some(owner) = owner {
-                body.check_failed_class_initialization(owner)?;
-                body.return_current_companion_during_statics(owner, singleton.global);
-            }
-            // A direct use of an enum's companion first runs the enum's guarded initializer.
-            // That initializer reaches this getter again after constructing the constants.
-            let activation_owner = match owner {
-                Some(owner) if body.run_enum_initializer(owner)? => None,
-                owner => owner,
-            };
-            // A recursive getter returns the same slot. Mark activation before it can call a
-            // superclass or superinterface, while that slot is still unpublished.
-            if let Some(started) = started {
-                body.code
-                    .global_get(started)
-                    .op(EQZ32)
-                    .if_(BlockType::Empty);
-                body.code.i32_const(1).global_set(started);
-            } else {
-                body.code
-                    .global_get(singleton.global)
-                    .ref_is_null()
-                    .if_(BlockType::Empty);
-            }
-            body.guard_class_initialization(owner, Some(singleton.global), |body| {
-                for activated in activation_owner.into_iter().chain([id]) {
-                    body.activate_class_fully(activated, activation_owner)?;
-                }
-                body.allocate(id)?;
-                body.code
-                    .global_set(singleton.global)
-                    .global_get(singleton.global)
-                    .call(constructor);
-                if let Some(owner) = activation_owner {
-                    body.initialize_statics_after_companion_of(owner)?;
-                }
-                Ok(())
-            })?;
-            body.code.end().global_get(singleton.global);
-            let (code, locals) = body.finish();
-            let ty = module.func_type(Vec::new(), vec![REFERENCE]);
-            module.define(singleton.getter, Function { ty, locals, code });
+            super::singleton_getters::define(context, module, runtime, id, singleton, constructor)?;
         }
     }
     for &(accessor, function, ty) in &classes.accessors {
@@ -2528,7 +2461,7 @@ fn define(
 }
 
 impl Body<'_> {
-    fn finish(self) -> (Code, Vec<ValType>) {
+    pub(super) fn finish(self) -> (Code, Vec<ValType>) {
         (self.code, self.locals)
     }
 

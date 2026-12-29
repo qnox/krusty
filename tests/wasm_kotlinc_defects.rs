@@ -22,6 +22,8 @@
 //! `WasmSafeCallAlsoReboxesPrimitive` (a nullable primitive safe call through `also` re-boxes its
 //! returned integer), and `GenericNumberAssertionChecksExactWrapper` (`f<T>()!!` of a `Long` read
 //! as `Int` throws).
+//! `WasmPublishesObjectWhoseInitializerFailed` (an object whose initializer threw answers its
+//! half-built instance to the next read).
 //! `wasmThrowableCapturesJavaScriptHostFrames` observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
@@ -157,7 +159,18 @@ const DEFECTS: &[WasmDefect] = &[
         observed: Observed::Throws("kotlin.ClassCastException"),
         targets: BOTH,
     },
+    WasmDefect {
+        stem: "wasmObjectWhoseInitializerFailed",
+        source: OBJECT_WHOSE_INITIALIZER_FAILED,
+        observed: Observed::Answer("failed, 0, 5, failed, 0"),
+        targets: BOTH,
+    },
 ];
+
+const OBJECT_WHOSE_INITIALIZER_FAILED: &str =
+    include_str!("kotlinc_defects/objectWhoseInitializerFailed.kt");
+const COMPANION_WHOSE_INITIALIZER_FAILED: &str =
+    include_str!("kotlinc_defects/companionWhoseInitializerFailed.kt");
 
 fn compilation_target(target: WasmTarget) -> CompilationTarget {
     match target {
@@ -195,6 +208,97 @@ fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
     for &target in defect.targets {
         reproduces(&defect, target);
     }
+}
+
+/// A companion object whose initializer threw fails its class for good from Kotlin 2.5. Before,
+/// the next read answered the half-built companion, as an object declaration's still does.
+#[test]
+fn a_failed_companion_initializer_follows_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (
+            KotlinVersion::V2_4_21,
+            Observed::Answer(
+                "IllegalStateException:class companion|0|built\
+                 |IllegalStateException:interface companion|0\
+                 |IllegalStateException:superclass companion|built",
+            ),
+        ),
+        (
+            KotlinVersion::V2_5_0,
+            Observed::Answer(
+                "ExceptionInInitializerError:null:class companion\
+                 |NoClassDefFoundError:Could not initialize class Holder\
+                 |NoClassDefFoundError:Could not initialize class Holder\
+                 |ExceptionInInitializerError:null:interface companion\
+                 |NoClassDefFoundError:Could not initialize class Contract\
+                 |ExceptionInInitializerError:null:superclass companion\
+                 |NoClassDefFoundError:Could not initialize class Base",
+            ),
+        ),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm companion failure outcome");
+    let defect = WasmDefect {
+        stem: "wasmCompanionWhoseInitializerFailed",
+        source: COMPANION_WHOSE_INITIALIZER_FAILED,
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
+/// With the defect fixed, every read of an object whose initializer threw fails: in a release
+/// that remembers the failure and in one whose next read builds the object again.
+#[test]
+fn an_object_whose_initializer_failed_fails_every_read_with_the_fix() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let stem = "wasmObjectWhoseInitializerFailedFixed";
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::WasmPublishesObjectWhoseInitializerFailed.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let program = OBJECT_WHOSE_INITIALIZER_FAILED.replacen("fun box()", "fun observed()", 1);
+    let source = format!(
+        "{program}\nfun box(): String {{\n    val seen = observed()\n    \
+         return if (seen == \"failed, failed, failed, failed, failed\") \"OK\" else seen\n}}\n"
+    );
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let features = LangFeatures::from_environment().with_fixes(fixes);
+        let inputs = [(stem.to_owned(), source.clone())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap_or_else(|error| panic!("{stem} on {} did not compile: {error:?}", target.name()));
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "fixed", &source, compiled),
+            Outcome::Pass,
+            "{} failed object initializer",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
 }
 
 /// A callable reference converted in place to a fun interface compares its bound contexts from Kotlin 2.5.

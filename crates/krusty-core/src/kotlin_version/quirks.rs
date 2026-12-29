@@ -1032,6 +1032,16 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm publishes an object's instance before its constructor runs and leaves it there
+    /// when the constructor throws, so only the first read fails and the next ones answer the
+    /// half-built object. From 2.5 a companion object's failure is its class's, but an `object`
+    /// declaration still behaves this way. The language rule fails every read.
+    WasmPublishesObjectWhoseInitializerFailed {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm initializes a file when an ordinary lambda declared in it runs, as well as on
     /// the first access to a top-level property or function. The pinned 2.4.21 and 2.5.0 compilers
     /// keep the file uninitialized when entering a suspend lambda. The JVM and Native only

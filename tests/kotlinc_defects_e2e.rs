@@ -721,6 +721,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmPublishesObjectWhoseInitializerFailed => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: include_str!("kotlinc_defects/objectWhoseInitializerFailed.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("failed, 0, 5, failed, 0".to_string()),
+            fixed: Outcome::Answer("failed, failed, failed, failed, failed".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
             fixed_on: &[],
             source: RENAMED_BUILTIN_OVER_JAVA_MEMBER,

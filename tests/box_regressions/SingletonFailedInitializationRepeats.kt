@@ -1,3 +1,4 @@
+// FIX_KOTLINC_DEFECTS: WasmPublishesObjectWhoseInitializerFailed
 object Broken {
     val value: Int = error("boom")
 }

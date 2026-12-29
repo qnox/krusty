@@ -1,3 +1,4 @@
+// FIX_KOTLINC_DEFECTS: WasmPublishesObjectWhoseInitializerFailed
 // An object or a companion whose initializer throws, read twice from another module, fails each
 // read: a failed initialization is never published as a built singleton. The exception differs by
 // platform (the JVM rethrows a different one on the second read), so only the failure is asserted.
