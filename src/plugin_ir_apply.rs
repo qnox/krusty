@@ -994,7 +994,14 @@ impl BodyDecoder<'_, '_> {
     fn type_operator(&mut self, operation: &TypeOperatorIr) -> Result<(ExprId, Ty), String> {
         let ty = ty_from_identity(&operation.ty, self.platform)?;
         let type_operand = ty_from_identity(&operation.type_operand, self.platform)?;
-        let (argument, argument_ty) = self.expression(&operation.argument)?;
+        let (mut argument, argument_ty) = self.expression(&operation.argument)?;
+        // As in source code, a safe cast handles a `Unit` operand itself.
+        if argument_ty == Ty::Unit && operation.operator != TypeOperator::SafeCast {
+            let (unit, block) = self.ir.unit_after_effect(argument);
+            self.ir.set_logical_type(unit, Ty::Unit);
+            self.ir.set_logical_type(block, Ty::Unit);
+            argument = block;
+        }
         let expr = match operation.operator {
             TypeOperator::InstanceOf => self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::InstanceOf,
