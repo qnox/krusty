@@ -2225,11 +2225,12 @@ impl BodylessExternalPreparation<'_, '_> {
         // private function the provider publishes (storage a target lays out itself, or an external
         // its runtime implements) is that declaration instead; a constructor is always the unit's.
         if (self.bodies.is_library_private(&callee)
-            && (!self.bodies.is_serialized_function(&callee)
-                || self
-                    .platform
+            && self.bodies.is_lowered_by_the_unit(
+                &callee,
+                self.platform
                     .external_callable_by_dependency(&callee)
-                    .is_none()))
+                    .is_some(),
+            ))
             || self.bodies.is_abstract_member_of_local_class(&callee)
         {
             return true;

@@ -1405,6 +1405,19 @@ impl KlibDeclarationBodies {
             .is_some_and(|(_, function)| !function.constructor)
     }
 
+    /// Whether the unit lowers `identity` itself, with its class, instead of reading the
+    /// provider's declaration for it. Only a serialized function the provider publishes (storage a
+    /// target lays out itself, or an external its runtime implements) is read as that declaration;
+    /// a constructor is always the unit's, so every walk of the library's bodies reaches the
+    /// class's members with it.
+    pub(crate) fn is_lowered_by_the_unit(
+        &self,
+        identity: &KlibDependencyCallable,
+        provider_publishes: bool,
+    ) -> bool {
+        !provider_publishes || !self.is_serialized_function(identity)
+    }
+
     /// Whether `identity` is a member its class declares `private`. A class publishes no private
     /// member, so no provider declaration exists for one; the bodies of its own library call it.
     fn is_private_member(&self, identity: &KlibDependencyCallable) -> bool {
