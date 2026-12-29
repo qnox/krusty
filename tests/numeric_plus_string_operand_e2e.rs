@@ -16,6 +16,23 @@ fn a_numeric_receiver_has_no_plus_for_a_string_operand() {
 "#;
     let result = common::compiler_diagnostics_with_reference_args(&[("Main.kt", source)], &[], &[]);
     assert_ne!(result.reference_code, 0, "kotlinc rejects the program");
+    // kotlinc's four errors, at the operand, before krusty's wording is pinned below.
+    assert_eq!(
+        errors(&result.reference_stderr)
+            .iter()
+            .map(|error| (
+                error.line,
+                error.column,
+                error.message.lines().next().unwrap_or_default()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (2, 15, "none of the following candidates is applicable:"),
+            (3, 15, "none of the following candidates is applicable:"),
+            (4, 15, "none of the following candidates is applicable:"),
+            (5, 15, "none of the following candidates is applicable:"),
+        ]
+    );
     let mut krusty = errors(&result.krusty_stderr);
     krusty.extend(errors(&result.krusty_stdout));
     assert_eq!(
@@ -34,16 +51,6 @@ fn a_numeric_receiver_has_no_plus_for_a_string_operand() {
 
 #[test]
 fn string_receivers_and_char_plus_string_still_concatenate() {
-    let source = r#"fun box(): String {
-    val s: String = "K"
-    val n: String? = null
-    val c = 'O'
-    val concatenated = c + "" + s.let { c + it }
-    if (concatenated != "OOK") return "char: " + concatenated
-    if ((null + "x") != "nullx") return "null receiver"
-    if ((n + "K") != "nullK") return "nullable receiver"
-    return "OK"
-}
-"#;
+    let source = include_str!("box_regressions/PlusConcatenatesOnlyThroughStringAndCharReceivers.kt");
     assert_eq!(common::expect_box_run_with_stdlib(source, "Main"), "OK");
 }
