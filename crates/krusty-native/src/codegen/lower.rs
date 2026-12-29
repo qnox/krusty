@@ -74,6 +74,7 @@ mod reified_templates;
 mod representation;
 mod safepoints;
 mod scope;
+mod singleton_getter;
 mod static_c_function;
 mod statics;
 mod strings;
