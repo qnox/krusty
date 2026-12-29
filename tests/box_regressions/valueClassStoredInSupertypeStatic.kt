@@ -1,6 +1,7 @@
 // A static declared as a supertype of the value class it holds keeps the box: a top-level `val`,
 // `var` and private `val`, their later writes, and a companion's properties. So does a property of
-// an object or a class written through its setter.
+// an object or a class written through its setter. Branches that build different value classes, or
+// one value class under a `when`, are boxed where they join a supertype.
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Id(val x: Int)
 
@@ -19,6 +20,31 @@ private val hidden: Any = Id(3)
 var nullable: Any? = null
 val named: Named = Label("n")
 var unsigned: Any = 1u
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Word(val s: String)
+
+val flag = true
+val either: Any = if (!flag) Id(11) else Word("e")
+
+object Chosen {
+    val held: Any = when {
+        flag -> Word("oy")
+        else -> Word("z")
+    }
+}
+
+fun eitherLocal(f: Boolean): String {
+    val held: Any = if (f) Id(12) else Word("l")
+    return held.toString()
+}
+
+fun chosenLocal(f: Boolean): String {
+    val held: Any = when { f -> Word("y"); else -> Word("n") }
+    return held.toString()
+}
+
+fun widened(f: Boolean): Any = if (f) "x" else Id(13)
 
 object Single {
     var held: Any = 0
@@ -55,5 +81,14 @@ fun box(): String {
     val plain = Plain()
     plain.held = Id(10)
     if (plain.held.toString() != "Id(x=10)") return "class write: ${plain.held}"
+    if (either.toString() != "Word(s=e)") return "branches: $either"
+    if (Chosen.held.toString() != "Word(s=oy)") return "when: ${Chosen.held}"
+    if (eitherLocal(true) != "Id(x=12)" || eitherLocal(false) != "Word(s=l)") {
+        return "local branches: ${eitherLocal(true)} ${eitherLocal(false)}"
+    }
+    if (chosenLocal(true) != "Word(s=y)") return "local when: ${chosenLocal(true)}"
+    if (widened(true) != "x" || widened(false).toString() != "Id(x=13)") {
+        return "returned: ${widened(false)}"
+    }
     return "OK"
 }

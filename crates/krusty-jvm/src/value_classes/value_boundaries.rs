@@ -111,14 +111,12 @@ pub(super) fn record_value_boundary(
                 ops.push((value, op));
                 return;
             }
-            let mut tails = Vec::new();
-            value_tails(exprs, value, &mut tails);
-            for tail in tails {
-                if matches!(repr_ctx.repr(tail), Repr::Unboxed(tail_class) if tail_class == value_class)
-                {
-                    ops.push((tail, repr_ctx.box_op(tail, value_class)));
-                }
-            }
+            box_unboxed_tails(ops, exprs, repr_ctx, value);
+        }
+        // Branches of different kinds: the merge is described by the first one, but each value
+        // class among them is widened as its own.
+        Repr::NotVc if matches!(target, Target::Boxed) => {
+            box_unboxed_tails(ops, exprs, repr_ctx, value);
         }
         // An unboxed branch result may still contain a boxed value-class tail. Unbox that tail so
         // every path entering the merge has the same representation.
@@ -156,6 +154,23 @@ pub(super) fn record_value_boundary(
             }
         }
         _ => {}
+    }
+}
+
+/// Box each tail of `value` that leaves a carrier, as the value class that tail is: branches of
+/// one merge may hold different value classes.
+fn box_unboxed_tails(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    exprs: &[IrExpr],
+    repr_ctx: &ReprCtx<'_>,
+    value: ExprId,
+) {
+    let mut tails = Vec::new();
+    value_tails(exprs, value, &mut tails);
+    for tail in tails {
+        if let Repr::Unboxed(tail_class) = repr_ctx.repr(tail) {
+            ops.push((tail, repr_ctx.box_op(tail, tail_class)));
+        }
     }
 }
 
