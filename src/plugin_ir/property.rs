@@ -6,7 +6,7 @@ use super::Refusal;
 use crate::ast::PropDecl;
 use crate::diag::Span;
 use crate::fir::{DeclarationId, FirStatementKind};
-use krusty_plugin_api::ir::{PropertyIr, Visibility};
+use krusty_plugin_api::ir::{ExpressionKind, PropertyIr, Visibility};
 
 /// The property `declaration` whose initializer is the checked body in `scope`.
 pub(super) fn encode_property(
@@ -75,7 +75,18 @@ pub(super) fn encode_property(
     let start = syntax.span.lo;
     let mut encoder = BodyEncoder::for_initializer(scope);
     let ty = encoder.ty(signature.result.get(), syntax.span)?;
-    let initializer = encoder.expression(*value)?;
+    let mut initializer = encoder.expression(*value)?;
+    // kotlinc evaluates a `const val`'s initializer before any plugin sees it.
+    if syntax.is_const {
+        let constant = index
+            .compile_time_constant(declaration)
+            .ok_or_else(|| refuse(syntax.span, format!("the value of `{name}`")))?;
+        initializer.kind = ExpressionKind::Constant(encoder.constant(
+            &crate::fir::library_constant_value(constant),
+            signature.result.get(),
+            syntax.span,
+        )?);
+    }
     let span = plugin_span(offsets, Span::new(start, syntax.span.hi));
     let written_annotations = index.declaration_applied_annotations(declaration);
     if written_annotations.len() != syntax.annotations.len() {
@@ -98,6 +109,7 @@ pub(super) fn encode_property(
         name,
         visibility,
         mutable: syntax.is_var,
+        constant: syntax.is_const,
         ty,
         initializer,
     })
@@ -115,8 +127,7 @@ fn property_shape(property: &PropDecl) -> Option<&'static str> {
         Some("the written accessors")
     } else if property.explicit_backing_field.is_some() {
         Some("the explicit backing field")
-    } else if property.is_const
-        || property.is_lateinit
+    } else if property.is_lateinit
         || property.is_external
         || property.is_expect
         || property.is_actual

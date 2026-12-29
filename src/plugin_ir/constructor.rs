@@ -147,6 +147,7 @@ pub(super) fn encode_primary_constructor(
                 name: written.name.clone(),
                 visibility: property_visibility,
                 mutable: written.is_var,
+                constant: false,
                 ty,
                 initializer: ExpressionIr {
                     span: plugin_span(scope.offsets, written.declaration_span),

@@ -426,7 +426,8 @@ constants and adds calls, and requires the exact module it leaves.
 The IR covers top-level functions with regular parameters and a block body (an expression body as
 the block kotlinc makes of it), local `val` and `var`, constants, reads and plain assignments of
 parameters and locals, `return`, and calls to module and dependency functions with their type and
-value arguments. A test compiles the same source with kotlinc and an IR plugin that dumps the module
+value arguments. A `const val` has its evaluated value as the initializer and a field of the
+property's visibility, and a read of a constant is the value. A test compiles the same source with kotlinc and an IR plugin that dumps the module
 with its offsets, then builds krusty's IR for it in the host under the same plugin, and requires the
 two dumps to be identical.
 

@@ -125,6 +125,8 @@ pub struct PropertyIr {
     pub name: String,
     pub visibility: Visibility,
     pub mutable: bool,
+    /// A `const val`.
+    pub constant: bool,
     pub ty: TypeIdentity,
     /// The backing field's initializer.
     pub initializer: ExpressionIr,

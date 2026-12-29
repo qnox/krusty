@@ -74,6 +74,7 @@ fn put_property(payload: &mut Vec<u8>, property: &PropertyIr) {
     put_str(payload, &property.name);
     put_visibility(payload, property.visibility);
     payload.push(u8::from(property.mutable));
+    payload.push(u8::from(property.constant));
     put_type(payload, &property.ty);
     put_expression(payload, &property.initializer);
     put_list(payload, &property.annotations, put_annotation);
@@ -446,6 +447,7 @@ fn read_property(payload: &mut Payload) -> io::Result<PropertyIr> {
         name: payload.string()?,
         visibility: read_visibility(payload)?,
         mutable: payload.byte()? != 0,
+        constant: payload.byte()? != 0,
         ty: read_type(payload)?,
         initializer: read_expression(payload)?,
         annotations: payload.list(read_annotation)?,
@@ -936,6 +938,7 @@ mod tests {
             name: "count".into(),
             visibility: Visibility::Private,
             mutable: true,
+            constant: false,
             ty: int.clone(),
             initializer: ExpressionIr {
                 span: Span { start: 11, end: 12 },

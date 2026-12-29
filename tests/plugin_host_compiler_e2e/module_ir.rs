@@ -102,6 +102,17 @@ fn supertypes_path() -> &'static str {
     &PATH
 }
 
+fn constants_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Constants.kt"
+        )
+    });
+    &PATH
+}
+
 fn modalities_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -571,6 +582,7 @@ fn members() -> ModuleIr {
         name: name.into(),
         visibility: Visibility::Public,
         mutable,
+        constant: false,
         ty: kotlin(ty, false),
         initializer,
     };
@@ -602,6 +614,7 @@ fn members() -> ModuleIr {
         name: "maker".into(),
         visibility: Visibility::Public,
         mutable: false,
+        constant: false,
         ty: function_of_int.clone(),
         initializer: expression(
             159,
@@ -1147,6 +1160,22 @@ fn krusty_refuses_a_superclass() {
         messages,
         ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the superclass of `Derived`"]
     );
+}
+
+/// `const val`s at the top level and in objects, and the reads of them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_const_properties_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, constants_path());
+    let expected = kotlinc_dump(&runtime, constants_path());
+    let out = temporary("krusty-constants-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
 }
 
 /// A constructor parameter's default is not in the plugin IR, so it is refused.
