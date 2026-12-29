@@ -112,6 +112,9 @@ pub(super) struct LambdaReturnScopes {
     /// Tail expressions of lambda bodies checked against their fixed result: the lambda's result
     /// is joined and converted once at its return, so a conditional tail keeps its joined type.
     pub(super) fixed_result_tails: HashSet<ExprId>,
+    /// The value positions of bodies whose `Unit` result the lambda's expected type states. A call
+    /// there takes `Unit` as an expectation, which an exit-inferred `Unit` does not give it.
+    pub(super) declared_unit_values: HashSet<ExprId>,
     /// The operands of labelled returns to lambdas.
     pub(super) returned_values: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
@@ -141,6 +144,7 @@ impl Default for LambdaReturnScopes {
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
             fixed_result_tails: HashSet::default(),
+            declared_unit_values: HashSet::default(),
             returned_values: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
@@ -758,8 +762,14 @@ impl Checker<'_> {
             .lambda_returns
             .open_body_has_only_valueless_exits(body)?;
         self.lambda_returns.mark_unit_from_exits(lambda);
-        self.expected = Some(Ty::Unit);
-        Some(match self.expr_statement(scope, expression) {
+        // The exits make the result `Unit`, so the tail is discarded. That `Unit` is not an
+        // expectation of the tail: kotlinc still infers a tail call from its own arguments.
+        let inserted = self.lambda_returns.unit_coerced_tails.insert(expression);
+        let tail = self.expr_statement(scope, expression);
+        if inserted {
+            self.lambda_returns.unit_coerced_tails.remove(&expression);
+        }
+        Some(match tail {
             Ty::Nothing => Ty::Nothing,
             Ty::Error => Ty::Error,
             _ => Ty::Unit,
@@ -1018,7 +1028,13 @@ impl Checker<'_> {
         if coerce_return_to_unit {
             let result = super::conditional_branch::branch_value_expression(self.file, body);
             let inserted = self.lambda_returns.unit_coerced_tails.insert(result);
+            let mut values = Vec::new();
+            super::conditional_branch::unit_expected_values(self.file, result, &mut values);
+            values.retain(|&value| self.lambda_returns.declared_unit_values.insert(value));
             let tail = self.expr_statement(scope, body);
+            for value in values {
+                self.lambda_returns.declared_unit_values.remove(&value);
+            }
             if inserted {
                 self.lambda_returns.unit_coerced_tails.remove(&result);
             }
