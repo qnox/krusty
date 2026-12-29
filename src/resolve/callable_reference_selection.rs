@@ -317,19 +317,22 @@ fn receiver_validated_projected_formals(
     validated
 }
 
+/// The array classifier an input is, looking through the bound of a type parameter or variable:
+/// `None` for an input no array can stand in for, such as an unbounded `T`.
+fn array_classifier(ty: Ty) -> Option<Ty> {
+    match ty.non_null().kind() {
+        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) | TyKind::PlatformNullable(bound) => {
+            array_classifier(bound)
+        }
+        TyKind::Obj(..) if ty.non_null().is_array() => Some(ty.non_null()),
+        _ => None,
+    }
+}
+
 /// Whether an expected input can supply a whole vararg array: it must be the declared array's own
 /// classifier (`Array<out E>` takes an `Array<…>`; `IntArray` takes an `IntArray`). Any other
 /// input, including a primitive array against `Array<out E>`, is one collected vararg element.
 fn same_array_classifier(actual: Ty, declared: Ty) -> bool {
-    fn array_classifier(ty: Ty) -> Option<Ty> {
-        match ty.non_null().kind() {
-            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) | TyKind::PlatformNullable(bound) => {
-                array_classifier(bound)
-            }
-            TyKind::Obj(..) if ty.non_null().is_array() => Some(ty.non_null()),
-            _ => None,
-        }
-    }
     match (array_classifier(actual), array_classifier(declared)) {
         (Some(actual), Some(declared)) => match (actual.kind(), declared.kind()) {
             (TyKind::Obj(actual, _), TyKind::Obj(declared, _)) => actual == declared,
@@ -1042,13 +1045,17 @@ impl<F: FnMut(Ty, Ty) -> bool> ParameterPlan<'_, F> {
     }
 
     fn whole_vararg_array_fits(&mut self, actual: Ty, target: Ty) -> bool {
-        self.fits(actual, target)
-            || (actual.is_reference_array()
-                && target.is_reference_array()
-                && actual
-                    .array_read_elem()
-                    .zip(target.array_read_elem())
-                    .is_some_and(|(actual, target)| self.fits(actual, target)))
+        // An input that is no array (an enclosing declaration's unbounded `T`) is one collected
+        // element: a whole array needs a value that is an array, which a type parameter's bound
+        // would have to promise. A still-unfixed variable of the call may become one.
+        (matches!(actual.non_null().kind(), TyKind::Var(..)) || array_classifier(actual).is_some())
+            && (self.fits(actual, target)
+                || (actual.is_reference_array()
+                    && target.is_reference_array()
+                    && actual
+                        .array_read_elem()
+                        .zip(target.array_read_elem())
+                        .is_some_and(|(actual, target)| self.fits(actual, target))))
     }
 
     fn map_from(&mut self, target: usize, value: usize, out: &mut Vec<AdaptedRefArgument>) -> bool {
