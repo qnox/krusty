@@ -32,13 +32,18 @@ type LiftedMethods = (String, Vec<String>, Vec<String>);
 /// Each class's lifted methods (private static, `$` in the name) from both compilers, as sorted
 /// `javap` declarations.
 fn lifted_methods(classes: &[&str]) -> Option<Vec<LiftedMethods>> {
+    lifted_methods_of(SOURCE, classes)
+}
+
+/// [`lifted_methods`] of the program `source`.
+fn lifted_methods_of(source: &str, classes: &[&str]) -> Option<Vec<LiftedMethods>> {
     let dir = common::scratch_dir()?;
     let reference_dir = dir.join("ref");
     let ours_dir = dir.join("out");
     std::fs::create_dir_all(&reference_dir).ok()?;
     std::fs::create_dir_all(&ours_dir).ok()?;
     let source_path = dir.join("LiftedNames.kt");
-    std::fs::write(&source_path, SOURCE).ok()?;
+    std::fs::write(&source_path, source).ok()?;
     let (code, stderr) = common::kotlinc_compile(&[
         "-d".to_string(),
         reference_dir.to_string_lossy().into_owned(),
@@ -46,7 +51,7 @@ fn lifted_methods(classes: &[&str]) -> Option<Vec<LiftedMethods>> {
     ])?;
     assert_eq!(code, 0, "kotlinc failed: {stderr}");
     let emitted =
-        common::compile_in_process_metadata_cp(SOURCE, "LiftedNames", &[common::stdlib_jar()])
+        common::compile_in_process_metadata_cp(source, "LiftedNames", &[common::stdlib_jar()])
             .expect("krusty compiles the lifted callables");
     for (name, bytes) in &emitted {
         std::fs::write(ours_dir.join(format!("{name}.class")), bytes).ok()?;
@@ -322,5 +327,56 @@ fn sanitized_local_function_names_clash_like_kotlinc() {
     assert_eq!(
         common::rendered_error_blocks(&result.krusty_stderr, true),
         common::rendered_error_blocks(&result.reference_stderr, true)
+    );
+}
+
+/// A lambda invoked where it is written is expanded in place and lifts nothing, so what it
+/// contains takes the numbers of the declaration around it. The expanded implementation is no
+/// method, so it cannot clash with the lifted method that shares its spelling.
+#[test]
+fn a_lambda_in_an_immediately_invoked_lambda_is_lifted_without_a_clash() {
+    let Some(classes) = lifted_methods_of(
+        include_str!("box_regressions/lambdaNestedInImmediateLambda.kt"),
+        &["C"],
+    ) else {
+        eprintln!("skipping: reference kotlinc unavailable");
+        return;
+    };
+    for (class, reference, ours) in classes {
+        assert!(!reference.is_empty(), "{class}: kotlinc lifted something");
+        assert_eq!(
+            ours, reference,
+            "{class}: lifted methods differ from kotlinc"
+        );
+    }
+}
+
+#[test]
+fn a_lambda_in_an_immediately_invoked_lambda_runs() {
+    let program = include_str!("box_regressions/lambdaNestedInImmediateLambda.kt");
+    let jdk = common::jdk_modules();
+    let output = common::compile_and_run_box(
+        program,
+        "ImmediateLambdas",
+        &[common::stdlib_jar()],
+        Some(jdk.as_path()),
+    );
+    assert_eq!(output.as_deref(), Some("OK"));
+}
+
+/// A lambda invoked where it is written is expanded there, so the getter of a delegated local it
+/// declares takes the next number of the sequence around it, as if the lambda were never written.
+#[test]
+fn a_delegated_local_in_an_immediately_invoked_lambda_is_named_from_the_enclosing_sequence() {
+    let src = "fun top(n: Int) = { val t by lazy { n }; t }()\n\
+         fun nested(n: Int) = { { val t by lazy { n }; t }() }\n\
+         fun local(n: Int): Int {\n\
+         \x20   fun inner() = { val t by lazy { n }; t }()\n\
+         \x20   return inner()\n\
+         }\n";
+    common::assert_classes_identical_to_kotlinc(
+        "ImmediateLambdaDelegate",
+        src,
+        &["ImmediateLambdaDelegateKt"],
     );
 }

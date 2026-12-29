@@ -363,7 +363,9 @@ fn collect_module_entries(
     for entry in klib.entries() {
         inventory.insert(
             artifact_key(module, entry),
-            klib.read(entry).map_err(|error| error.to_string())?,
+            klib.read(entry)
+                .map_err(|error| error.to_string())?
+                .to_vec(),
         );
     }
     Ok(())
