@@ -199,7 +199,7 @@ private fun DataInputStream.readModality(): Modality? = when (val tag = readByte
     else -> throw Refused("unknown modality $tag")
 }
 
-private fun DataOutputStream.writeModality(modality: Modality?) {
+internal fun DataOutputStream.writeModality(modality: Modality?) {
     writeByte(
         when (modality) {
             null -> 0
@@ -394,20 +394,20 @@ private class SpanTree(private val root: LighterASTNode) : FlyweightCapableTreeS
     override fun getEndOffset(node: LighterASTNode): Int = node.endOffset
 }
 
-private fun krustySource(start: Int, end: Int): KtLightSourceElement {
+internal fun krustySource(start: Int, end: Int): KtLightSourceElement {
     val node = SpanNode(start, end)
     return KtLightSourceElement(node, start, end, SpanTree(node), KtRealSourceElementKind)
 }
 
 private fun coneType(id: ClassId) = id.constructClassLikeType(ConeTypeProjection.EMPTY_ARRAY, false)
 
-private val EXTENSION_FUNCTION_TYPE = ClassId(FqName("kotlin"), Name.identifier("ExtensionFunctionType"))
+internal val EXTENSION_FUNCTION_TYPE = ClassId(FqName("kotlin"), Name.identifier("ExtensionFunctionType"))
 
 /**
  * Builds the types of one request's headers. A type parameter is found by the declaration that owns
  * it: a class by its header's id, the callable being built by the symbols passed to [of].
  */
-private class Types(
+internal class Types(
     private val classType: (ClassId, Array<ConeTypeProjection>, Boolean, ConeAttributes) -> ConeKotlinType,
     private val classParameters: Map<ClassId, List<FirTypeParameterSymbol>>,
 ) {
@@ -478,7 +478,7 @@ private fun typeParameters(
 private val NULLABLE_ANY = ClassType(ClassName("kotlin", listOf("Any")), emptyList(), true, emptyList())
 
 /** The classes of one request: the symbol each header stands for, and the declaration built on it. */
-private class Classes(headers: List<ClassHeader>, private val module: FirModuleData) {
+internal class Classes(headers: List<ClassHeader>, private val module: FirModuleData) {
     val symbols: Map<ClassId, FirClassSymbol<*>> = headers.associate { header ->
         header.id to when {
             header.kind == null -> FirAnonymousObjectSymbol(header.id.packageFqName)
@@ -503,7 +503,27 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
         typeParameterSymbols,
     )
 
-    val declarations: Map<ClassId, FirClass> = headers.associate { it.id to build(it) }
+    private val byId = headers.associateBy { it.id }
+    private val nested = headers.filter { it.localName == null }.groupBy { it.id.outerClassId }
+    private val built = LinkedHashMap<ClassId, FirClass>()
+    val declarations: Map<ClassId, FirClass> = headers.associate { it.id to declaration(it) }
+
+    private val sentIds: Map<ClassId, ClassId> = symbols.entries.associate { (id, symbol) -> symbol.classId to id }
+
+    /** The id krusty sent the class with the id [classId] under, when it sent it. */
+    fun headerId(classId: ClassId): ClassId? = sentIds[classId]
+
+    /** A sent class's type parameters as its header indexes them. */
+    fun parameterSymbols(owner: FirClassSymbol<*>): List<FirTypeParameterSymbol>? =
+        headerId(owner.classId)?.takeIf { symbols[it] === owner }?.let { typeParameterSymbols.getValue(it) }
+
+    /** Built once, after the classes nested in it, which it declares. */
+    private fun declaration(header: ClassHeader): FirClass =
+        built[header.id] ?: build(header).also { built[header.id] = it }
+
+    private fun nestedIn(header: ClassHeader): List<FirDeclaration> =
+        if (header.localName != null) emptyList()
+        else nested[header.id].orEmpty().map { declaration(byId.getValue(it.id)) }
 
     /** The class's type parameters as kotlinc lists them: its own, then those it captures. */
     private fun parametersOf(header: ClassHeader): List<FirTypeParameterSymbol> {
@@ -577,6 +597,7 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
             scopeProvider = FirKotlinScopeProvider()
             superTypeRefs += supertypes
             declarations += members(header)
+            declarations += nestedIn(header)
             typeParameters += typeParameters(
                 header.typeParameters,
                 all.take(header.typeParameters.size),
@@ -597,13 +618,13 @@ private fun firAnnotation(annotation: ClassId) = buildAnnotation {
 }
 
 /** The class a member is declared in, as its callable id and receiver type name it. */
-private class Owner(val id: ClassId, val type: ConeClassLikeType)
+internal class Owner(val id: ClassId, val type: ConeClassLikeType)
 
 /**
  * A callable as its header declares it: a member of [owner], or else top-level in [packageName].
  * A function or property the source gives no type has an implicit one, as in kotlinc.
  */
-private fun firCallable(
+internal fun firCallable(
     packageName: FqName,
     owner: Owner?,
     member: MemberHeader,
