@@ -167,6 +167,9 @@ pub enum SigExpr {
         scope: SignatureScopeId,
         origin: OriginId,
     },
+    /// The result of a lambda a valueless `return@label` leaves: `Unit`, unless the last value
+    /// `0` is still open, which then joins that `Unit`.
+    ExitUnit(SigExprId),
     Nullable(SigExprId),
     NonNullable(SigExprId),
     /// The value of a not-null operator (`!!`, the left of `?:`, the receiver of `?.`): narrowing
@@ -341,6 +344,7 @@ impl SignatureGraph {
                     SigExpr::Nullable(value)
                     | SigExpr::NonNullable(value)
                     | SigExpr::NotNullOperator(value)
+                    | SigExpr::ExitUnit(value)
                     | SigExpr::Substitute { base: value, .. },
                 ) => pending.push(value),
                 Some(SigExpr::ContractNarrowed { value, call, .. }) => {

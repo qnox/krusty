@@ -603,6 +603,12 @@ impl Checker<'_> {
             coerce_return_to_unit,
             result_constraint,
         );
+        let open_value = (unit_from_exits && !coerce_return_to_unit)
+            .then(|| self.open_last_value_join(body, result_constraint))
+            .flatten();
+        if let Some(joined) = open_value {
+            return (joined, false);
+        }
         let enhanced_head = self.record_lambda_result_enhancement(
             lambda,
             body,
@@ -624,6 +630,23 @@ impl Checker<'_> {
             checked
         };
         (checked, unit_from_exits)
+    }
+
+    /// The type of a lambda with valueless exits whose last value is still open, which joins their
+    /// `Unit`. A declared `Unit` result keeps it from joining.
+    fn open_last_value_join(
+        &mut self,
+        body: ExprId,
+        result_constraint: LambdaResultConstraint,
+    ) -> Option<Ty> {
+        if result_constraint == LambdaResultConstraint::Bounded(Ty::Unit) {
+            return None;
+        }
+        let value = super::conditional_branch::branch_value_expression(self.file, body);
+        if self.value_settling(value) != super::result_settling::Settling::Open {
+            return None;
+        }
+        super::result_settling::open_value_joined_with_unit(self.expr_types[value.0 as usize])
     }
 
     /// [`Self::record_labelled_lambda_exit`] for the `return` statement `statement`.
@@ -1021,7 +1044,9 @@ impl Checker<'_> {
         let unit_from_exits = self.valueless_returns_fix_unit(body, &label, result_constraint);
         // The tail is discarded, not expected to be `Unit`: kotlinc still infers a tail call from
         // its own arguments. A bound no longer types the body.
-        if unit_from_exits && matches!(result_constraint, LambdaResultConstraint::Bounded(_)) {
+        if unit_from_exits
+            && matches!(result_constraint, LambdaResultConstraint::Bounded(bound) if bound != Ty::Unit)
+        {
             result_constraint = LambdaResultConstraint::Open;
         }
         let frame = self.lambda_returns.enter_lambda(

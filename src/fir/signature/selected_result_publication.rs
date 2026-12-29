@@ -46,6 +46,16 @@ pub trait SelectedResultPublicationSemantics {
         None
     }
 
+    /// Whether the value of the call selected at `origin` is open, given how each source
+    /// argument's type is settled.
+    fn call_is_open(
+        &self,
+        _origin: OriginId,
+        _arguments: &[crate::resolve::result_settling::Settling],
+    ) -> bool {
+        false
+    }
+
     /// The expectation under which the call selected at `origin` is checked again as a conditional
     /// branch beside `sibling`, when the call left a result-only formal open (`emptyMap()` beside
     /// `mapOf("O" to "K")`). `None` when the call fixed its result or no face of `sibling` binds it.

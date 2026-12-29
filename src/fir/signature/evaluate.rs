@@ -8,6 +8,7 @@ mod declaration_publication;
 mod implicit_it;
 mod postponed_arguments;
 mod result_abbreviations;
+mod result_settling;
 use implicit_it::ImplicitItDecision;
 use result_abbreviations::{call_abbreviations, result_abbreviation};
 
@@ -2481,6 +2482,18 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             origin,
                         );
                         semantics.least_upper_bound(scope, origin, &resolved_operands)
+                    }
+                    SigExpr::ExitUnit(last) => {
+                        // A last value that fails to type is reported as the effect it is.
+                        let value = evaluate_expression(
+                            semantics, owner, last, graph, demand, memo, computing,
+                        );
+                        let value = value.unwrap_or_else(|_| {
+                            ResolvedTy::new(Ty::Unit).expect("`Unit` is publishable")
+                        });
+                        Ok(result_settling::exit_unit_result(
+                            semantics, graph, memo, last, value,
+                        ))
                     }
                     SigExpr::Nullable(base) => semantics.make_nullable(evaluate_expression(
                         semantics, owner, base, graph, demand, memo, computing,

@@ -355,6 +355,7 @@ mod local_call_arguments;
 mod local_callable_reference_selection;
 mod local_capture_dependencies;
 mod local_class_scope;
+pub(crate) mod result_settling;
 use local_call_arguments::LocalArguments;
 mod local_extension_applicability;
 mod local_initialization;

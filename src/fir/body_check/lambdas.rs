@@ -117,7 +117,12 @@ impl BodyFirChecker<'_> {
         if let Some(owner) = self.body.lexical_class_owner() {
             body.set_lexical_class_owner(Some(owner));
         }
-        let result_type = self.resolved_type(span, signature.ret)?;
+        // A body whose value its statement typing discarded returns `Unit`, even where the
+        // function type is wider: its valueless exits joined a still-open last value.
+        let discards = matches!(self.file.expr(expression), Expr::Lambda { body, .. }
+            if self.info.is_discarded_expression(*body));
+        let result = if discards { Ty::Unit } else { signature.ret };
+        let result_type = self.resolved_type(span, result)?;
         body.set_result_type(result_type);
         if self
             .file
@@ -125,7 +130,12 @@ impl BodyFirChecker<'_> {
             .lambda_implementation_uses_inferred_result
         {
             if let Some(facts) = body_facts {
-                body.set_inferred_result_type(self.resolved_type(span, facts.inferred_result)?);
+                let inferred = if discards {
+                    Ty::Unit
+                } else {
+                    facts.inferred_result
+                };
+                body.set_inferred_result_type(self.resolved_type(span, inferred)?);
             }
         }
         body.set_implicit_return();
