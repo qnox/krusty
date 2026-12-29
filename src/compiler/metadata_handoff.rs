@@ -754,10 +754,11 @@ pub(super) fn attach_checked_declaration_metadata(
         }
     }
 
-    // The superclass's slot among the declared supertypes, as resolution recorded it.
+    // The written superclass's slot among the declared supertypes, as resolution recorded it. A
+    // class has an entry exactly when its source names a superclass, `kotlin.Any` included.
     if let Some(header) = index.classifier_header(stable_class) {
         let position = header.interfaces_written_before_superclass().len();
-        if header.superclass.is_some() && position > 0 {
+        if position > 0 || header.writes_superclass() {
             ir.class_superclass_positions.insert(
                 classifier,
                 u32::try_from(position).expect("too many source supertypes"),

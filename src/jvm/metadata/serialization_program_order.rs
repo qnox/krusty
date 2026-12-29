@@ -14,7 +14,7 @@ const PROPERTIES_NAMES_IN_PROGRAM_ORDER: u64 = 18000;
 const CLASS_PROPERTY: u64 = 10;
 
 /// One listed element.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default, PartialEq)]
 pub struct SerialElementName {
     pub name: Box<str>,
     /// How the element's property type is spelled, with the type-use annotations at each of its

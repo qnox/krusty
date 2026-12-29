@@ -40,7 +40,7 @@ use crate::{cli, kotlinc_arguments};
 const FORMAT: &str = "krusty compilation fingerprint 4";
 
 /// [`FORMAT`] for [`classpath_fingerprint`].
-const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 2";
+const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 3";
 
 /// The fingerprint of the compilation `argv` describes in this process's environment, or why it
 /// cannot be taken. A command line the compilation itself would reject has no fingerprint.
@@ -221,7 +221,7 @@ enum Reading {
 }
 
 /// Bumped whenever a cached archive view's meaning changes, so an older cache entry never matches.
-const VIEW_CACHE_FORMAT: &str = "krusty archive view cache 1";
+const VIEW_CACHE_FORMAT: &str = "krusty archive view cache 2";
 
 /// The directory of a view cache that holds the digests remembered per file.
 const DIGEST_RECORDS: &str = "files";
@@ -595,15 +595,14 @@ mod tests {
         arguments
     }
 
-    /// The JDK image and the standard library's sibling KLIB are read without being named; a
-    /// changed byte in either moves the fingerprint even when its size and time are kept.
+    /// The JDK image is read without being named; a changed byte in it moves the fingerprint even
+    /// when its size and time are kept.
     #[test]
     fn implicit_inputs_enter_by_their_contents() {
         let scratch = Scratch::new("implicit");
         scratch.write("jdk/release", b"JAVA_VERSION=\"25.0.1\"\n");
         let modules = scratch.write("jdk/lib/modules", b"image-one");
         let stdlib = scratch.write("kotlin/kotlin-stdlib.jar", b"stdlib");
-        let klib = scratch.write("kotlin/kotlin-stdlib-wasm-js.klib", b"klib-one");
         let arguments = arguments(
             &scratch,
             &[
@@ -618,13 +617,6 @@ mod tests {
         replace_keeping_size_and_time(&modules, b"image-two");
         let changed_image = fingerprint(arguments.clone()).expect("fingerprint");
         assert_ne!(changed_image, base, "the JDK image");
-
-        replace_keeping_size_and_time(&klib, b"klib-two");
-        assert_ne!(
-            fingerprint(arguments).expect("fingerprint"),
-            changed_image,
-            "the standard library's companion KLIB"
-        );
     }
 
     /// An argument file's arguments are inputs, so editing it moves the fingerprint.

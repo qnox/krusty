@@ -8,15 +8,22 @@ use krusty_plugin_api::ir::{
     ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 use krusty_plugin_host::{
-    provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment, Host,
-    HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind, MemberStatus, Modality,
-    ModuleHeaders, ParameterHeader, TopLevelHeader, TypeParameterHeader, Variance, Visibility,
+    provision_artifact, AnnotationHeader, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl,
+    Environment, Host, HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind,
+    MemberStatus, Modality, Modifiers, ModuleHeaders, ParameterHeader, TopLevelHeader,
+    TypeParameterHeader, Variance, Visibility,
 };
 use sha2::{Digest, Sha256};
 
+#[path = "support/compilation.rs"]
+mod compilation;
+#[path = "support/metro.rs"]
+mod metro;
 #[path = "support/power_assert.rs"]
 mod power_assert_support;
 mod support;
+use compilation::{session, stdlib};
+use metro::{metro, METRO_JAVA};
 use support::{kotlinc, runtime, runtime_running_java, start};
 
 fn pinned_plugin(artifact: &str, pins: &[(&str, &str, u64)]) -> ArtifactPin {
@@ -533,41 +540,6 @@ fn stopping_the_host_disposes_what_is_loaded() {
     assert_eq!(disposed(&marker), "second disposed\nfirst disposed\n");
 }
 
-/// Metro 1.4.5, the third-party plugin the host is built to run: release, SHA-256 and size.
-const METRO: (&str, &str, u64) = (
-    "1.4.5",
-    "e94246f0f3af1f7e8b34d4238f5c95187abf69cb940bf96d239d4a731ebb824e",
-    5_966_028,
-);
-
-/// The Java Metro's class files need: it is compiled for Java 21.
-const METRO_JAVA: u32 = 21;
-
-fn metro() -> String {
-    static JAR: OnceLock<String> = OnceLock::new();
-    JAR.get_or_init(|| {
-        let (_, env) = runtime_running_java(METRO_JAVA);
-        let pin = ArtifactPin {
-            group: "dev.zacsweers.metro".into(),
-            artifact: "compiler".into(),
-            version: METRO.0.into(),
-            sha256: METRO.1.into(),
-            size: METRO.2,
-        };
-        provision_artifact(
-            &pin,
-            "the plugin host test",
-            &env,
-            &Curl,
-            &mut std::io::stderr(),
-        )
-        .unwrap_or_else(|error| panic!("{error}"))
-        .to_string_lossy()
-        .into_owned()
-    })
-    .clone()
-}
-
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and Metro"]
 fn metro_reports_the_fir_extensions_its_registrar_configures() {
@@ -658,6 +630,7 @@ fn function(name: &str) -> MemberHeader {
         visibility: Visibility::Public,
         modality: None,
         is_override: false,
+        modifiers: Modifiers::default(),
         annotations: vec![],
         type_parameters: vec![],
         context_parameters: vec![],
@@ -701,7 +674,11 @@ fn header(
         kind,
         visibility: Visibility::Public,
         modality: None,
-        annotations: annotations.iter().map(|name| demo(name)).collect(),
+        modifiers: Modifiers::default(),
+        annotations: annotations
+            .iter()
+            .map(|name| AnnotationHeader::bare(demo(name)))
+            .collect(),
         type_parameters: vec![],
         captured_type_parameters: vec![],
         supertypes: supertypes
@@ -722,6 +699,8 @@ fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mut opened = header("Service", ClassKind::Class, &["Open"], &[], &["run"]);
     opened.members.push(property("size"));
     let headers = [
@@ -762,6 +741,45 @@ fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
 
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_follows_a_meta_annotation_of_a_classpath_annotation() {
+    let (runtime, env) = runtime();
+    let scratch = ScratchCache::new("meta-library");
+    let library = scratch.0.join("classes");
+    std::fs::create_dir_all(&library).unwrap();
+    let source = scratch.0.join("Marked.kt");
+    std::fs::write(
+        &source,
+        "package lib\nannotation class Meta\n@Meta annotation class Marked\n",
+    )
+    .unwrap();
+    kotlinc(&runtime, &[stdlib(&runtime)], &library, &[&source], &[]);
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=lib.Meta".into()],
+    )
+    .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime), library]))
+        .unwrap();
+    let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
+    service.annotations = vec![AnnotationHeader::bare(ClassName {
+        package: "lib".into(),
+        classes: vec!["Marked".into()],
+    })];
+
+    let statuses = host.fir_statuses(&classes(&[service])).unwrap().classes;
+
+    assert_eq!(
+        statuses,
+        [ClassStatus {
+            modality: Some(Modality::Open),
+            members: vec![]
+        }]
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
 fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
     let (runtime, env) = runtime();
     let mut host = start(&runtime, &env);
@@ -770,6 +788,8 @@ fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mark = ClassName {
         package: "demo".into(),
         classes: vec!["Outer".into(), "Mark".into()],
@@ -777,7 +797,7 @@ fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
     let mut nested = header("Mark", ClassKind::Annotation, &["Open"], &[], &[]);
     nested.name = mark.clone();
     let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
-    service.annotations = vec![mark];
+    service.annotations = vec![AnnotationHeader::bare(mark)];
     let headers = [
         header("Open", ClassKind::Annotation, &[], &[], &[]),
         header("Outer", ClassKind::Class, &[], &[], &[]),
@@ -798,6 +818,8 @@ fn all_open_gets_the_outer_class_of_a_nested_class_as_its_containing_class() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &["run"]);
     inner.name = ClassName {
         package: "demo".into(),
@@ -824,6 +846,8 @@ fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &[]);
     inner.name = ClassName {
         package: "demo".into(),
@@ -986,11 +1010,20 @@ fn overriding_host(name: &str) -> (Host, ScratchCache) {
     let mut host = start(&runtime, &env);
     host.load(&[classes.to_string_lossy().into_owned()], &[])
         .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     (host, scratch)
 }
 
+/// The annotation classes the fixture reads, which a module that writes them declares.
+fn marks() -> Vec<ClassHeader> {
+    ["Override", "Open", "Hide", "Describe"]
+        .map(|name| header(name, ClassKind::Annotation, &[], &[], &[]))
+        .to_vec()
+}
+
 fn annotated(mut member: MemberHeader, annotation: &str) -> MemberHeader {
-    member.annotations = vec![demo(annotation)];
+    member.annotations = vec![AnnotationHeader::bare(demo(annotation))];
     member
 }
 
@@ -1019,7 +1052,7 @@ fn a_status_transformer_reaches_members_constructors_and_top_level_callables() {
     ];
     let statuses = host
         .fir_statuses(&ModuleHeaders {
-            classes: vec![service],
+            classes: [vec![service], marks()].concat(),
             callables: vec![
                 top_level(annotated(function("opened"), "Open")),
                 top_level(function("plain")),
@@ -1027,7 +1060,7 @@ fn a_status_transformer_reaches_members_constructors_and_top_level_callables() {
         })
         .unwrap();
     assert_eq!(
-        statuses.classes,
+        statuses.classes[..1],
         [ClassStatus {
             modality: None,
             members: vec![
@@ -1049,7 +1082,7 @@ fn a_status_transformer_reaches_members_constructors_and_top_level_callables() {
 fn a_status_change_krusty_cannot_apply_is_refused_by_name() {
     let (mut host, _scratch) = overriding_host("hiding");
     let hidden = ModuleHeaders {
-        classes: vec![],
+        classes: marks(),
         callables: vec![top_level(annotated(function("secret"), "Hide"))],
     };
     assert_eq!(
@@ -1153,7 +1186,7 @@ fn a_status_transformer_reads_the_declared_types_of_a_header() {
         },
     );
     block.has_default = true;
-    block.annotations = vec![demo("Mark")];
+    block.annotations = vec![AnnotationHeader::bare(demo("Mark"))];
     probe.parameters = vec![parameter("value", own()), rest, block];
     probe.ty = Some(nullable(typed(
         "kotlin.collections.Map",
@@ -1163,7 +1196,9 @@ fn a_status_transformer_reads_the_declared_types_of_a_header() {
         ],
     )));
     holder.members = vec![probe];
-    let refusal = host.fir_statuses(&classes(&[holder])).unwrap_err();
+    let refusal = host
+        .fir_statuses(&classes(&[vec![holder], marks()].concat()))
+        .unwrap_err();
     let HostError::Plugin { message } = refusal else {
         panic!("{refusal:?}");
     };
