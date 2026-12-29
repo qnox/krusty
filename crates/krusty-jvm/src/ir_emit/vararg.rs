@@ -262,7 +262,7 @@ fn emit_reference_copy(
 /// Whether this vararg lowers via `Arrays.copyOf(Object[], int)` or
 /// `SpreadBuilder.toArray(Object[])`, leaving an erased `Object[]` on the stack for the
 /// enclosing consumer to narrow only when its target type requires a specific array class.
-pub(super) fn produces_erased_reference_spread(
+pub(crate) fn produces_erased_reference_spread(
     ir: &IrFile,
     array_type: &Ty,
     elements: &[u32],

@@ -1065,6 +1065,64 @@ fn wasm_legacy_dependency_lowers_a_destructuring_declaration_composite() {
     std::fs::remove_dir_all(work).expect("remove the destructuring fixture directory");
 }
 
+/// A library function that references a member through a subtype of its declaring class without
+/// binding a receiver (`Sub::label`, declared by `Base`) lowers from its body. The library is
+/// produced from the fixture's source with the Kotlin 2.0.0 Wasm compiler, so no archive is kept.
+#[test]
+fn wasm_legacy_dependency_lowers_an_unbound_reference_through_a_subtype() {
+    let source = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Main.kt");
+    let producer = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Producer.kt");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "legacyUnboundSubtypeReference") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work = crate::common::scratch_dir().expect("allocate the unbound reference directory");
+    let producer_path = work.join("Producer.kt");
+    let consumer_path = work.join("Main.kt");
+    std::fs::write(&producer_path, producer).expect("write the unbound reference producer");
+    std::fs::write(&consumer_path, source).expect("write the unbound reference consumer");
+    let library_path = produce_kotlin_2_0_0_wasm_library(&work, &producer_path, "unboundReference");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        backend.compilation_target(),
+        &work,
+        &[producer_path, consumer_path],
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the unbound reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings").arg(work.join("box.mjs"));
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the unbound reference directory");
+}
+
 /// The library `producer` compiles to under the Kotlin 2.0.0 Wasm JS compiler and standard
 /// library, written to `<directory>/<name>.klib`.
 fn produce_kotlin_2_0_0_wasm_library(
