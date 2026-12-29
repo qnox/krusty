@@ -15,6 +15,12 @@ impl Checker<'_> {
         self.record_suspension_point(scope, expression);
     }
 
+    /// Check the declarations statement `statement` uses through the calls it makes itself.
+    pub(super) fn check_statement_usage(&mut self, scope: &CheckerScope<'_>, statement: StmtId) {
+        self.check_statement_missing_supertypes(statement);
+        self.record_statement_suspension_points(scope, statement);
+    }
+
     /// Report a resolved reference or call whose written name is underscores only and not
     /// back-ticked (`UNDERSCORE_USAGE_WITHOUT_BACKTICKS`). An unresolved one reports only the
     /// unresolved reference, as kotlinc does.

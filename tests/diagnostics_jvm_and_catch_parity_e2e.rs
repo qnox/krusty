@@ -511,6 +511,59 @@ suspend fun Ops.foreignOperators(o: Ops) {
     var h = o
     val i = h++
 }
+
+// The statement forms of the operators, which have no expression of their own.
+@RestrictsSuspension
+class Steps {
+    suspend operator fun set(x: Int, v: Int) {}
+    suspend operator fun get(x: Int): Int = x
+    suspend operator fun timesAssign(x: Int) {}
+    suspend operator fun plus(x: Int): Steps = this
+    suspend operator fun inc(): Steps = this
+    suspend operator fun dec(): Steps = this
+    suspend operator fun iterator(): Walk = Walk()
+}
+
+class Walk {
+    operator fun hasNext(): Boolean = false
+    operator fun next(): Int = 0
+}
+
+@RestrictsSuspension
+class Quiet {
+    operator fun iterator(): Loud = Loud()
+}
+
+class Loud {
+    suspend operator fun hasNext(): Boolean = false
+    suspend operator fun next(): Int = 0
+}
+
+suspend fun Steps.ownStatements() {
+    this[1] = 2
+    this *= 2
+    this[1] += 3
+    this[1]++
+    val v = this[1]++
+    var h = this
+    h++
+    for (i in this) {}
+}
+
+suspend fun Steps.foreignStatements(o: Steps, q: Quiet) {
+    o[1] = 2
+    o *= 2
+    o[1] += 3
+    o[1]++
+    for (i in o) {}
+    var h = o
+    h++
+    ++h
+    h--
+    --h
+    h += 1
+    for (i in q) {}
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -519,5 +572,5 @@ suspend fun Ops.foreignOperators(o: Ops) {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 26);
+    assert_eq!(krusty_errors.len(), 46);
 }

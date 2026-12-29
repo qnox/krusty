@@ -457,13 +457,7 @@ impl Parser<'_> {
                 let mut operands = Vec::with_capacity(indices.len() + 1);
                 operands.push(array);
                 operands.extend(indices.iter().copied());
-                let read = self.file.add_expr(
-                    Expr::Index {
-                        array,
-                        indices: indices.clone(),
-                    },
-                    span,
-                );
+                let read = self.file.add_compound_assignment_read(target, span);
                 let write = self.file.add_expr(Expr::Index { array, indices }, span);
                 Some((operands, read, write))
             }
