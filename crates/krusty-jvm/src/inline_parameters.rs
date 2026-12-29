@@ -282,9 +282,27 @@ impl CrossinlineBodies {
     }
 }
 
-/// The operands `call`'s inline modifiers describe, in order; empty for a node that is no call.
-fn call_operands(ir: &IrFile, call: ExprId) -> Vec<Option<ExprId>> {
-    match ir.expr(call) {
+/// The bodies of the literals `call` passes to its `crossinline` parameters: a lambda's inline
+/// body, or the template of a callable reference placed as that lambda. The callee may move such a
+/// body into an object it creates, a class of its own, so kotlinc's `SyntheticAccessorLowering`
+/// reaches every private declaration from it through a synthetic accessor, even where the body is
+/// inlined into the class that declares it.
+fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
+    if !moves_crossinline_literals(ir, call) {
+        return Vec::new();
+    }
+    every_crossinline_literal_body(ir, call)
+}
+
+/// [`crossinline_literal_bodies`] of a call whether or not its callee moves them: a coroutine
+/// intrinsic runs its literal in place, which keeps the caller's access to its private
+/// declarations, but kotlinc still writes the literal as a class of its own and every lambda in
+/// it as a class nested in that one.
+fn every_crossinline_literal_body(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
+    let Some(modifiers) = ir.call_inline_modifiers.get(&call) else {
+        return Vec::new();
+    };
+    let args: Vec<Option<ExprId>> = match ir.expr(call) {
         // A call of a `$default` stub takes its member's receiver as the first operand: the
         // modifiers describe the declared parameters, so the operands are the ones after it.
         krusty::ir::IrExpr::Call { .. } if ir.calls_default_stub(call) => ir
@@ -296,24 +314,9 @@ fn call_operands(ir: &IrFile, call: ExprId) -> Vec<Option<ExprId>> {
             .collect(),
         krusty::ir::IrExpr::Call { args, .. } => args.iter().copied().map(Some).collect(),
         krusty::ir::IrExpr::MethodCall { args, .. } => args.clone(),
-        _ => Vec::new(),
-    }
-}
-
-/// The bodies of the literals `call` passes to its `crossinline` parameters: a lambda's inline
-/// body, or the template of a callable reference placed as that lambda. The callee may move such a
-/// body into an object it creates, a class of its own, so kotlinc's `SyntheticAccessorLowering`
-/// reaches every private declaration from it through a synthetic accessor, even where the body is
-/// inlined into the class that declares it.
-fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
-    if !moves_crossinline_literals(ir, call) {
-        return Vec::new();
-    }
-    let Some(modifiers) = ir.call_inline_modifiers.get(&call) else {
-        return Vec::new();
+        _ => return Vec::new(),
     };
-    call_operands(ir, call)
-        .into_iter()
+    args.into_iter()
         .zip(modifiers.iter())
         .filter(|(_, &modifier)| modifier == InlineParameterModifier::Crossinline)
         .filter_map(|(argument, _)| literal_body(ir, argument?))
@@ -327,39 +330,14 @@ fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
 pub(crate) fn lambdas_in_crossinline_literals(
     ir: &IrFile,
 ) -> krusty::fx_hash::HashSet<krusty::ir::FunId> {
-    lambdas_under(
-        ir,
-        (0..ir.exprs.len()).flat_map(|call| crossinline_literal_bodies(ir, call as ExprId)),
-    )
-}
-
-/// The implementations of the lambdas written inside the block of a coroutine intrinsic, at any
-/// depth: `suspendCoroutine` and `suspendCoroutineUninterceptedOrReturn` declare their block
-/// `crossinline`, so kotlinc writes each lambda in it as a class although the block is inlined in
-/// place ([`crossinline_literal_moves`]) and no copy of it is ever made.
-pub(crate) fn lambdas_in_coroutine_intrinsic_blocks(
-    ir: &IrFile,
-) -> krusty::fx_hash::HashSet<krusty::ir::FunId> {
-    let calls = (0..ir.exprs.len() as ExprId)
-        .filter(|&call| !moves_crossinline_literals(ir, call))
-        .flat_map(|call| {
-            call_operands(ir, call)
-                .into_iter()
-                .flatten()
-                .filter_map(|argument| literal_body(ir, argument))
-        });
-    // The unintercepted block is already spliced into the invocation that entered it.
-    let unintercepted = ir.intrinsic_suspension_points.keys().copied();
-    lambdas_under(ir, calls.chain(unintercepted))
-}
-
-fn lambdas_under(
-    ir: &IrFile,
-    roots: impl Iterator<Item = ExprId>,
-) -> krusty::fx_hash::HashSet<krusty::ir::FunId> {
     let mut found = krusty::fx_hash::HashSet::default();
     let mut seen = krusty::fx_hash::HashSet::default();
-    let mut pending = roots.collect::<Vec<_>>();
+    let mut pending = (0..ir.exprs.len())
+        .flat_map(|call| every_crossinline_literal_body(ir, call as ExprId))
+        // The block of a `suspendCoroutineUninterceptedOrReturn` is such a literal: lowering
+        // splices it as the suspension point itself.
+        .chain(ir.intrinsic_suspension_points.keys().copied())
+        .collect::<Vec<_>>();
     while let Some(expression) = pending.pop() {
         if !seen.insert(expression) {
             continue;

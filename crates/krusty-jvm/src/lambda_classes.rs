@@ -826,7 +826,6 @@ fn realize(
     let inline_default_classes = inline_default_class_contexts(ir, &lambdas);
     let inline_scopes = inline_scope::InlineScopes::new(ir);
     let in_crossinline_literals = crate::inline_parameters::lambdas_in_crossinline_literals(ir);
-    let in_intrinsic_blocks = crate::inline_parameters::lambdas_in_coroutine_intrinsic_blocks(ir);
     let compiled_callees = ir
         .compiled_inline_calls()
         .map(|(_, function)| function)
@@ -919,7 +918,6 @@ fn realize(
                         // class, since the object that captures the literal is regenerated at
                         // each call site and an `invokedynamic` cannot reach the caller's method.
                         && !in_crossinline_literals.contains(&fid)
-                        && !in_intrinsic_blocks.contains(&fid)
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
@@ -990,8 +988,7 @@ fn realize(
         let high_arity = krusty::jvm::names::uses_function_n(signature.params.len());
         // A lambda written in a `crossinline` literal's body is a class: the literal is moved into
         // an object the callee regenerates, which reaches the class and not a caller's method.
-        let in_crossinline_literal = (in_crossinline_literals.contains(&fid)
-            || in_intrinsic_blocks.contains(&fid))
+        let in_crossinline_literal = in_crossinline_literals.contains(&fid)
             && ir.functions[fid as usize].body.is_some()
             && values.iter().all(|&node| !inline_call_argument(ir, node));
         if signature.suspend

@@ -49,7 +49,6 @@ callableReference/adaptedReferences/suspendConversion/inlineWithContextParameter
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionAsASuperType.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithParameters.kt
 callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
-callableReference/adaptedReferences/varargViewedAsPrimitiveArray.kt
 callableReference/adaptedReferences/varargWithDefaultValue.kt
 callableReference/arrayConstructorArgument.kt
 callableReference/bound/arrayConstructorArgument.kt
@@ -293,7 +292,6 @@ inference/kt38664.kt
 inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
-inference/pcla/issues/kt45083.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
@@ -301,7 +299,6 @@ inference/pcla/issues/kt63840c.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
-inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/GenericLocalClassWithLeakingTypeParameter.kt
 inference/pcla/specialCallsWithLambdas.kt
 inference/tryCatchAtAssignmentWithSmartCast.kt
 inference/whenAtAssignmentWithSmartCast.kt
@@ -346,7 +343,6 @@ inlineClasses/callableReferences/constructorWithInlineClassParameters.kt
 inlineClasses/callableReferences/constructorWithInlineClassParametersGeneric.kt
 inlineClasses/callableReferences/inlineClassInternalPrimaryVal.kt
 inlineClasses/callableReferences/inlineClassInternalPrimaryValGeneric.kt
-inlineClasses/callableReferences/let/result.kt
 inlineClasses/checkBoxingForComplexClassHierarchy.kt
 inlineClasses/checkBoxingForComplexClassHierarchyGeneric.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturns.kt
@@ -389,10 +385,6 @@ inlineClasses/nullableWrapperEquality.kt
 inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
 inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
-inlineClasses/propertyDelegation/delegateCompanionVarToInlineClass.kt
-inlineClasses/propertyDelegation/delegateCompanionVarToInlineClassGeneric.kt
-inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
-inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClassGeneric.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
@@ -437,7 +429,6 @@ nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/compoundAssignmentToArrayAccessToPropertyImportedFromObject.kt
-objects/objectVsClassInitialization_kt5291.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/augmentedAssignmentInInitializer.kt
 operatorConventions/compareTo/customCompareTo.kt
@@ -460,7 +451,6 @@ properties/lateinit/accessorExceptionPublic.kt
 properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
-ranges/forInIndices/forInArrayListIndices.kt
 ranges/kt37370.kt
 ranges/kt37370a.kt
 reflection/functions/genericOverriddenFunction.kt
@@ -470,7 +460,6 @@ regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
-regressions/arrayFactoriesAreOrdinaryCalls.kt
 regressions/arrayListIteratorInterfaces.kt
 regressions/arrayListListIteratorInterfaces.kt
 regressions/arrayListValueMembers.kt
@@ -482,7 +471,6 @@ regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
-regressions/floatingSign.kt
 regressions/floatingToString.kt
 regressions/functionClassInvokeProtocol.kt
 regressions/functionLiteralAsLastExpressionInBlock.kt
@@ -512,7 +500,6 @@ regressions/multimodule/multimoduleFloatingBitReferences.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
-regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt
 regressions/nothingBranchKeepsInferredResult.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
