@@ -960,6 +960,10 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
                              kt_int size);
 
+/* Kotlin/Native's `Kotlin_String_replace`: `self` with every UTF-16 unit equal to `old_char`
+   replaced by `new_char`; a string holding none comes back as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -1528,6 +1532,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
 KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
+kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */
