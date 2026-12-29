@@ -1288,7 +1288,16 @@ fn emit_inherited_collection_bridge(
                     continue;
                 }
                 code.aload(slot);
-                if check.nullable {
+                if check.nullable && check.jumps_past_type_test {
+                    // kotlinc's null shortcut: a null argument passes before the type test.
+                    let tested = code.new_label();
+                    code.dup();
+                    code.ifnonnull(tested);
+                    code.pop();
+                    code.goto(pass);
+                    code.bind(tested);
+                    code.instance_of(cw.class_ref(&check.class_name));
+                } else if check.nullable {
                     // kotlinc's `null || is T` test: a null argument yields `true` where the type
                     // test would, and both reach the one branch on that value.
                     let tested = code.new_label();
