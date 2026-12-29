@@ -9499,19 +9499,18 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(callable) = local_function {
                     let mut sig = callable.signature;
-                    let (inferred_type_arguments, context_sources) = self
-                        .specialize_lexical_generic_callable(
-                            scope,
-                            call,
-                            &mut sig,
-                            local_call_applicability::LexicalCallArguments {
-                                args,
-                                names: arg_names.as_deref(),
-                                candidate_tys: candidate_arg_tys.as_ref(),
-                                callee: &fname,
-                                origin: callable.origin,
-                            },
-                        );
+                    let (inferred_type_arguments, context_sources) = self.infer_lexical_call(
+                        scope,
+                        call,
+                        &mut sig,
+                        local_call_applicability::LexicalCallArguments {
+                            args,
+                            candidate_tys: candidate_arg_tys.as_ref(),
+                            callee: &fname,
+                            origin: callable.origin,
+                            expected,
+                        },
+                    );
                     if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
                         let arg_tys =
                             candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
@@ -9529,7 +9528,7 @@ impl<'a> Checker<'a> {
                         {
                             self.mark_implicit_receiver_selection(call, dispatch_receiver);
                         }
-                        let ret = self.commit_lexical_member_call(
+                        let ret = self.commit_lexical_call(
                             scope,
                             call,
                             &sig,
@@ -24131,9 +24130,9 @@ struct SelectedCallable {
     /// Position in the exact family passed to `select_callable_candidate`. A postponed call can
     /// therefore finish against the same declaration instead of selecting the overload again.
     candidate_index: Option<usize>,
-    /// Collection-literal arguments (by argument position) passed for a type variable, with the
-    /// bounds of that variable, in bound order, one per classifier that constructs literals.
+    /// Collection-literal arguments (by position) for a type variable, with its bounds in order.
     ambiguous_literals: Vec<(usize, Vec<Ty>)>,
+    context_sources: Vec<Option<context_argument_selection::ResolvedContextArgument>>,
 }
 
 impl std::ops::Deref for SelectedCallable {

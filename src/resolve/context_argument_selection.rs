@@ -169,6 +169,13 @@ impl super::Checker<'_> {
             if let Some(bound) = want.ty_param_bound() {
                 return value_within_bound(have, bound, self);
             }
+            // Between two proper types this is the ordinary assignability relation, type
+            // arguments included: `Slot<Int>` does not fill `Slot<String>`. A type naming a
+            // variable is related by the call's inference instead.
+            let proper = |ty: Ty| !ty.mentions_ty_param() && !ty.mentions_type_variable();
+            if proper(want) && proper(have) {
+                return value_within_bound(have, want, self);
+            }
             match (have.obj_internal(), want.obj_internal()) {
                 (Some(h), Some(w)) => self.obj_name_is_subtype(h, w),
                 _ => want.mentions_ty_param() && have.erased_recv() == want.erased_recv(),

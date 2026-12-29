@@ -554,6 +554,7 @@ impl Checker<'_> {
             intersection_bindings,
             candidate_index: None,
             ambiguous_literals: Vec::new(),
+            context_sources: Vec::new(),
         }))
     }
 

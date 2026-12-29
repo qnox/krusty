@@ -144,16 +144,17 @@ pub(super) fn bound_local_type_arguments(
 /// The syntactic call a lexical callable is being specialized for.
 pub(super) struct LexicalCallArguments<'a> {
     pub(super) args: &'a [ExprId],
-    pub(super) names: Option<&'a [Option<String>]>,
     pub(super) candidate_tys: Option<&'a Vec<Ty>>,
     pub(super) callee: &'a str,
     pub(super) origin: super::LexicalCallableOrigin,
+    pub(super) expected: Option<Ty>,
 }
 
 impl<'a> Checker<'a> {
-    /// Specializes a generic lexical callable for one call and returns the selected type
-    /// arguments, in formal order, when the callable is generic.
-    pub(super) fn specialize_lexical_generic_callable(
+    /// Applies the shared candidate inference to one lexical call: `sig` takes the solved
+    /// parameters and result, and a generic callable's type arguments are returned in formal
+    /// order, together with the selected context arguments.
+    pub(super) fn infer_lexical_call(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
@@ -165,6 +166,7 @@ impl<'a> Checker<'a> {
     ) {
         let mut inferred_type_arguments = None;
         let context_sources;
+        let mut selected_context_sources = None;
         // Lexical member callables (notably methods on an enum-entry subclass) own the
         // same generic specialization step as local functions. The origin changes only
         // receiver realization; it must not leave `T` unsubstituted before argument
@@ -190,49 +192,60 @@ impl<'a> Checker<'a> {
                     })
                     .collect()
             });
-            let call_sig = sig.call_sig();
-            let parameters = call_argument_parameter_indices(
-                arguments.args.len(),
-                generic.params.len(),
-                arguments.names,
-                self.file.call_has_trailing_lambda.contains(&call.0),
-                &call_sig,
-            )
-            .unwrap_or_else(|| (0..actuals.len()).collect());
-            let explicit = self.resolved_explicit_type_args(scope, call);
-            let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-            // Every argument, a bare enclosing type variable included, is a constraint of the
-            // one solve: a formal that several arguments bind takes their joint solution. A
-            // variable a postponed body call still owns is that frame's to commit, not evidence.
-            let source = self.fed_source();
-            let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
-                &source,
-                &generic,
-                parameters
-                    .iter()
-                    .copied()
-                    .zip(actuals.iter().copied())
-                    .filter(|(_, actual)| {
-                        !actual.is_ty_param()
-                            || self.postponed_type_variables_in(*actual).is_empty()
-                    })
-                    .map(|(parameter, actual)| (parameter, actual, false)),
-                sig.vararg_index,
+            // The call is inferred like any other: the declaration enters the shared candidate
+            // selection, which relates arguments, explicit type arguments and the expected result.
+            let owner = match arguments.origin {
+                super::LexicalCallableOrigin::Member { owner, .. } => owner,
+                // A local function has no classifier owner; selection publishes nothing by it.
+                super::LexicalCallableOrigin::Local(_) => crate::types::TypeName::ROOT,
+            };
+            let candidate = crate::module_symbols::source_member_function(
+                arguments.callee,
+                sig,
+                None,
+                owner,
+                false,
             );
-            for (formal, actual) in inferred {
-                bindings.entry(formal).or_insert(actual);
-            }
-            // A call inside the function's own body passes its own type parameter on: general
-            // inference ignores that identity pair, but the call still has its type argument.
-            for (&parameter, &actual) in parameters.iter().zip(actuals.iter()) {
-                if let Some(&declared) = generic.params.get(parameter) {
-                    crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
-                        declared,
-                        actual,
-                        &mut bindings,
-                    );
+            let explicit = self.resolved_explicit_type_args(scope, call);
+            let selection = self.select_callable_candidate(
+                scope,
+                super::CallArgs {
+                    call,
+                    args: arguments.args,
+                    arg_tys: &actuals,
+                },
+                &explicit,
+                None,
+                super::CallResultConstraint::direct(arguments.expected),
+                vec![candidate],
+            );
+            let mut bindings = match selection {
+                Some(
+                    super::CallableCandidateSelection::Selected(mut selected)
+                    | super::CallableCandidateSelection::MissingContext(mut selected),
+                ) => {
+                    // A formal proven to be several types keeps them all, as the parameter the
+                    // argument check reads.
+                    let sources = std::mem::take(&mut selected.context_sources);
+                    selected_context_sources = (!sources.is_empty())
+                        .then(|| sources.into_iter().collect())
+                        .flatten();
+                    let mut bindings = selected.bindings;
+                    for (formal, others) in selected.intersection_bindings {
+                        let Some(&primary) = bindings.get(formal.as_str()) else {
+                            continue;
+                        };
+                        let parts = std::iter::once(primary).chain(others).collect::<Vec<_>>();
+                        bindings.insert(
+                            crate::types::TyParamName::new(&formal),
+                            Ty::intersection(&parts),
+                        );
+                    }
+                    bindings
                 }
-            }
+                // Inapplicable: the argument check reports against the explicit arguments.
+                _ => crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit),
+            };
             let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
                 crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
             };
@@ -242,12 +255,16 @@ impl<'a> Checker<'a> {
                 .take(self.lexical_context_count(arguments.origin))
                 .map(|&parameter| substitute(parameter, &bindings))
                 .collect();
-            context_sources = self.context_arguments_for_lexical_call(
-                scope,
-                &wanted,
-                Some((&generic, &mut bindings)),
-                sig,
-            );
+            // Selection already chose the context values within their bounds; asking again over
+            // the solved types could only choose differently.
+            context_sources = selected_context_sources.or_else(|| {
+                self.context_arguments_for_lexical_call(
+                    scope,
+                    &wanted,
+                    Some((&generic, &mut bindings)),
+                    sig,
+                )
+            });
             sig.params = generic
                 .params
                 .iter()
@@ -267,12 +284,25 @@ impl<'a> Checker<'a> {
                 .min(sig.params.len())];
             context_sources = self.context_arguments_for_lexical_call(scope, wanted, None, sig);
         }
+        // A local function's call is committed like every other selected generic call, so a
+        // formal the arguments leave open can still bind to a cast target or be reported. A
+        // lexical member commits after its arguments are checked.
+        if let super::LexicalCallableOrigin::Local(_) = arguments.origin {
+            let argument_types = arguments.candidate_tys.map_or(&[][..], Vec::as_slice);
+            sig.ret = self.commit_lexical_call(
+                scope,
+                call,
+                sig,
+                inferred_type_arguments.clone(),
+                argument_types,
+            );
+        }
         (inferred_type_arguments, context_sources)
     }
 
-    /// A lexical member is a selected generic call like any other module member: its checked
+    /// A lexical callable is a selected generic call like any other module callable: its checked
     /// type arguments are committed once, here.
-    pub(super) fn commit_lexical_member_call(
+    pub(super) fn commit_lexical_call(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,

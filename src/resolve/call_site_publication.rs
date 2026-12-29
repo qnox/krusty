@@ -79,6 +79,7 @@ pub(super) fn declared_selection(
     intersection_bindings: HashMap<String, Vec<Ty>>,
     candidate_index: usize,
     ambiguous_literals: Vec<(usize, Vec<Ty>)>,
+    context_sources: Vec<Option<super::context_argument_selection::ResolvedContextArgument>>,
 ) -> SelectedCallable {
     let declared = |ty: Ty| variables.declared_type(ty);
     let call_site_params = candidate.callable.params.clone();
@@ -105,6 +106,7 @@ pub(super) fn declared_selection(
             .collect(),
         candidate_index: Some(candidate_index),
         ambiguous_literals,
+        context_sources,
     }
 }
 

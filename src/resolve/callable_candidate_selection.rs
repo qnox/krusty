@@ -324,6 +324,13 @@ impl Checker<'_> {
                             declared = declared.array_read_elem().unwrap_or(declared);
                         }
                         let mut actual = kind.inference_type(&source, declared);
+                        // A variable a postponed body call still owns is that frame's to commit,
+                        // not evidence for this call's own variables.
+                        if actual.is_ty_param()
+                            && !self.postponed_type_variables_in(actual).is_empty()
+                        {
+                            return None;
+                        }
                         // `@Exact` compares the argument's complete semantic type. Replacing an
                         // already-recorded intersection with a fresh per-argument witness makes two
                         // occurrences of the same value look like different types and rejects
@@ -1427,6 +1434,7 @@ impl Checker<'_> {
                 intersection_bindings,
                 index,
                 ambiguous_literals,
+                initial_shape.context_sources.clone(),
             );
             let shapes = call_site_publication::CandidateParameterShapes {
                 selection: selection_params,
