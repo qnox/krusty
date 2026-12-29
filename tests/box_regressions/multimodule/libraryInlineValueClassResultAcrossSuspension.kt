@@ -52,7 +52,7 @@ import fixture.*
 fun box(): String {
     var result = "not run"
     runToCompletion {
-        val full = Cell("a").takeSuspending()
+        val full = Cell<String>("a").takeSuspending()
         val empty = Cell<String>(null).takeSuspending()
         result = if (full.getOrNull() == "a" && full.isSuccess && !empty.isSuccess) "OK" else "fail ${full.getOrNull()} ${empty.isSuccess}"
     }
