@@ -10,8 +10,8 @@ use krusty_plugin_api::ir::{
 use krusty_plugin_host::{
     provision_artifact, AnnotationHeader, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl,
     Environment, Host, HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind,
-    MemberStatus, Modality, ModuleHeaders, ParameterHeader, TopLevelHeader, TypeParameterHeader,
-    Variance, Visibility,
+    MemberStatus, Modality, Modifiers, ModuleHeaders, ParameterHeader, TopLevelHeader,
+    TypeParameterHeader, Variance, Visibility,
 };
 use sha2::{Digest, Sha256};
 
@@ -627,6 +627,7 @@ fn function(name: &str) -> MemberHeader {
         visibility: Visibility::Public,
         modality: None,
         is_override: false,
+        modifiers: Modifiers::default(),
         annotations: vec![],
         type_parameters: vec![],
         context_parameters: vec![],
@@ -670,6 +671,7 @@ fn header(
         kind,
         visibility: Visibility::Public,
         modality: None,
+        modifiers: Modifiers::default(),
         annotations: annotations
             .iter()
             .map(|name| AnnotationHeader::bare(demo(name)))
