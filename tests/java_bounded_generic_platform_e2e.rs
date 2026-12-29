@@ -63,3 +63,54 @@ fn a_bounded_generic_result_of_a_java_value_is_checked_like_kotlinc() {
         "BoundedGenericPlatformKt",
     );
 }
+
+/// `@NotNull T` is `T & Any`, not a `T : Any` bound: a Java value substituted for `T` does not
+/// make the annotated parameter accept `null`, in a call or in an override.
+#[test]
+fn an_annotated_not_null_type_variable_stays_not_null_under_a_java_argument_like_kotlinc() {
+    let sources = [
+        (
+            "org/jetbrains/annotations/NotNull.java",
+            "package org.jetbrains.annotations;\n\
+             public @interface NotNull {}\n",
+        ),
+        (
+            "p/Sink.java",
+            "package p;\n\
+             import org.jetbrains.annotations.NotNull;\n\
+             public interface Sink<T> {\n\
+                 void put(@NotNull T value);\n\
+             }\n",
+        ),
+        (
+            "p/Sinks.java",
+            "package p;\n\
+             public interface Sinks extends Sink<String> {\n\
+                 static Sink<String> make() { return null; }\n\
+             }\n",
+        ),
+    ]
+    .map(|(path, source)| (path.to_string(), source.to_string()));
+    let Some((java_dir, _)) = common::javac_compile(&sources, &[]) else {
+        eprintln!("skipping: JDK unavailable");
+        return;
+    };
+    let source = "\
+import p.Sinks\n\
+\n\
+fun call() { Sinks.make().put(null) }\n\
+\n\
+interface Loose : Sinks {\n\
+    override fun put(value: String?)\n\
+}\n";
+    let result =
+        common::compiler_diagnostics(&[("Main.kt", source)], std::slice::from_ref(&java_dir));
+    if let Some(root) = java_dir.parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    let mut krusty = common::compiler_errors(&result.krusty_stderr);
+    krusty.extend(common::compiler_errors(&result.krusty_stdout));
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(reference.len(), 2, "kotlinc's diagnostics changed");
+    assert_eq!(krusty, reference);
+}
