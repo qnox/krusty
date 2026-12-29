@@ -242,6 +242,9 @@ impl<'a> FileLowering<'a> {
             Ty::Float => "kt_type_float",
             Ty::Double => "kt_type_double",
             Ty::Unit => "kt_type_unit",
+            // No object wears it, so a cast to `Nothing?` passes `null` alone and one to
+            // `Nothing` passes nothing.
+            Ty::Nothing => "kt_type_nothing",
             // The four unsigned types. Each is a descriptor of its own precisely so that an `is`
             // against it can answer, and so that `1u as? Int` cannot.
             Ty::UByte => "kt_type_ubyte",
@@ -607,7 +610,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .declared_call_result(arg)
                 .is_some_and(|declared| declared.non_null().is_ty_param())
         {
-            if type_operand == Ty::Unit {
+            // kotlinc-native checks no result against `Nothing` or `Nothing?` either: only a cast
+            // written in a body does.
+            if type_operand == Ty::Unit || type_operand.non_null() == Ty::Nothing {
                 return self.coerce(arg, type_operand);
             }
             return self.type_operation(

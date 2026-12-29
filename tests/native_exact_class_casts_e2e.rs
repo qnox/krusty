@@ -43,6 +43,31 @@ fn a_cast_of_null_raises_the_platform_failure() {
     expect_native_box(NULL_CASTS, "NullCasts", "OK");
 }
 
+/// A cast to a plain type parameter is unchecked, so naming `Nothing?` for it lets a value through,
+/// inlined or not. `as? Nothing` answers `null` for every value.
+/// PLATFORM-SPECIFIC: kotlinc-wasm answers `null` for the inlined cast and raises
+/// `ClassCastException` for the erased one, so the shared program
+/// `CastToNothingAdmitsOnlyNull.kt` asks only about checked casts.
+const UNCHECKED_NOTHING_CASTS: &str = r#"
+inline fun <T> inlined(value: Any?): T = value as T
+
+fun <T> erased(value: Any?): T = value as T
+
+fun box(): String {
+    val one: Any? = 1
+    val kept: Any? = inlined<Nothing?>(one)
+    val passed: Any? = erased<Nothing?>(one)
+    val refused: Any? = one as? Nothing
+    return if (kept == 1 && passed == 1 && refused == null) "OK" else "$kept $passed $refused"
+}
+"#;
+
+#[test]
+fn an_unchecked_cast_to_nothing_passes_the_value() {
+    expect_box_ok_with_stdlib(UNCHECKED_NOTHING_CASTS, "UncheckedNothingCasts");
+    expect_native_box(UNCHECKED_NOTHING_CASTS, "UncheckedNothingCasts", "OK");
+}
+
 #[test]
 fn not_null_assertions_call_no_helper() {
     expect_box_ok_with_stdlib(TWO_ASSERTIONS, "TwoAssertions");

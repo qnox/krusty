@@ -351,7 +351,12 @@ impl Emitter<'_> {
             // `SuspendFunctionN` is not a class. kotlinc's cast names `Function{N+1}`.
             return krusty::jvm::names::function_interface_internal_name(usize::from(arity) + 1);
         }
-        let jvm_ty = ir_ty_to_jvm(&type_operand);
+        // A cast to `Nothing?` names `Void` as one to `Nothing` does, although a value of the
+        // nullable type is held as `Object`.
+        let jvm_ty = match type_operand.non_null() {
+            Ty::Nothing => Ty::Nothing,
+            _ => ir_ty_to_jvm(&type_operand),
+        };
         self.ir
             .value_class_type_operations
             .get(&expression)
