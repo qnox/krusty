@@ -64,3 +64,67 @@ fn an_override_with_the_wrong_result_is_the_implementation_and_only_its_result_i
          }\n",
     )]);
 }
+
+#[test]
+fn a_collection_without_is_empty_leaves_it_unimplemented() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "class Z : Collection<String> {\n\
+         \x20   override val size = 0\n\
+         \x20   override fun contains(element: String) = false\n\
+         \x20   override fun containsAll(elements: Collection<String>) = false\n\
+         \x20   override fun iterator(): Iterator<String> = emptyList<String>().iterator()\n\
+         }\n\
+         class Y : Map<String, Int> {\n\
+         \x20   override val size = 0\n\
+         \x20   override val keys = emptySet<String>()\n\
+         \x20   override val values = emptyList<Int>()\n\
+         \x20   override val entries = emptySet<Map.Entry<String, Int>>()\n\
+         \x20   override fun containsKey(key: String) = false\n\
+         \x20   override fun containsValue(value: Int) = false\n\
+         \x20   override fun get(key: String): Int? = null\n\
+         }\n",
+    )]);
+}
+
+#[test]
+fn a_collection_that_implements_is_empty_is_accepted() {
+    common::expect_box_ok_with_stdlib(
+        "class Z : Collection<String> {\n\
+         \x20   override val size = 0\n\
+         \x20   override fun isEmpty() = true\n\
+         \x20   override fun contains(element: String) = false\n\
+         \x20   override fun containsAll(elements: Collection<String>) = false\n\
+         \x20   override fun iterator(): Iterator<String> = emptyList<String>().iterator()\n\
+         }\n\
+         abstract class A : java.util.AbstractList<String>()\n\
+         class L : java.util.AbstractList<String>() {\n\
+         \x20   override val size = 0\n\
+         \x20   override fun get(index: Int) = \"\"\n\
+         }\n\
+         fun box(): String = if (Z().isEmpty() && L().isEmpty()) \"OK\" else \"FAIL\"\n",
+        "CollectionIsEmpty",
+    );
+}
+
+#[test]
+fn a_kotlin_property_implements_a_java_getter_an_interface_declares() {
+    common::assert_sources_accepted_like_kotlinc(
+        &[
+            (
+                "B.java",
+                "public abstract class B extends A {\n    @Override\n    public int getX() { return 0; }\n}\n",
+            ),
+            (
+                "C.java",
+                "public interface C {\n    int getX();\n    int getY();\n}\n",
+            ),
+            ("D.java", "public abstract class D extends B implements C {}\n"),
+            (
+                "main.kt",
+                "abstract class A {\n    open val x: Int\n        get() = 1\n    open val y: Int\n        get() = 2\n}\n\nclass DImpl : D()\n",
+            ),
+        ],
+        &[],
+    );
+}

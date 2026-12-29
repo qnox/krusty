@@ -505,7 +505,19 @@ fn unimplemented_abstract_members_in_source(
     // not count its duplicate function facet independently.
     let property_accessor_targets = families
         .iter()
-        .flat_map(|(_, callables)| callables.properties())
+        .flat_map(|(_, callables)| {
+            // A synthetic property over a Java accessor is a use-site view, not a declaration:
+            // the accessor method itself is the obligation, unless a declared property of that
+            // name is what the hierarchy implements it with (a Kotlin property over a Java
+            // getter, as `specialFunctionInJava_3` has).
+            let properties = callables.properties();
+            let declared = properties
+                .iter()
+                .any(|property| !property.accessor_derived());
+            properties
+                .into_iter()
+                .filter(move |property| declared || !property.accessor_derived())
+        })
         .flat_map(|property| {
             std::iter::once(property.getter.external_identity).chain(std::iter::once(
                 property
