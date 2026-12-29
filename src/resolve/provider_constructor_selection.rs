@@ -113,6 +113,46 @@ impl Checker<'_> {
         kind.ty()
     }
 
+    /// The type arguments that the enclosing declarations fix for `classifier`'s captured formals:
+    /// the enclosing instance of an `inner` classifier, whether written or implicit, and the type
+    /// parameters still visible around a classifier declared inside a generic declaration.
+    fn enclosing_constructor_bindings(
+        &self,
+        scope: &CheckerScope<'_>,
+        classifier: &crate::libraries::LibraryType,
+        bound: Option<&crate::symbol_resolver::BoundInnerConstructorContext>,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let captured = &classifier.type_params()[classifier.own_type_parameter_count..];
+        if captured.is_empty() {
+            return Default::default();
+        }
+        if let Some(context) = bound {
+            return context.bindings().clone();
+        }
+        let source = self.fed_source();
+        if let Some(context) =
+            self.implicit_receiver_types(scope)
+                .into_iter()
+                .find_map(|receiver| {
+                    crate::symbol_resolver::BoundInnerConstructorContext::new(
+                        &source, receiver, classifier,
+                    )
+                })
+        {
+            return context.bindings().clone();
+        }
+        let visible = scope.visible_tparams();
+        captured
+            .iter()
+            .filter_map(|captured| {
+                visible
+                    .binding_types()
+                    .find(|binding| binding.ty_param_name() == Some(captured.as_str()))
+                    .map(|binding| (crate::types::TyParamName::from(captured), binding))
+            })
+            .collect()
+    }
+
     /// Select one provider constructor tier through the same argument mapper and specificity
     /// operation used by source primary/secondary constructors. Every provider declaration already
     /// owns its source call shape in `LibraryMember::call_sig`; no detached parameter inventory or
@@ -545,18 +585,24 @@ impl Checker<'_> {
                     continue;
                 }
                 let tightest_upper = constraints.tightest_upper_bindings(&source);
+                // Captured formals are evidence before the expected result seeds the
+                // constructor's own formals: a supertype need not name them, and the seed commits
+                // only a complete application.
+                let mut fixed = constraints.bindings.clone();
+                fixed.extend(self.enclosing_constructor_bindings(
+                    scope,
+                    classifier,
+                    bound_context.as_ref(),
+                ));
                 let mut bindings = constructor_commitment::initial_provider_bindings(
                     &source,
                     internal,
                     classifier,
                     expected_classifier,
-                    &constraints.bindings,
+                    &fixed,
                     &constraints.upper_only,
                     &tightest_upper,
                 );
-                if let Some(context) = &bound_context {
-                    bindings.extend(context.bindings().clone());
-                }
                 if let Some(expected) = expected_classifier {
                     if let Some(expected_bindings) =
                         crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
