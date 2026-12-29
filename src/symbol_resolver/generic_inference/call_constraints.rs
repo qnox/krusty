@@ -243,6 +243,9 @@ struct CallInferenceConstraints {
     /// that nullable type, so a later invariant expected result must not widen the variable back to
     /// a non-null type whose flexible parameter would merely accept the original argument.
     nullable_flexible_roots: crate::fx_hash::HashSet<String>,
+    /// The declared bounds of the classifier parameters an `in X` argument projected into each
+    /// formal: the upper bounds of that projection's capture.
+    projection_uppers: crate::fx_hash::HashMap<String, Vec<Ty>>,
 }
 
 /// Type-variable constraints implied by one semantic assignability relation (`actual <: expected`).
@@ -927,22 +930,16 @@ impl CallInferenceConstraints {
             // the types written at the call. A merged `Any` can fit `R : Any` while a bare `T : Any?`
             // input does not; keep that input on the violation path. A star read through `T?` is
             // already stored as non-null `Any`, so this does not re-impose the pre-normalization type.
+            let projection_uppers = self.projection_uppers.get(formal.as_str());
             let contributed_fits = |candidate: Ty| {
-                // An `in X` solution stands for its capture, whose only upper bound is `Any`
-                // (`Any?` when `X` is nullable), so `X` meeting a narrower bound is not enough.
-                let candidate = match candidate.kind() {
-                    TyKind::InProjection(inner) if matches!(inner.kind(), TyKind::Nullable(_)) => {
-                        Ty::nullable(Ty::obj("kotlin/Any"))
-                    }
-                    TyKind::InProjection(_) => Ty::obj("kotlin/Any"),
-                    _ => candidate,
-                };
+                // An `in X` solution stands for its capture, so the capture's upper bounds meet
+                // the formal's bounds, not `X`.
+                let uppers = capture_bounds::capture_uppers(candidate, projection_uppers);
                 bounds.iter().all(|bound| {
-                    resolution_subtype(
-                        source,
-                        candidate,
-                        ty_subst_keep_unbound(*bound, &self.lower),
-                    )
+                    let bound = ty_subst_keep_unbound(*bound, &self.lower);
+                    uppers
+                        .iter()
+                        .any(|upper| resolution_subtype(source, *upper, bound))
                 })
             };
             if bounds.is_empty()
@@ -1352,6 +1349,20 @@ fn collect_call_inference_constraints(
                 ) = (declared_variance, argument.kind())
                 {
                     constraints.insert(source, name.as_str(), actual, argument_position, origin);
+                    if matches!(actual.kind(), TyKind::InProjection(_)) {
+                        constraints
+                            .projection_uppers
+                            .entry(name.as_str().to_string())
+                            .or_default()
+                            .extend(
+                                classifier
+                                    .as_ref()
+                                    .and_then(|classifier| classifier.type_param_bounds.get(index))
+                                    .into_iter()
+                                    .flatten()
+                                    .copied(),
+                            );
+                    }
                     continue;
                 }
                 collect_call_inference_constraints(

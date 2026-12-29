@@ -30,3 +30,24 @@ pub(super) fn below_in_projection(source: &dyn SymbolSource, left: Ty, right: Ty
             _ => None,
         })
 }
+
+/// The upper bounds `solution` offers a formal's declared bounds. An `in X` solution stands for its
+/// capture, bounded by the projected classifier parameter's own bounds (`declared`) and `Any`, or
+/// `Any?` when `X` is nullable and no declared bound excludes null. Any other type is its own.
+pub(super) fn capture_uppers(solution: Ty, declared: Option<&Vec<Ty>>) -> Vec<Ty> {
+    let TyKind::InProjection(inner) = solution.kind() else {
+        return vec![solution];
+    };
+    let any = Ty::obj("kotlin/Any");
+    let any = if matches!(inner.kind(), TyKind::Nullable(_)) {
+        Ty::nullable(any)
+    } else {
+        any
+    };
+    declared
+        .into_iter()
+        .flatten()
+        .copied()
+        .chain([any])
+        .collect()
+}
