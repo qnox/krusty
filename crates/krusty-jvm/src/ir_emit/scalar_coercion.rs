@@ -258,7 +258,8 @@ pub(super) fn unbox_prim(cw: &mut ClassWriter, code: &mut CodeBuilder, target: T
 
 /// Convert the numeric primitive on top of the stack from `from` to `to`.
 pub(super) fn emit_num_conv(from: Ty, to: Ty, code: &mut CodeBuilder) {
-    if from == to {
+    // An unsigned value and its carrier are the same primitive: nothing converts between them.
+    if from == to || from.scalar_value_repr() == to.scalar_value_repr() {
         return;
     }
     let wide = |ty: Ty| match ty {
