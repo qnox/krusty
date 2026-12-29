@@ -52,6 +52,8 @@ mod constants;
 mod constructors;
 mod default_arguments;
 mod endless_loops;
+mod enum_static_member;
+pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
 mod shared_cell_aliases;
 pub mod version_overloads;
@@ -63,6 +65,7 @@ pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
 mod host_imports;
+mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{
@@ -93,7 +96,7 @@ mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
+pub use range_runtime::{IrRangeBounds, IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::*;
@@ -128,6 +131,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -164,8 +168,9 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
-    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
+    CallableId, DeclarationId, ExternalCallableId, ExternalPropertyId, PropertyId,
+    ResolvedFunctionOverrideTarget, ResolvedParameterIdentity, ResolvedPropertyOverrideTarget,
+    SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
@@ -1129,7 +1134,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
@@ -1271,6 +1276,10 @@ pub struct IrClass {
     /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
     /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
+    /// Whether that implementation is a declared member of its annotation class, providing its
+    /// accessors alone, rather than the implementation an instantiation constructs, which also
+    /// owes the annotation contract's `equals`, `hashCode`, `toString` and `annotationType`.
+    pub annotation_impl_is_member: bool,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
     /// Direct subclasses known from the whole source module.
@@ -2088,8 +2097,8 @@ pub struct IrFile {
         crate::fx_hash::HashMap<crate::types::TypeName, crate::spelling::DeclaredSpellings>,
     /// Where a class's declared superclass stands in its source supertype list, keyed by the class's
     /// fully-qualified name. `@Metadata` lists supertypes in source order (`class C : I, Base(), J`
-    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. Absent when
-    /// the superclass is written first or none is declared.
+    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. A written
+    /// superclass has an entry, `kotlin.Any` included; an implicit one has none.
     pub class_superclass_positions: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     /// The same, for a class PROPERTY, keyed by `(class fully-qualified name, stable declaration
     /// order)`. Source spelling is metadata payload, not declaration identity: an ordinary property
@@ -3023,7 +3032,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
+pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
 pub use exported_entries::RuntimeBinding;

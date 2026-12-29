@@ -470,3 +470,38 @@ fn a_value_class_map_value_default_reaches_the_bridges_through_the_map_interface
     .replace("fun defaults(): String {", "fun box(): String {\n    val shared = boxShared()\n    if (shared != \"OK\") return shared");
     common::expect_box_same_as_kotlinc(&program, "ValueClassMapValueDefault");
 }
+
+const VALUE_CLASS_ELEMENT: &str = "@JvmInline
+value class Z(val x: Int)
+
+class Zs : AbstractMutableList<Z>() {
+    private val items = mutableListOf(Z(1), Z(2))
+    override val size: Int get() = items.size
+    override fun get(index: Int): Z = items[index]
+    override fun set(index: Int, element: Z): Z = items.set(index, element)
+    override fun add(index: Int, element: Z) = items.add(index, element)
+    override fun removeAt(index: Int): Z = items.removeAt(index)
+}
+";
+
+/// The inherited `remove(element)` of a collection over an `Int`-backed value class is mangled over
+/// the declared `Z` (`remove-IQRRRT4`) and takes the box `Z` in its physical slot, never `int`, beside
+/// the final `remove(Object)` that tests its argument. Its name and descriptor are kotlinc's; the
+/// value-class `removeAt` members are left out, whose names differ from kotlinc's for another reason.
+#[test]
+fn a_collection_over_an_int_backed_value_class_mangles_remove_over_the_declared_element() {
+    let program = format!(
+        "{VALUE_CLASS_ELEMENT}
+fun box(): String {{
+    val outcome = Zs::class.java.declaredMethods
+        .filter {{ it.name.startsWith(\"remove\") && !it.name.startsWith(\"removeAt\") }}
+        .map {{ method -> method.name + method.parameterTypes.joinToString(prefix = \"(\", postfix = \")\") {{ it.name }} + method.returnType.name }}
+        .sorted()
+        .joinToString()
+    val expected = \"remove(int)int, remove(java.lang.Object)boolean, remove-IQRRRT4(Z)boolean\"
+    return if (outcome == expected) \"OK\" else outcome
+}}
+"
+    );
+    common::expect_box_same_as_kotlinc(&program, "int_backed_value_class_remove_bridges");
+}

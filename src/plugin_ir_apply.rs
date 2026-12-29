@@ -239,6 +239,15 @@ fn apply_checked(
                 ),
             ));
         }
+        if output_file.properties != input_file.properties {
+            return Err((
+                source,
+                format!(
+                    "compiler plugin changed a property in `{}`, which krusty cannot apply yet",
+                    input_file.path
+                ),
+            ));
+        }
         if output_file.functions.len() != input_file.functions.len() {
             return Err((
                 source,
@@ -410,6 +419,7 @@ fn verify_class_header(
         || output.visibility != input.visibility
         || output.modality != input.modality
         || output.super_types != input.super_types
+        || output.properties != input.properties
     {
         return Err((
             source,

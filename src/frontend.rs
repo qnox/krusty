@@ -13,7 +13,9 @@ use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::plugins::registry::NativePlugins;
 use crate::script_definitions::ScriptDefinition;
 
+mod census;
 mod declaration_outline;
+mod diagnostic_recovery;
 mod explicit_api;
 mod external_modifier_targets;
 mod header_validation;
@@ -29,6 +31,7 @@ mod local_function_names;
 mod modifier_containing_declarations;
 mod modifier_pairs;
 mod no_expect_for_actual;
+pub(crate) mod pass_two;
 mod plugin_declarations;
 mod published_declarations;
 mod published_overrides;
@@ -57,6 +60,8 @@ pub use crate::source::{SourceInput, SourceKind};
 pub use crate::spelling::{
     DeclaredSpellings as FrontendDeclaredSpellings, Spelled as FrontendSpelled,
 };
+pub use census::{check_frontend_only, FrontendCensus, FrontendFailure, FrontendStage};
+pub(crate) use diagnostic_recovery::recover_pass_two_diagnostics;
 
 /// Analysis result for a jointly compiled source set.
 ///
@@ -1613,7 +1618,7 @@ where
             diags,
         );
         no_expect_for_actual::report_weak_incompatibilities(
-            &mismatches.incompatible_results,
+            &mismatches.weak_incompatibilities,
             &files,
             &pass1_headers,
             session,
@@ -1861,7 +1866,7 @@ where
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
-                incompatible_results: &mismatches.incompatible_results,
+                weak_incompatibilities: &mismatches.weak_incompatibilities,
                 expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(
@@ -1974,6 +1979,21 @@ where
             "Pass 1 signature finalization failed for declarations {:?}",
             streamed_index.failures,
         );
+        // Each failed declaration is named when no source error explains the failure, so a
+        // refusal that recorded no finding is still located.
+        for declaration in &streamed_index.failures {
+            if let Some((source, range, kind)) = pass1_headers.declaration_location(*declaration) {
+                diags.record_unexplained_failure(
+                    source.raw(),
+                    range,
+                    format!(
+                        "the signature of this {} could not be determined and no finding \
+                         explains it",
+                        kind.description()
+                    ),
+                );
+            }
+        }
         // Keep only successfully finalized declarations for diagnostic recovery. Failed
         // signatures are absent—not represented by `Pending` or `Error`—and the complete lazy
         // graph/header syntax is consumed here before the second source pass begins.
