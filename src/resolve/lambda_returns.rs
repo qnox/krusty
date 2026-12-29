@@ -109,6 +109,8 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// Result expressions of the lambdas being checked against a bound of an open result.
+    pub(super) bounded_tails: HashSet<ExprId>,
     /// The operands of labelled returns to lambdas.
     pub(super) returned_values: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
@@ -137,6 +139,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            bounded_tails: HashSet::default(),
             returned_values: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
@@ -1009,8 +1012,15 @@ impl Checker<'_> {
         }
         match result_constraint {
             LambdaResultConstraint::Fixed(expected) => self.expr_declared(scope, body, expected),
-            // A bound on an open result is a hint: no declaration fixes the body to it.
-            LambdaResultConstraint::Bounded(expected) => self.expr_expected(scope, body, expected),
+            LambdaResultConstraint::Bounded(expected) => {
+                let result = super::conditional_branch::branch_value_expression(self.file, body);
+                let inserted = self.lambda_returns.bounded_tails.insert(result);
+                let tail = self.expr_declared(scope, body, expected);
+                if inserted {
+                    self.lambda_returns.bounded_tails.remove(&result);
+                }
+                tail
+            }
             // The hint is only the other function type's result, which a literal does not adopt:
             // the lambda returns `Int` and the two function types join.
             LambdaResultConstraint::Hinted(_)

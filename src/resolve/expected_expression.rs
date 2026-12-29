@@ -130,12 +130,14 @@ impl Checker<'_> {
         expected: Ty,
     ) -> Ty {
         // A branch that is a reflective object the expectation already accepts stays one, unless
-        // a declaration fixes the conditional to that function type.
+        // a declaration fixes the conditional to that function type. A lambda result checked
+        // against a bound of its call's open result is not fixed by it.
         if self.reflective_callable_references.contains(&expression)
-            && !self
-                .expectation_frames
-                .last()
-                .is_some_and(|frame| frame.is_declared())
+            && (self.lambda_returns.bounded_tails.contains(&expression)
+                || !self
+                    .expectation_frames
+                    .last()
+                    .is_some_and(|frame| frame.is_declared()))
             && self.receiver_is_assignable(nominal, expected)
         {
             return nominal;
