@@ -61,16 +61,21 @@ impl FileLowering<'_> {
             .collect()
     }
 
-    /// The function answering the object `object` names, when this module declares it.
-    fn associated_object_getter(&self, object: Ty) -> Result<FuncId, Unsupported> {
+    /// The function answering the object `object` names: this file's getter, or the entry the
+    /// declaring file exports.
+    fn associated_object_getter(&mut self, object: Ty) -> Result<FuncId, Unsupported> {
         let name = object
             .obj_internal()
             .ok_or_else(|| declined!("an associated object that is not a class (`{object:?}`)"))?;
         let Some(class) = self.ir.class_id_by_name(name) else {
-            return Err(declined!(
-                "the associated object `{}`, which another module declares",
-                name.render()
-            ));
+            let instance = krusty::backend::instance_links::InstanceEntry::Object(name);
+            let Some(symbol) = self.dependency_instances.get(&instance) else {
+                return Err(declined!(
+                    "the associated object `{}`, which its declaring file does not expose",
+                    name.render()
+                ));
+            };
+            return self.import(symbol, &[], Ty::obj_name(name));
         };
         self.classes[class as usize]
             .singleton
