@@ -24,7 +24,6 @@ callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/kt80795.kt
 classes/kt2566_2.kt
-compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface2.kt
@@ -72,7 +71,6 @@ ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/innerClassInEnumEntryClass.kt
 jdk/iteratingOverHashMap.kt
 multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
-multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
 multiplatform/k2/hmpp/mutlipleExpectsForOneActual.kt
 multiplatform/k2/hmpp/overloadAlias3-3.kt

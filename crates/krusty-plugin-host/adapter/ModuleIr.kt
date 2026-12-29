@@ -9,13 +9,16 @@ import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildClass
 import org.jetbrains.kotlin.ir.builders.declarations.buildConstructor
+import org.jetbrains.kotlin.ir.builders.declarations.buildField
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
+import org.jetbrains.kotlin.ir.builders.declarations.buildProperty
 import org.jetbrains.kotlin.ir.builders.declarations.buildReceiverParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildVariable
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
+import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -31,10 +34,12 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrCatchImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrDelegatingConstructorCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionExpressionImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetFieldImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetObjectValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrInstanceInitializerCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrReturnImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrSetFieldImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrSetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrStringConcatenationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrThrowImpl
@@ -52,6 +57,7 @@ import org.jetbrains.kotlin.ir.util.NaiveSourceBasedFileEntryImpl
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
+import org.jetbrains.kotlin.ir.util.patchDeclarationParents
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -92,6 +98,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     fun read(input: DataInputStream): Map<IrFile, String> {
         val pendingFiles = input.readList { readPendingFile() }
         val builtBodies = mutableListOf<Pair<IrSimpleFunction, BodyReader>>()
+        val initializers = mutableListOf<PendingInitializer>()
         for (pending in pendingFiles) {
             val fileFunctions = pending.functions.map { fn ->
                 val function = buildFunctionShell(fn, pending.file, null)
@@ -139,22 +146,33 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     }
                     irClass.declarations += constructor
                 }
+                val classProperties = pendingClass.properties.map { pending ->
+                    val property = buildPropertyShell(pending, irClass, irClass, initializers)
+                    irClass.declarations += property
+                    property
+                }
                 val classFunctions = pendingClass.functions.map { fn ->
                     val function = buildFunctionShell(fn, irClass, irClass)
                     builtBodies += function to fn.body
                     irClass.declarations += function
                     function
                 }
+                irClass.declarations.sortBy { if (it.startOffset < 0) Int.MAX_VALUE else it.startOffset }
                 addAnyFakeOverrides(irClass)
                 fileMemberFunctions += classFunctions
                 irClass
             }
             memberFunctions += fileMemberFunctions
-            pending.file.declarations += (fileFunctions + fileClasses).sortedBy { it.startOffset }
+            val fileProperties = pending.properties.map { property ->
+                buildPropertyShell(property, pending.file, null, initializers)
+            }
+            pending.file.declarations +=
+                (fileFunctions + fileProperties + fileClasses).sortedBy { it.startOffset }
         }
         for ((function, body) in builtBodies) {
             function.body = body.build(function)
         }
+        for (initializer in initializers) initializer.build()
         return pendingFiles.associate { pending -> pending.file to texts.getValue(pending.file) }
     }
 
@@ -194,9 +212,147 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         return function
     }
 
+    /**
+     * A property with a backing field and the default accessors fir2ir gives it, its initializer
+     * left to [initializers] so it can read any declaration of the module.
+     */
+    private fun buildPropertyShell(
+        pending: PendingProperty,
+        parent: org.jetbrains.kotlin.ir.declarations.IrDeclarationParent,
+        ownerClass: IrClass?,
+        initializers: MutableList<PendingInitializer>,
+    ): IrProperty {
+        val property = factory.buildProperty {
+            startOffset = pending.start
+            endOffset = pending.end
+            name = Name.identifier(pending.name)
+            visibility = pending.visibility
+            isVar = pending.mutable
+            origin = IrDeclarationOrigin.DEFINED
+            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) modality = Modality.OPEN
+        }
+        property.parent = parent
+        val getter = buildAccessor(pending, property, parent, ownerClass, "<get-${pending.name}>")
+        val type = pending.type(getter)
+        val field = factory.buildField {
+            startOffset = pending.start
+            endOffset = pending.end
+            name = Name.identifier(pending.name)
+            this.type = type
+            visibility = DescriptorVisibilities.PRIVATE
+            isFinal = !pending.mutable
+            isStatic = ownerClass == null
+            origin = IrDeclarationOrigin.PROPERTY_BACKING_FIELD
+        }
+        field.parent = parent
+        field.correspondingPropertySymbol = property.symbol
+        property.backingField = field
+        getter.returnType = type
+        getter.body = factory.createBlockBody(pending.accessorStart, pending.accessorEnd).also { block ->
+            block.statements += IrReturnImpl(
+                pending.accessorStart,
+                pending.accessorEnd,
+                builtIns.nothingType,
+                getter.symbol,
+                IrGetFieldImpl(
+                    pending.accessorStart, pending.accessorEnd, field.symbol, type, receiver(getter, pending),
+                ),
+            )
+        }
+        property.getter = getter
+        if (pending.mutable) {
+            val setter = buildAccessor(pending, property, parent, ownerClass, "<set-${pending.name}>")
+            val value = setter.addValueParameter {
+                startOffset = pending.accessorStart
+                endOffset = pending.accessorEnd
+                name = Name.special("<set-?>")
+                this.type = type
+                origin = IrDeclarationOrigin.DEFINED
+            }
+            setter.returnType = builtIns.unitType
+            setter.body = factory.createBlockBody(pending.accessorStart, pending.accessorEnd).also { block ->
+                block.statements += IrSetFieldImpl(
+                    pending.accessorStart,
+                    pending.accessorEnd,
+                    field.symbol,
+                    receiver(setter, pending),
+                    IrGetValueImpl(pending.accessorStart, pending.accessorEnd, value.symbol, null),
+                    builtIns.unitType,
+                )
+            }
+            property.setter = setter
+        }
+        initializers += PendingInitializer(field, getter, pending.initializer)
+        return property
+    }
+
+    private fun buildAccessor(
+        pending: PendingProperty,
+        property: IrProperty,
+        parent: org.jetbrains.kotlin.ir.declarations.IrDeclarationParent,
+        ownerClass: IrClass?,
+        accessorName: String,
+    ): IrSimpleFunction {
+        val accessor = factory.buildFun {
+            startOffset = pending.accessorStart
+            endOffset = pending.accessorEnd
+            name = Name.special(accessorName)
+            visibility = pending.visibility
+            origin = IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
+            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) modality = Modality.OPEN
+        }
+        accessor.parent = parent
+        accessor.correspondingPropertySymbol = property.symbol
+        if (ownerClass != null) {
+            accessor.parameters += accessor.buildReceiverParameter {
+                startOffset = pending.accessorStart
+                endOffset = pending.accessorEnd
+                type = ownerClass.symbol.defaultType
+                origin = IrDeclarationOrigin.DEFINED
+            }
+        }
+        return accessor
+    }
+
+    private fun receiver(accessor: IrSimpleFunction, pending: PendingProperty): IrExpression? =
+        accessor.parameters.firstOrNull { it.kind == IrParameterKind.DispatchReceiver }?.let {
+            IrGetValueImpl(pending.accessorStart, pending.accessorEnd, it.symbol, null)
+        }
+
+    private inner class PendingInitializer(
+        private val field: org.jetbrains.kotlin.ir.declarations.IrField,
+        private val getter: IrSimpleFunction,
+        private val initializer: Node,
+    ) {
+        fun build() {
+            val value = initializer.expression(getter, mutableListOf())
+            // As fir2ir has it, what the initializer declares belongs to the backing field, not the getter.
+            value.patchDeclarationParents(field)
+            field.initializer = factory.createExpressionBody(value.startOffset, value.endOffset, value)
+        }
+    }
+
+    private class PendingProperty(
+        val start: Int,
+        val end: Int,
+        val accessorStart: Int,
+        val accessorEnd: Int,
+        val name: String,
+        val visibility: DescriptorVisibility,
+        val mutable: Boolean,
+        val type: (IrSimpleFunction?) -> IrType,
+        val initializer: Node,
+    )
+
+    private fun DataInputStream.readPendingProperty(): PendingProperty = PendingProperty(
+        readInt(), readInt(), readInt(), readInt(), readString(), readVisibility(), readBoolean(), readTypeNode(),
+        readExpression(),
+    )
+
     private class PendingFile(
         val file: IrFile,
         val functions: List<PendingFunction>,
+        val properties: List<PendingProperty>,
         val classes: List<PendingClass>,
     )
 
@@ -204,6 +360,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val irClass: IrClass,
         val superTypes: List<(IrSimpleFunction?) -> IrType>,
         val functions: List<PendingFunction>,
+        val properties: List<PendingProperty>,
     )
 
     private class PendingFunction(
@@ -238,8 +395,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         )
         texts[file] = text
         val pendingFunctions = readList { readPendingFunction() }
+        val pendingProperties = readList { readPendingProperty() }
         val pendingClasses = readList { readPendingClass(file, packageName) }
-        return PendingFile(file, pendingFunctions, pendingClasses)
+        return PendingFile(file, pendingFunctions, pendingProperties, pendingClasses)
     }
 
     private fun DataInputStream.readPendingClass(file: IrFile, packageName: String): PendingClass {
@@ -251,6 +409,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality = readModality()
         val superTypes = readList { readTypeNode() }
         val pendingFunctions = readList { readPendingFunction() }
+        val pendingProperties = readList { readPendingProperty() }
         val irClass = factory.buildClass {
             startOffset = start
             endOffset = end
@@ -263,7 +422,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         irClass.parent = file
         irClass.createThisReceiverParameter()
         classesById[ClassId(FqName(packageName), Name.identifier(name))] = irClass.symbol
-        return PendingClass(irClass, superTypes, pendingFunctions)
+        return PendingClass(irClass, superTypes, pendingFunctions, pendingProperties)
     }
 
     private fun DataInputStream.readPendingFunction(): PendingFunction {
