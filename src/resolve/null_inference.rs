@@ -44,12 +44,16 @@ impl Checker<'_> {
     /// A selected call whose only evidence for some `T` is a possibly-null value passed as
     /// `T & Any` cannot infer `T`, and kotlinc rejects the argument against the uninferred
     /// parameter. Reports both and returns whether the call was rejected.
+    ///
+    /// The expected result is evidence too. Selection binds `T` from it, and then only the
+    /// argument is wrong.
     pub(super) fn report_nullable_only_evidence(
         &mut self,
         call: ExprId,
         selected: &crate::libraries::FunctionInfo,
         args: &[ExprId],
         argument_names: Option<&[Option<String>]>,
+        selected_bindings: &crate::symbol_resolver::GSigBinds,
     ) -> bool {
         let Some(signature) = selected.generic_sig.as_ref() else {
             return false;
@@ -74,7 +78,9 @@ impl Checker<'_> {
             !Self::null_only_type(actual)
                 && signature.params.get(parameter).is_some_and(|declared| {
                     matches!(declared.kind(), TyKind::DefinitelyNotNull(formal)
-                        if formal.ty_param_name().is_some())
+                    if formal.ty_param_name().is_some_and(|formal| {
+                        !selected_bindings.contains_key(formal)
+                    }))
                 })
                 && !self.receiver_is_assignable(actual, Ty::obj("kotlin/Any"))
         });
@@ -105,6 +111,33 @@ impl Checker<'_> {
         };
         self.report_argument_contradictions(call, contradictions);
         true
+    }
+
+    /// The formals the type expected of a call infers. A result that mentions a formal constrains
+    /// it, and a result that is the formal itself infers it as the expected type, even `Any`.
+    pub(super) fn expected_result_evidence(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        expected: Ty,
+    ) -> crate::symbol_resolver::GSigBinds {
+        // A conflicting expectation infers nothing; the call reports that on its own.
+        let mut evidence = self
+            .contextual_lambda_result_bindings(signature, expected)
+            .unwrap_or_default();
+        let result = match signature.ret.kind() {
+            TyKind::DefinitelyNotNull(inner) => inner,
+            _ => signature.ret.non_null(),
+        };
+        if let Some(formal) = signature
+            .formals
+            .iter()
+            .find(|formal| result.ty_param_name() == Some(formal.as_str()))
+        {
+            evidence
+                .entry(*formal)
+                .or_insert_with(|| expected.non_null());
+        }
+        evidence
     }
 
     pub(super) fn dnn_inference_formal_for_parameter(

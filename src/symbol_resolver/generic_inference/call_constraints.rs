@@ -926,6 +926,11 @@ impl CallInferenceConstraints {
             if evidenced {
                 continue;
             }
+            // A written lambda parameter type bounds `T` from above and so infers it.
+            let bounded = self
+                .upper
+                .get(&name)
+                .and_then(|upper| upper.first().copied());
             for (index, formal) in signature.formals.iter().enumerate() {
                 let formal = formal.as_str();
                 let only_here = self
@@ -940,12 +945,13 @@ impl CallInferenceConstraints {
                 self.lower.remove(formal);
                 self.lower_inputs.remove(formal);
                 self.invariant_arguments.remove(formal);
+                let bounded = bounded.filter(|_| formal == name);
                 violations.push(GenericBoundViolation {
                     argument,
-                    expected: Ty::obj("kotlin/Any"),
+                    expected: bounded.unwrap_or_else(|| Ty::obj("kotlin/Any")),
                     actual: Ty::obj("kotlin/Any"),
                     formal: index,
-                    uninferred: true,
+                    uninferred: bounded.is_none(),
                 });
             }
         }

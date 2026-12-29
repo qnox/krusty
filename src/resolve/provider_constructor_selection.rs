@@ -527,7 +527,7 @@ impl Checker<'_> {
                 let owner = super::type_parameter_owners::classifier_type_parameter_owner(
                     &source, internal, classifier,
                 );
-                if let Some(contradictions) =
+                if let Some(mut contradictions) =
                     super::generic_argument_bounds::ArgumentContradictions::new(
                         signature,
                         &constraints.bound_violations,
@@ -539,6 +539,11 @@ impl Checker<'_> {
                         },
                     )
                 {
+                    if let Some(expected) = expected_classifier {
+                        contradictions.infer_from_expected(
+                            &self.expected_result_evidence(signature, expected),
+                        );
+                    }
                     bound_failures.push(LibraryConstructorFailure::ArgumentContradictions(
                         Box::new(contradictions),
                     ));

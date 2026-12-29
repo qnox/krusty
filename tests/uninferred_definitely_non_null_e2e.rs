@@ -52,3 +52,31 @@ fun <V> u1(v: V, s: String?, b: Box<String?>, f: Foo<String?, Int>) {
     );
     common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
 }
+
+#[test]
+fn an_expected_type_is_evidence_for_the_type_parameter() {
+    let sources = [(
+        "Expected.kt",
+        r#"class W<T>(x: T & Any)
+fun <T> one(x: T & Any): T = x
+fun <T> cb(x: T & Any, f: (T) -> Unit) {}
+fun <T> list(x: T & Any): List<T> = listOf()
+
+fun a(s: String?) {
+    val r: String = one(s)
+    val q: String? = one(s)
+    val w: W<String> = W(s)
+    cb(s) { x: String -> }
+    val l: List<String> = list(s)
+    val y: Any = one(s)
+    val m: Int = one(s)
+}
+fun c(s: String?): String = one(s)
+fun d(s: String?): String {
+    return one(s)
+}
+"#,
+    )];
+    let reference_args = common::language_directives::kotlinc_args(sources[0].1);
+    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
+}

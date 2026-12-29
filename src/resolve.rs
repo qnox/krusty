@@ -7481,6 +7481,7 @@ impl<'a> Checker<'a> {
                                     .contains(&call.0),
                                 mapping_error_reported: false,
                                 explicit_type_args: targs.clone(),
+                                expected_result: expected,
                             },
                             candidates,
                         ) {
@@ -12350,6 +12351,7 @@ impl<'a> Checker<'a> {
                                     .contains(&call.0),
                                 mapping_error_reported: false,
                                 explicit_type_args: explicit_type_args.clone(),
+                                expected_result: expected,
                             },
                             top_level_candidates,
                             self,
@@ -12618,6 +12620,7 @@ impl<'a> Checker<'a> {
                         trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
                         mapping_error_reported: false,
                         explicit_type_args,
+                        expected_result: expected,
                     },
                     candidates,
                 ) {
@@ -27454,7 +27457,13 @@ impl<'a> Checker<'a> {
             selected.flags.inline,
         );
         let mut ret = selected.callable.ret;
-        if self.report_nullable_only_evidence(call, &selected, args, argument_names) {
+        if self.report_nullable_only_evidence(
+            call,
+            &selected,
+            args,
+            argument_names,
+            &selected_bindings,
+        ) {
             return Ty::Error;
         }
         let expectations = self.source_generic_argument_expectations(
