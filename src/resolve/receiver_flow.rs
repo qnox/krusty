@@ -32,7 +32,7 @@ impl Checker<'_> {
                 .lookup_path_narrowing(scope, &path)
                 .filter(|narrowed| *narrowed != declared && *narrowed != Ty::Error)
             {
-                receiver.ty = self.receiver_view_with_proof(receiver.declared_ty, narrowed);
+                receiver.ty = self.receiver_view(scope, &path, receiver.declared_ty, narrowed);
             }
         }
         let Some(narrowed) = self.actual_this_narrow_of(scope, receivers.first()) else {
@@ -41,7 +41,24 @@ impl Checker<'_> {
         let Some(current) = receivers.iter_mut().find(|receiver| receiver.current) else {
             return;
         };
-        current.ty = self.receiver_view_with_proof(current.declared_ty, narrowed);
+        let path = NarrowPath::root_only(PathRoot::Receiver(current.identity));
+        current.ty = self.receiver_view(scope, &path, current.declared_ty, narrowed);
+    }
+
+    /// A receiver's view: every proof about it when several hold together, else the one.
+    fn receiver_view(
+        &self,
+        scope: &CheckerScope<'_>,
+        path: &NarrowPath,
+        declared: Ty,
+        narrowed: Ty,
+    ) -> Ty {
+        let proofs = self.lookup_intersection_narrowing(scope, path);
+        if proofs.len() > 1 {
+            self.intersection_of(&proofs)
+        } else {
+            self.receiver_view_with_proof(declared, narrowed)
+        }
     }
 
     /// A receiver's view under a proof about it. An `is B` proof on a receiver of an incomparable
@@ -494,6 +511,34 @@ impl Checker<'_> {
                 vec![proof]
             }
             _ => types,
+        }
+    }
+
+    /// Record that `path` is a `proof` without replacing what was already proved about it: a
+    /// later test or cast adds to the earlier ones and both are read together. An earlier proof
+    /// that already satisfies the new one stays the read type.
+    pub(super) fn apply_proof_beside_earlier(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        path: &NarrowPath,
+        declared: Option<Ty>,
+        proof: Ty,
+    ) {
+        let earlier = self
+            .current_path_proof(scope, path)
+            .filter(|earlier| Some(*earlier) != declared);
+        if let Some(earlier) = earlier {
+            let mut constituents = self.lookup_intersection_narrowing(scope, path);
+            if constituents.is_empty() {
+                constituents.push(earlier);
+            }
+            for constituent in constituents {
+                scope.narrow_intersection(path.clone(), constituent);
+            }
+        }
+        scope.narrow_intersection(path.clone(), proof);
+        if !earlier.is_some_and(|earlier| self.receiver_is_assignable(earlier, proof)) {
+            self.apply_narrowing_unchecked(scope, path, proof);
         }
     }
 

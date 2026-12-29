@@ -29814,8 +29814,7 @@ impl<'a> Checker<'a> {
             {
                 scope.narrow_intersection(path.clone(), kept);
             }
-            scope.narrow_intersection(path.clone(), *ty);
-            self.apply_narrowing_unchecked(scope, path, *ty);
+            self.apply_proof_beside_earlier(scope, path, declared, *ty);
         }
         scope.decline_casts(declined);
     }

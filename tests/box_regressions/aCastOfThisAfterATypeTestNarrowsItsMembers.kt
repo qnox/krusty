@@ -54,6 +54,55 @@ fun Any?.isThenNullCheck(): Int {
     return 1
 }
 
+// A later cast adds to what an earlier test proved, in either order.
+interface Versioned { val version: Any get() = "av" }
+interface Current : Versioned { override val version: String get() = "cv" }
+interface Marker
+
+class Release : Current, Marker
+
+fun current(value: Current) = "C"
+
+fun Any.upcastAfterTest(): String {
+    if (this is Current) {
+        this as Versioned
+        return current(this) + version.length
+    }
+    return ""
+}
+
+fun Any.unrelatedCastAfterTest(): String {
+    if (this is Current) {
+        this as Marker
+        val read: String = version
+        return current(this) + read
+    }
+    return ""
+}
+
+fun Any.unrelatedCastAfterGuard(): String {
+    if (this !is Current) return ""
+    this as Marker
+    return current(this) + version
+}
+
+fun localUpcastAfterTest(value: Any): String {
+    if (value is Current) {
+        value as Versioned
+        return current(value) + value.version.length
+    }
+    return ""
+}
+
+fun localUnrelatedCastAfterTest(value: Any): String {
+    if (value is Current) {
+        value as Marker
+        val read: String = value.version
+        return current(value) + read
+    }
+    return ""
+}
+
 fun box(): String {
     if (Derived().nullThenIs() != 2) return "nullThenIs"
     if (Derived().isThenNullCheck() != 2) return "isThenNullCheck"
@@ -64,5 +113,10 @@ fun box(): String {
     if (Both().castThenIs() != "n") return "castThenIs"
     if (Both().isThenCast() != "n") return "isThenCast"
     if (Sel<Int>().castThenIsGeneric() != 4) return "castThenIsGeneric"
+    if (Release().upcastAfterTest() != "C2") return "upcastAfterTest"
+    if (Release().unrelatedCastAfterTest() != "Ccv") return "unrelatedCastAfterTest"
+    if (Release().unrelatedCastAfterGuard() != "Ccv") return "unrelatedCastAfterGuard"
+    if (localUpcastAfterTest(Release()) != "C2") return "localUpcastAfterTest"
+    if (localUnrelatedCastAfterTest(Release()) != "Ccv") return "localUnrelatedCastAfterTest"
     return "OK"
 }
