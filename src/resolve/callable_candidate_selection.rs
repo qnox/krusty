@@ -945,6 +945,34 @@ impl Checker<'_> {
                 );
                 continue;
             }
+            if !crate::symbol_resolver::generic_witnesses_satisfy_bounds(
+                &result_signature,
+                &bindings,
+                result_signature
+                    .receiver
+                    .zip(candidate_receiver)
+                    .into_iter()
+                    .chain(only_input_actuals.iter().filter_map(
+                        |(parameter, argument, whole_array)| {
+                            let declared = *result_signature.params.get(*parameter)?;
+                            (!whole_array).then(|| (declared, argument.ty()))
+                        },
+                    )),
+                |actual, bound| {
+                    self.generic_bound_admits_with_flow_intersection(
+                        actual,
+                        bound,
+                        &flow_intersections,
+                    )
+                },
+            ) {
+                crate::trace_compiler!(
+                    "resolve",
+                    "candidate {} rejected: an argument does not meet the bound its solution implies bindings={bindings:?}",
+                    candidate.callable.name,
+                );
+                continue;
+            }
             // A star-projected dispatch receiver can be the sole evidence for a return-only method
             // formal (`Entity<*>.value<T : S>(): T`). Its non-denotable capture has already passed
             // applicability as an open bound; now approximate it for the selected result and FIR

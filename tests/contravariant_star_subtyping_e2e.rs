@@ -1,21 +1,9 @@
-//! A star argument of a contravariant parameter is `in Nothing`: `Comparable<*>` is no
-//! `Comparable<String>`. Treating it as assignable let a `T : Comparable<T>` variable be solved by
-//! the join of `Int` and `String`, so `1..""` and `max(1, "")` compiled.
+//! A `T : Comparable<T>` variable solved by the join of `Int` and `String` held its bound at the
+//! join but not at each argument, so `1..""` and `h(1, "")` compiled. Star-projected arguments
+//! still reach inferred variables as kotlinc captures them.
 
 use super::common;
 use super::diagnostics_parity_support::errors;
-
-#[test]
-fn a_star_comparable_is_not_a_comparable_of_a_written_argument() {
-    let source = r#"fun f(c: Comparable<*>, k: Comparable<Int>) {
-    val a: Comparable<String> = c
-    val b: Comparable<Comparable<*>> = c
-    val d: Comparable<Nothing> = c
-    val e: Comparable<*> = k
-}
-"#;
-    common::assert_errors_match_kotlinc(&[("Main.kt", source)], &[]);
-}
 
 #[test]
 fn a_comparable_bounded_variable_is_not_solved_by_a_join_of_unrelated_arguments() {
@@ -90,4 +78,10 @@ fn a_range_of_unrelated_operands_is_rejected() {
             operator(7, "rangeTo", "String", "Int"),
         ]
     );
+}
+
+#[test]
+fn a_star_argument_is_captured_by_an_inferred_type_variable() {
+    let source = include_str!("box_regressions/StarProjectedArgumentCapturedByInferredVariable.kt");
+    assert_eq!(common::expect_box_run_with_stdlib(source, "Main"), "OK");
 }

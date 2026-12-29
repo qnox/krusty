@@ -598,9 +598,23 @@ impl SymbolResolver<'_> {
                 }
             }
         }
+        let witnesses: Vec<(Ty, Ty)> = if args.len() == value_count {
+            semantic.params[o.context_count..]
+                .iter()
+                .copied()
+                .zip(arg_tys.iter().copied())
+                .collect()
+        } else {
+            Vec::new()
+        };
         if !generic_bindings_satisfy_bounds(&semantic, &bindings, |actual, bound| {
             resolution_subtype(&self.src, actual, bound)
-        }) {
+        }) || !generic_witnesses_satisfy_bounds(
+            &semantic,
+            &bindings,
+            witnesses,
+            |actual, bound| resolution_subtype(&self.src, actual, bound),
+        ) {
             crate::trace_compiler!(
                 "resolve",
                 "reject top-level candidate {}: bindings={:?}, bounds={:?}",

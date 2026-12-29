@@ -576,6 +576,53 @@ fn meet_upper_constrained_bindings(
     }
 }
 
+/// Whether each value that fixes a self-referential bound's variable meets the bound at the
+/// solution. `T : Comparable<T>` solved from `Int` and `String` by their join `S` holds the bound
+/// at `S` for the join itself, but `Int` is a `Comparable<Int>`, and `Comparable<Int>` is no
+/// `Comparable<S>` (its parameter is contravariant), which is the incorporation kotlinc performs
+/// and the reason `1..""` has no `rangeTo`. `witnesses` pair each declared parameter (or the
+/// receiver) with the type of its argument.
+pub(crate) fn generic_witnesses_satisfy_bounds(
+    generic_sig: &GenericSig,
+    bindings: &GSigBinds,
+    witnesses: impl IntoIterator<Item = (Ty, Ty)>,
+    mut admits: impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    let mut bindings = bindings.clone();
+    complete_dependent_bound_bindings(generic_sig, &mut bindings, 0);
+    witnesses.into_iter().all(|(declared, actual)| {
+        let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = declared.non_null().kind() else {
+            return true;
+        };
+        let Some(position) = generic_sig
+            .formals
+            .iter()
+            .position(|formal| formal.as_str() == name.as_str())
+        else {
+            return true;
+        };
+        let Some(solution) = bindings.get(name.as_str()).copied() else {
+            return true;
+        };
+        // A bottom witness bounds nothing, and a witness that is the solution is already held to
+        // the bound by the solution check itself.
+        if bindings.is_open(name.as_str())
+            || actual == Ty::Null
+            || actual.non_null() == Ty::Nothing
+            || actual.non_null() == solution.non_null()
+        {
+            return true;
+        }
+        generic_sig.formal_bounds[position]
+            .iter()
+            .filter(|bound| crate::types::ty_mentions_param(**bound, &[name]))
+            .all(|bound| {
+                let bound = crate::types::ty_subst_formals(*bound, &generic_sig.formals, &bindings);
+                admits(actual.non_null(), bound)
+            })
+    })
+}
+
 pub(crate) fn generic_bindings_satisfy_bounds(
     generic_sig: &GenericSig,
     bindings: &GSigBinds,

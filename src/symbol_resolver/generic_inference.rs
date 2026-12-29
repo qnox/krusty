@@ -32,7 +32,7 @@ pub(crate) use bound_relations::{
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
     generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
     generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
-    resolve_bound_violating_bindings, unsolved_formal_bound,
+    generic_witnesses_satisfy_bounds, resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
@@ -1850,7 +1850,16 @@ pub(crate) fn specialize_typed_call_signature(
     }
     if !generic_bindings_satisfy_bounds(signature, &bindings, |actual, bound| {
         resolution_subtype(source, actual, bound)
-    }) {
+    }) || !generic_witnesses_satisfy_bounds(
+        signature,
+        &bindings,
+        signature
+            .params
+            .iter()
+            .copied()
+            .zip(arguments.iter().copied()),
+        |actual, bound| resolution_subtype(source, actual, bound),
+    ) {
         return None;
     }
 
