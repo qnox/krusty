@@ -100,5 +100,3 @@ mod reference_recording_support;
 mod reference_wasm_program;
 #[path = "serialization_conformance.rs"]
 mod serialization_conformance;
-#[path = "wasm_generic_nothing_results.rs"]
-mod wasm_generic_nothing_results;

@@ -8,6 +8,7 @@
 use super::exceptions::NullOperand;
 use super::*;
 use krusty::ir::IrTypeCheck;
+use krusty::kotlin_version::Quirk;
 
 impl Body<'_> {
     /// The type operation `id`, `op` of `arg` against `type_operand`.
@@ -27,7 +28,13 @@ impl Body<'_> {
             && self.carrier_of(arg)? == Some(REFERENCE);
         let checked_cast = matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull);
         match op {
-            IrTypeOp::ImplicitCoercion if type_operand == Ty::nullable(Ty::Nothing) => {
+            IrTypeOp::ImplicitCoercion
+                if type_operand == Ty::nullable(Ty::Nothing)
+                    && self
+                        .ir
+                        .reference
+                        .has(Quirk::WasmChecksAGenericResultReadAtNothing) =>
+            {
                 // An expanded inline body has no declaration's result left to check.
                 let generic_read = self.ir.declaration_result_coercions.contains(&id)
                     && !self.ir.inline_regions.contains(&arg);

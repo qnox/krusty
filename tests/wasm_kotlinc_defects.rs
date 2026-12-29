@@ -19,6 +19,7 @@
 //! array's `size`, which kotlinc's JVM and Native atomicfu transforms reject).
 //! `WasmFusedFunInterfaceReferenceIgnoresContexts` (a reference converted in place to a fun
 //! interface leaves the contexts it binds out of its equality and hash), and
+//! `WasmChecksAGenericResultReadAtNothing` (a generic result read at `Nothing?` is checked),
 //! `WasmSafeCallAlsoReboxesPrimitive` (a nullable primitive safe call through `also` re-boxes its
 //! returned integer), and `GenericNumberAssertionChecksExactWrapper` (`f<T>()!!` of a `Long` read
 //! as `Int` throws).
@@ -149,6 +150,14 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmSafeCallAlsoReboxesPrimitive",
         source: include_str!("kotlinc_defects/wasmSafeCallAlsoReboxesPrimitive.kt"),
         observed: Observed::Answer("[false, true, false, true]"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmGenericResultReadAtNothing",
+        source: include_str!("kotlinc_defects/genericResultReadAtNothing.kt"),
+        observed: Observed::Answer(
+            "value null, cast, cast, cast, value 3, cast, value null, value null",
+        ),
         targets: BOTH,
     },
     WasmDefect {
@@ -665,6 +674,61 @@ fn an_atomic_array_size_is_rejected_with_the_jvm_platform_behavior() {
             target.name()
         );
     }
+}
+
+/// Under `-Xjvm-platform-behavior`, a generic result read at `Nothing?` passes its value through,
+/// as the JVM does.
+#[test]
+fn a_generic_result_read_at_nothing_passes_its_value_with_the_jvm_platform_behavior() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let program = include_str!("kotlinc_defects/genericResultReadAtNothing.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let source = format!(
+        "{program}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == \"value 1, value 1, value 1, value 2, value 3, value 1, \
+         value null, value null\") \"OK\" else seen }}\n"
+    );
+    let stem = "wasmGenericResultReadAtNothingJvmBehavior";
+    let named = format!(
+        "-Xjvm-platform-behavior={}",
+        Quirk::WasmChecksAGenericResultReadAtNothing.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_source_in_environment(&source).with_fixes(fixes);
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for &target in BOTH {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let inputs = [(stem.to_owned(), source.clone())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "jvm", &source, compiled),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
 }
 
 #[test]
