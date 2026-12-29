@@ -98,6 +98,10 @@ fun <T : ULong> udivULong(x: T, y: T): ULong = x / y
 fun <T : ULong> uremULong(x: T, y: T): ULong = x % y
 
 fun box(): String {
+    val ub200: UByte = 200u
+    val ub100: UByte = 100u
+    val us60000: UShort = 60000u
+    val us7: UShort = 7u
     if ("" + plusIntLongL(100000, 3000000000L) != "3000100000") return "fail plusIntLongL"
     if ("" + plusIntLongR(100000, 3000000000L) != "3000100000") return "fail plusIntLongR"
     if ("" + plusIntLongB(100000, 3000000000L) != "3000100000") return "fail plusIntLongB"
@@ -173,16 +177,16 @@ fun box(): String {
     if ("" + negDouble(2.25) != "-2.25") return "fail negDouble"
     if ("" + posDouble(2.25) != "2.25") return "fail posDouble"
     if ("" + incDouble(2.25) != "3.25") return "fail incDouble"
-    if ("" + uplusUByte(200u.toUByte(), 100u.toUByte()) != "300") return "fail uplusUByte"
-    if ("" + uminusUByte(200u.toUByte(), 100u.toUByte()) != "100") return "fail uminusUByte"
-    if ("" + utimesUByte(200u.toUByte(), 100u.toUByte()) != "20000") return "fail utimesUByte"
-    if ("" + udivUByte(200u.toUByte(), 100u.toUByte()) != "2") return "fail udivUByte"
-    if ("" + uremUByte(200u.toUByte(), 100u.toUByte()) != "0") return "fail uremUByte"
-    if ("" + uplusUShort(60000u.toUShort(), 7u.toUShort()) != "60007") return "fail uplusUShort"
-    if ("" + uminusUShort(60000u.toUShort(), 7u.toUShort()) != "59993") return "fail uminusUShort"
-    if ("" + utimesUShort(60000u.toUShort(), 7u.toUShort()) != "420000") return "fail utimesUShort"
-    if ("" + udivUShort(60000u.toUShort(), 7u.toUShort()) != "8571") return "fail udivUShort"
-    if ("" + uremUShort(60000u.toUShort(), 7u.toUShort()) != "3") return "fail uremUShort"
+    if ("" + uplusUByte(ub200, ub100) != "300") return "fail uplusUByte"
+    if ("" + uminusUByte(ub200, ub100) != "100") return "fail uminusUByte"
+    if ("" + utimesUByte(ub200, ub100) != "20000") return "fail utimesUByte"
+    if ("" + udivUByte(ub200, ub100) != "2") return "fail udivUByte"
+    if ("" + uremUByte(ub200, ub100) != "0") return "fail uremUByte"
+    if ("" + uplusUShort(us60000, us7) != "60007") return "fail uplusUShort"
+    if ("" + uminusUShort(us60000, us7) != "59993") return "fail uminusUShort"
+    if ("" + utimesUShort(us60000, us7) != "420000") return "fail utimesUShort"
+    if ("" + udivUShort(us60000, us7) != "8571") return "fail udivUShort"
+    if ("" + uremUShort(us60000, us7) != "3") return "fail uremUShort"
     if ("" + uplusUInt(4000000000u, 7u) != "4000000007") return "fail uplusUInt"
     if ("" + uminusUInt(4000000000u, 7u) != "3999999993") return "fail uminusUInt"
     if ("" + utimesUInt(4000000000u, 7u) != "2230196224") return "fail utimesUInt"

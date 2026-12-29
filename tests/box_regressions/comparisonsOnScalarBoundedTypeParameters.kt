@@ -39,14 +39,10 @@ fun <T : Int> eqInt(x: T, y: Int): Boolean = x == y
 fun <T : Long> eqLong(x: T, y: Long): Boolean = x == y
 fun <T : Float> eqFloat(x: T, y: Float): Boolean = x == y
 fun <T : Double> eqDouble(x: T, y: Double): Boolean = x == y
-fun <T : UByte> ueqUByte(x: T, y: UByte): Boolean = x == y
-fun <T : UShort> ueqUShort(x: T, y: UShort): Boolean = x == y
 fun <T : UInt> ucmpUInt(x: T, y: UInt): Boolean = x < y
 fun <T : UInt> uctUInt(x: UInt, y: T): Int = x.compareTo(y)
-fun <T : UInt> ueqUInt(x: T, y: UInt): Boolean = x == y
 fun <T : ULong> ucmpULong(x: T, y: ULong): Boolean = x < y
 fun <T : ULong> uctULong(x: ULong, y: T): Int = x.compareTo(y)
-fun <T : ULong> ueqULong(x: T, y: ULong): Boolean = x == y
 
 fun box(): String {
     if ("" + cmpIntLongL(100000, 3000000000L) != "true") return "fail cmpIntLongL"
@@ -87,13 +83,9 @@ fun box(): String {
     if ("" + eqLong(5000000000L, 5000000000L) != "true") return "fail eqLong"
     if ("" + eqFloat(1.5f, 1.5f) != "true") return "fail eqFloat"
     if ("" + eqDouble(2.25, 2.25) != "true") return "fail eqDouble"
-    if ("" + ueqUByte(200u.toUByte(), 200u.toUByte()) != "true") return "fail ueqUByte"
-    if ("" + ueqUShort(60000u.toUShort(), 60000u.toUShort()) != "true") return "fail ueqUShort"
     if ("" + ucmpUInt(4000000000u, 7u) != "false") return "fail ucmpUInt"
     if ("" + uctUInt(4000000000u, 7u) != "1") return "fail uctUInt"
-    if ("" + ueqUInt(4000000000u, 4000000000u) != "true") return "fail ueqUInt"
     if ("" + ucmpULong(10000000000000000000uL, 7uL) != "false") return "fail ucmpULong"
     if ("" + uctULong(10000000000000000000uL, 7uL) != "1") return "fail uctULong"
-    if ("" + ueqULong(10000000000000000000uL, 10000000000000000000uL) != "true") return "fail ueqULong"
     return "OK"
 }

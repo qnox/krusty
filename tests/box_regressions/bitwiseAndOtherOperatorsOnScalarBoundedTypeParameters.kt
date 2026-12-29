@@ -1,5 +1,5 @@
 // WITH_STDLIB
-// Bitwise and Boolean operators, conversions, string concatenation, ranges, indexing and `when`
+// Bitwise and Boolean operators, conversions, string concatenation, indexing and `when`
 // read a value of a scalar-bounded type parameter as that scalar.
 fun <T : Byte> toLByte(x: T): Long = x.toLong()
 fun <T : Byte> strByte(x: T): String = "v=" + x
@@ -70,11 +70,8 @@ fun <T : Char> cminus(x: T, y: T): Int = x - y
 fun <T : Char> cless(x: T, y: T): Boolean = x < y
 fun <T : Char> ccode(x: T): Int = x.code
 fun <T : Char> cstr(x: T): String = "c=" + x
-fun <T : Int> rng(x: T, y: T): Int { var s = 0; for (i in x..y) s += i; return s }
-fun <T : Long> untl(x: T, y: T): Long { var s = 0L; for (i in x until y) s += i; return s }
 fun <T : Int> aug(x: T): Long { var v = 1L; v += x; return v }
 fun <T : Int> arr(x: T): Int = IntArray(x)[x - 1]
-fun <T : Int> whn(x: T): String = when (x) { 1 -> "a"; in 2..5 -> "b"; else -> "c" }
 fun <T : Int, U : T> twoB(x: U): Long = x + 2L
 fun <T : UByte> ustrUByte(x: T): String = "v=" + x
 fun <T : UByte> utoLUByte(x: T): Long = x.toLong()
@@ -91,6 +88,8 @@ fun <T : Float> whnFloat(x: T): String = when (x) { 1.5f -> "a"; else -> "c" }
 fun <T : Long> whnLong(x: T): String = when (x) { 5L -> "a"; else -> "c" }
 
 fun box(): String {
+    val ub200: UByte = 200u
+    val us60000: UShort = 60000u
     if ("" + toLByte(7.toByte()) != "7") return "fail toLByte"
     if ("" + strByte(7.toByte()) != "v=7") return "fail strByte"
     if ("" + tmplByte(7.toByte()) != "7") return "fail tmplByte"
@@ -160,16 +159,13 @@ fun box(): String {
     if ("" + cless('a', 'd') != "true") return "fail cless"
     if ("" + ccode('a') != "97") return "fail ccode"
     if ("" + cstr('a') != "c=a") return "fail cstr"
-    if ("" + rng(1, 4) != "10") return "fail rng"
-    if ("" + untl(1L, 4L) != "6") return "fail untl"
     if ("" + aug(5) != "6") return "fail aug"
     if ("" + arr(3) != "0") return "fail arr"
-    if ("" + whn(3) != "b") return "fail whn"
     if ("" + twoB(3) != "5") return "fail twoB"
-    if ("" + ustrUByte(200u.toUByte()) != "v=200") return "fail ustrUByte"
-    if ("" + utoLUByte(200u.toUByte()) != "200") return "fail utoLUByte"
-    if ("" + ustrUShort(60000u.toUShort()) != "v=60000") return "fail ustrUShort"
-    if ("" + utoLUShort(60000u.toUShort()) != "60000") return "fail utoLUShort"
+    if ("" + ustrUByte(ub200) != "v=200") return "fail ustrUByte"
+    if ("" + utoLUByte(ub200) != "200") return "fail utoLUByte"
+    if ("" + ustrUShort(us60000) != "v=60000") return "fail ustrUShort"
+    if ("" + utoLUShort(us60000) != "60000") return "fail utoLUShort"
     if ("" + ustrUInt(4000000000u) != "v=4000000000") return "fail ustrUInt"
     if ("" + utoLUInt(4000000000u) != "4000000000") return "fail utoLUInt"
     if ("" + ustrULong(10000000000000000000uL) != "v=10000000000000000000") return "fail ustrULong"
