@@ -482,6 +482,29 @@ impl Checker<'_> {
             || self.conditional_call_result_signature(argument).is_some()
     }
 
+    /// The signature of the unconstrained producer a call's lambda returns as the call's whole
+    /// result (`run { make() }`, whose result variable only the lambda speaks about). The call
+    /// recorded that variable's provisional completion, which is no evidence: a sibling branch
+    /// constrains the producer, and the call's result is whatever the producer then returns.
+    fn lambda_result_producer_signature(&self, branch: ExprId) -> Option<GenericSig> {
+        let call = branch_value_expression(self.file, branch);
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return None;
+        };
+        let signature = self.selected_result_signature(call)?;
+        let formal = signature.ret.non_null().ty_param_name()?;
+        let index = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)?;
+        let solution = self
+            .selected_call_type_arguments(call)?
+            .get(index)
+            .copied()
+            .flatten()?;
+        self.lambda_result_open_producer(args, solution)
+    }
+
     /// Whether the call selected at `call` recorded no solution for its `formal` at `index`. A
     /// record that is the formal itself, as a receiver lambda leaves it, is no solution either:
     /// that commitment keeps the formal as a type parameter, not as the call's inference variable,
@@ -866,27 +889,36 @@ impl Checker<'_> {
         {
             return current;
         }
-        let Some(signature) = self
+        // The call's own result is open, or only the lambda's returned producer is: then the
+        // sibling constrains the producer and the call's result is what the producer returns.
+        let expectation = match self
             .conditional_call_result_signature(branch)
             .map(std::borrow::Cow::into_owned)
-        else {
-            return current;
-        };
-        // Equal constructors, a subtype result (`linkedSetOf()` beside `hashSetOf<T>()`), a more
-        // specific sibling (`emptyList()` beside `mutableListOf("a")`), or a shared generic
-        // supertype (`linkedSetOf()` beside `arrayListOf<T>()`). The expectation is a face of the
-        // sibling, not a collection-specific approximation.
-        let expectation = {
-            let source = self.fed_source();
-            let Some(expectation) = crate::symbol_resolver::generic_return_expectation_from_sibling(
-                &source,
-                &signature,
-                sibling,
-                |actual, bound| self.receiver_is_assignable(actual, bound),
-            ) else {
-                return current;
-            };
-            expectation
+        {
+            Some(signature) => {
+                // Equal constructors, a subtype result (`linkedSetOf()` beside `hashSetOf<T>()`),
+                // a more specific sibling (`emptyList()` beside `mutableListOf("a")`), or a shared
+                // generic supertype (`linkedSetOf()` beside `arrayListOf<T>()`). The expectation is
+                // a face of the sibling, not a collection-specific approximation.
+                let source = self.fed_source();
+                let Some(expectation) =
+                    crate::symbol_resolver::generic_return_expectation_from_sibling(
+                        &source,
+                        &signature,
+                        sibling,
+                        |actual, bound| self.receiver_is_assignable(actual, bound),
+                    )
+                else {
+                    return current;
+                };
+                expectation
+            }
+            None => {
+                let Some(producer) = self.lambda_result_producer_signature(branch) else {
+                    return current;
+                };
+                self.open_producer_result(sibling, producer.ret, &producer.formals)
+            }
         };
         crate::trace_compiler!(
             "expected_call",

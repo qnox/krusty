@@ -523,7 +523,12 @@ impl Checker<'_> {
 
     /// The lambda result when `tail` is an unconstrained producer's result: the producer's declared
     /// result with its variables bound by the returned value seen as that classifier.
-    fn open_producer_result(&self, returned: Ty, tail: Ty, formals: &[TyParamName]) -> Ty {
+    pub(super) fn open_producer_result(
+        &self,
+        returned: Ty,
+        tail: Ty,
+        formals: &[TyParamName],
+    ) -> Ty {
         let source = self.fed_source();
         let producer = crate::libraries::GenericSig {
             formal_bounds: vec![Vec::new(); formals.len()],
