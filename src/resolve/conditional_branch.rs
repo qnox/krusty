@@ -77,7 +77,11 @@ fn declared_expectation_keeps_literals(
         .last()
         .is_some_and(|frame| {
             frame.expression == conditional
-                && (frame.declared || frame.inherited)
+                && (frame.declared
+                    // A conditional handed the declaration keeps its arms' types; an elvis
+                    // handed it types its fallback against its left operand as a call does.
+                    || (frame.inherited
+                        && !matches!(checker.file.expr(conditional), Expr::Elvis { .. })))
                 && !frame.open_bound
         });
     let Some(expected) = usable_expected(scope, expected).filter(|_| declared) else {
@@ -495,7 +499,8 @@ impl Checker<'_> {
                     }
                 }
                 super::lambda_returns::LambdaResultConstraint::Fixed(_)
-                | super::lambda_returns::LambdaResultConstraint::Bounded(_) => {
+                | super::lambda_returns::LambdaResultConstraint::Bounded(_)
+                | super::lambda_returns::LambdaResultConstraint::Hinted(_) => {
                     ConditionalCompletionOwner::BranchResults
                 }
             };
@@ -920,10 +925,10 @@ impl Checker<'_> {
         e: ExprId,
         expected: Ty,
     ) -> Ty {
-        self.expected_declared = true;
+        self.expected_provenance.declared = true;
         let checked = self.expr_expected(scope, e, expected);
         // A lambda converted to a SAM type is checked without consuming the mark.
-        self.expected_declared = false;
+        self.expected_provenance.declared = false;
         checked
     }
 
@@ -935,9 +940,9 @@ impl Checker<'_> {
         e: ExprId,
         expected: Ty,
     ) -> Ty {
-        self.expected_open_bound = true;
+        self.expected_provenance.open_bound = true;
         let checked = self.expr_declared(scope, e, expected);
-        self.expected_open_bound = false;
+        self.expected_provenance.open_bound = false;
         checked
     }
 
@@ -963,28 +968,49 @@ impl Checker<'_> {
             .unwrap_or(false)
     }
 
-    /// Hand the declared expectation of the expression being checked on to the value positions
-    /// it forwards it to. A block's result, a conditional's branches and an elvis fallback are
-    /// each closed against the same declaration, so a conditional there keeps its literal arms'
-    /// own types as it would written directly under the declaration. A condition or a subject
-    /// carries its own expectation and is unaffected.
-    pub(super) fn forward_declared_expectation(&mut self) {
+    /// Whether the expression being checked has only a lower bound as its expectation.
+    pub(super) fn checking_under_lower_bound(&self) -> bool {
+        self.conditional_flow
+            .expectation_frames
+            .last()
+            .is_some_and(ExpectationFrame::is_lower_bound)
+    }
+
+    /// What the propagated expectation of the expression about to be checked inherits from the
+    /// expression being checked. A block's result, a conditional's branches and an elvis's
+    /// operands are closed against the same declaration, so a conditional there keeps its literal
+    /// arms' own types as it would written directly under the declaration; a lower bound is
+    /// forwarded to the branches of a branching form, each as open as the whole. A condition or a
+    /// subject carries its own expectation and is unaffected.
+    pub(super) fn forward_expectation_provenance(&mut self) {
         let Some(frame) = self.conditional_flow.expectation_frames.last() else {
             return;
         };
-        if !(frame.declared || frame.inherited) {
-            return;
-        }
+        let expression = self.file.expr(frame.expression);
+        let branching = matches!(
+            expression,
+            Expr::If { .. }
+                | Expr::When { .. }
+                | Expr::Try { .. }
+                | Expr::Block { .. }
+                | Expr::Elvis { .. }
+        );
+        let lower_bound = frame.is_lower_bound() && branching;
+        // An elvis that was itself handed the declaration closes its own operands like any
+        // expression; it forwards only a declaration written on it.
+        let forwarded = match expression {
+            Expr::Block { .. } => frame.declared || frame.inherited,
+            Expr::If { .. } | Expr::When { .. } => frame.declared || frame.inherited,
+            Expr::Elvis { .. } => frame.declared,
+            _ => false,
+        };
         let open_bound = frame.open_bound;
-        match self.file.expr(frame.expression) {
-            // A block's result is the value the declaration receives.
-            Expr::Block { .. } if frame.declared => self.expected_declared = true,
-            Expr::Block { .. } | Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } => {
-                self.expected_inherited = true;
-            }
-            _ => return,
-        }
-        self.expected_open_bound |= open_bound;
+        let block_result = matches!(expression, Expr::Block { .. }) && frame.declared;
+        let provenance = &mut self.expected_provenance;
+        provenance.declared |= block_result;
+        provenance.inherited |= forwarded && !block_result;
+        provenance.open_bound |= forwarded && open_bound;
+        provenance.lower_bound |= lower_bound;
     }
 
     /// Recheck a branch whose selected generic call has an unbound result formal, using a sibling's
@@ -1047,20 +1073,6 @@ impl Checker<'_> {
             .unwrap_or(fallback)
     }
 
-    pub(super) fn push_expectation_frame(
-        &mut self,
-        expression: ExprId,
-        declared: bool,
-        inherited: bool,
-        open_bound: bool,
-    ) {
-        self.conditional_flow
-            .expectation_frames
-            .push(ExpectationFrame::new(
-                expression, declared, inherited, open_bound,
-            ));
-    }
-
     pub(super) fn assignment_narrowing_for_value(
         &self,
         name: &str,
@@ -1099,6 +1111,31 @@ pub(super) struct ExpectationFrame {
     /// The declared expectation bounds a result variable a call still owns (a lambda argument's
     /// result), so the value is not closed against it: a literal arm still adapts to its sibling.
     open_bound: bool,
+    lower_bound: bool,
+}
+
+/// Where a propagated expectation comes from. A declared one is a declaration's, an assignment
+/// target's or a return's. An inherited one is a declared one a conditional, block or elvis
+/// forwarded to a value position. An open bound is a declared one that bounds a variable a call
+/// still owns. A lower bound types what the expression leaves open and never rejects what it
+/// produces (the left value of an elvis, for its fallback).
+#[derive(Clone, Copy, Default)]
+pub(super) struct ExpectationProvenance {
+    pub(super) declared: bool,
+    pub(super) inherited: bool,
+    pub(super) open_bound: bool,
+    pub(super) lower_bound: bool,
+}
+
+impl ExpectationProvenance {
+    /// The provenance of an expression that is checked with `has_expectation`.
+    pub(super) fn when(self, has_expectation: bool) -> Self {
+        if has_expectation {
+            self
+        } else {
+            Self::default()
+        }
+    }
 }
 
 impl ExpectationFrame {
@@ -1110,17 +1147,17 @@ impl ExpectationFrame {
         self.declared
     }
 
-    pub(super) fn new(
-        expression: ExprId,
-        declared: bool,
-        inherited: bool,
-        open_bound: bool,
-    ) -> Self {
+    pub(super) fn is_lower_bound(&self) -> bool {
+        self.lower_bound
+    }
+
+    pub(super) fn new(expression: ExprId, provenance: ExpectationProvenance) -> Self {
         Self {
             expression,
-            declared,
-            inherited,
-            open_bound,
+            declared: provenance.declared,
+            inherited: provenance.inherited,
+            open_bound: provenance.open_bound && (provenance.declared || provenance.inherited),
+            lower_bound: provenance.lower_bound,
         }
     }
 }

@@ -366,8 +366,16 @@ pub(super) fn packed_values(
     entry: &str,
     context: &str,
 ) -> Result<Vec<u64>, KlibIrDecodeError> {
-    let mut values = Vec::new();
-    for field in fields.into_iter().filter(|field| field.number == number) {
+    let repeated = || fields.into_iter().filter(|field| field.number == number);
+    // One value per unpacked field, and per byte that ends a varint of a packed one.
+    let count = repeated()
+        .map(|field| match field.value {
+            WireValue::Bytes(packed) => packed.iter().filter(|byte| **byte < 0x80).count(),
+            _ => 1,
+        })
+        .sum();
+    let mut values = Vec::with_capacity(count);
+    for field in repeated() {
         match field.value {
             WireValue::Varint(value) => values.push(value),
             WireValue::Bytes(packed) => {

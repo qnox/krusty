@@ -166,10 +166,10 @@ impl Checker<'_> {
             .annotation_array_declaration_context(scope, expression, expected)
             .unwrap_or_else(|| {
                 // A default is checked against its parameter's declared type.
-                self.expected_declared = true;
+                self.expected_provenance.declared = true;
                 let checked =
                     self.check_expected_operand(scope, expression, expected, has_receiver, None);
-                self.expected_declared = false;
+                self.expected_provenance.declared = false;
                 checked
             });
         let actual =

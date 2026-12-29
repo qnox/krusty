@@ -30,6 +30,19 @@ fun undeclared(c: Boolean) = if (c) 1 else 2L
 
 fun argument(c: Boolean): String? = name(if (c) 1 else 2L)
 
+// An elvis inside a branch takes the type of its other operand, as a call does.
+fun elvisInBranch(c: Boolean, l: Long?): Any {
+    val x: Number = if (c) l ?: 7 else 1
+    return x
+}
+
+// The value stored through `set` is a call argument.
+fun arrayElement(c: Boolean): Any {
+    val a = arrayOf<Number>(0)
+    a[0] = if (c) 1 else 2L
+    return a[0]
+}
+
 fun box(): String {
     val results = listOf(
         name(P().n),
@@ -44,9 +57,12 @@ fun box(): String {
         name(callOwnedLambda(true)),
         name(undeclared(true)),
         argument(true),
+        name(elvisInBranch(true, null)),
+        name(arrayElement(true)),
     )
     val expected = listOf(
-        "Int", "Int", "Int", "Int", "Int", "Int", "Int", "Int", "Int", "Long", "Long", "Long",
+        "Int", "Int", "Int", "Int", "Int", "Int", "Int", "Int", "Int", "Long", "Long", "Long", "Long",
+        "Long",
     )
     return if (results == expected) "OK" else results.toString()
 }
