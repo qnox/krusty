@@ -68,6 +68,8 @@ pub(super) struct SerializationRuntime {
     codec: Vec<CodecFunction>,
     /// The constructors of the runtime serializers a file constructs over its element serializers.
     standard_constructors: Vec<StandardConstructor>,
+    /// The stdlib comparisons `write$Self` makes between an array element and its default.
+    content_equals: Vec<ContentEquals>,
 }
 
 /// One bound runtime serializer constructor.
@@ -86,6 +88,44 @@ struct CodecFunction {
 }
 
 const BUILTINS_PACKAGE: &str = "kotlinx/serialization/builtins";
+const COLLECTIONS_PACKAGE: &str = "kotlin/collections";
+
+/// The array classifiers whose values compare by content, apart from `Array<T>` itself.
+const SPECIALIZED_ARRAYS: [&str; 12] = [
+    "kotlin/ByteArray",
+    "kotlin/ShortArray",
+    "kotlin/IntArray",
+    "kotlin/LongArray",
+    "kotlin/FloatArray",
+    "kotlin/DoubleArray",
+    "kotlin/BooleanArray",
+    "kotlin/CharArray",
+    "kotlin/UByteArray",
+    "kotlin/UShortArray",
+    "kotlin/UIntArray",
+    "kotlin/ULongArray",
+];
+
+/// The stdlib equality of one array classifier's contents.
+#[derive(Clone, Debug)]
+struct ContentEquals {
+    array: TypeName,
+    function: BoundRuntimeFunction,
+}
+
+/// `Array<T>?.contentDeepEquals(other)` and `<Primitive>Array?.contentEquals(other)`.
+fn content_equals_signatures() -> Vec<(&'static str, &'static str, Ty)> {
+    let element = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+    let reference = Ty::obj_args("kotlin/Array", &[Ty::out_projection(element)]);
+    std::iter::once(("kotlin/Array", "contentDeepEquals", reference))
+        .chain(
+            SPECIALIZED_ARRAYS
+                .into_iter()
+                .map(|array| (array, "contentEquals", Ty::obj(array))),
+        )
+        .map(|(array, name, operand)| (array, name, Ty::nullable(operand)))
+        .collect()
+}
 
 /// `KSerializer<T>` of `val <T : Any> KSerializer<T>.nullable`.
 fn nullable_receiver() -> Ty {
@@ -476,6 +516,23 @@ impl SerializationRuntime {
                     })
                 })
                 .collect::<Result<_, String>>()?,
+            content_equals: content_equals_signatures()
+                .into_iter()
+                .map(|(array, name, operand)| {
+                    Ok(ContentEquals {
+                        array: type_name(array),
+                        function: runtime.function(&RuntimeFunction {
+                            declaration: RuntimeDeclaration::PackageExtension(type_name(
+                                COLLECTIONS_PACKAGE,
+                            )),
+                            name,
+                            params: vec![operand, operand],
+                            ret: Ty::Boolean,
+                            appended: Vec::new(),
+                        })?,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
             standard_constructors: standard_constructor_signatures()
                 .into_iter()
                 .map(|(class, params)| {
@@ -502,6 +559,53 @@ impl SerializationRuntime {
             .find(|constructor| constructor.class == class)
             .map(|constructor| &constructor.function)
             .unwrap_or_else(|| panic!("`{class}` is not a bound runtime serializer"))
+    }
+
+    /// Whether values of `ty` are compared by content, which every array is.
+    pub(super) fn compares_by_content(ir: &IrFile, ty: Ty) -> bool {
+        Self::of(ir).content_comparison(ty).is_some()
+    }
+
+    fn content_comparison(&self, ty: Ty) -> Option<&BoundRuntimeFunction> {
+        let array = ty.non_null().kotlin_class_internal()?;
+        self.content_equals
+            .iter()
+            .find(|comparison| comparison.array == array)
+            .map(|comparison| &comparison.function)
+    }
+
+    /// The call that compares two values of `ty` by content, when `ty` is an array: kotlinc
+    /// omits an array element whose contents equal the default's.
+    pub(super) fn content_equals(
+        ir: &mut IrFile,
+        ty: Ty,
+        value: ExprId,
+        default: ExprId,
+    ) -> Option<ExprId> {
+        let function = Self::of(ir).content_comparison(ty)?.clone();
+        let mut params = function.params.clone();
+        params.remove(function.extension_receiver_position.unwrap_or(0) as usize);
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::External {
+                delegated_forwarder: None,
+                target: function.target,
+                default_provider: None,
+                params,
+                ret: function.ret,
+                substitutions: Vec::new(),
+                defaults: Vec::new(),
+                extension_receiver_parameter: None,
+                operator: None,
+            }),
+            dispatch_receiver: Some(value),
+            args: vec![default],
+        });
+        ir.set_logical_type(call, function.ret);
+        if let [element] = ty.non_null().type_args() {
+            let element = element.projection_inner().unwrap_or(*element);
+            Self::with_type_arguments(ir, call, &function, &[element]);
+        }
+        Some(call)
     }
 
     /// The bindings recorded for the file.
@@ -805,6 +909,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             vec![Ty::String, Ty::obj("kotlin/Array")],
             17,
         ),
+        content_equals: Vec::new(),
         codec: codec_signatures()
             .into_iter()
             .enumerate()

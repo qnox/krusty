@@ -489,9 +489,14 @@ impl SerializeBody<'_> {
                         // The constant keeps its own source line, as kotlinc's copy of the
                         // default keeps its offsets. The comparison that consumes it is marked
                         // back to the statement's line by the emitter, which is where that rule
-                        // lives. A `null` default is excluded: it is tested with `ifnull`, which
-                        // pushes nothing, and kotlinc marks no line for it.
-                        if !matches!(dc, IrConst::Null) {
+                        // lives. A `null` a reference is compared with is excluded: it is tested
+                        // with `ifnull`, which pushes nothing, and kotlinc marks no line for it.
+                        // An array passes its `null` to the content comparison, which pushes it.
+                        if !matches!(dc, IrConst::Null)
+                            || super::runtime_bindings::SerializationRuntime::compares_by_content(
+                                ir, *ty,
+                            )
+                        {
                             let line = super::property_default::checked_default(ir, foo_id, field)
                                 .and_then(|source| ir.source_line(source));
                             if let Some(line) = line {
@@ -545,7 +550,11 @@ impl SerializeBody<'_> {
                     .canonical_semantic()
                     .scalar_value_repr()
                     .filter(|scalar| matches!(*scalar, Ty::Float | Ty::Double));
-                let neq = if let Some(scalar) = floating {
+                let neq = if let Some(equal) =
+                    super::runtime_bindings::SerializationRuntime::content_equals(ir, *ty, cur, def)
+                {
+                    ir.add_negation(equal)
+                } else if let Some(scalar) = floating {
                     let equal = ir.add_expr(IrExpr::Call {
                         callee: Box::new(crate::ir::Callee::Intrinsic {
                             operation: crate::ir::IrIntrinsic::GeneratedPropertyEquals {

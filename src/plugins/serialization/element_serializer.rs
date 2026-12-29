@@ -256,6 +256,26 @@ fn builtin_serializers() -> &'static [BuiltinSerializer] {
                 false,
             ),
             (
+                "kotlin/UByteArray",
+                "kotlinx/serialization/internal/UByteArraySerializer",
+                false,
+            ),
+            (
+                "kotlin/UShortArray",
+                "kotlinx/serialization/internal/UShortArraySerializer",
+                false,
+            ),
+            (
+                "kotlin/UIntArray",
+                "kotlinx/serialization/internal/UIntArraySerializer",
+                false,
+            ),
+            (
+                "kotlin/ULongArray",
+                "kotlinx/serialization/internal/ULongArraySerializer",
+                false,
+            ),
+            (
                 "kotlin/CharArray",
                 "kotlinx/serialization/internal/CharArraySerializer",
                 false,
