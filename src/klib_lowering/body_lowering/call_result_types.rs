@@ -664,13 +664,29 @@ mod tests {
         let applied = list(function(context(star), star, Ty::Unit));
         let approximated = list(Ty::out_projection(function(Ty::Nothing, star, Ty::Unit)));
         assert_eq!(
-            checked_call_result(declared, &[], applied, approximated, exact_type, &invariant),
+            checked_call_result(
+                declared,
+                &[],
+                applied,
+                None,
+                approximated,
+                exact_type,
+                &invariant
+            ),
             Ok(approximated)
         );
         // The result of the function is not approximated.
         let other_result = list(Ty::out_projection(function(Ty::Nothing, star, Ty::Int)));
         assert_eq!(
-            checked_call_result(declared, &[], applied, other_result, exact_type, &invariant),
+            checked_call_result(
+                declared,
+                &[],
+                applied,
+                None,
+                other_result,
+                exact_type,
+                &invariant
+            ),
             Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a call is typed apart from its callee's result".to_owned(),
             )),
@@ -683,7 +699,7 @@ mod tests {
             Ty::Unit,
         )));
         assert_eq!(
-            checked_call_result(declared, &[], plain, wrong, exact_type, &invariant),
+            checked_call_result(declared, &[], plain, None, wrong, exact_type, &invariant),
             Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a call is typed apart from its callee's result".to_owned(),
             )),
