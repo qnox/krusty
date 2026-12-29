@@ -30,6 +30,9 @@ pub(super) trait EmittedShape {
     /// A function value's invocation is written as its operands and one `invoke`: it is not a
     /// suspension point and no inline body replaces it.
     fn plain_function_invocation(&self, invocation: u32) -> bool;
+    /// A read of the method's own continuation local, the trailing operand of a suspension point:
+    /// one load, as kotlinc's `aload $completion`.
+    fn plain_continuation_read(&self, read: u32) -> bool;
 }
 
 impl EmittedShape for Emitter<'_> {
@@ -74,12 +77,37 @@ impl EmittedShape for Emitter<'_> {
             && self.transformed_result(invocation).is_none()
     }
 
+    fn plain_continuation_read(&self, read: u32) -> bool {
+        self.reads_continuation_local(read)
+    }
+
     fn plain_invoke(&self, call: u32) -> bool {
-        if self.ir.compiled_inline_call(call).is_some()
-            || self.machine_suspensions.contains_key(&call)
-            || self.ir.suspend_calls.contains_key(&call)
-        {
+        if self.ir.compiled_inline_call(call).is_some() {
             return false;
+        }
+        // A suspension point inside a method kotlinc's coroutine transformer rewrites is its
+        // operands, the `mark` stand-ins and one invoke: no local is stored until the transformer
+        // spills the stack, so kotlinc moves it with the argument like any other call.
+        if self.machine_suspensions.contains_key(&call)
+            || self.ir.suspend_calls.contains_key(&call)
+            || self.transformed_result(call).is_some()
+        {
+            return self.transformer_owns_method()
+                && match self.ir.expr(call) {
+                    IrExpr::MethodCall { .. } => true,
+                    IrExpr::Call { callee, .. } => matches!(
+                        &**callee,
+                        Callee::Local { .. }
+                            | Callee::ClassStatic { .. }
+                            | Callee::CrossFile { .. }
+                            | Callee::Virtual { .. }
+                            | Callee::Static {
+                                inline: InlineKind::None,
+                                ..
+                            }
+                    ),
+                    _ => false,
+                };
         }
         match self.ir.expr(call) {
             // A member of a class in this file: its receiver, arguments and one invoke. An omitted
@@ -222,6 +250,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::UnitInstance => true,
+        IrExpr::CurrentContinuation => shape.plain_continuation_read(expression),
         // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either, and an
         // omitted argument is the `$default` constructor's zero, mask and marker constants.
         IrExpr::New { args, .. } if shape.plain_construction(expression) => {
@@ -536,6 +565,9 @@ mod tests {
         fn plain_function_invocation(&self, _: u32) -> bool {
             true
         }
+        fn plain_continuation_read(&self, _: u32) -> bool {
+            true
+        }
     }
 
     struct NonPlainInvoke;
@@ -554,6 +586,9 @@ mod tests {
             true
         }
         fn plain_function_invocation(&self, _: u32) -> bool {
+            false
+        }
+        fn plain_continuation_read(&self, _: u32) -> bool {
             false
         }
     }
