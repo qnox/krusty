@@ -9,8 +9,7 @@ impl crate::parser::Parser<'_> {
     pub(super) fn parse_return_statement(&mut self, start: crate::diag::Span) -> StmtId {
         self.bump();
         let (label, label_span) = self.parse_return_label();
-        // kotlinc's `parseReturn`: a value only when it starts on the same line.
-        let value = if self.at_eol_or_semicolon() || self.at(TokenKind::RBrace) {
+        let value = if self.at_return_value_end() {
             None
         } else {
             Some(self.parse_expr())
@@ -20,6 +19,22 @@ impl crate::parser::Parser<'_> {
             .return_label_spans
             .record_statement(statement, label_span);
         statement
+    }
+
+    /// Whether the token after a `return` and its label closes the return without a value. This is
+    /// kotlinc's `parseReturn`: a value only when it starts on the same line and the token can
+    /// start an expression. A closing bracket, a comma, or an `else` ends the expression around the
+    /// return: in `if (c) return else alternative` the `else` belongs to the `if`.
+    fn at_return_value_end(&self) -> bool {
+        self.at_eol_or_semicolon()
+            || matches!(
+                self.kind(),
+                TokenKind::RBrace
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::Comma
+                    | TokenKind::KwElse
+            )
     }
 
     /// The name and complete source span of the `@label` of a `return@label`.
@@ -43,23 +58,12 @@ impl crate::parser::Parser<'_> {
 
     /// `return` in EXPRESSION position (`x ?: return@label null`).
     ///
-    /// The value is optional here for a different reason than in statement position: the expression
-    /// context closes on a bracket or comma as well as a newline, so the terminator set is wider.
+    /// The value ends at the same tokens as in statement position, so a statement and an
+    /// expression `return` close identically.
     pub(super) fn parse_return_expression(&mut self, start: Span) -> ExprId {
         self.bump();
         let (label, label_span) = self.parse_return_label();
-        // `else` cannot start an expression: in `if (c) value ?: return else alternative` it
-        // closes the `if`, and in a `when` it is the next entry. Taking it as the return value
-        // reports "expected an expression" and drops the branch.
-        let value = if self.at_eol_or_semicolon()
-            || matches!(
-                self.kind(),
-                TokenKind::RBrace
-                    | TokenKind::RParen
-                    | TokenKind::RBracket
-                    | TokenKind::Comma
-                    | TokenKind::KwElse
-            ) {
+        let value = if self.at_return_value_end() {
             None
         } else {
             Some(self.parse_expr())
