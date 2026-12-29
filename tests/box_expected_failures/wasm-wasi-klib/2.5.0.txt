@@ -16,7 +16,6 @@ basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
-binaryOp/eqNullableDoublesWithTP.kt
 bridges/genericProperty.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
