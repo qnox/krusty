@@ -32415,7 +32415,12 @@ impl<'a> Checker<'a> {
         if self.obj_name_is_subtype(actual_owner, expected_owner) {
             return true;
         }
-        if !parameter.is_platform_nullable() {
+        // `@NotNull List<T>` is `(Mutable)List<T!>`: flexible in mutability alone.
+        let mutability_flexible = matches!(
+            parameter.non_null_keeping_mutability().kind(),
+            TyKind::MutabilityFlexible(_)
+        );
+        if !parameter.is_platform_nullable() && !mutability_flexible {
             return false;
         }
         let upper = <Self as crate::assignable::TypeOracle>::platform_flexible_upper_bound(
