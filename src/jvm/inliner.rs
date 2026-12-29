@@ -137,8 +137,6 @@ pub struct InliningContext<'a> {
     /// once more, and kotlinc suffixes the callee's own locals with one more `$iv` per level; a
     /// lambda argument names its own locals, from the code it was written in.
     pub enclosing_expansions: usize,
-    /// The caller's body goes through the coroutine transformer afterwards.
-    pub coroutine_transformed: bool,
 }
 
 /// Rewrite `callee` into the code that replaces a call to it: kotlinc's `MethodInliner.doInline`
@@ -166,7 +164,6 @@ pub fn inline(
         mut scopes,
         keep_finally_markers,
         enclosing_expansions,
-        coroutine_transformed,
     } = call;
     let mut node = callee.clone();
     reified::specialize(&mut node, reified_arguments, enum_entries)?;
@@ -183,7 +180,7 @@ pub fn inline(
     );
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
-    let mut node = preprocess_node_before_inline(node, parameters, false)?;
+    let mut node = preprocess_node_before_inline(node, parameters)?;
     // kotlinc's `TemporaryVariablesEliminationTransformer` ends with `removeUnusedLocalVariables`,
     // so the splice numbers the called body's slots, and the ones it hands the lambdas, from the
     // compacted body. The parameters and the captured values keep their slots, and a body with
@@ -198,7 +195,6 @@ pub fn inline(
     let invokes = functional_arguments::mark_places(&mut node, parameters, &constructors)?;
     object_regeneration::complete_constructor_calls(&mut node, constructors)?;
     let context = lambda_expansion::Context {
-        coroutine_transformed,
         parameters,
         lambdas,
         inline_only,
@@ -245,22 +241,29 @@ pub fn inline(
 /// captures stored before this pass, or a tail call's parameter writes inside a lambda, are read
 /// by the caller after the body, so the pass never treats a store to one as a temporary. kotlinc's
 /// bodies never write one (a lambda writes a captured `var` through its `Ref`).
-///
-/// A lambda written in a coroutine-transformed caller (`defers_uninitialized_stores`) only has its
-/// stack saved: kotlinc moves a stacked `new`/`dup` down to its constructor call in the caller's
-/// own normalization, after the suspension's stack was saved, so those temporaries take slots
-/// above the suspension spill and the continuation.
 fn preprocess_node_before_inline(
     node: MethodNode,
     parameters: &Parameters,
-    defers_uninitialized_stores: bool,
 ) -> Result<MethodNode, InlineError> {
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
-    if !defers_uninitialized_stores {
-        crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
-            .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
-    }
+    crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
+        .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
+    let mut node = editable.finish();
+    temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
+    Ok(node)
+}
+
+/// [`preprocess_node_before_inline`] for a lambda written in the caller. kotlinc saves a stacked
+/// `new`/`dup` around the lambda's inline calls there too, but regenerates the construction only in
+/// the caller's own normalization, after a suspension's stack was saved, so those temporaries take
+/// slots above it.
+fn preprocess_lambda_before_inline(
+    node: MethodNode,
+    parameters: &Parameters,
+) -> Result<MethodNode, InlineError> {
+    let mut editable = EditableMethod::new(node);
+    fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
     let mut node = editable.finish();
     temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)
