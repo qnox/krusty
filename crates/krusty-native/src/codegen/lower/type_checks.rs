@@ -11,6 +11,7 @@
 mod exact_class;
 
 use super::*;
+use crate::intrinsics::reflection_types;
 
 /// What the checker recorded about a cast, beside its operand and target.
 #[derive(Clone, Copy, Default)]
@@ -314,12 +315,12 @@ impl<'a> FileLowering<'a> {
             // the type written at the site.
             _ if target
                 .obj_internal()
-                .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                .and_then(reflection_types::reflection_type_descriptor)
                 .is_some() =>
             {
                 target
                     .obj_internal()
-                    .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                    .and_then(reflection_types::reflection_type_descriptor)
                     .expect("just matched")
             }
             _ => return self.nominal_descriptor(target),
