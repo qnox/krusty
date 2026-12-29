@@ -32472,8 +32472,7 @@ impl<'a> Checker<'a> {
             }
             self.check_class_variance(scope, cl, d, current_owner);
         }
-        self.check_enum_entry_constructors(scope, cl, d, current_owner, default_owned_class);
-        self.check_uninitialized_enum_accesses(cl, current_owner);
+        self.check_enum_entry_initialization(scope, cl, d, current_owner, default_owned_class);
         if current_owner.is_some() {
             self.lexical_class_context.remove(0);
         }
