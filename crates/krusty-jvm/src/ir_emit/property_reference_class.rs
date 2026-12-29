@@ -129,6 +129,7 @@ struct PropertyReferenceTarget {
     getter_params: Vec<Ty>,
     getter_ret: Ty,
     getter_constant: Option<IrConst>,
+    getter_constant_line: u32,
     signature: String,
     getter_field: Option<crate::property_references::PropertyFieldAccess>,
     setter_field: Option<crate::property_references::PropertyFieldAccess>,
@@ -203,6 +204,7 @@ impl PropertyReferenceTarget {
             getter_params,
             getter_ret: ir_ty_to_jvm(&getter_ret),
             getter_constant: realization.getter_constant.clone(),
+            getter_constant_line: realization.getter_constant_line,
             getter_field: realization.getter_field.clone(),
             setter_field: realization.setter_field.clone(),
             boxed_value_class: realization.boxed_value_class,
@@ -618,7 +620,14 @@ pub(super) fn emit_prop_ref_class(
         seed_method_header(&mut cw, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
         let mut get = CodeBuilder::new(2);
         if let Some(constant) = target.getter_constant.as_ref() {
+            if target.getter_constant_line != 0 {
+                get.mark_line(target.getter_constant_line);
+            }
             constant_emission::emit(constant, &mut get, &mut cw);
+            // The return follows the value and precedes its boxing.
+            if target.getter_constant_line != 0 && c.decl_line != 0 {
+                get.mark_line(c.decl_line);
+            }
         } else {
             // An extension accessor takes the contexts ahead of its receiver.
             if target.getter_facade.is_some() {
@@ -760,7 +769,14 @@ fn emit_bound_prop_ref_class(
         seed_method_header(&mut cw, "get", "()Ljava/lang/Object;");
         let mut get = CodeBuilder::new(1);
         if let Some(constant) = target.getter_constant.as_ref() {
+            if target.getter_constant_line != 0 {
+                get.mark_line(target.getter_constant_line);
+            }
             constant_emission::emit(constant, &mut get, &mut cw);
+            // The return follows the value and precedes its boxing.
+            if target.getter_constant_line != 0 && c.decl_line != 0 {
+                get.mark_line(c.decl_line);
+            }
         } else {
             if target.getter_facade.is_some() {
                 BoundContexts {
@@ -956,7 +972,14 @@ fn emit_toplevel_prop_ref_class(
         seed_method_header(&mut cw, "get", "()Ljava/lang/Object;");
         let mut get = CodeBuilder::new(1);
         if let Some(constant) = realization.getter_constant.as_ref() {
+            if realization.getter_constant_line != 0 {
+                get.mark_line(realization.getter_constant_line);
+            }
             constant_emission::emit(constant, &mut get, &mut cw);
+            // The return follows the value and precedes its boxing.
+            if realization.getter_constant_line != 0 && c.decl_line != 0 {
+                get.mark_line(c.decl_line);
+            }
         } else {
             contexts.emit(&mut cw, &mut get);
             let gref = if call_owner_is_interface {

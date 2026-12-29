@@ -19,7 +19,7 @@ use crate::metadata::klib_ir::semantic_types::{
     function_classifier_supertypes, is_function_classifier_member,
 };
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
-use crate::metadata::klib_ir::{ClassAt, KlibIrModuleTrees, KlibIrSignature};
+use crate::metadata::klib_ir::{ClassAt, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbol};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum ClassScope {
@@ -43,6 +43,56 @@ pub(super) type ClassSiteQuestion = (usize, ClassScope, ClassQuery);
 pub(super) type ClassSiteAnswer = Result<Option<(usize, ClassAt)>, ()>;
 
 impl KlibDeclarationBodies {
+    /// The public member the file-local fake override `signature` of `module` stands for: a
+    /// member a class private to its file inherits from a public superclass, which is a call of
+    /// that provider member. `Ok(None)` when `signature` is no fake override, inherits no single
+    /// declaration, or inherits one the library keeps private to its file. A walk that cannot
+    /// read the hierarchy is an error, not one of those answers.
+    pub(crate) fn module_inherited_public_member(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> Result<Option<KlibIrSignature>, &'static str> {
+        let Some(&library) = self.modules.get(module) else {
+            return Ok(None);
+        };
+        // The fake override's id is the one it would have in a public class.
+        if self.libraries[library]
+            .file_private_identity(signature)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        // A member the class declares is its own declaration, which no walk resolves.
+        if self.libraries[library].local_function(signature).is_some() {
+            return Ok(None);
+        }
+        // The walk starts at the call's own file-local signature: it names the file, and so the
+        // class private to it that inherits the member, which its public-form id alone cannot.
+        let KlibIrSignature::FileLocal { file, slot } = *signature else {
+            return Ok(None);
+        };
+        let Ok(inherited) = <[KlibDependencyCallable; 1]>::try_from(self.overridden_declarations(
+            module,
+            &KlibDeclarationSignature::FileLocal { file, slot },
+        )?) else {
+            return Ok(None);
+        };
+        let [inherited] = inherited;
+        let KlibCalleeOrigin::Exact(_) =
+            self.callee_origin(&inherited.module, &inherited.declaration)
+        else {
+            return Ok(None);
+        };
+        Ok(match inherited.declaration {
+            KlibDeclarationSignature::Public(public) => Some(KlibIrSignature::Public(public)),
+            KlibDeclarationSignature::Accessor(accessor) => {
+                Some(KlibIrSignature::Accessor(accessor))
+            }
+            KlibDeclarationSignature::FileLocal { .. } => None,
+        })
+    }
+
     /// The one serialized declaration the fake override `declaration` inherits. Of several
     /// inherited declarations, only one with a body is the implementation it inherits; more than
     /// one is ambiguous. When none has a body, the fake override is abstract and stands for the
@@ -773,6 +823,35 @@ impl KlibDeclarationBodies {
                 })
             },
         )
+    }
+
+    /// The getter of the property of `function`'s own class whose backing field is `field`, for a
+    /// body of `module` that reads the field of a class the unit does not materialize. The
+    /// serialized field names no owner, so the class is the one declaring the body's function.
+    pub(crate) fn module_property_getter_of_field(
+        &self,
+        module: &str,
+        function: &KlibIrSymbol,
+        field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        let KlibIrSignature::Public(member) = &function.signature else {
+            return None;
+        };
+        let (arena, class) = self.declaring_class(module, member).ok()??;
+        class.members.iter().find_map(|member| match member {
+            KlibIrMember::Property(declared)
+                if declared
+                    .backing_field
+                    .as_ref()
+                    .is_some_and(|backing| backing.base.symbol == *field) =>
+            {
+                let getter = arena.function(declared.getter?);
+                (getter.base.origin == super::DEFAULT_PROPERTY_ACCESSOR
+                    && matches!(getter.base.symbol.signature, KlibIrSignature::Accessor(_)))
+                .then(|| getter.base.symbol.clone())
+            }
+            _ => None,
+        })
     }
 
     /// The class a member `declaration` of a body in `body_module` belongs to, with the arena

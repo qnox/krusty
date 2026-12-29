@@ -54,7 +54,7 @@ impl BodyLowering<'_> {
         if access.symbol.kind != KlibIrSymbolKind::Function {
             return Err(mismatch("a call target's symbol is not a function"));
         }
-        let inherited = match self.linker.inherited_member(&access.symbol.signature) {
+        let inherited = match self.linker.inherited_member(&access.symbol.signature)? {
             Some(member) => Some(member),
             None => self
                 .linker
@@ -1716,6 +1716,19 @@ impl BodyLowering<'_> {
                 return self.primitive_call(primitive, access, ty);
             }
         }
+        if access.type_arguments.is_empty() && self.linker.coroutine_context(&signature)? {
+            // The same checked read a source `coroutineContext` lowers to, which the coroutine
+            // preparation realizes on the continuation of the body it is lowered into.
+            let read = self.ir.add_expr(IrExpr::Call {
+                callee: Box::new(Callee::Intrinsic {
+                    operation: IrIntrinsic::CoroutineContext,
+                    ret: ty,
+                }),
+                dispatch_receiver: None,
+                args: Vec::new(),
+            });
+            return Ok(self.typed(read, ty));
+        }
         let mut linked = match self.linker.link_accessor(self.ir, accessor)? {
             LinkedAccessorCall::Property(linked) => linked,
             // An accessor the unit emits is called as any function of the unit is, binding its
@@ -2224,15 +2237,47 @@ impl BodyLowering<'_> {
         }
         let captured = self.captured_type_arguments(&linked, access)?;
         let mut unset = crate::fx_hash::HashMap::default();
-        if access.type_arguments.iter().any(Option::is_none)
-            && !super::super::type_evidence::bind_formals_from_result(
+        if access.type_arguments.iter().any(Option::is_none) {
+            // The serialized result type binds a formal it names; a result that leaves a formal
+            // free (the declared result itself) or has another shape binds none, and the
+            // operands' own types bind it, as kotlinc infers an argument it is not given.
+            if !super::super::type_evidence::bind_formals_from_result(
                 linked.ret,
                 result,
                 &linked.type_parameters,
                 &mut unset,
-            )
-        {
-            return unsupported("an access that leaves a type argument unset");
+            ) {
+                unset.clear();
+            }
+            unset.retain(|_, value| {
+                !super::super::type_evidence::names_a_formal(*value, &linked.type_parameters)
+            });
+            let mut operands = Vec::with_capacity(linked.params.len());
+            for argument in arguments(access)
+                .into_iter()
+                .skip(usize::from(linked.receiver.is_some()))
+            {
+                operands.push(
+                    match argument.and_then(|argument| self.arena.expr(argument).ty) {
+                        Some(serialized) => Some(self.semantic(serialized)?),
+                        None => None,
+                    },
+                );
+            }
+            super::super::type_evidence::bind_formals_from_operands(
+                &linked.params,
+                &operands,
+                &linked.type_parameters,
+                &mut unset,
+            );
+            let unbound = linked
+                .type_parameters
+                .iter()
+                .zip(&access.type_arguments)
+                .any(|(parameter, argument)| argument.is_none() && !unset.contains_key(parameter));
+            if unbound {
+                return unsupported("an access that leaves a type argument unset");
+            }
         }
         self.bind_unnamed_formals_to_their_bounds(&linked, access, &mut unset)?;
         // A captured projection is serialized approximated to its bound; the call binds the

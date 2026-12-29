@@ -21,10 +21,9 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
-#[path = "kotlin_box_native_conformance/overrides.rs"]
-mod overrides;
-#[path = "kotlin_box_native_conformance/projected_library_types.rs"]
-mod projected_library_types;
+// Every file of `tests/kotlin_box_native_conformance/` is a module here, so a new one is a new file
+// and no line of this one.
+krusty_test_modules::declare_test_modules!("kotlin_box_native_conformance/*.rs");
 
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
@@ -2762,38 +2761,6 @@ fn native_starts_a_suspend_extension_through_the_required_stdlib_template() {
         src,
     );
     assert_eq!(outcome, Outcome::Pass, "{stem}");
-}
-
-// PLATFORM-SPECIFIC: pins the Native backend's exact decline after expanding the stdlib template.
-#[test]
-fn native_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
-    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
-    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
-        case.stem,
-        case.source,
-    );
-    let Some(target) = host() else {
-        if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
-            panic!(
-                "{}: required Native target/KLIB setup is unavailable",
-                case.stem
-            );
-        }
-        return;
-    };
-    let lane = NativeLane {
-        target: Some(target),
-    };
-    let outcome = lane.compile_and_run(
-        &std::env::temp_dir(),
-        case.stem,
-        &[(format!("{}.kt", case.stem), case.source.to_owned())],
-        case.source,
-    );
-    super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
-        &outcome,
-        "an `is` check",
-    );
 }
 
 #[test]
