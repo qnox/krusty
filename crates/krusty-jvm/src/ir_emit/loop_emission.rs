@@ -171,7 +171,9 @@ impl Emitter<'_> {
                 self.block_depth -= 1;
                 self.restore_slot_scope(saved, code);
             }
-        } else {
+        } else if !(trailing_unit_return.is_some() && brace_fallthrough.is_some()) {
+            // The synthetic trailing break of a `Unit` frame writes no jump into the brace, so the
+            // body's end flows into it and there is no back edge.
             code.goto(start);
         }
         self.loop_stack.pop();
