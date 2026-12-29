@@ -1,3 +1,8 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: `Map.getOrDefault` is a JVM-only member: kotlinc for Native and Wasm rejects it
+// as an unresolved reference. erasedCallTailOfStatementBranchPortable.kt keeps the same shapes
+// with a call every target has.
+
 fun pick(values: Map<String, String>, key: String, flag: Boolean): CharSequence =
     if (flag) {
         check(values.size >= 0)
