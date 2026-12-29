@@ -117,7 +117,32 @@ impl Checker<'_> {
             }
             lambda_result |= mentions(function.ret);
         }
+        // A formal bounded by the result formal (`T : S`) is its subtype, so what a receiver or a
+        // value argument gives that formal bounds the result from below.
+        let mut subtypes = vec![index];
+        let mut next = 0;
+        while let Some(&supertype) = subtypes.get(next) {
+            next += 1;
+            let supertype = signature.formals[supertype].as_str();
+            for (candidate, bounds) in signature.formal_bounds.iter().enumerate() {
+                if !subtypes.contains(&candidate)
+                    && bounds
+                        .iter()
+                        .any(|bound| bound.ty_param_name() == Some(supertype))
+                {
+                    subtypes.push(candidate);
+                }
+            }
+        }
+        let bounded_from_below = subtypes[1..].iter().any(|&subtype| {
+            let mentions = |ty: Ty| ty_mentions_param(ty, &signature.formals[subtype..=subtype]);
+            signature.receiver.is_some_and(mentions)
+                || signature.params.iter().any(|&parameter| {
+                    !matches!(parameter.kind(), TyKind::Fun(_)) && mentions(parameter)
+                })
+        });
         lambda_result
+            && !bounded_from_below
             && !signature.receiver.is_some_and(mentions)
             && signature.formal_bounds.get(index).is_none_or(|bounds| {
                 bounds

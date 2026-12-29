@@ -18,6 +18,13 @@ fun <T> either(first: () -> T, second: () -> T): T = gen(first).also { second() 
 
 fun <T : Any> tapped(action: () -> T, tap: (T) -> Unit): T = gen(action).also(tap)
 
+fun <S, T : S> Iterable<T>.folded(operation: (S, T) -> S): S {
+    var result: S = first()
+    for (item in this) result = operation(result, item)
+    last = result
+    return result
+}
+
 fun unit(action: () -> Unit) = action()
 
 fun <R> pass(action: () -> R): R = action()
@@ -59,6 +66,9 @@ fun check(flag: Boolean, x: String?): String {
     if (observed { unit { gen<String> { s() } } } != "s") return "type argument"
     if (observed { unit { try { gen { s() } } finally { } } } != "s") return "try"
     if (observed { unit { gen { s() }; Unit } } != "s") return "statement"
+
+    // The receiver bounds `S` from below through `T`, so the call does not take `Unit`.
+    if (observed { unit { listOf(1, 2).folded { a, b -> a + b } } } != 4) return "bounded by the receiver"
 
     // A valueless return makes the result `Unit`, and the tail still infers from its own lambda.
     if (observed { pass { if (flag) return@pass; gen { s() } }; Unit } != if (flag) null else "s") {
