@@ -670,7 +670,9 @@ impl CallInferenceConstraints {
             let upper = self.upper.clone();
             for (formal, bounds) in signature.formals.iter().zip(&signature.formal_bounds) {
                 for bound in bounds {
-                    if matches!(bound.non_null().kind(), TyKind::Obj(..))
+                    // A function type is a classifier bound like any other: `T : (A) -> R`
+                    // reads `A` and `R` from the function `T` is bound to.
+                    if matches!(bound.non_null().kind(), TyKind::Obj(..) | TyKind::Fun(_))
                         && crate::types::ty_mentions_param(*bound, &signature.formals)
                         && !crate::types::ty_mentions_param(*bound, std::slice::from_ref(formal))
                     {
