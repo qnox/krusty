@@ -268,7 +268,6 @@ compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/error.kt
 compiler/testData/diagnostics/tests/deprecated/deprecatedSinceKotlin/hidden.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/callableReferencesWithDeprecatedCompanion.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenCallableReferenceLHS.kt
-compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenTypealiasedUsedAsQualifier.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentKClassLiteralTypeError.kt
 compiler/testData/diagnostics/tests/diagnostics/annotationArgumentRegex.kt
 compiler/testData/diagnostics/tests/diagnostics/classInSupertypeForEnum.kt
@@ -677,7 +676,6 @@ compiler/testData/diagnostics/tests/namedArguments/disallowForFunctionTypes.kt
 compiler/testData/diagnostics/tests/nestedClassConstructorVsMemberFunctionConflict.kt
 compiler/testData/diagnostics/tests/nestedInnerObjectCapturesOuterTypeParameters.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliasesDisabled.kt
-compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/kt1270.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
 compiler/testData/diagnostics/tests/numbers/kt45970.kt
 compiler/testData/diagnostics/tests/objects/nestedClassInAnonymousObject.kt

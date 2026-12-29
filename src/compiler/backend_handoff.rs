@@ -123,6 +123,7 @@ pub(super) fn checked_ir_file<'a>(
     if let Err(identity) = super::builtin_implementations::record_checked(
         &mut callables,
         &ir,
+        symbols.number_runtime(),
         crate::resolve::RepresentedOverrides::new(
             symbols.semantic_platform(),
             module.dispatched_classes,
@@ -218,6 +219,7 @@ pub(super) fn checked_ir_file<'a>(
         stems: module.stems,
         origins: module.origins,
         plugins_realized: false,
+        safe_call_equalities_folded: false,
     })
 }
 
@@ -304,6 +306,9 @@ pub(super) fn prepare_common_ir(
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
     file.realize_plugins();
+    // Coroutine lowering hoists an equality's operands, so the guard has to own the other one
+    // before then.
+    file.fold_safe_call_equalities();
     crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {
@@ -352,6 +357,14 @@ pub(super) fn prepare_common_ir(
         let reflect_type_of_targets =
             crate::backend::target_calls::reflect_type_of_targets(&file.ir, &file.callables);
         let ktype_construction = crate::resolve::ktype_selection::selected_construction(provider);
+        let foreign_struct_targets =
+            crate::backend::target_calls::foreign_struct_targets(&file.ir, provider);
+        let static_c_function_targets =
+            crate::backend::target_calls::static_c_function_targets(&file.ir, provider);
+        let struct_bridge = (!foreign_struct_targets.is_empty()
+            || !static_c_function_targets.is_empty())
+        .then(|| crate::backend::target_calls::struct_bridge(provider))
+        .flatten();
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
@@ -360,6 +373,9 @@ pub(super) fn prepare_common_ir(
                 ktype_construction: ktype_construction.as_ref(),
                 ktype_arguments_targets: &ktype_arguments_targets,
                 projection_list: projection_list.as_ref(),
+                foreign_struct_targets: &foreign_struct_targets,
+                struct_bridge: struct_bridge.as_ref(),
+                static_c_function_targets: &static_c_function_targets,
                 classifiers: &file.classifiers,
             },
         )?;
@@ -440,6 +456,7 @@ pub(super) fn prepare_common_ir(
     super::builtin_implementations::record_checked(
         &mut callables,
         &file.ir,
+        numbers,
         crate::resolve::RepresentedOverrides::new(provider, represented),
     )
     .map_err(|identity| {

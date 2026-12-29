@@ -162,8 +162,8 @@ pub use inline_body::{
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    c_struct_var_type, CStructVarType, CompiledConstructorEntry, KlibBodyClassContract,
-    KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
+    c_struct_var_type, CStructLayout, CStructScalar, CStructVarType, CompiledConstructorEntry,
+    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
@@ -1290,7 +1290,7 @@ pub struct CallSig {
     pub non_stable_parameter_names: bool,
 }
 
-#[derive(Clone, Default, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Default, Debug, PartialEq, Eq)]
 pub struct ParamList {
     pub visibility: Visibility,
     pub names: Vec<String>,
@@ -1770,7 +1770,7 @@ impl Default for PropertyAccessorAvailability {
 /// Whether repeated reads of a selected property are semantically guaranteed to observe the same
 /// value. Providers derive this from declaration facts; the checker combines an overridable read
 /// with the receiver's finality instead of reopening provider-specific declarations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PropertyReadStability {
     /// A context-dependent read or a dependency property with no usable stability facts.
     #[default]
@@ -2024,6 +2024,9 @@ pub struct LibraryType {
     /// substitutes an applied receiver into these templates before its single hierarchy BFS.
     pub supertype_templates: Vec<Ty>,
     pub constructors: Vec<LibraryMember>,
+    /// `HIDDEN`-deprecated constructors. They are never resolution candidates, but a rule that
+    /// reads a classifier's declared constructors still sees them, and may delegate to one.
+    pub hidden_constructors: Vec<LibraryMember>,
     /// Physical names that block an inherited Kotlin property without denoting one themselves,
     /// such as a private or static Java field.
     pub hidden_member_properties: HashSet<String>,
@@ -2239,6 +2242,7 @@ impl LibraryType {
             supertype_templates: Vec::new(),
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
@@ -2598,6 +2602,7 @@ mod tests {
             supertype_templates: Vec::new(),
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),

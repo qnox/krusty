@@ -1955,60 +1955,12 @@ impl BodyFirChecker<'_> {
             "anonymous checked captures declaration={declaration:?} captures={}",
             captures.len(),
         );
-        let plan = self.index.classifier_header(declaration).ok_or_else(|| {
-            self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
-        })?;
-        crate::trace_compiler!(
-            "fir",
-            "anonymous delegate FIR declaration={declaration:?} ast={} resolved={} captures={} sources={:?}",
-            class.interface_delegations.len(),
-            plan.interface_delegations.len(),
-            captures.len(),
-            plan.interface_delegations
-                .iter()
-                .map(|delegation| delegation.source)
-                .collect::<Vec<_>>(),
-        );
-        if plan.interface_delegations.len() != class.interface_delegations.len() {
-            return Err(self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget));
-        }
-        let mut delegate_arguments = Vec::new();
-        for (ordinal, (delegation, resolved)) in class
-            .interface_delegations
-            .iter()
-            .zip(plan.interface_delegations.iter())
-            .enumerate()
-        {
-            let crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(
-                parameter,
-            ) = resolved.source
-            else {
-                return Err(self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget));
-            };
-            let expected_parameter = captures
-                .len()
-                .checked_add(delegate_arguments.len())
-                .and_then(|parameter| u32::try_from(parameter).ok())
-                .ok_or_else(|| {
-                    self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
-                })?;
-            if parameter != expected_parameter {
-                return Err(self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget));
-            }
-            delegate_arguments.push(FirInterfaceDelegateArgument {
-                delegation: u32::try_from(ordinal).map_err(|_| {
-                    self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
-                })?,
-                value: self.value_at_coerced_boundary(delegation.value, resolved.interface)?,
-            });
-        }
         let super_arguments = self.anonymous_super_arguments(transient, class)?;
         self.record_settled_class_name(transient, declaration);
         Ok(FirExprKind::AnonymousObject(FirAnonymousObject {
             declaration,
             captures,
             capture_order,
-            delegate_arguments: delegate_arguments.into_boxed_slice(),
             super_arguments,
             decl_line: class.decl_line,
             decl_start_line: class.decl_start_line,

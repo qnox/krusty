@@ -39,6 +39,7 @@ mod declaration_results;
 mod delegated_calls;
 mod delegated_properties;
 mod dependency_templates;
+mod elvis_chain;
 #[cfg(test)]
 mod entry_point_tests;
 mod equals_guards;
@@ -86,7 +87,6 @@ mod properties;
 #[cfg(test)]
 mod property_dispatch_tests;
 mod property_references;
-mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
 mod sam_target_tests;
@@ -436,6 +436,18 @@ pub(crate) fn lower_body_with_context(
     Ok(lowered)
 }
 
+/// A later link of an elvis chain `a ?: b ?: c`, which kotlinc folds into one `when`.
+#[derive(Clone, Copy)]
+struct ElvisChainLink {
+    /// The line the chain starts on.
+    start: u32,
+    /// Whether this link's left operand is the right side of a chain that starts on a safe call.
+    /// `JvmSafeCallChainFoldingLowering` inlines such a safe call's branches into the chain when
+    /// its selected result is not nullable; a safe call further along the chain stays a value the
+    /// chain tests.
+    follows_safe_call_head: bool,
+}
+
 struct BodyLowering<'a> {
     body: &'a FirBody,
     /// Constant values of this body's operations, folded as kotlinc's `ConstEvaluationLowering`
@@ -479,9 +491,9 @@ struct BodyLowering<'a> {
     /// Nesting depth of the recursive expression funnel, used to decide when to re-check the
     /// remaining stack. See [`BodyLowering::expression`].
     expression_depth: u32,
-    /// The start line of the elvis chain whose next link is being lowered. kotlinc folds
-    /// `a ?: b ?: c` into one chain, so every later link declares its temporary at the chain's start.
-    elvis_chain_start: Option<u32>,
+    /// The chain whose next link is being lowered. kotlinc folds `a ?: b ?: c` into one chain, so
+    /// every later link declares its temporary at the chain's start.
+    elvis_chain_start: Option<ElvisChainLink>,
     /// The executable scope the classes this body declares or generates belong to.
     enclosure: Option<crate::ir::IrEnclosure>,
     /// The declaration whose body or default fragment contains an inline expansion. Unlike

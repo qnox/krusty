@@ -1295,6 +1295,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
+                | krusty::libraries::CompilerIntrinsic::StringReplaceChar
                 | krusty::libraries::CompilerIntrinsic::ArrayCopy { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArrayGet { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArraySet { .. }
