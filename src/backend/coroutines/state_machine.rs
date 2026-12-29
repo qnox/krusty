@@ -44,7 +44,8 @@ pub(super) fn realize(
         .get(&function)
         .cloned()
         .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
-    let pre_values = super::value_namespace::function_value_types(ir, function, body);
+    let mut pre_values = super::value_namespace::function_value_types(ir, function, body);
+    erase_inlined_type_parameters(ir, function, &mut pre_values);
     let mut type_parameters = machine_type_parameters(ir, function);
     adopt_value_type_parameters(
         ir,
@@ -62,7 +63,8 @@ pub(super) fn realize(
         suspend_functions,
         &type_parameters,
     );
-    let source_values = super::value_namespace::function_value_types(ir, function, body);
+    let mut source_values = super::value_namespace::function_value_types(ir, function, body);
+    erase_inlined_type_parameters(ir, function, &mut source_values);
     adopt_value_type_parameters(
         ir,
         function,
@@ -584,6 +586,34 @@ pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeP
             Some(parameter)
         })
         .collect()
+}
+
+/// A value an inlined body declares at a non-reified type parameter keeps that parameter as its
+/// type, erased: the inline function's own parameter is declared by no frame that contains the
+/// expansion. Such a value holds its erasure, the parameter's bound, so the machine stores it as
+/// that bound instead of capturing a parameter nothing can supply.
+fn erase_inlined_type_parameters(ir: &IrFile, function: u32, values: &mut HashMap<u32, Ty>) {
+    let declared = frame_declared_type_parameters(ir, function)
+        .iter()
+        .map(|parameter| parameter.semantic_name.clone())
+        .collect::<Vec<_>>();
+    for ty in values.values_mut() {
+        let mut inlined = Vec::new();
+        crate::types::undeclared_type_parameters(*ty, &declared, &mut inlined);
+        if inlined.is_empty() {
+            continue;
+        }
+        let erasures = inlined
+            .iter()
+            .filter_map(|parameter| {
+                Some((
+                    parameter.ty_param_name()?.to_string(),
+                    parameter.ty_param_bound()?,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+        *ty = crate::types::ty_subst_keep_unbound_closed(*ty, &erasures);
+    }
 }
 
 fn adopt_value_type_parameters(
