@@ -763,6 +763,19 @@ impl BodyLowering<'_> {
             .declared_parameters(realization.function)
             .vararg
             .map(|vararg| u32::try_from(vararg.index).expect("too many local parameters"));
+        // The reference's substitution of the local function's own type parameters.
+        let substitution = self
+            .ir
+            .signatures
+            .get(&realization.function)
+            .map(|signature| {
+                signature
+                    .declared_type_parameters()
+                    .zip(type_arguments)
+                    .map(|(parameter, argument)| (parameter.semantic_name.clone(), argument.get()))
+                    .collect::<crate::fx_hash::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
         let mut arguments = Vec::with_capacity(adapted_arguments.len());
         for (parameter, argument) in adapted_arguments.iter().enumerate() {
             let parameter = u32::try_from(parameter).expect("too many local parameters");
@@ -785,12 +798,20 @@ impl BodyLowering<'_> {
                     else {
                         return Ok(None);
                     };
+                    // A whole `vararg` array is already an array of the declared one, so it
+                    // is passed as the reference substituted it.
+                    let whole_vararg = vararg_parameter == Some(parameter);
+                    let declared = if whole_vararg {
+                        crate::types::ty_subst_keep_unbound(declared, &substitution)
+                    } else {
+                        declared
+                    };
                     IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[*source as usize],
                         adaptation
                             .and_then(|adaptation| adaptation.parameter_types.get(declaration))
                             .map_or(declared, |parameter| parameter.get()),
-                        vararg_parameter == Some(parameter),
+                        whole_vararg,
                     );
                     let value = self.ir.add_expr(IrExpr::GetValue(
                         own_start
