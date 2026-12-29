@@ -1948,7 +1948,6 @@ compiler/testData/diagnostics/tests/expresssions/privateVisibility.kt
 compiler/testData/diagnostics/tests/expresssions/propertyAccessWithExplicitTypeArguments.kt
 compiler/testData/diagnostics/tests/expresssions/protectedVisibility.kt
 compiler/testData/diagnostics/tests/expresssions/receiverConsistency.kt
-compiler/testData/diagnostics/tests/expresssions/syntheticInImplicitBody.kt
 compiler/testData/diagnostics/tests/expresssions/when.kt
 compiler/testData/diagnostics/tests/extensionShadowedByMember.kt
 compiler/testData/diagnostics/tests/extensions/ExtensionFunctions.kt
