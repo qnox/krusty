@@ -2533,7 +2533,6 @@ compiler/testData/diagnostics/tests/inference/nothingType/returnAsLastStatementI
 compiler/testData/diagnostics/tests/inference/nullableArgumentForDnn.kt
 compiler/testData/diagnostics/tests/inference/onlyInputTypesCapturedTypeWithRecursiveBounds.kt
 compiler/testData/diagnostics/tests/inference/onlyInputTypesWithMultilevelIncorporation.kt
-compiler/testData/diagnostics/tests/inference/operators/elvisWithExpectedType.kt
 compiler/testData/diagnostics/tests/inference/operators/elvisWithExpectedTypeComplex.kt
 compiler/testData/diagnostics/tests/inference/overloadResolutionByLambdaArgumentType.kt
 compiler/testData/diagnostics/tests/inference/pcla/additional/BuildeeSupertypeAsTypeVariableSourceInClassifiers.kt
