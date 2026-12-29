@@ -61,11 +61,7 @@ impl Emitter<'_> {
     pub(super) fn spliced_lambda_result_read(&self, stmts: &[u32], value: u32) -> bool {
         // A value-class receiver reads back through its `unbox-impl` cast or `box-impl` wrapper,
         // which writes no bytecode here, so the local under it is what the block returns.
-        let mut read = value;
-        while let Some(operand) = self.value_class_wrapper_operand(read) {
-            read = operand;
-        }
-        let IrExpr::GetValue(slot) = self.ir.expr(read) else {
+        let IrExpr::GetValue(slot) = self.ir.expr(self.under_value_class_wrappers(value)) else {
             return false;
         };
         let Some(marker_pos) = stmts.iter().position(|&statement| {
@@ -90,6 +86,21 @@ impl Emitter<'_> {
                 )
             )
         })
+    }
+
+    /// Whether `expression` reads a local, possibly through a value-class representation change.
+    pub(in crate::ir_emit) fn reads_local(&self, expression: u32) -> bool {
+        matches!(
+            self.ir.expr(self.under_value_class_wrappers(expression)),
+            IrExpr::GetValue(_)
+        )
+    }
+
+    pub(in crate::ir_emit) fn under_value_class_wrappers(&self, mut expression: u32) -> u32 {
+        while let Some(operand) = self.value_class_wrapper_operand(expression) {
+            expression = operand;
+        }
+        expression
     }
 
     /// The operand of a backend-inserted value-class `box-impl` or `unbox-impl` that carries no

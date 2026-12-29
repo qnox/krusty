@@ -257,7 +257,8 @@ impl Emitter<'_> {
     /// Whether `declaration` is an inline lambda's receiver bound to a plain local of a value
     /// class. kotlinc passes the local's own slot for the generic parameter and stores it into
     /// the receiver through the coercion the inliner erases, so the load carries no line of its
-    /// own: the line starts at the store.
+    /// own: the line starts at the store. A temporary holding a computed receiver is not such a
+    /// local, and its load starts the line.
     fn loads_value_class_local_receiver(&self, declaration: ExprId, initializer: ExprId) -> bool {
         let IrExpr::Variable { ty, .. } = *self.ir.expr(declaration) else {
             return false;
@@ -280,6 +281,31 @@ impl Emitter<'_> {
                 .logical_type(initializer)
                 .is_some_and(|logical| is_value_class(logical.canonical_semantic())))
             && self.plain_local_operand(initializer)
+            && !self.reads_computed_temporary(initializer)
+    }
+
+    /// Track whether the local `index` holds a computed value: an unnamed temporary bound to
+    /// anything but a local's read, or to a copy of such a temporary. A value-class box or unbox
+    /// of a local is still that local.
+    fn note_computed_temporary(&mut self, index: u32, initializer: Option<ExprId>, named: bool) {
+        let computed = !named
+            && initializer.is_some_and(|value| {
+                !(self.reads_local(value) || self.plain_local_operand(value))
+                    || self.reads_computed_temporary(value)
+            });
+        if computed {
+            self.operand_lines.computed_temporaries.insert(index);
+        } else {
+            self.operand_lines.computed_temporaries.remove(&index);
+        }
+    }
+
+    /// Whether `expression` reads a temporary [`Self::note_computed_temporary`] recorded.
+    pub(super) fn reads_computed_temporary(&self, expression: ExprId) -> bool {
+        matches!(
+            self.ir.expr(self.under_value_class_wrappers(expression)),
+            IrExpr::GetValue(read) if self.operand_lines.computed_temporaries.contains(read)
+        )
     }
 
     /// [`Self::loads_value_class_local_receiver`] for the receiver variable `declaration`.
@@ -350,6 +376,7 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        self.note_computed_temporary(index, initializer, named);
         // The checked value is the initializer itself, or the same value under the declared
         // type's coercion.
         self.declared_assertion = initializer.and_then(|initializer| {
