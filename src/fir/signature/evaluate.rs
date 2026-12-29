@@ -7,7 +7,9 @@ use crate::types::TyKind;
 mod declaration_publication;
 mod implicit_it;
 mod postponed_arguments;
+mod result_abbreviations;
 use implicit_it::ImplicitItDecision;
+use result_abbreviations::{call_abbreviations, result_abbreviation};
 
 /// How many nested expression nodes the evaluation descends between checks of the remaining
 /// stack. Checking before the first node and then every 64 nested nodes keeps the largest
@@ -274,6 +276,53 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 ty: semantics.nested_result_variables(scope, argument.ty)?,
                 ..argument
             })
+        }
+
+        /// The lambda literal `expression` typed beside a value of the function type `sibling`:
+        /// it takes that shape's inputs and `suspend`, and keeps its own result. `None` when
+        /// either is not such a thing or the body does not type.
+        fn lambda_beside_function<S: SignatureSemantics>(
+            semantics: &S,
+            expression: SigExprId,
+            sibling: ResolvedTy,
+            origin: OriginId,
+            evaluation: &mut ExpressionEvaluation<'_, '_>,
+        ) -> Option<ResolvedTy> {
+            if !matches!(
+                evaluation.graph.expr(expression),
+                Some(SigExpr::ContextualFunction { .. })
+            ) {
+                return None;
+            }
+            let TyKind::Fun(shape) = sibling.get().non_null().kind() else {
+                return None;
+            };
+            let result = Ty::ty_param("#result", Ty::nullable(Ty::obj("kotlin/Any")));
+            let shape =
+                ResolvedTy::new(shape.with_components(shape.params.clone(), result)).ok()?;
+            let literal = SigCallArgument {
+                value: expression,
+                origin,
+                name: None,
+                spread: false,
+                lambda: true,
+                trailing_lambda: false,
+            };
+            materialize_argument(
+                semantics,
+                &literal,
+                &SigCallArgumentExpectation::new(Some(shape), false),
+                // The literal outlives only this call, so the evaluation is reborrowed for it.
+                &mut ExpressionEvaluation {
+                    owner: evaluation.owner,
+                    graph: evaluation.graph,
+                    demand: &mut *evaluation.demand,
+                    memo: &mut *evaluation.memo,
+                    computing: &mut *evaluation.computing,
+                },
+            )
+            .ok()
+            .map(|typed| typed.ty)
         }
 
         fn materialize_argument<'a, S: SignatureSemantics>(
@@ -2403,6 +2452,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         // error type of the checker join and is simply absent from the operands
                         // that do resolve. Every operand is still evaluated, in order, so each
                         // branch reports itself.
+                        let mut failed = Vec::new();
                         let mut branch_failure = None;
                         for operand in operand_expressions.iter().copied() {
                             match evaluate_expression(
@@ -2416,12 +2466,34 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 }
                                 Err(diagnostic) => {
                                     branch_failure.get_or_insert(diagnostic);
+                                    failed.push(operand);
                                 }
                             }
                         }
                         let scope = graph
                             .scope(scope)
                             .expect("a signature join scope must belong to its graph");
+                        // A lambda that leaves its parameters untyped takes them from a
+                        // sibling's function type.
+                        for operand in failed {
+                            let sibling = resolved_operands.first().copied();
+                            let mut sub_evaluation = ExpressionEvaluation {
+                                owner,
+                                graph,
+                                demand,
+                                memo,
+                                computing,
+                            };
+                            resolved_operands.extend(sibling.and_then(|sibling| {
+                                lambda_beside_function(
+                                    semantics,
+                                    operand,
+                                    sibling,
+                                    origin,
+                                    &mut sub_evaluation,
+                                )
+                            }));
+                        }
                         if let Some(diagnostic) = branch_failure {
                             if resolved_operands.is_empty() {
                                 return Err(diagnostic);
@@ -2459,17 +2531,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     semantics.least_upper_bound(scope, origin, &siblings)?
                                 };
                                 let current = resolved_operands[index];
-                                let joined = semantics.least_upper_bound(
-                                    scope,
-                                    origin,
-                                    &[current, sibling],
-                                )?;
+                                // Branches without a join yet may have one under the other's
+                                // type: a lambda beside a `suspend` function becomes one.
+                                let joined = semantics
+                                    .least_upper_bound(scope, origin, &[current, sibling])
+                                    .ok();
                                 crate::trace_compiler!(
                                 "signature",
                                 "conditional constraint operand={operand:?} current={:?} sibling={:?} joined={:?}",
                                 current.get(),
                                 sibling.get(),
-                                joined.get(),
+                                joined.map(|joined| joined.get()),
                             );
                                 // A dependency call that left a result-only formal open
                                 // (`emptyMap()`) is completed, not symbolic; its recorded
@@ -2486,7 +2558,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     || sibling.get() == Ty::Nothing
                                     || (!current.get().mentions_ty_param()
                                         && open.is_none()
-                                        && joined != current)
+                                        && joined.is_some_and(|joined| joined != current))
                                 {
                                     continue;
                                 }
@@ -2498,12 +2570,26 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     memo,
                                     computing,
                                 };
-                                let Some(Ok(rebound)) = evaluate_expression_with_expected(
-                                    semantics,
-                                    operand,
-                                    expectation,
-                                    &mut sub_evaluation,
-                                ) else {
+                                let rebound = match joined {
+                                    None => lambda_beside_function(
+                                        semantics,
+                                        operand,
+                                        sibling,
+                                        origin,
+                                        &mut sub_evaluation,
+                                    ),
+                                    Some(_) => None,
+                                }
+                                .or_else(|| {
+                                    evaluate_expression_with_expected(
+                                        semantics,
+                                        operand,
+                                        expectation,
+                                        &mut sub_evaluation,
+                                    )?
+                                    .ok()
+                                });
+                                let Some(rebound) = rebound else {
                                     continue;
                                 };
                                 if rebound != current {
@@ -2789,151 +2875,6 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
 
 /// The selection origin of a call statement: the call itself, or the result of the sequence the
 /// extractor wraps around a call whose arguments carry local member effects.
-/// The abbreviation an evaluated expression's type carries. Like kotlinc's abbreviation type
-/// attribute it originates at a constructor call through a typealias and survives the operations
-/// that keep the classifier: nullability changes, a sequence's result, and a join whose result is
-/// exactly one of its operands' types (the first such operand's abbreviation, as kotlinc's common
-/// supertype keeps the first of equal types; `if (c) Cargo() else null` is a new nullable type and
-/// carries none).
-fn result_abbreviation<S: SignatureSemantics>(
-    semantics: &S,
-    graph: &SignatureGraph,
-    expression: SigExprId,
-    memo: &HashMap<SigExprId, ResolvedTy>,
-) -> Option<ResolvedTypeAbbreviations> {
-    match graph.expr(expression)? {
-        SigExpr::Call { target, .. } => {
-            let selection = graph.callable_selection(target)?;
-            call_abbreviations(
-                semantics,
-                graph,
-                selection.origin,
-                selection.type_arguments,
-                None,
-            )
-        }
-        SigExpr::Value(selection) => {
-            semantics.call_result_abbreviations(graph.value_selection(selection)?.origin, None, &[])
-        }
-        SigExpr::Member { origin, .. } => semantics.call_result_abbreviations(origin, None, &[]),
-        SigExpr::MemberCall { origin, target, .. } => {
-            let selection = graph.member_selection(target)?;
-            call_abbreviations(semantics, graph, origin, selection.type_arguments, None)
-        }
-        SigExpr::ClassLiteral {
-            classifier: Some(classifier),
-            ..
-        } => {
-            fn selected_type_abbreviation<S: SignatureSemantics>(
-                semantics: &S,
-                graph: &SignatureGraph,
-                expression: SigExprId,
-            ) -> Option<ResolvedTypeAbbreviation> {
-                match graph.expr(expression)? {
-                    SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
-                        semantics.type_result_abbreviation(origin)
-                    }
-                    SigExpr::Nullable(base)
-                    | SigExpr::NonNullable(base)
-                    | SigExpr::NotNullOperator(base) => {
-                        selected_type_abbreviation(semantics, graph, base)
-                    }
-                    _ => None,
-                }
-            }
-
-            selected_type_abbreviation(semantics, graph, classifier)
-                .map(|abbreviation| ResolvedTypeAbbreviations::from(abbreviation).below(0))
-        }
-        // A written type is the value of an `as` cast: its type carries the alias it was spelled
-        // through.
-        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
-            let root = semantics.type_result_abbreviation(origin);
-            // A written application's arguments are expressions of their own, and one spelled
-            // through an alias abbreviates its place in the result (`List<Handler>`). An alias use
-            // takes its arguments from the alias's formals, whose places are not the written ones.
-            let nested: Vec<_> = if root.is_some() {
-                Vec::new()
-            } else {
-                graph
-                    .written_type_application_arguments(expression)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(argument, index)| {
-                        let abbreviations = result_abbreviation(semantics, graph, argument, memo)?;
-                        Some(
-                            abbreviations
-                                .below(index)
-                                .iter()
-                                .cloned()
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                    .flatten()
-                    .collect()
-            };
-            ResolvedTypeAbbreviations::with_parameter_names(
-                root.into_iter().chain(nested),
-                memo.get(&expression).and_then(|ty| {
-                    semantics.type_result_parameter_names(graph, expression, ty.get())
-                }),
-            )
-        }
-        SigExpr::Sequence { result, .. } => result_abbreviation(semantics, graph, result, memo),
-        SigExpr::MutableLocalFlow { declared, .. } => {
-            result_abbreviation(semantics, graph, declared, memo)
-        }
-        SigExpr::Nullable(base) | SigExpr::NonNullable(base) | SigExpr::NotNullOperator(base) => {
-            result_abbreviation(semantics, graph, base, memo)
-        }
-        SigExpr::Join { operands, .. } => {
-            let joined = memo.get(&expression)?;
-            graph
-                .operands(operands)
-                .iter()
-                .copied()
-                .find(|operand| memo.get(operand) == Some(joined))
-                .and_then(|operand| result_abbreviation(semantics, graph, operand, memo))
-        }
-        _ => None,
-    }
-}
-
-/// The abbreviations a call's result carries (see
-/// [`SelectedResultPublicationSemantics::call_result_abbreviations`]): the alias the call itself
-/// constructs, and each written type argument that was spelled through an alias, where the
-/// declaration's result mentions that type parameter. kotlinc's substituted result keeps the
-/// abbreviation of the argument where it lands (`mutableListOf<Names>()` is a `MutableList` of
-/// abbreviated `Names`).
-fn call_abbreviations<S: SignatureSemantics>(
-    semantics: &S,
-    graph: &SignatureGraph,
-    origin: OriginId,
-    type_arguments: OperandRange,
-    published: Option<ResolvedTy>,
-) -> Option<ResolvedTypeAbbreviations> {
-    let written: Vec<_> = graph
-        .operands(type_arguments)
-        .iter()
-        .map(|&argument| type_argument_abbreviation(semantics, graph, argument))
-        .collect();
-    semantics.call_result_abbreviations(origin, published, &written)
-}
-
-/// The alias a written type argument was spelled through.
-fn type_argument_abbreviation<S: SignatureSemantics>(
-    semantics: &S,
-    graph: &SignatureGraph,
-    argument: SigExprId,
-) -> Option<ResolvedTypeAbbreviation> {
-    match graph.expr(argument)? {
-        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
-            semantics.type_result_abbreviation(origin)
-        }
-        _ => None,
-    }
-}
-
 /// The type of a not-null operator (`!!`, `?:`, `?.`) applied to a value of type `base`, in a
 /// release whose operators keep an intersection's upper type (the extractor emits the operator
 /// expression only for those releases).

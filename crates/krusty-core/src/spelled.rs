@@ -24,7 +24,7 @@ use crate::types::{ResolvedAnnotation, Ty, TyKind, TypeName};
 ///
 /// The default means "no source-side fact was retained at or below this node", which is the
 /// overwhelmingly common case and allocates nothing.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, Default, PartialEq)]
 pub struct Spelled {
     /// Zero-based written segment where resolution first selected a classifier for this source
     /// occurrence. This frontend-only binding fact lets Pass 2 diagnose type arguments on package
@@ -416,7 +416,7 @@ impl Spelled {
 /// stable-metadata boundary, as [`Self::Checked`] (see [`Spelled::seal`]); nothing past that
 /// boundary may meet a `Bound` one. An application decoded from a dependency is `Checked` from
 /// the start.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq)]
 pub enum TypeUseAnnotation {
     Bound(AnnotationOccurrence),
     Checked(ResolvedAnnotation),
@@ -436,7 +436,7 @@ impl TypeUseAnnotation {
 }
 
 /// A source annotation application, by its file and the exact span of its classifier reference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnnotationOccurrence {
     pub source: u32,
     pub span: crate::span::Span,

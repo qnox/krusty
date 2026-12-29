@@ -924,7 +924,12 @@ impl SignatureConstraintExtractor {
             Expr::Elvis { lhs, rhs } => {
                 let lhs = self.expression(file, *lhs, scope, origin)?;
                 let lhs = self.graph.add_expr(Self::not_null_operator(file, lhs));
-                let rhs = self.expression(file, *rhs, scope, origin)?;
+                // A fallback lambda takes its function type, suspend flag included, from the left
+                // operand's: it is contextual even when it writes every parameter.
+                let rhs = match file.expr(*rhs) {
+                    Expr::Lambda { .. } => self.lambda(file, *rhs, scope, origin, true, None)?,
+                    _ => self.expression(file, *rhs, scope, origin)?,
+                };
                 // A callable reference has no type of its own: it takes the left side's type as
                 // its expectation, as kotlinc's synthetic `ELVIS(K?, K)` call does.
                 if matches!(
