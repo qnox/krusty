@@ -2,7 +2,7 @@
 //! every path reaching the boundary arrives in the representation the destination takes.
 
 use super::{erase, is_ref, target, BoxOp, Repr, ReprCtx, Target, Under};
-use krusty::ir::{value_tails, Callee, ExprId, IrExpr, IrFile};
+use krusty::ir::{selected_values, value_tails, Callee, ExprId, IrExpr, IrFile};
 use krusty::types::Ty;
 
 /// The receiver of a property access `id` crosses into its selected accessor. A value-class
@@ -165,13 +165,78 @@ fn box_unboxed_tails(
     repr_ctx: &ReprCtx<'_>,
     value: ExprId,
 ) {
-    let mut tails = Vec::new();
-    merge_tails(exprs, repr_ctx, value, &mut tails);
-    for tail in tails {
-        if let Repr::Unboxed(tail_class) = repr_ctx.repr(tail) {
-            ops.push((tail, repr_ctx.box_op(tail, tail_class)));
+    box_branch(ops, exprs, repr_ctx, value, false);
+}
+
+/// Box what the branch `node` brings to the merge, and say whether anything was boxed. A nested
+/// conditional, or a `try`, of one value class merges on its carrier and is boxed as a whole, as
+/// kotlinc does. One of several classes boxes inside, and then merges boxes.
+fn box_branch(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    exprs: &[IrExpr],
+    repr_ctx: &ReprCtx<'_>,
+    node: ExprId,
+    nested: bool,
+) -> bool {
+    match &exprs[node as usize] {
+        IrExpr::Block {
+            value: Some(value), ..
+        } => return box_branch(ops, exprs, repr_ctx, *value, nested),
+        IrExpr::Block { value: None, stmts } => {
+            return stmts
+                .last()
+                .is_some_and(|&last| box_branch(ops, exprs, repr_ctx, last, nested));
+        }
+        IrExpr::When { .. } | IrExpr::Try { .. } => {}
+        _ => {
+            let Repr::Unboxed(value_class) = repr_ctx.repr(node) else {
+                return false;
+            };
+            ops.push((node, repr_ctx.box_op(node, value_class)));
+            return true;
         }
     }
+    let mut tails = Vec::new();
+    for branch in selected_values(&exprs[node as usize]) {
+        merge_tails(exprs, repr_ctx, branch, &mut tails);
+    }
+    let one_class = one_value_class(repr_ctx, &tails);
+    // The class of the first value here that has one.
+    let class = tails
+        .iter()
+        .filter(|&&tail| !repr_ctx.types.never_completes(tail))
+        .filter(|&&tail| !repr_ctx.operand_null_only(tail))
+        .find_map(|&tail| match repr_ctx.repr(tail) {
+            Repr::Unboxed(value_class) | Repr::Boxed(value_class) => Some(value_class),
+            Repr::NotVc => None,
+        });
+    if one_class && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
+        let Some(value_class) = class else {
+            return false;
+        };
+        // The merged value is `null` only where one of the values it merges is.
+        let nonnull = tails
+            .iter()
+            .filter(|&&tail| !repr_ctx.types.never_completes(tail))
+            .all(|&tail| !repr_ctx.operand_null_only(tail) && repr_ctx.operand_nonnull(tail));
+        ops.push((
+            node,
+            if nonnull {
+                BoxOp::Box(value_class)
+            } else {
+                repr_ctx.box_op(node, value_class)
+            },
+        ));
+        return true;
+    }
+    let mut boxed = false;
+    for branch in selected_values(&exprs[node as usize]) {
+        boxed |= box_branch(ops, exprs, repr_ctx, branch, true);
+    }
+    if nested && boxed {
+        ops.push((node, BoxOp::Rejoin(class.filter(|_| one_class))));
+    }
+    boxed
 }
 
 /// The values that reach the merge at `value`: its tails, looking through a `try` whose body and
