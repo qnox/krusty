@@ -396,6 +396,22 @@ fn put_constant(payload: &mut Vec<u8>, constant: &Constant) {
             payload.push(9);
             payload.extend_from_slice(&bits.to_be_bytes());
         }
+        Constant::UByte(value) => {
+            payload.push(10);
+            payload.push(*value);
+        }
+        Constant::UShort(value) => {
+            payload.push(11);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::UInt(value) => {
+            payload.push(12);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::ULong(value) => {
+            payload.push(13);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
     }
 }
 
@@ -724,6 +740,10 @@ fn read_constant(payload: &mut Payload) -> io::Result<Constant> {
         7 => Constant::Char(payload.u16()?),
         8 => Constant::FloatBits(payload.u32()?),
         9 => Constant::DoubleBits(payload.u64()?),
+        10 => Constant::UByte(payload.byte()?),
+        11 => Constant::UShort(payload.u16()?),
+        12 => Constant::UInt(payload.u32()?),
+        13 => Constant::ULong(payload.u64()?),
         tag => return Err(malformed(format!("unknown constant kind {tag}"))),
     })
 }
@@ -980,6 +1000,10 @@ mod tests {
             Constant::FloatBits(f32::NAN.to_bits()),
             Constant::DoubleBits((-0.0f64).to_bits()),
             Constant::DoubleBits(f64::NAN.to_bits()),
+            Constant::UByte(u8::MAX),
+            Constant::UShort(u16::MAX),
+            Constant::UInt(u32::MAX),
+            Constant::ULong(u64::MAX),
         ];
         for constant in constants {
             let mut framed = Vec::new();
