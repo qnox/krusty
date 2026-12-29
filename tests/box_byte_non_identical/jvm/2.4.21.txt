@@ -225,7 +225,6 @@ delegatedProperty/genericSetValueViaSyntheticAccessor.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
 delegatedProperty/useKPropertyLater.kt
-delegatedProperty/valByMapDelegatedProperty.kt
 delegation/delegatedAnonymousObject_someParametersOnDelegate.kt
 delegation/delegationToIntersectionType.kt
 delegation/delegationToIntersectionType3.kt
