@@ -43,7 +43,7 @@ pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_VARARGS: u16 = 0x0080;
 pub const ACC_ENUM: u16 = 0x4000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct MethodSig {
     pub access: u16,
     pub name: String,
@@ -162,7 +162,7 @@ impl MethodSig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct FieldSig {
     pub access: u16,
     pub name: String,
@@ -197,7 +197,7 @@ impl FieldSig {
 
 /// A field's compile-time constant value (from the `ConstantValue` attribute). Its `Debug` form
 /// distinguishes every floating value, NaN payloads included.
-#[derive(Clone, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, PartialEq)]
 pub enum ConstVal {
     Int(i32),
     Long(i64),
@@ -354,7 +354,7 @@ impl DeprecationAttributes {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct ClassInfo {
     pub major: u16,
     /// class access flags (`ACC_PUBLIC`, …)
@@ -408,7 +408,7 @@ pub struct ClassInfo {
     pub inner_metadata: Option<std::sync::Arc<crate::jvm::metadata::RawMetadata>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct InnerClassRef {
     pub inner: String,
     pub outer: Option<String>,

@@ -7,7 +7,9 @@ use crate::types::TyKind;
 mod declaration_publication;
 mod implicit_it;
 mod postponed_arguments;
+mod result_abbreviations;
 use implicit_it::ImplicitItDecision;
+use result_abbreviations::{call_abbreviations, result_abbreviation};
 
 /// How many nested expression nodes the evaluation descends between checks of the remaining
 /// stack. Checking before the first node and then every 64 nested nodes keeps the largest
@@ -2659,151 +2661,6 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
 
 /// The selection origin of a call statement: the call itself, or the result of the sequence the
 /// extractor wraps around a call whose arguments carry local member effects.
-/// The abbreviation an evaluated expression's type carries. Like kotlinc's abbreviation type
-/// attribute it originates at a constructor call through a typealias and survives the operations
-/// that keep the classifier: nullability changes, a sequence's result, and a join whose result is
-/// exactly one of its operands' types (the first such operand's abbreviation, as kotlinc's common
-/// supertype keeps the first of equal types; `if (c) Cargo() else null` is a new nullable type and
-/// carries none).
-fn result_abbreviation<S: SignatureSemantics>(
-    semantics: &S,
-    graph: &SignatureGraph,
-    expression: SigExprId,
-    memo: &HashMap<SigExprId, ResolvedTy>,
-) -> Option<ResolvedTypeAbbreviations> {
-    match graph.expr(expression)? {
-        SigExpr::Call { target, .. } => {
-            let selection = graph.callable_selection(target)?;
-            call_abbreviations(
-                semantics,
-                graph,
-                selection.origin,
-                selection.type_arguments,
-                None,
-            )
-        }
-        SigExpr::Value(selection) => {
-            semantics.call_result_abbreviations(graph.value_selection(selection)?.origin, None, &[])
-        }
-        SigExpr::Member { origin, .. } => semantics.call_result_abbreviations(origin, None, &[]),
-        SigExpr::MemberCall { origin, target, .. } => {
-            let selection = graph.member_selection(target)?;
-            call_abbreviations(semantics, graph, origin, selection.type_arguments, None)
-        }
-        SigExpr::ClassLiteral {
-            classifier: Some(classifier),
-            ..
-        } => {
-            fn selected_type_abbreviation<S: SignatureSemantics>(
-                semantics: &S,
-                graph: &SignatureGraph,
-                expression: SigExprId,
-            ) -> Option<ResolvedTypeAbbreviation> {
-                match graph.expr(expression)? {
-                    SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
-                        semantics.type_result_abbreviation(origin)
-                    }
-                    SigExpr::Nullable(base)
-                    | SigExpr::NonNullable(base)
-                    | SigExpr::NotNullOperator(base) => {
-                        selected_type_abbreviation(semantics, graph, base)
-                    }
-                    _ => None,
-                }
-            }
-
-            selected_type_abbreviation(semantics, graph, classifier)
-                .map(|abbreviation| ResolvedTypeAbbreviations::from(abbreviation).below(0))
-        }
-        // A written type is the value of an `as` cast: its type carries the alias it was spelled
-        // through.
-        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
-            let root = semantics.type_result_abbreviation(origin);
-            // A written application's arguments are expressions of their own, and one spelled
-            // through an alias abbreviates its place in the result (`List<Handler>`). An alias use
-            // takes its arguments from the alias's formals, whose places are not the written ones.
-            let nested: Vec<_> = if root.is_some() {
-                Vec::new()
-            } else {
-                graph
-                    .written_type_application_arguments(expression)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(argument, index)| {
-                        let abbreviations = result_abbreviation(semantics, graph, argument, memo)?;
-                        Some(
-                            abbreviations
-                                .below(index)
-                                .iter()
-                                .cloned()
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                    .flatten()
-                    .collect()
-            };
-            ResolvedTypeAbbreviations::with_parameter_names(
-                root.into_iter().chain(nested),
-                memo.get(&expression).and_then(|ty| {
-                    semantics.type_result_parameter_names(graph, expression, ty.get())
-                }),
-            )
-        }
-        SigExpr::Sequence { result, .. } => result_abbreviation(semantics, graph, result, memo),
-        SigExpr::MutableLocalFlow { declared, .. } => {
-            result_abbreviation(semantics, graph, declared, memo)
-        }
-        SigExpr::Nullable(base) | SigExpr::NonNullable(base) | SigExpr::NotNullOperator(base) => {
-            result_abbreviation(semantics, graph, base, memo)
-        }
-        SigExpr::Join { operands, .. } => {
-            let joined = memo.get(&expression)?;
-            graph
-                .operands(operands)
-                .iter()
-                .copied()
-                .find(|operand| memo.get(operand) == Some(joined))
-                .and_then(|operand| result_abbreviation(semantics, graph, operand, memo))
-        }
-        _ => None,
-    }
-}
-
-/// The abbreviations a call's result carries (see
-/// [`SelectedResultPublicationSemantics::call_result_abbreviations`]): the alias the call itself
-/// constructs, and each written type argument that was spelled through an alias, where the
-/// declaration's result mentions that type parameter. kotlinc's substituted result keeps the
-/// abbreviation of the argument where it lands (`mutableListOf<Names>()` is a `MutableList` of
-/// abbreviated `Names`).
-fn call_abbreviations<S: SignatureSemantics>(
-    semantics: &S,
-    graph: &SignatureGraph,
-    origin: OriginId,
-    type_arguments: OperandRange,
-    published: Option<ResolvedTy>,
-) -> Option<ResolvedTypeAbbreviations> {
-    let written: Vec<_> = graph
-        .operands(type_arguments)
-        .iter()
-        .map(|&argument| type_argument_abbreviation(semantics, graph, argument))
-        .collect();
-    semantics.call_result_abbreviations(origin, published, &written)
-}
-
-/// The alias a written type argument was spelled through.
-fn type_argument_abbreviation<S: SignatureSemantics>(
-    semantics: &S,
-    graph: &SignatureGraph,
-    argument: SigExprId,
-) -> Option<ResolvedTypeAbbreviation> {
-    match graph.expr(argument)? {
-        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
-            semantics.type_result_abbreviation(origin)
-        }
-        _ => None,
-    }
-}
-
 /// The type of a not-null operator (`!!`, `?:`, `?.`) applied to a value of type `base`, in a
 /// release whose operators keep an intersection's upper type (the extractor emits the operator
 /// expression only for those releases).
