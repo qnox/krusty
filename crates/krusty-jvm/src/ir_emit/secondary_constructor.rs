@@ -85,7 +85,7 @@ impl SecondaryDeclaration {
                     .named_params
                     .iter()
                     .zip(jvm_tys(&constructor.params))
-                    .map(|((_, semantic), physical)| declared_annotation(*semantic, physical))
+                    .map(|((_, semantic), physical)| declared_annotation(ir, *semantic, physical))
                     .collect()
             };
         Self {

@@ -212,7 +212,7 @@ pub(super) fn attach_synth_debug_tables(
             // The setter's value param is slot 1 (`this`=0), or slot 0 of a static one: guard =
             // `aload`(value) + the `<set-?>` String's real ldc width + invokestatic(3).
             let value_slot = u16::from(!static_accessor(PropertyAccessorSide::Setter));
-            let set_pc = if param_assertions && is_nonnull_reference_field(f.ty) {
+            let set_pc = if param_assertions && is_nonnull_reference_field(ir, f.ty) {
                 aload_len(value_slot) + cw.string_ldc_len("<set-?>").unwrap_or(2) + 3
             } else {
                 0
@@ -271,7 +271,7 @@ pub(super) fn attach_synth_debug_tables(
             } else {
                 pline
             };
-            let set_pc = if param_assertions && is_nonnull_reference_field(hoisted.ty) {
+            let set_pc = if param_assertions && is_nonnull_reference_field(ir, hoisted.ty) {
                 aload_len(1) + cw.string_ldc_len("<set-?>").unwrap_or(2) + 3
             } else {
                 0
