@@ -27,7 +27,7 @@ fn a_channel_closed_without_its_cause_lowers_every_body_it_reaches() {
     let Some(compilation) = Compilation::against_coroutines(CHANNEL) else {
         return;
     };
-    let compilation = compilation.with_platform_libraries();
+    let compilation = compilation.with_platform_posix();
     let backend = krusty_native::CraneliftBackend::new(compilation.target).verified();
     assert!(compilation
         .emit(&backend)

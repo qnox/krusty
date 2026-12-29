@@ -237,7 +237,7 @@ impl Interpreter for CapturedLambdaInterpreter<'_> {
                 Some(result),
             ) if is_captured_function_field(name, desc) => Some(CapturedValue::Load(LambdaLoad {
                 start: self.chain_start(at.index),
-                field: (self.owner == Some(owner.as_str())).then(|| name.clone()),
+                field: (self.owner == Some(owner.as_str())).then(|| name.to_string()),
                 value: result,
             })),
             (_, result) => plain(result),

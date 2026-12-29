@@ -230,6 +230,8 @@ pub(super) struct ClosureRoots<'r, 'a> {
     /// The dependency members the emitted source calls through dispatch, which release the
     /// inherited defaults implementing them as a walked body's call does.
     pub(super) dispatched_calls: &'r HashSet<KlibDependencyCallable>,
+    /// The prepared inline-function copies a call of a suspend inline function expands from.
+    pub(super) expansion_copies: &'r KlibDeclarationBodies,
     /// The bodyless members whose omitted defaults the unit reaches through a forwarder: each is
     /// declared like a callee, so lowering finds its frozen declaration.
     pub(super) forwarded: &'r [KlibDependencyCallable],
@@ -249,6 +251,7 @@ pub(super) fn declarations(
 ) -> Result<FrozenClosure, String> {
     // Each callee, with the materialized class whose member's body calls it.
     let root_objects = roots.objects;
+    let expansion_copies = roots.expansion_copies;
     let mut visited = HashSet::default();
     let mut js_externals = HashMap::default();
     let mut authorized_member_edges = HashMap::default();
@@ -288,7 +291,8 @@ pub(super) fn declarations(
             .external_callable_by_dependency(member)
             .ok_or_else(|| format!("a forwarded KLIB member has no provider: {member:?}"))?;
         // An interface member is reached through the interface's own dispatch declaration, which
-        // must still find it undeclared.
+        // the declaration evidence of the classes that override it freezes; marking it declared
+        // here would hide it from them.
         let of_interface = provided
             .1
             .klib_body_callable()
@@ -470,8 +474,17 @@ pub(super) fn declarations(
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
+        // A private member the provider published (the storage a target lays out itself, or an
+        // external its runtime implements) is not emitted from its body: its declaration is the
+        // leaf the walk records below.
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
+            && bodies.is_lowered_by_the_unit(
+                &identity,
+                platform
+                    .external_callable_by_dependency(&identity)
+                    .is_some(),
+            )
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
@@ -493,6 +506,12 @@ pub(super) fn declarations(
                 crate::klib_lowering::declaring_class_constructors(bodies, &identity)
                     .into_iter()
                     .map(|constructor| (constructor, None)),
+            );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
             );
             read_values(
                 platform,
@@ -898,6 +917,18 @@ pub(super) fn declarations(
                 }
             }
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            // A call of a suspend inline function expands the copy its library prepared, so the
+            // callables that copy names are reached with it.
+            state.pending.extend(
+                bodies
+                    .expansion_copy_callables(
+                        expansion_copies,
+                        &identity,
+                        crate::klib_lowering::EMITTED_CALL_FORMS,
+                    )
+                    .into_iter()
+                    .map(|callee| (callee, None)),
+            );
             // A default member of an interface calls the private members of its interface as a
             // member of a materialized class calls those of its class.
             let member_class = selected
@@ -1250,9 +1281,14 @@ fn next_pending(
         let (released, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.inherited_defaults)
             .into_iter()
             .partition(|(default, _)| {
-                default.implemented.iter().any(|callee| {
-                    visited.contains(callee) || state.dispatched_calls.contains(callee)
-                })
+                // A call of the default's own declaration reaches it as well: `implemented` lists
+                // the declarations it overrides, and an instance whose class inherits it answers
+                // a call named by the declaring interface from its record.
+                std::iter::once(&default.body)
+                    .chain(&default.implemented)
+                    .any(|callee| {
+                        visited.contains(callee) || state.dispatched_calls.contains(callee)
+                    })
             });
         state.inherited_defaults = waiting;
         if released.is_empty() {
@@ -2146,6 +2182,39 @@ fn walk_value_class_overrides(
         }
     }
     Ok(())
+}
+
+/// Whether a body reachable from `roots` makes a call the target rewrites into a construction of
+/// the constructors it adds. The rewrite introduces them after the body's serialized edges were
+/// read, so the unit roots them like any other constructor, which lays out their superclasses
+/// beside them.
+pub(super) fn reads_rewritten_call(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    roots: &[KlibBodyCallable<'_>],
+    rewrites: &dyn Fn(&ExternalCallableRealization) -> bool,
+) -> bool {
+    let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
+    let mut pending: Vec<KlibDependencyCallable> =
+        roots.iter().map(|root| root.identity().clone()).collect();
+    while let Some(identity) = pending.pop() {
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        let Ok(body) = crate::klib_lowering::emitted_body(bodies, &identity) else {
+            continue;
+        };
+        for callee in &body.callables {
+            if platform
+                .external_callable_by_dependency(callee)
+                .is_some_and(|(_, realization)| rewrites(&realization))
+            {
+                return true;
+            }
+        }
+        pending.extend(body.callables.iter().cloned());
+    }
+    false
 }
 
 /// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and

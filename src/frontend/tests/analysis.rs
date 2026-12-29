@@ -196,6 +196,7 @@ impl ExistingLibrary {
                 supertype_templates: Vec::new(),
                 constructors: Vec::new(),
                 hidden_member_properties: Default::default(),
+                hidden_constructors: Vec::new(),
                 hidden_deprecated_callables: Default::default(),
                 declared_callables: declared_callables.into(),
                 declared_callable_order: Vec::new(),
@@ -1984,7 +1985,7 @@ fn frontend_keeps_nullability_distinct_overloads_after_actualization() {
         |_, _| {},
         &mut diagnostics,
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
 
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
