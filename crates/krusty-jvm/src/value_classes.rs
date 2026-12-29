@@ -77,7 +77,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -2753,92 +2753,14 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
-            // `==`/`!=` involving a value class. kotlinc compares two values of the SAME value class by
-            // their unboxed underlying (`areEqual`/`icmp` — already correct), but a value class against
-            // ANY OTHER operand (`Any`, a different type) is compared BOXED, so the synthesized
-            // `equals` (with its `is X` type check) decides — `A("") == ""` must be `false`, not a raw
-            // `areEqual("","")`. Box the value-class operand in that mixed case.
-            if let IrExpr::PrimitiveBinOp {
-                op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
-                lhs,
-                rhs,
-                ..
-            }
-            | IrExpr::Equality {
-                op: op @ (krusty::ir::IrBinOp::Eq | krusty::ir::IrBinOp::Ne),
-                lhs,
-                rhs,
-                ..
-            } = &ir.exprs[id as usize]
-            {
-                let (l, r) = (*lhs, *rhs);
-                let is_ne = matches!(op, krusty::ir::IrBinOp::Ne);
-                let null_of = |e: ExprId| {
-                    matches!(
-                        ir.exprs[e as usize],
-                        IrExpr::Const(krusty::ir::IrConst::Null)
-                    )
-                };
-                // `vc == null` on a NON-NULL value class is vacuously `false` (`!=` → `true`), regardless
-                // of the underlying (a non-null `A(null)` is NOT null). kotlinc folds it to a constant.
-                let vc_side = if null_of(l) {
-                    Some(r)
-                } else if null_of(r) {
-                    Some(l)
-                } else {
-                    None
-                };
-                if let Some(vc) = vc_side {
-                    krusty::trace_compiler!(
-                        "value_classes",
-                        "value/null comparison expr {id} value={vc} {:?} repr={} nonnull={}",
-                        &ir.exprs[vc as usize],
-                        match repr_ctx.repr(vc) {
-                            Repr::Unboxed(_) => "Unboxed",
-                            Repr::Boxed(_) => "Boxed",
-                            Repr::NotVc => "NotVc",
-                        },
-                        repr_ctx.operand_nonnull(vc),
-                    );
-                    if matches!(repr_ctx.repr(vc), Repr::Unboxed(_)) && repr_ctx.operand_nonnull(vc)
-                    {
-                        vacuous.push((id, is_ne));
-                        continue;
+            // `==`/`!=` involving a value class or a built-in unsigned one.
+            if let Some(decision) = equality::decide(&repr_ctx, &callable_under, id) {
+                match decision {
+                    equality::Decision::Vacuous(is_ne) => vacuous.push((id, is_ne)),
+                    equality::Decision::Specialized(specialized) => {
+                        equalities.push((id, specialized))
                     }
-                }
-                if let Some(specialized) = equality::specialize(&repr_ctx, l, r) {
-                    equalities.push((id, specialized));
-                    continue;
-                }
-                for (a, other) in [(l, r), (r, l)] {
-                    if let Repr::Unboxed(x) = repr_ctx.repr(a) {
-                        let other_repr = repr_ctx.repr(other);
-                        // A `Float`/`Double` underlying uses IEEE TOTAL-ORDER equality (`NaN == NaN`,
-                        // `0.0 != -0.0`), which the synthesized `equals`/`areEqual` path implements but a
-                        // raw `dcmp`/`fcmp` does not — so box even a same-class pair to route through it.
-                        // `kotlin_class_internal` (not `obj_internal`): the erased underlying arrives as a
-                        // bare `Ty::Float`/`Ty::Double` variant, whose `obj_internal()` is `None` — which
-                        // would miss the total-order case and leave a raw `fcmp`/`dcmp` in place.
-                        let total_order = matches!(
-                            under.get(&x).map(|u| erase(u, &under)).and_then(|u| u.non_null().kotlin_class_internal()),
-                            Some(fq_name) if is_ieee_fp(fq_name)
-                        );
-                        // "Same value class, same representation" — both UNBOXED. If the other side is
-                        // BOXED (a nullable-`X` over a primitive, say), box this one too so both compare
-                        // boxed (`areEqual` → `equals`), not a raw `icmp` of `LX;` against the underlying.
-                        let same_vc =
-                            !total_order && matches!(&other_repr, Repr::Unboxed(o) if *o == x);
-                        let other_null = matches!(
-                            ir.exprs[other as usize],
-                            IrExpr::Const(krusty::ir::IrConst::Null)
-                        );
-                        // A non-null operand boxes directly; a possibly-null one (`A?` over a reference)
-                        // boxes null-safely (`a == null ? null : box-impl(a)`) so the ctor null-check
-                        // isn't hit. Either way `areEqual` then runs the synthesized `equals`.
-                        if !same_vc && !other_null {
-                            ops.push((a, repr_ctx.box_op(a, x)));
-                        }
-                    }
+                    equality::Decision::Box(operands) => ops.extend(operands.into_iter().flatten()),
                 }
             }
             // An UNBOXED value-class receiver is boxed with `box-impl` by a virtual call whose owner is
@@ -3286,7 +3208,7 @@ pub(crate) fn lower_value_classes(
     }
 
     for (id, specialized) in equalities {
-        equality::realize(ir, id, specialized, &under, &mut fresh);
+        equality::realize(ir, id, specialized, &callable_under, &mut fresh);
     }
 
     // Constructor delegations keep their selected parameter shape until here, where the argument
@@ -3678,7 +3600,15 @@ fn array_element_type(
 }
 
 fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
-    if let Some(fq_name) = t.non_null().obj_internal() {
+    let value = t.non_null();
+    // A built-in unsigned type is a scalar to the frontend, and names its class only this way.
+    let class = value.obj_internal().or_else(|| {
+        value
+            .is_unsigned()
+            .then(|| value.kotlin_class_internal())
+            .flatten()
+    });
+    if let Some(fq_name) = class {
         let nullable = t.is_nullable();
         if under.contains_key(&fq_name) {
             return if nullable && nullable_is_boxed(fq_name, under) {
@@ -3848,6 +3778,10 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
             )
             .map_or(Repr::NotVc, |t| repr_of_ty(t, under)),
         IrExpr::GetValue(i) => slots.get(i).map_or(Repr::NotVc, |t| repr_of_ty(t, under)),
+        IrExpr::Const(IrConst::UByte(_)) => repr_of_ty(&Ty::UByte, under),
+        IrExpr::Const(IrConst::UShort(_)) => repr_of_ty(&Ty::UShort, under),
+        IrExpr::Const(IrConst::UInt(_)) => repr_of_ty(&Ty::UInt, under),
+        IrExpr::Const(IrConst::ULong(_)) => repr_of_ty(&Ty::ULong, under),
         // `e as X` yields a boxed `X` object (checkcast of an `Any`/supertype value) — EXCEPT a redundant
         // cast over an already-unboxed `X` (a generic-erasure cast `(X)a` the front end inserts when the
         // static type flows through a type parameter, e.g. reading a `Ag2<T>` field): that stays UNBOXED,
