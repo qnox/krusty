@@ -263,11 +263,16 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
 }
 
 /// The value class whose carrier `tail` brings to a merge. A suspend call hands the class over as
-/// its box, which kotlinc unboxes where the merge holds the carrier.
+/// its box, which kotlinc unboxes where the merge holds the carrier. A nullable result may be `null`
+/// instead of a box, so it stays a box of its own.
 fn carried_class(repr_ctx: &ReprCtx<'_>, tail: ExprId) -> Option<TypeName> {
     match repr_ctx.repr(tail) {
         Repr::Unboxed(value_class) => Some(value_class),
-        Repr::Boxed(value_class) if repr_ctx.types.hands_over_box(tail) => Some(value_class),
+        Repr::Boxed(value_class)
+            if repr_ctx.types.hands_over_box(tail) && repr_ctx.operand_nonnull(tail) =>
+        {
+            Some(value_class)
+        }
         _ => None,
     }
 }
