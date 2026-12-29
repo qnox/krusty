@@ -276,6 +276,53 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             })
         }
 
+        /// The lambda literal `expression` typed beside a value of the function type `sibling`:
+        /// it takes that shape's inputs and `suspend`, and keeps its own result. `None` when
+        /// either is not such a thing or the body does not type.
+        fn lambda_beside_function<S: SignatureSemantics>(
+            semantics: &S,
+            expression: SigExprId,
+            sibling: ResolvedTy,
+            origin: OriginId,
+            evaluation: &mut ExpressionEvaluation<'_, '_>,
+        ) -> Option<ResolvedTy> {
+            if !matches!(
+                evaluation.graph.expr(expression),
+                Some(SigExpr::ContextualFunction { .. })
+            ) {
+                return None;
+            }
+            let TyKind::Fun(shape) = sibling.get().non_null().kind() else {
+                return None;
+            };
+            let result = Ty::ty_param("#result", Ty::nullable(Ty::obj("kotlin/Any")));
+            let shape =
+                ResolvedTy::new(shape.with_components(shape.params.clone(), result)).ok()?;
+            let literal = SigCallArgument {
+                value: expression,
+                origin,
+                name: None,
+                spread: false,
+                lambda: true,
+                trailing_lambda: false,
+            };
+            materialize_argument(
+                semantics,
+                &literal,
+                &SigCallArgumentExpectation::new(Some(shape), false),
+                // The literal outlives only this call, so the evaluation is reborrowed for it.
+                &mut ExpressionEvaluation {
+                    owner: evaluation.owner,
+                    graph: evaluation.graph,
+                    demand: &mut *evaluation.demand,
+                    memo: &mut *evaluation.memo,
+                    computing: &mut *evaluation.computing,
+                },
+            )
+            .ok()
+            .map(|typed| typed.ty)
+        }
+
         fn materialize_argument<'a, S: SignatureSemantics>(
             semantics: &S,
             argument: &'a SigCallArgument,
@@ -2275,6 +2322,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         // error type of the checker join and is simply absent from the operands
                         // that do resolve. Every operand is still evaluated, in order, so each
                         // branch reports itself.
+                        let mut failed = Vec::new();
                         let mut branch_failure = None;
                         for operand in operand_expressions.iter().copied() {
                             match evaluate_expression(
@@ -2288,12 +2336,34 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 }
                                 Err(diagnostic) => {
                                     branch_failure.get_or_insert(diagnostic);
+                                    failed.push(operand);
                                 }
                             }
                         }
                         let scope = graph
                             .scope(scope)
                             .expect("a signature join scope must belong to its graph");
+                        // A lambda that leaves its parameters untyped takes them from a
+                        // sibling's function type.
+                        for operand in failed {
+                            let sibling = resolved_operands.first().copied();
+                            let mut sub_evaluation = ExpressionEvaluation {
+                                owner,
+                                graph,
+                                demand,
+                                memo,
+                                computing,
+                            };
+                            resolved_operands.extend(sibling.and_then(|sibling| {
+                                lambda_beside_function(
+                                    semantics,
+                                    operand,
+                                    sibling,
+                                    origin,
+                                    &mut sub_evaluation,
+                                )
+                            }));
+                        }
                         if let Some(diagnostic) = branch_failure {
                             if resolved_operands.is_empty() {
                                 return Err(diagnostic);
@@ -2331,17 +2401,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     semantics.least_upper_bound(scope, origin, &siblings)?
                                 };
                                 let current = resolved_operands[index];
-                                let joined = semantics.least_upper_bound(
-                                    scope,
-                                    origin,
-                                    &[current, sibling],
-                                )?;
+                                // Branches without a join yet may have one under the other's
+                                // type: a lambda beside a `suspend` function becomes one.
+                                let joined = semantics
+                                    .least_upper_bound(scope, origin, &[current, sibling])
+                                    .ok();
                                 crate::trace_compiler!(
                                 "signature",
                                 "conditional constraint operand={operand:?} current={:?} sibling={:?} joined={:?}",
                                 current.get(),
                                 sibling.get(),
-                                joined.get(),
+                                joined.map(|joined| joined.get()),
                             );
                                 // A dependency call that left a result-only formal open
                                 // (`emptyMap()`) is completed, not symbolic; its recorded
@@ -2358,7 +2428,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     || sibling.get() == Ty::Nothing
                                     || (!current.get().mentions_ty_param()
                                         && open.is_none()
-                                        && joined != current)
+                                        && joined.is_some_and(|joined| joined != current))
                                 {
                                     continue;
                                 }
@@ -2370,12 +2440,26 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     memo,
                                     computing,
                                 };
-                                let Some(Ok(rebound)) = evaluate_expression_with_expected(
-                                    semantics,
-                                    operand,
-                                    expectation,
-                                    &mut sub_evaluation,
-                                ) else {
+                                let rebound = match joined {
+                                    None => lambda_beside_function(
+                                        semantics,
+                                        operand,
+                                        sibling,
+                                        origin,
+                                        &mut sub_evaluation,
+                                    ),
+                                    Some(_) => None,
+                                }
+                                .or_else(|| {
+                                    evaluate_expression_with_expected(
+                                        semantics,
+                                        operand,
+                                        expectation,
+                                        &mut sub_evaluation,
+                                    )?
+                                    .ok()
+                                });
+                                let Some(rebound) = rebound else {
                                     continue;
                                 };
                                 if rebound != current {
