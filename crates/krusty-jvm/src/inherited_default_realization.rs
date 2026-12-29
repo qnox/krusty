@@ -318,6 +318,9 @@ pub(crate) struct ValueClassInheritedStatic {
     /// it, which a call's arguments are represented for.
     pub(crate) declared_parameters: Box<[krusty::types::Ty]>,
     pub(crate) result: krusty::types::Ty,
+    /// The scalar the inherited member declares, when it returns that scalar's wrapper over a
+    /// generic declaration it overrides.
+    pub(crate) boxed_scalar_result: Option<krusty::types::Ty>,
 }
 
 /// The static a value class realizes `default` with under `jvm_default`, or `None` when the class
@@ -342,5 +345,7 @@ pub(crate) fn value_class_inherited_static(
         parameters: krusty::jvm::method_descriptors::jvm_tys(&types.physical_params),
         declared_parameters: default.applied_parameters.clone(),
         result: krusty::jvm::method_descriptors::jvm_declared_ty(&types.physical_ret),
+        boxed_scalar_result: crate::value_classes::forwarded_member_types(ir, callables, default)
+            .boxed_scalar_ret,
     })
 }

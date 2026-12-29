@@ -31,6 +31,56 @@ pub(super) struct ClassifierPlan<'a> {
     pub(super) superclass_interfaces: &'a [TypeName],
     pub(super) functions: &'a [ResolvedFunctionOverride],
     pub(super) properties: &'a [ResolvedPropertyOverride],
+    /// The plans of every classifier planned with this one, not yet published in the index.
+    pub(super) planned: &'a [PlannedOverrides],
+}
+
+/// One classifier's override edges, before the index publishes them.
+pub(super) type PlannedOverrides = (
+    DeclarationId,
+    Vec<ResolvedPropertyOverride>,
+    Vec<ResolvedFunctionOverride>,
+);
+
+impl ClassifierPlan<'_> {
+    /// The results the members `accessor` overrides declare, by the edges the module interface
+    /// `declaring` has for its own declaration.
+    fn overridden_results(
+        &self,
+        index: &ResolvedModuleIndex,
+        declaring: TypeName,
+        accessor: &SurfaceAccessor,
+    ) -> Box<[Ty]> {
+        let Some(declaring) = index.classifier_declaration(declaring) else {
+            return Box::default();
+        };
+        let (properties, functions) = self
+            .planned
+            .iter()
+            .find(|(classifier, _, _)| *classifier == declaring)
+            .map_or_else(
+                || {
+                    (
+                        index.property_overrides(declaring),
+                        index.function_overrides(declaring),
+                    )
+                },
+                |(_, properties, functions)| (properties.as_slice(), functions.as_slice()),
+            );
+        match (&accessor.name, accessor.function, accessor.target) {
+            (InheritedMemberName::Function(_), Some(target), _) => functions
+                .iter()
+                .filter(|edge| edge.implementation == target)
+                .map(|edge| edge.declared_result.get())
+                .collect(),
+            (InheritedMemberName::PropertyGetter(_), _, Some(target)) => properties
+                .iter()
+                .filter(|edge| edge.implementation == target)
+                .map(|edge| edge.declared_type.get())
+                .collect(),
+            _ => Box::default(),
+        }
+    }
 }
 
 /// The interface defaults `plan.classifier` inherits without overriding, in closure order.
@@ -211,6 +261,7 @@ pub(super) fn inherited_defaults(
                     applied_parameters,
                     applied_result,
                 );
+                let overridden_results = plan.overridden_results(index, interface, &accessor);
                 defaults.push((
                     !in_superclass_scope,
                     ResolvedInheritedDefault {
@@ -223,6 +274,7 @@ pub(super) fn inherited_defaults(
                         parameters: accessor.parameters,
                         parameter_identities: accessor.parameter_identities,
                         result: accessor.result,
+                        overridden_results,
                         applied_parameters,
                         applied_result,
                         type_parameters: accessor.type_parameters,

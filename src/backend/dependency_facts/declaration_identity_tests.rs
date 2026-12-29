@@ -158,6 +158,7 @@ fn dependency_holder_default(
         parameters: Box::new([]),
         parameter_identities: Box::new([]),
         result: crate::types::Ty::Int,
+        overridden_results: Box::default(),
         applied_parameters: Box::new([]),
         applied_result: crate::types::Ty::Int,
         type_parameters: Box::default(),

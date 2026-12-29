@@ -676,13 +676,24 @@ fn superclass_method_bridges(
             concrete_params[0] = Ty::nullable(concrete_params[0]);
         }
         // The implementation's JVM result: the wrapper where its primitive result is boxed, as it
-        // is for an implementation inherited from another file's declaration (or a sibling
-        // delegation forwarder whose implementation target is an interface slot).
+        // is for an implementation inherited from another file's or module's declaration (or a
+        // sibling delegation forwarder whose implementation target is an interface slot).
         let mut concrete_ret = match (own_fid, edge.implementation) {
             (Some(function), _) => override_results.physical_result(ir, function),
             (None, krusty::fir::ResolvedFunctionOverrideTarget::Module(callable))
                 if override_results
                     .boxed_callable_result(ir, callable)
+                    .is_some() =>
+            {
+                Ty::nullable(edge.implementation_result)
+            }
+            (None, krusty::fir::ResolvedFunctionOverrideTarget::External(implementation))
+                if !edge.suspend
+                    && crate::override_results::external_boxed_result(
+                        callables,
+                        implementation,
+                        edge.implementation_result,
+                    )?
                     .is_some() =>
             {
                 Ty::nullable(edge.implementation_result)

@@ -2160,23 +2160,23 @@ pub(crate) fn lower_value_classes(
                 }
             }
             // A supertype member the receiver's value class overrides, in source or by delegation,
-            // or an interface default it inherits without overriding: the class realizes either as
-            // a static over its carrier, which the call takes.
+            // or an interface default it inherits: the class realizes either as a static.
             call => inherited_default_statics
                 .select(ir, call, value_class_of)
-                .map(|call| Rw::ImplCall {
-                    receiver: call.receiver,
-                    owner: call.value_class,
-                    name: call.realized.name.clone(),
-                    parameters: std::iter::once(erase(&under[&call.value_class], &under))
-                        .chain(call.realized.parameters.iter().copied())
-                        .collect(),
-                    result: call.realized.result,
-                    args: call.args.into_iter().map(Some).collect(),
-                    extension_receiver: false,
-                    function: None,
-                    module_target: None,
-                    declared_parameters: Some(call.realized.declared_parameters.clone()),
+                .map(|call| {
+                    call.record_boxed_result(id, facts.override_results);
+                    Rw::ImplCall {
+                        receiver: call.receiver,
+                        owner: call.value_class,
+                        name: call.realized.name.clone(),
+                        parameters: call.parameters(erase(&under[&call.value_class], &under)),
+                        result: call.result(),
+                        args: call.args.into_iter().map(Some).collect(),
+                        extension_receiver: false,
+                        function: None,
+                        module_target: None,
+                        declared_parameters: Some(call.realized.declared_parameters.clone()),
+                    }
                 })
                 .or_else(|| {
                     let call = override_statics.select(ir, call, value_class_of)?;

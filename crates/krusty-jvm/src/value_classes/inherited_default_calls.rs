@@ -11,12 +11,13 @@ use crate::inherited_default_realization::{
     value_class_inherited_static, ValueClassInheritedStatic,
 };
 use crate::ir_emit::JvmDefaultMode;
+use crate::override_results::OverrideResults;
 use crate::property_realizations::{PropertyRealization, PropertyRealizations};
 use krusty::backend::BackendClassifierSource;
 use krusty::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
 use krusty::fx_hash::HashMap;
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrVirtualTarget};
-use krusty::types::TypeName;
+use krusty::types::{Ty, TypeName};
 
 /// The inherited member a static realizes.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -78,6 +79,31 @@ pub(super) struct InheritedDefaultCall<'a> {
     pub(super) args: Vec<ExprId>,
     pub(super) value_class: TypeName,
     pub(super) realized: &'a ValueClassInheritedStatic,
+}
+
+impl InheritedDefaultCall<'_> {
+    /// The static's parameters: the value class's `carrier`, then the member's own.
+    pub(super) fn parameters(&self, carrier: Ty) -> Vec<Ty> {
+        std::iter::once(carrier)
+            .chain(self.realized.parameters.iter().copied())
+            .collect()
+    }
+
+    /// The static's result as the call is typed: a scalar it returns in its wrapper is the call's
+    /// own (see [`OverrideResults::boxed_call_result`]).
+    pub(super) fn result(&self) -> Ty {
+        self.realized
+            .boxed_scalar_result
+            .unwrap_or(self.realized.result)
+    }
+
+    /// Record that `call`, realized as this static, reads its scalar result out of the wrapper
+    /// the static returns.
+    pub(super) fn record_boxed_result(&self, call: ExprId, results: &mut OverrideResults) {
+        if let Some(scalar) = self.realized.boxed_scalar_result {
+            results.record_static_member_call(call, scalar);
+        }
+    }
 }
 
 impl InheritedDefaultStatics {
