@@ -20,6 +20,8 @@ pub(super) struct DeclarationReference<'a> {
     /// of a member, when its layout says so. A 2.4 call lists every argument in the callee's
     /// parameter order, so only the linked declaration tells whether its first one is a receiver.
     pub(super) dispatch: Option<bool>,
+    /// The wrapper's `return` of the forwarding call.
+    pub(super) returned: KlibIrExprId,
 }
 
 pub(super) struct BoundReceiver<'a> {
@@ -80,16 +82,22 @@ pub(super) fn declaration_reference<'a>(
     }
     let classifier_name = super::klib_types::classifier_name(classifier_signature).ok()?;
     let family = function_classifiers::classifier(classifier_name)?;
-    if !family.is_reflective() || arguments.len() != family.arity() + 1 {
+    if (!family.is_reflective() && family.is_suspend()) || arguments.len() != family.arity() + 1 {
         return None;
     }
     let KlibIrSignature::Public(invocation) = &overridden.signature else {
         return None;
     };
+    // A reflective type inherits the invocation of its function classifier; a plain function
+    // type declares it.
+    let invoked = if family.is_reflective() {
+        super::klib_types::reference_invocation_arity(invocation, family.is_suspend())
+    } else {
+        super::klib_types::function_invocation_arity(invocation)
+    };
     if overridden.kind != KlibIrSymbolKind::Function
         || super::klib_types::member_owner(invocation).ok()? != classifier_name
-        || super::klib_types::reference_invocation_arity(invocation, family.is_suspend())
-            != Some(family.arity())
+        || invoked != Some(family.arity())
     {
         return None;
     }
@@ -198,13 +206,14 @@ pub(super) fn declaration_reference<'a>(
     }
     for (value, parameter) in values.iter().zip(parameters) {
         let value = (*value)?;
-        if !reads_parameter_widened(arena, value, parameter)
+        if !reads_parameter(arena, value, parameter)
             || (constructor || private_generic) && arena.expr(value).ty != Some(parameter.ty)
         {
             return None;
         }
     }
     Some(DeclarationReference {
+        returned: *returned,
         invoke: *invoke,
         target: &target.signature,
         access,
@@ -214,27 +223,19 @@ pub(super) fn declaration_reference<'a>(
     })
 }
 
-/// A forwarded value is the wrapper's parameter itself or that parameter implicitly widened to
-/// the declaration's parameter type, as a reference to `CharSequence.isNotEmpty` written for a
-/// `StringBuilder` receiver forwards it.
-fn reads_parameter_widened(
-    arena: &KlibIrArena,
-    value: KlibIrExprId,
-    parameter: &KlibIrParameter,
-) -> bool {
+/// Whether `value` reads `parameter`. Kotlin 2.4 serializes the bound receiver of an inherited
+/// function invocation as an implicit upcast of the parameter read to the function supertype; the
+/// cast changes only the static type, never the value, so it still reads the parameter.
+fn reads_parameter(arena: &KlibIrArena, value: KlibIrExprId, parameter: &KlibIrParameter) -> bool {
     match &arena.expr(value).kind {
+        KlibIrExprKind::GetValue { symbol, .. } => symbol == &parameter.base.symbol,
         KlibIrExprKind::TypeOperator {
             operator: KlibIrTypeOperator::ImplicitCast,
             argument,
             ..
         } => reads_parameter(arena, *argument, parameter),
-        _ => reads_parameter(arena, value, parameter),
+        _ => false,
     }
-}
-
-fn reads_parameter(arena: &KlibIrArena, value: KlibIrExprId, parameter: &KlibIrParameter) -> bool {
-    matches!(&arena.expr(value).kind,
-        KlibIrExprKind::GetValue { symbol, .. } if symbol == &parameter.base.symbol)
 }
 
 /// The declared function supertype of one exact reflective application. Nominal reflective

@@ -383,6 +383,33 @@ fn specialized_class(
             expansion.bindings,
         ));
     }
+    // The copy is enclosed by the caller, yet its members keep naming the type parameters of the
+    // callables the template class is declared in, and those the
+    // template's own members already published when it is itself a copy. The members publish
+    // those declarations as a lambda publishes the ones its closure captured.
+    let enclosing_parameters = ir
+        .enclosing_callable_type_parameters(class_name)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    for (&source_method, &method) in source_methods.iter().zip(&cloned_methods) {
+        let mut parameters = enclosing_parameters.clone();
+        for published in ir
+            .recorded_lambda_closure_type_parameters(source_method)
+            .into_iter()
+            .flatten()
+        {
+            if !parameters
+                .iter()
+                .any(|parameter| parameter.semantic_name == published.semantic_name)
+            {
+                parameters.push(published.clone());
+            }
+        }
+        if !parameters.is_empty() && ir.recorded_lambda_closure_type_parameters(method).is_none() {
+            ir.record_lambda_closure_type_parameters(method, parameters);
+        }
+    }
     let cloned = source_methods
         .iter()
         .copied()
