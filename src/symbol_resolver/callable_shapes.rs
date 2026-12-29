@@ -57,15 +57,48 @@ pub(crate) fn classifier_callable_signatures(source: &dyn SymbolSource, ty: Ty) 
     signatures
 }
 
-/// The function type a value of type `ty` implements through its classifier, or through its type
-/// parameter's bound, with the value's own nullability.
-pub(crate) fn value_function_type(source: &dyn SymbolSource, ty: Ty) -> Option<Ty> {
-    let mut classifier = ty.non_null();
-    while let Some(bound) = classifier.ty_param_bound() {
-        classifier = bound.non_null();
+/// Every function type a value of type `value` implements: its classifier's, and those the bounds
+/// of its type parameter carry. `classifier` answers for one classifier type, and `extra_bounds`
+/// supplies a type parameter's bounds after its first.
+pub(crate) fn value_callable_signatures(
+    classifier: &dyn Fn(Ty) -> Vec<Ty>,
+    extra_bounds: &dyn Fn(Ty) -> Vec<Ty>,
+    value: Ty,
+) -> Vec<Ty> {
+    let mut functions = classifier(value);
+    let mut visited = crate::fx_hash::HashSet::default();
+    let mut parameters = vec![value.non_null()];
+    while let Some(parameter) = parameters.pop() {
+        let Some(name) = parameter.ty_param_name() else {
+            continue;
+        };
+        if !visited.insert(name) {
+            continue;
+        }
+        let mut nested = Vec::new();
+        for bound in parameter
+            .ty_param_bound()
+            .into_iter()
+            .chain(extra_bounds(parameter))
+        {
+            let bound = bound.non_null();
+            let callables = match bound.kind() {
+                TyKind::Fun(_) => vec![bound],
+                TyKind::TyParam(..) | TyKind::Var(..) => {
+                    nested.push(bound);
+                    Vec::new()
+                }
+                _ => classifier(bound),
+            };
+            for callable in callables {
+                if !functions.contains(&callable) {
+                    functions.push(callable);
+                }
+            }
+        }
+        parameters.extend(nested.into_iter().rev());
     }
-    classifier_callable_signature(source, classifier)
-        .map(|function| ty.rewrap_nullability(function))
+    functions
 }
 
 /// One callable shape for consumers whose declaration is known to represent exactly one function

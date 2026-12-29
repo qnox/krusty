@@ -209,45 +209,11 @@ impl Checker<'_> {
     /// a `T` value callable exactly like a `(Int) -> Int` one). These are the callable views of a
     /// non-null value: whether the value itself may be null is [`Self::invoke_receiver_admits_null`].
     pub(super) fn nominal_function_types(&self, scope: &CheckerScope<'_>, nominal: Ty) -> Vec<Ty> {
-        let mut functions = self.stable_classifier_callable_signatures(nominal);
-        let mut visited = crate::fx_hash::HashSet::default();
-        self.collect_bound_function_types(scope, nominal.non_null(), &mut visited, &mut functions);
-        functions
-    }
-
-    fn collect_bound_function_types(
-        &self,
-        scope: &CheckerScope<'_>,
-        parameter: Ty,
-        visited: &mut crate::fx_hash::HashSet<&'static str>,
-        functions: &mut Vec<Ty>,
-    ) {
-        let Some(name) = parameter.ty_param_name() else {
-            return;
-        };
-        if !visited.insert(name) {
-            return;
-        }
-        for bound in parameter
-            .ty_param_bound()
-            .into_iter()
-            .chain(self.semantic_tparam_extra_bounds(scope, parameter))
-        {
-            let bound = bound.non_null();
-            let callable_bounds = match bound.kind() {
-                TyKind::Fun(_) => vec![bound],
-                TyKind::TyParam(..) | TyKind::Var(..) => {
-                    self.collect_bound_function_types(scope, bound, visited, functions);
-                    Vec::new()
-                }
-                _ => self.stable_classifier_callable_signatures(bound),
-            };
-            for callable in callable_bounds {
-                if !functions.contains(&callable) {
-                    functions.push(callable);
-                }
-            }
-        }
+        crate::symbol_resolver::value_callable_signatures(
+            &|ty| self.stable_classifier_callable_signatures(ty),
+            &|parameter| self.semantic_tparam_extra_bounds(scope, parameter),
+            nominal,
+        )
     }
 
     /// The function type an invoked value is called as, if it is called as a function value at all.
