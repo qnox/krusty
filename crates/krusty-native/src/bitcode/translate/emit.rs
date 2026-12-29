@@ -329,6 +329,143 @@ impl Lowering<'_, '_> {
         Ok(())
     }
 
+    /// A call of inline assembly. Only the fixed templates below are translated, each matched on
+    /// its text, its constraints and the types of its operands; anything else is an error that
+    /// quotes the assembly. Their results are what the machine instructions compute, written for
+    /// any target.
+    pub(super) fn inline_asm(
+        &mut self,
+        asm: &str,
+        constraints: &str,
+        arguments: &[ValueId],
+        result: Option<ValueId>,
+    ) -> Result<(), TranslateError> {
+        const TRAILER: &str = "~{dirflag},~{fpsr},~{flags}";
+        let template = (asm, constraints.strip_suffix(TRAILER));
+        let operand = |at: usize| -> Result<ValueId, TranslateError> {
+            arguments
+                .get(at)
+                .copied()
+                .ok_or_else(|| self.error("it calls inline assembly with too few operands"))
+        };
+        let helper = self.helper.to_string();
+        let mismatch = || {
+            TranslateError {
+            helper: helper.clone(),
+            reason: format!(
+                "it contains inline assembly `{asm}` with constraints `{constraints}` on operands of other types, which is not supported"
+            ),
+        }
+        };
+        match template {
+            // x86 `bswap`: the bytes of a 32-bit register reversed.
+            ("bswap $0", Some("=r,0,")) => {
+                let value = operand(0)?;
+                if self.bits(value) != Some(32) {
+                    return Err(mismatch());
+                }
+                let source = self.value(value)?;
+                let swapped = self.builder.ins().bswap(source);
+                self.set_result(result, swapped)
+            }
+            // `rorw $8` of a 16-bit register: its two bytes swapped.
+            ("rorw $$8, ${0:w}", Some("=r,0,~{cc},")) => {
+                let value = operand(0)?;
+                if self.bits(value) != Some(16) {
+                    return Err(mismatch());
+                }
+                let source = self.value(value)?;
+                let swapped = self.builder.ins().bswap(source);
+                self.set_result(result, swapped)
+            }
+            // `pmovmskb` of a scalar: the sign bit of each byte of it, lowest byte in bit 0. The
+            // bits above the value's own bytes are undefined for the instruction and zero here.
+            ("pmovmskb $1, $0", Some("=r,x,")) => {
+                let value = operand(0)?;
+                let (bytes, integer) = match self.module.type_of(self.body.values[value as usize].ty) {
+                    Type::Float => (4, types::I32),
+                    Type::Double => (8, types::I64),
+                    _ => return Err(mismatch()),
+                };
+                let source = self.value(value)?;
+                let bits = self.builder.ins().bitcast(integer, MemFlagsData::new(), source);
+                let mut mask = self.builder.ins().iconst(types::I32, 0);
+                for byte in 0..bytes {
+                    let shifted = self.builder.ins().ushr_imm_u(bits, byte * 8 + 7);
+                    let reduced = if integer == types::I64 {
+                        self.builder.ins().ireduce(types::I32, shifted)
+                    } else {
+                        shifted
+                    };
+                    let bit = self.builder.ins().band_imm_u(reduced, 1);
+                    let placed = self.builder.ins().ishl_imm_u(bit, byte);
+                    mask = self.builder.ins().bor(mask, placed);
+                }
+                // The instruction writes a 32-bit register, which a 64-bit output holds zero-extended.
+                if let Some(output) = result {
+                    match self.bits(output) {
+                        Some(32) => {}
+                        Some(64) => mask = self.builder.ins().uextend(types::I64, mask),
+                        _ => return Err(mismatch()),
+                    }
+                }
+                self.set_result(result, mask)
+            }
+            // `rep stosq` storing zero: glibc's FD_ZERO. The count is a constant, so the stores
+            // are written out; the registers it leaves behind are not available to the body.
+            ("cld; rep; stosq", Some("={cx},={di},{ax},0,1,~{memory},")) => {
+                const LIMIT: i64 = 64;
+                let (fill, count, destination) = (operand(0)?, operand(1)?, operand(2)?);
+                let constant = |id: ValueId| match self.body.values[id as usize].kind {
+                    ValueKind::Constant(ConstantValue::Integer(number)) => Some(number),
+                    ValueKind::Constant(ConstantValue::Null) => Some(0),
+                    _ => None,
+                };
+                let (Some(0), Some(count)) = (constant(fill), constant(count)) else {
+                    return fail(
+                        self.helper,
+                        "it fills memory with something other than a constant zero, a constant number of times, which is not supported",
+                    );
+                };
+                if !(0..=LIMIT).contains(&count) {
+                    return fail(self.helper, "it fills more than 64 words, which is not supported");
+                }
+                let destination = self.value(destination)?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                for word in 0..count {
+                    self.builder
+                        .ins()
+                        .store(MemFlagsData::new(), zero, destination, (word * 8) as i32);
+                }
+                if result.is_some() {
+                    // The registers it leaves behind (count 0, destination past the end) are not
+                    // modelled, so a body that reads them is refused where it does.
+                }
+                Ok(())
+            }
+            _ => fail(
+                self.helper,
+                format!(
+                    "it contains inline assembly `{asm}` with constraints `{constraints}`, which is not supported"
+                ),
+            ),
+        }
+    }
+
+    fn set_result(&mut self, result: Option<ValueId>, value: Value) -> Result<(), TranslateError> {
+        if let Some(result) = result {
+            self.define(result, value);
+        }
+        Ok(())
+    }
+
+    fn error(&self, reason: impl Into<String>) -> TranslateError {
+        TranslateError {
+            helper: self.helper.to_string(),
+            reason: reason.into(),
+        }
+    }
+
     fn int_bits(&self, ty: TypeId) -> Option<u32> {
         match self.module.type_of(ty) {
             Type::Integer(bits) => Some(*bits),
