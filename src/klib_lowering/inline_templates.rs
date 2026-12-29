@@ -1126,6 +1126,48 @@ impl CallLinker for TemplateCalls<'_, '_> {
         )
     }
 
+    fn indices_bound(
+        &self,
+        getter: &KlibAccessorIdSignature,
+    ) -> Result<Option<super::body_lowering::IndicesBound>, KlibBodyDeclineReason> {
+        let identity = self.origin(
+            &KlibDeclarationSignature::Accessor(getter.clone()),
+            getter.property(),
+        )?;
+        let Some((_, realization)) = self
+            .callees
+            .source
+            .external_callable_by_dependency(&identity)
+        else {
+            return Ok(None);
+        };
+        let Some(selected) = realization.klib_body_callable() else {
+            return Ok(None);
+        };
+        let Some(bound) = super::indices_bounds::bound_member(selected, self.callees.declarations)?
+        else {
+            return Ok(None);
+        };
+        let KlibDeclarationSignature::Accessor(accessor) = &bound.declaration else {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "an `indices` bound is not a property accessor".to_owned(),
+            ));
+        };
+        let Some((_, bound_realization)) =
+            self.callees.source.external_callable_by_dependency(&bound)
+        else {
+            return Err(KlibBodyDeclineReason::Unjoined);
+        };
+        let ty = bound_realization
+            .klib_body_callable()
+            .ok_or(KlibBodyDeclineReason::Unjoined)?
+            .ret();
+        Ok(Some(super::body_lowering::IndicesBound {
+            accessor: accessor.clone(),
+            ty,
+        }))
+    }
+
     fn reverses_progression(
         &self,
         callee: &KlibPublicIdSignature,
@@ -1318,16 +1360,6 @@ impl TemplateCalls<'_, '_> {
         );
         dependencies.active.remove(identity);
         let template = template?;
-        // This expansion takes place before the outer caller supplies its inline operands.
-        // A function-typed parameter may need to forward such an operand without materializing it.
-        if ir
-            .inline_expansion_modes(template.function)
-            .is_some_and(|modes| modes.contains(&InlineExpansionMode::Splice))
-        {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a nested inline call that splices a function parameter",
-            ));
-        }
         if !template.class_type_parameters.is_empty() {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a nested inline call that binds class type parameters",

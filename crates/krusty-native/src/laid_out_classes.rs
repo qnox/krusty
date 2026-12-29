@@ -13,6 +13,7 @@
 //! before using that layout.
 
 use cranelift_codegen::ir::Signature;
+use krusty::backend::class_tables::module_slots::PublishedClassSlots;
 use krusty::backend::class_tables::LaidOutSuperclass;
 use krusty::fir::CallableId;
 use krusty::fx_hash::HashMap;
@@ -84,6 +85,10 @@ pub(crate) struct LaidOutClass {
     /// Exact KLIB constructor entries rebound for a selected declaration in this module.
     pub(crate) published_constructors:
         HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
+    /// Exact KLIB constructors' default-argument entries: the initializer taking the constructor's
+    /// whole frame and the omission masks.
+    pub(crate) published_constructor_defaults:
+        HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
     /// Exact KLIB method bodies a checked `super` call may name from a consumer module.
     pub(crate) published_methods: HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
 }
@@ -108,6 +113,10 @@ pub(crate) struct PublishedNativeClassLayout {
     /// Interface member identities are module-local numbers in the producer, so persist keys.
     pub(crate) interface_bodies: HashMap<Vec<u8>, ObjectFunction>,
     pub(crate) constructors: HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
+    /// The default-argument entry of each constructor in [`Self::constructors`] that declares
+    /// defaults.
+    pub(crate) constructor_defaults:
+        HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
     pub(crate) methods: HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
     pub(crate) activation: ObjectFunction,
     /// Stable dependency-interface member identity to the actual linked Native implementation.
@@ -175,6 +184,10 @@ pub(crate) struct LaidOutClasses {
     /// identity, so another source module boxes one without its layout. Conflicting producers
     /// poison the identity, as for descriptors.
     published_value_boxes: HashMap<krusty::backend::KlibClassIdentity, Option<ValueBoxEntries>>,
+    /// The slots each exported class numbers its members at, by exact identity, as planned before
+    /// the object defining the class exists: a unit lowered earlier calls through them. A second,
+    /// different plan of one identity poisons it.
+    planned_slots: HashMap<krusty::backend::KlibClassIdentity, Option<PublishedClassSlots>>,
     classes: HashMap<TypeName, LaidOutClass>,
     /// The exact KLIB layouts currently rebound to this module's TypeNames and interface numbers.
     /// These views are disposable; only `published_layouts` survives a module transition.
@@ -356,6 +369,7 @@ impl LaidOutClasses {
                     activation: layout.activation.clone(),
                     dependency_implementations,
                     published_constructors: layout.constructors.clone(),
+                    published_constructor_defaults: layout.constructor_defaults.clone(),
                     published_methods: layout.methods.clone(),
                 },
             );
@@ -417,6 +431,32 @@ impl LaidOutClasses {
             Some(None) => {
                 Err("a KLIB classifier with conflicting Native descriptor definitions".into())
             }
+        }
+    }
+
+    pub(crate) fn publish_planned_slots(
+        &mut self,
+        identity: krusty::backend::KlibClassIdentity,
+        slots: PublishedClassSlots,
+    ) {
+        match self.planned_slots.get_mut(&identity) {
+            None => {
+                self.planned_slots.insert(identity, Some(slots));
+            }
+            Some(known) if known.as_ref() == Some(&slots) => {}
+            Some(known) => *known = None,
+        }
+    }
+
+    /// The slots the class `identity` numbers its members at, once any unit planned it.
+    pub(crate) fn planned_slots(
+        &self,
+        identity: &krusty::backend::KlibClassIdentity,
+    ) -> Result<Option<&PublishedClassSlots>, String> {
+        match self.planned_slots.get(identity) {
+            None => Ok(None),
+            Some(Some(slots)) => Ok(Some(slots)),
+            Some(None) => Err("a KLIB class planned with conflicting Native slots".into()),
         }
     }
 
@@ -591,6 +631,7 @@ mod descriptor_tests {
             vtable: Vec::new(),
             interface_bodies: HashMap::default(),
             constructors: HashMap::default(),
+            constructor_defaults: HashMap::default(),
             methods: HashMap::default(),
             activation: ObjectFunction::Linked {
                 symbol: "kt_sample_activate".into(),
@@ -598,6 +639,33 @@ mod descriptor_tests {
             },
             dependency_implementations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_class_planned_before_its_object_exists_answers_its_slots_and_a_second_plan_must_agree() {
+        use krusty::backend::class_tables::module_slots::PublishedClassSlots;
+        let slots = |slot: u32| PublishedClassSlots {
+            count: 4,
+            declarations: [(vec![1u8], slot)].into_iter().collect(),
+            function_invokes: Vec::new(),
+        };
+        let mut classes = LaidOutClasses::default();
+        assert_eq!(classes.planned_slots(&identity("a")), Ok(None));
+        classes.publish_planned_slots(identity("a"), slots(2));
+        classes.publish_planned_slots(identity("a"), slots(2));
+        assert_eq!(
+            classes
+                .planned_slots(&identity("a"))
+                .unwrap()
+                .map(|known| known.declarations[&vec![1u8]]),
+            Some(2)
+        );
+        classes.publish_planned_slots(identity("a"), slots(3));
+        assert_eq!(
+            classes.planned_slots(&identity("a")),
+            Err("a KLIB class planned with conflicting Native slots".to_owned())
+        );
+        assert_eq!(classes.planned_slots(&identity("b")), Ok(None));
     }
 
     #[test]
@@ -811,6 +879,7 @@ mod tests {
             activation: ObjectFunction::Local(String::new()),
             dependency_implementations: Vec::new(),
             published_constructors: krusty::fx_hash::HashMap::default(),
+            published_constructor_defaults: krusty::fx_hash::HashMap::default(),
             published_methods: krusty::fx_hash::HashMap::default(),
         }
     }

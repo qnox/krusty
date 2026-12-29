@@ -14,8 +14,12 @@ impl Checker<'_> {
         rhs: ExprId,
     ) -> Ty {
         let t = {
-            let conditional_expected = conditional_branch::usable_expected(scope, expected);
-            let lt0 = match conditional_expected {
+            // An elvis that is itself a fallback (`a ?: b ?: c`) is only hinted: the hint types
+            // its left operand, and it is otherwise typed as an elvis without an expectation.
+            let hint = expected.filter(|_| self.checking_under_lower_bound());
+            let conditional_expected =
+                conditional_branch::usable_expected(scope, expected).filter(|_| hint.is_none());
+            let lt0 = match conditional_expected.or(hint) {
                 // The left branch is observed only after an implicit null test. Its NON-null value
                 // must fit the enclosing expectation, but the expression itself may return null;
                 // therefore `String` contextually types the left as `String?`. Passing the exact
@@ -24,10 +28,6 @@ impl Checker<'_> {
                 Some(ty) => self.expr_expected(scope, lhs, Ty::nullable(ty)),
                 None => self.expr(scope, lhs),
             };
-            // The non-null LHS constrains an otherwise underdetermined generic fallback:
-            // `map[key] ?: emptyList()` must infer the element type from `map[key]`, just as the
-            // same generic call is retyped from an enclosing callable parameter elsewhere.
-            let mut lt = lt0.not_null_operator_result(self.file.language.reference);
             // The right operand runs only when the left is null, so a cast or assignment it proves
             // must not become a fact of the value that took the left operand.
             let rhs_scope = scope.child(ScopeKind::Block);
@@ -40,14 +40,17 @@ impl Checker<'_> {
             }
             let rt = match conditional_expected {
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
-                // The bottom type contributes no constraint to the other branch. In particular,
-                // `null ?: run { statement }` must infer `run` from its lambda as `Unit`; forcing
-                // the non-null form of `Null` (`Nothing`) into the RHS instead asks the lambda to
-                // return `Nothing` and rejects every normally-completing statement.
-                None if lt == Ty::Nothing || self.branch_result_is_open(lhs) => {
-                    self.expr(&rhs_scope, rhs)
+                // The left operand is only a lower bound of the result: its non-null type hints at
+                // what the fallback leaves open. The bottom type contributes no constraint, so
+                // `null ?: run { statement }` infers `run` from its lambda as `Unit`.
+                None => {
+                    let left = lt0.not_null_operator_result(self.file.language.reference);
+                    if left == Ty::Nothing || self.branch_result_is_open(lhs) {
+                        self.expr(&rhs_scope, rhs)
+                    } else {
+                        self.elvis_fallback(&rhs_scope, rhs, left)
+                    }
                 }
-                None => self.expr_expected(&rhs_scope, rhs, lt),
             };
             let fixed = self.expectation_fixes_branches(scope, e, conditional_expected);
             let rhs_evidence = self.branch_sibling_type(rhs, rt);
@@ -57,7 +60,10 @@ impl Checker<'_> {
             // Each branch is an argument of the elvis operator's own generic call, so a projected
             // value it yields is captured where that branch is evaluated.
             let lt0 = self.capture_value(scope, lhs, lt0);
-            lt = lt0.not_null_operator_result(self.file.language.reference);
+            // The non-null left operand constrains an otherwise underdetermined generic fallback:
+            // `map[key] ?: emptyList()` infers the element type from `map[key]` through the rebind
+            // below.
+            let lt = lt0.not_null_operator_result(self.file.language.reference);
             let lhs_evidence = self.branch_sibling_type(lhs, lt);
             let rt = self.rebind_conditional_branch(rhs, lhs_evidence, rt, fixed, |c, exp| {
                 c.expr_expected(&rhs_scope, rhs, exp)
@@ -107,8 +113,29 @@ impl Checker<'_> {
                     flows.push(CompletedFlow::capture(self, &rhs_scope));
                 }
                 CompletedFlow::publish_common(self, scope, &flows);
-                let joined =
-                    conditional_branch::join_types(self, scope, conditional_expected, lt, rt, e);
+                let joined = conditional_branch::join_adapted_branches(
+                    self,
+                    scope,
+                    conditional_expected,
+                    conditional_branch::BranchValue {
+                        expression: lhs,
+                        ty: lt,
+                    },
+                    conditional_branch::BranchValue {
+                        expression: rhs,
+                        ty: rt,
+                    },
+                    e,
+                );
+                // A constant fallback takes the type the join adapted it to (`n ?: if (c) 0 else 1`
+                // is `Long`), so the literals under it are that type's constants.
+                let adapted = conditional_branch::integer_constant_branch_types(
+                    self,
+                    &[(lhs, lt), (rhs, rt)],
+                );
+                if adapted[1] != rt {
+                    self.expr_expected(&rhs_scope, rhs, adapted[1]);
+                }
                 self.record_flexible_join(e, [lhs, rhs], joined, true);
                 self.publish_conditional_intersection(e, [(lhs, lt), (rhs, rt)], joined);
                 joined
@@ -123,6 +150,15 @@ impl Checker<'_> {
             result
         };
         self.set(e, t)
+    }
+
+    /// The fallback's type when the elvis has no expected type of its own. The left value is only
+    /// a lower bound of the elvis result: its non-null type `left` types what the fallback leaves
+    /// open (a literal, a type argument, a lambda's parameters) and never rejects what the
+    /// fallback produces (`map[key] ?: run { count = 1 }` is `Any`). The fallback is checked once.
+    fn elvis_fallback(&mut self, scope: &CheckerScope<'_>, rhs: ExprId, left: Ty) -> Ty {
+        self.expected_provenance.lower_bound = true;
+        self.expr_expected(scope, rhs, left)
     }
 
     /// What a non-null value of the left operand proves, recorded on `target`: a stable `x` is

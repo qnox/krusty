@@ -508,6 +508,19 @@ pub(super) fn module_plan(
     )
 }
 
+/// Whether the runtime owns `superclass`, a base no file lays out.
+fn runtime_owns_base(superclass: TypeName) -> bool {
+    superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+}
+
+/// Whether a class of `ir` extends a class no unit has laid out yet: the unit's tables wait for the
+/// unit that lays that class out.
+pub(super) fn extends_a_class_not_laid_out(ir: &IrFile, laid_out: &LaidOutClasses) -> bool {
+    class_tables::extends_a_class_not_laid_out(&runtime_owns_base, ir, &|superclass| {
+        laid_out.get(superclass).is_some()
+    })
+}
+
 /// How Native carries values, as the shared tables ask it.
 struct NativeRepresentation<'v> {
     values: &'v ValueClassInventory,
@@ -520,7 +533,7 @@ impl Representation for NativeRepresentation<'_> {
     }
 
     fn owns_base(&self, superclass: TypeName) -> bool {
-        superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+        runtime_owns_base(superclass)
     }
 
     fn runtime_exception_base(&self, superclass: TypeName) -> bool {
@@ -630,6 +643,20 @@ impl ClassModel {
     /// interface has no class slots of its own beyond `kotlin.Any`'s; see [`Self::dispatch`].
     pub(super) fn slot(&self, class: ClassId, key: &SlotKey) -> Option<u32> {
         self.layout(class).slots.get(key).copied()
+    }
+
+    /// The method `class` runs for the member `key` names, when a method fills that slot. It is
+    /// what a `super` access naming the class enters for a member it inherits from an interface
+    /// without declaring it, such as an interface delegation's forwarder.
+    pub(super) fn method(&self, class: ClassId, key: &SlotKey) -> Option<krusty::ir::FunId> {
+        match self
+            .layout(class)
+            .vtable
+            .get(self.slot(class, key)? as usize)?
+        {
+            Slot::Function(function) => Some(*function),
+            _ => None,
+        }
     }
 
     /// How a call through `class`, which `ir` declares, reaches the member `key` names: by its

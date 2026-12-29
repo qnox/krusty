@@ -68,3 +68,42 @@ fn reflective_function_join_uses_the_declared_kfunction_supertype() {
         probe_diagnostics.diags
     );
 }
+
+#[test]
+fn a_tall_diamond_join_approximates_to_the_classifier_below_every_level() {
+    // Three interfaces per level, each extending all three of the level below.
+    let mut source = String::from("interface Root\n");
+    let mut below = vec!["Root".to_string()];
+    for level in 0..24 {
+        let names = ["A", "B", "C"].map(|name| format!("{name}{level}"));
+        for name in &names {
+            source.push_str(&format!("interface {name} : {}\n", below.join(", ")));
+        }
+        below = names.to_vec();
+    }
+    for name in ["Left", "Right"] {
+        source.push_str(&format!("class {name} : {}\n", below.join(", ")));
+    }
+    let mut diagnostics = DiagSink::new();
+    let tokens = lex(&source, &mut diagnostics);
+    let files = vec![parse(&source, &tokens, &mut diagnostics)];
+    let symbols = collect_signatures_with_cp(
+        &files,
+        Box::new(crate::resolve::EmptySymbolSource),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:#?}", diagnostics.diags);
+    let mut probe_diagnostics = DiagSink::new();
+    let checker = make_checker(&files[0], 0, Some(&files), &symbols, &mut probe_diagnostics);
+
+    let joined = crate::resolve::conditional_branch::common_value_supertype(
+        &checker,
+        Ty::obj("Left"),
+        Ty::obj("Right"),
+    )
+    .expect("the classes share every level");
+    let TyKind::Intersection(parts) = joined.kind() else {
+        panic!("expected the top level's intersection, got {joined:?}");
+    };
+    assert_eq!(parts.approximation(), Some(Ty::obj("Root")));
+}

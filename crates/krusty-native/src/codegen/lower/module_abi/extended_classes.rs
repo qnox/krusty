@@ -138,9 +138,10 @@ impl FileLowering<'_> {
     pub(in super::super) fn dependency_super_constructor(
         &mut self,
         class: ClassId,
-        declaration: krusty::fir::ExternalCallableId,
+        target: &krusty::ir::IrExternalConstructorTarget,
         selected_declared_parameters: &[Ty],
     ) -> Result<(FuncId, Vec<Ty>), Unsupported> {
+        let (declaration, default_entry) = (target.declaration, target.default_entry);
         let name = self.ir.classes[class as usize].fq_name();
         let fact = self.callables.callable(declaration).ok_or_else(|| {
             declined!("a superclass constructor of `{name}` without its frozen declaration")
@@ -172,18 +173,36 @@ impl FileLowering<'_> {
             })?;
         let entry = self
             .laid_out_superclass(class)
-            .and_then(|record| record.published_constructors.get(identity).cloned())
+            .and_then(|record| {
+                let published = match default_entry {
+                    true => &record.published_constructor_defaults,
+                    false => &record.published_constructors,
+                };
+                published.get(identity).cloned()
+            })
             .ok_or_else(|| {
                 declined!("the selected superclass constructor of `{name}` has no published entry")
             })?;
-        let parameters = fact
+        let declared = fact
             .declared_params
             .as_deref()
             .unwrap_or(fact.params.as_slice())
             .to_vec();
-        if parameters.as_slice() != selected_declared_parameters
-            || fact.params.len() != parameters.len()
-            || fact.physical_params.len() != parameters.len()
+        // A default-argument entry takes the constructor's whole frame, then one `Int` mask word
+        // per 32 of its parameters.
+        let masks = match default_entry {
+            true => krusty::backend::default_arguments::mask_words(declared.len()),
+            false => 0,
+        };
+        // The enclosing instance of an inner superclass travels ahead of the declared parameters
+        // in the delegation and in the entry's frame, and is no declared parameter.
+        let prefix = (target.prefix as usize).min(selected_declared_parameters.len());
+        let (enclosing, selected_frame) = selected_declared_parameters.split_at(prefix);
+        let mut parameters = declared.clone();
+        parameters.extend(std::iter::repeat_n(Ty::Int, masks));
+        if parameters.as_slice() != selected_frame
+            || fact.params.len() != declared.len()
+            || fact.physical_params.len() != declared.len()
             || fact.physical_ret != Ty::Unit
         {
             return Err(declined!(
@@ -193,9 +212,12 @@ impl FileLowering<'_> {
         // The source declaration frame controls argument coercion; the provider's physical frame
         // controls linkage. For `Base<T>(T)` selected as `Base<Int>`, the checked argument is Int,
         // but the emitted constructor still receives the erased reference carrier for T.
-        let mut expected_parameters = Vec::with_capacity(fact.physical_params.len() + 1);
+        let mut expected_parameters = Vec::with_capacity(fact.physical_params.len() + 1 + prefix);
         expected_parameters.push(Ty::obj_name(owner));
+        expected_parameters.extend(enclosing.iter().copied());
         expected_parameters.extend(fact.physical_params.iter().copied());
+        expected_parameters.extend(std::iter::repeat_n(Ty::Int, masks));
+        let parameters = [enclosing, parameters.as_slice()].concat();
         let expected = self.signature_of(&expected_parameters, fact.physical_ret)?;
         let ObjectFunction::Linked { signature, .. } = &entry else {
             return Err(declined!(
@@ -425,6 +447,7 @@ impl FileLowering<'_> {
                 activation,
                 dependency_implementations,
                 published_constructors: HashMap::default(),
+                published_constructor_defaults: HashMap::default(),
                 published_methods: HashMap::default(),
             };
             record.published_layout = self.published_native_layout(class, &record)?;
@@ -432,6 +455,50 @@ impl FileLowering<'_> {
         }
         Ok(records)
     }
+}
+
+/// The slots a class publishes by declaration identity, planned with its table: what a unit
+/// lowered before the declaring object exists calls a member of the class through.
+pub(in crate::codegen) fn planned_class_slots(
+    model: &ClassModel,
+    class: ClassId,
+    signatures: &krusty::backend::DependencyExportSignatures,
+    callables: &krusty::backend::CheckedBackendCallables,
+) -> Result<PublishedClassSlots, &'static str> {
+    let mut declaration_slots = krusty::fx_hash::HashMap::default();
+    for (key, &slot) in &model.layout(class).slots {
+        let bytes = match key {
+            SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => None,
+            SlotKey::Function(function) => signatures.member_slot_identity(*function),
+            SlotKey::Getter(property) | SlotKey::Setter(property) => {
+                let setter = matches!(key, SlotKey::Setter(_));
+                let declaration = match property {
+                    ResolvedPropertyOverrideTarget::Module(property) => {
+                        signatures.property_declaration(*property)
+                    }
+                    ResolvedPropertyOverrideTarget::External(getter) => {
+                        callables.declaration_identity(*getter)
+                    }
+                };
+                declaration.and_then(|declaration| property_member_identity(declaration, setter))
+            }
+        };
+        if let Some(bytes) = bytes {
+            match declaration_slots.insert(bytes, slot) {
+                Some(previous) if previous != slot => {
+                    return Err("one Native class declaration occupies conflicting published slots")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let table = &model.laid_out_tables[class as usize];
+    Ok(PublishedClassSlots {
+        count: table.slots,
+        declarations: declaration_slots,
+        function_invokes: table.function_invokes.clone(),
+    })
 }
 
 impl FileLowering<'_> {
@@ -453,41 +520,11 @@ impl FileLowering<'_> {
             ObjectFunction::Linked { .. } => Some(function.clone()),
             ObjectFunction::Local(_) => None,
         };
-        let mut declaration_slots = krusty::fx_hash::HashMap::default();
-        for (key, &slot) in &self.model.layout(class).slots {
-            let bytes = match key {
-                SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => {
-                    None
-                }
-                SlotKey::Function(function) => {
-                    self.dependency_signatures.member_slot_identity(*function)
-                }
-                SlotKey::Getter(property) | SlotKey::Setter(property) => {
-                    let setter = matches!(key, SlotKey::Setter(_));
-                    let declaration = match property {
-                        ResolvedPropertyOverrideTarget::Module(property) => {
-                            self.dependency_signatures.property_declaration(*property)
-                        }
-                        ResolvedPropertyOverrideTarget::External(getter) => {
-                            self.callables.declaration_identity(*getter)
-                        }
-                    };
-                    declaration
-                        .and_then(|declaration| property_member_identity(declaration, setter))
-                }
-            };
-            if let Some(bytes) = bytes {
-                match declaration_slots.insert(bytes, slot) {
-                    Some(previous) if previous != slot => {
-                        return Err(
-                            "one Native class declaration occupies conflicting published slots"
-                                .into(),
-                        )
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let slots = self
+            .class_slots
+            .get(&class)
+            .ok_or("an extended class without its planned slots")?
+            .clone();
 
         let mut interfaces = Vec::with_capacity(record.table.interfaces.len());
         for interface in &record.table.interfaces {
@@ -557,6 +594,7 @@ impl FileLowering<'_> {
         }
 
         let mut constructors = krusty::fx_hash::HashMap::default();
+        let mut constructor_defaults = krusty::fx_hash::HashMap::default();
         let Some(entries) = self.extension_entries.get(&class) else {
             return Ok(None);
         };
@@ -577,6 +615,22 @@ impl FileLowering<'_> {
                 return Ok(None);
             };
             constructors.insert(declaration.clone(), function);
+            // The entry that fills this constructor's omitted defaults is one more constructor of
+            // the class, reached by its place among them.
+            let Some(target) = self
+                .ir
+                .constructor_default_entries
+                .get(&(class, ordinal as u32))
+            else {
+                continue;
+            };
+            let Some(Some(entry)) = entries.constructors.get(target.ordinal as usize) else {
+                continue;
+            };
+            let Some(function) = linked(&self.object_function(*entry)) else {
+                return Ok(None);
+            };
+            constructor_defaults.insert(declaration.clone(), function);
         }
 
         let mut methods = krusty::fx_hash::HashMap::default();
@@ -639,16 +693,13 @@ impl FileLowering<'_> {
                 descriptor: record.descriptor.clone(),
                 fields_end: record.fields_end,
                 reference_offsets: record.reference_offsets.clone(),
-                slots: PublishedClassSlots {
-                    count: record.table.slots,
-                    declarations: declaration_slots,
-                    function_invokes: record.table.function_invokes.clone(),
-                },
+                slots,
                 interfaces,
                 interface_entries,
                 vtable,
                 interface_bodies,
                 constructors,
+                constructor_defaults,
                 methods,
                 activation,
                 dependency_implementations,

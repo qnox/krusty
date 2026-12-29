@@ -10,8 +10,8 @@
 use super::scope::{ContextValue, Ns};
 use super::{
     selected_context_values, CheckerScope, ImplicitReceiverSelection, Local,
-    MissingContextParameter, ReceiverDeclarationRole, ReceiverFnValueOrigin,
-    SelectedContextSources,
+    MissingContextParameter, MissingContextParameters, ReceiverDeclarationRole,
+    ReceiverFnValueOrigin, SelectedContextSources,
 };
 use crate::ast::ExprId;
 use crate::fx_hash::HashSet;
@@ -159,7 +159,7 @@ impl super::Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
         ctx_types: &[Ty],
-    ) -> Result<Vec<(ResolvedContextArgument, Ty)>, MissingContextParameter> {
+    ) -> Result<Vec<(ResolvedContextArgument, Ty)>, MissingContextParameters> {
         let matches = |have: Ty, want: Ty| -> bool {
             if have == want {
                 return true;
@@ -175,148 +175,163 @@ impl super::Checker<'_> {
             }
         };
         let mut out = Vec::with_capacity(ctx_types.len());
+        let mut missing = Vec::new();
         for (index, &want) in ctx_types.iter().enumerate() {
-            // A narrowed receiver keeps its actual receiver-path identity. A lexical context
-            // parameter with an escaped `this` name must not become that receiver's flow proof.
-            let narrowed_receiver = self
-                .current_receiver_narrowing(scope)
-                .or_else(|| self.lookup_path_narrowing(scope, &self.current_receiver_path(scope)?));
-            if let Some(actual) = narrowed_receiver.filter(|actual| matches(*actual, want)) {
-                let receiver = self
-                    .declared_implicit_receivers(scope)
-                    .into_iter()
-                    .find(|receiver| receiver.current)
-                    .ok_or(MissingContextParameter { index, ty: want })?;
-                let selected =
-                    ResolvedContextArgument::ImplicitReceiver(ImplicitReceiverSelection {
-                        ty: actual,
-                        current: receiver.current,
-                        receiver_depth: receiver.receiver_depth,
-                        classifier: self.class_receiver_classifier(&receiver),
-                        context_binding: None,
-                        singleton: self.selected_implicit_singleton(
-                            &receiver,
-                            actual,
-                            receiver.current,
-                        ),
-                        object_receiver: self.named_object_receiver(&receiver),
-                        context_parameter: receiver
-                            .receiver_role
-                            .is_some_and(ReceiverDeclarationRole::is_context_parameter),
-                        context_receiver_role: receiver
-                            .receiver_role
-                            .filter(|role| role.is_context_parameter()),
-                        construction_sites: self
-                            .implicit_receiver_selection(receiver)
-                            .construction_sites,
-                    });
-                crate::trace_compiler!(
-                    "resolve",
-                    "context argument want={want:?} selected={selected:?}"
-                );
-                out.push((selected, actual));
-                continue;
+            match self.fill_context_parameter(scope, index, want, &matches) {
+                Ok(selected) => out.push(selected),
+                Err(parameter) => missing.push(parameter),
             }
-            // The selected binding's flow identity is recorded with the selection, so a later
-            // phase maps the value by identity instead of resolving its coordinate again.
-            let mut selected_identity = None;
-            let selected = scope.find_context_value(
-                |receiver| matches(receiver, want),
-                |binding| {
-                    let local = binding.value().filter(|local| {
-                        matches!(local.origin, ReceiverFnValueOrigin::Local)
-                            && local.is_context_parameter
-                            && matches(local.ty, want)
-                    });
-                    selected_identity = local.map(|local| local.flow_identity);
-                    local.is_some()
-                },
-            );
-            let Some(selected) = selected else {
-                crate::trace_compiler!(
-                    "resolve",
-                    "context argument missing want={want:?} receivers={:?}",
-                    self.implicit_receivers(scope)
-                        .into_iter()
-                        .map(|receiver| receiver.ty)
-                        .collect::<Vec<_>>(),
-                );
-                return Err(MissingContextParameter { index, ty: want });
-            };
-            let (selected, actual) = match selected {
-                ContextValue::ImplicitReceiver {
-                    ty,
-                    identity,
-                    current,
-                    receiver_depth,
-                    context_name,
-                    context_shadow_depth,
-                } => {
-                    // A named context parameter has a lexical alias, but its runtime identity is
-                    // still the selected implicit-receiver rung. Preserve both facts: FIR reads the
-                    // receiver coordinate and uses `context_binding` only when a nested body must
-                    // capture the named alias. Reclassifying it as an ordinary local loses the
-                    // receiver when Pass 2 reconstructs a lambda scope.
-                    // The alias is the binding at the coordinate just selected in this scope.
-                    let receiver = self
-                        .implicit_receivers(scope)
-                        .into_iter()
-                        .find(|receiver| receiver.identity == identity)
-                        .ok_or(MissingContextParameter { index, ty: want })?;
-                    let receiver_role = receiver.receiver_role;
-                    let context_binding = context_receiver_binding(
-                        scope,
-                        context_name,
-                        context_shadow_depth,
-                        receiver_role,
-                    )
-                    .map_err(|()| MissingContextParameter { index, ty: want })?;
-                    let argument =
-                        ResolvedContextArgument::ImplicitReceiver(ImplicitReceiverSelection {
-                            ty,
-                            current,
-                            receiver_depth,
-                            classifier: self.class_receiver_classifier(&receiver),
-                            context_binding,
-                            singleton: self.selected_implicit_singleton(&receiver, ty, current),
-                            object_receiver: self.named_object_receiver(&receiver),
-                            context_parameter: receiver_role
-                                .is_some_and(ReceiverDeclarationRole::is_context_parameter),
-                            context_receiver_role: receiver_role
-                                .filter(|role| role.is_context_parameter()),
-                            construction_sites:
-                                super::constructor_receiver_frames::scoped_construction_sites(
-                                    &self.constructor_receiver_frames,
-                                    scope,
-                                    receiver_depth,
-                                ),
-                        });
-                    (argument, ty)
-                }
-                ContextValue::Binding { name } => {
-                    let identity =
-                        selected_identity.ok_or(MissingContextParameter { index, ty: want })?;
-                    let (local, source) = selected_context_binding(scope, &name, identity)
-                        .ok_or(MissingContextParameter { index, ty: want })?;
-                    let ty = local.ty;
-                    // A selected lexical binding keeps its own certified storage, including an
-                    // escaped source name such as `this`. Receiver aliases enter through the
-                    // implicit-receiver arm and its declaration-role authority instead.
-                    let argument = ResolvedContextArgument::Binding {
-                        name,
-                        source,
-                        flow_identity: selected_identity,
-                    };
-                    (argument, ty)
-                }
-            };
+        }
+        if missing.is_empty() {
+            Ok(out)
+        } else {
+            Err(MissingContextParameters(missing))
+        }
+    }
+
+    /// The value that fills one context parameter, or the parameter that nothing fills.
+    fn fill_context_parameter(
+        &self,
+        scope: &CheckerScope<'_>,
+        index: usize,
+        want: Ty,
+        matches: &dyn Fn(Ty, Ty) -> bool,
+    ) -> Result<(ResolvedContextArgument, Ty), MissingContextParameter> {
+        // A narrowed receiver keeps its actual receiver-path identity. A lexical context
+        // parameter with an escaped `this` name must not become that receiver's flow proof.
+        let narrowed_receiver = self
+            .current_receiver_narrowing(scope)
+            .or_else(|| self.lookup_path_narrowing(scope, &self.current_receiver_path(scope)?));
+        if let Some(actual) = narrowed_receiver.filter(|actual| matches(*actual, want)) {
+            let receiver = self
+                .declared_implicit_receivers(scope)
+                .into_iter()
+                .find(|receiver| receiver.current)
+                .ok_or(MissingContextParameter { index, ty: want })?;
+            let selected = ResolvedContextArgument::ImplicitReceiver(ImplicitReceiverSelection {
+                ty: actual,
+                current: receiver.current,
+                receiver_depth: receiver.receiver_depth,
+                classifier: self.class_receiver_classifier(&receiver),
+                context_binding: None,
+                singleton: self.selected_implicit_singleton(&receiver, actual, receiver.current),
+                object_receiver: self.named_object_receiver(&receiver),
+                context_parameter: receiver
+                    .receiver_role
+                    .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+                context_receiver_role: receiver
+                    .receiver_role
+                    .filter(|role| role.is_context_parameter()),
+                narrowed_to: None,
+                construction_sites: self
+                    .implicit_receiver_selection(receiver)
+                    .construction_sites,
+            });
             crate::trace_compiler!(
                 "resolve",
                 "context argument want={want:?} selected={selected:?}"
             );
-            out.push((selected, actual));
+            return Ok((selected, actual));
         }
-        Ok(out)
+        // The selected binding's flow identity is recorded with the selection, so a later
+        // phase maps the value by identity instead of resolving its coordinate again.
+        let mut selected_identity = None;
+        let selected = scope.find_context_value(
+            |receiver| matches(receiver, want),
+            |binding| {
+                let local = binding.value().filter(|local| {
+                    matches!(local.origin, ReceiverFnValueOrigin::Local)
+                        && local.is_context_parameter
+                        && matches(local.ty, want)
+                });
+                selected_identity = local.map(|local| local.flow_identity);
+                local.is_some()
+            },
+        );
+        let Some(selected) = selected else {
+            crate::trace_compiler!(
+                "resolve",
+                "context argument missing want={want:?} receivers={:?}",
+                self.implicit_receivers(scope)
+                    .into_iter()
+                    .map(|receiver| receiver.ty)
+                    .collect::<Vec<_>>(),
+            );
+            return Err(MissingContextParameter { index, ty: want });
+        };
+        let (selected, actual) = match selected {
+            ContextValue::ImplicitReceiver {
+                ty,
+                identity,
+                current,
+                receiver_depth,
+                context_name,
+                context_shadow_depth,
+            } => {
+                // A named context parameter has a lexical alias, but its runtime identity is
+                // still the selected implicit-receiver rung. Preserve both facts: FIR reads the
+                // receiver coordinate and uses `context_binding` only when a nested body must
+                // capture the named alias. Reclassifying it as an ordinary local loses the
+                // receiver when Pass 2 reconstructs a lambda scope.
+                // The alias is the binding at the coordinate just selected in this scope.
+                let receiver = self
+                    .implicit_receivers(scope)
+                    .into_iter()
+                    .find(|receiver| receiver.identity == identity)
+                    .ok_or(MissingContextParameter { index, ty: want })?;
+                let receiver_role = receiver.receiver_role;
+                let context_binding = context_receiver_binding(
+                    scope,
+                    context_name,
+                    context_shadow_depth,
+                    receiver_role,
+                )
+                .map_err(|()| MissingContextParameter { index, ty: want })?;
+                let argument =
+                    ResolvedContextArgument::ImplicitReceiver(ImplicitReceiverSelection {
+                        ty,
+                        current,
+                        receiver_depth,
+                        classifier: self.class_receiver_classifier(&receiver),
+                        context_binding,
+                        singleton: self.selected_implicit_singleton(&receiver, ty, current),
+                        object_receiver: self.named_object_receiver(&receiver),
+                        context_parameter: receiver_role
+                            .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+                        context_receiver_role: receiver_role
+                            .filter(|role| role.is_context_parameter()),
+                        narrowed_to: None,
+                        construction_sites:
+                            super::constructor_receiver_frames::scoped_construction_sites(
+                                &self.constructor_receiver_frames,
+                                scope,
+                                receiver_depth,
+                            ),
+                    });
+                (argument, ty)
+            }
+            ContextValue::Binding { name } => {
+                let identity =
+                    selected_identity.ok_or(MissingContextParameter { index, ty: want })?;
+                let (local, source) = selected_context_binding(scope, &name, identity)
+                    .ok_or(MissingContextParameter { index, ty: want })?;
+                let ty = local.ty;
+                // A selected lexical binding keeps its own certified storage, including an
+                // escaped source name such as `this`. Receiver aliases enter through the
+                // implicit-receiver arm and its declaration-role authority instead.
+                let argument = ResolvedContextArgument::Binding {
+                    name,
+                    source,
+                    flow_identity: selected_identity,
+                };
+                (argument, ty)
+            }
+        };
+        crate::trace_compiler!(
+            "resolve",
+            "context argument want={want:?} selected={selected:?}"
+        );
+        Ok((selected, actual))
     }
 
     /// A context argument over a postponed call's type variables adds its constraint against the
