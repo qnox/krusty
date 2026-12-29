@@ -678,6 +678,36 @@ suspend fun Peer.use() {
     peer.run()
     this * 1
 }
+
+class Parts
+
+@RestrictsSuspension
+class Splitter {
+    suspend operator fun Parts.component1(): Int = 1
+}
+
+suspend operator fun Parts.component2(): Int = 2
+
+suspend fun Splitter.split(p: Parts) {
+    val (first, second) = p
+    val (_, last) = p
+    val (head, _) = p
+}
+
+@RestrictsSuspension
+class Halves
+
+suspend operator fun Halves.component1(): Int = 1
+suspend operator fun Halves.component2(): Int = 2
+
+suspend fun Halves.halve(other: Halves, all: List<Halves>) {
+    val (a, b) = this
+    val (c, d) = other
+    val (_, _) = this
+    for ((e, _) in all) {}
+}
+
+val halved: suspend Halves.(Halves) -> Unit = { val (_, x) = it }
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -686,5 +716,5 @@ suspend fun Peer.use() {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 75);
+    assert_eq!(krusty_errors.len(), 88);
 }

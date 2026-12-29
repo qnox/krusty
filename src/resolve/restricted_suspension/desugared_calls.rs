@@ -1,6 +1,6 @@
 //! The calls a form makes without an expression of their own: the `set` of `a[i] = v`, an
-//! in-place `plusAssign`, the `inc` of `a++`, a loop's iteration and the two calls of
-//! `v in a..b`. kotlinc judges each against the value it saved where it saved one, which no
+//! in-place `plusAssign`, the `inc` of `a++`, a loop's iteration, a destructuring's `componentN`
+//! and the two calls of `v in a..b`. kotlinc judges each against the value it saved where it saved one, which no
 //! declaration introduces.
 
 use super::super::critical_section_suspension::increment_operator_span;
@@ -57,9 +57,33 @@ impl Checker<'_> {
                     iteration_calls(span, iterable, &target.protocol, &mut calls);
                 }
             }
+            // Each component is read from the value the declaration saved, reported at its entry.
+            Stmt::Destructure { entries, init } => {
+                let held = self.expr_types[init.0 as usize];
+                for (index, entry) in entries.iter().enumerate() {
+                    if let Some(component) = self
+                        .resolved_destructure_components
+                        .get(&(statement, index))
+                    {
+                        calls.push((entry.name_span, Operand::Held(held), &*component.call));
+                    }
+                }
+            }
             _ => {}
         }
         self.restricted_desugared_calls(scope, calls)
+    }
+
+    /// The receivers of the `componentN` of a positional `_` entry, when it suspends. kotlinc
+    /// judges it as any entry's, though the program never calls it.
+    pub(in crate::resolve) fn skipped_component_uses(
+        &self,
+        scope: &CheckerScope<'_>,
+        span: Span,
+        held: Ty,
+        component: &ResolvedOperatorCall,
+    ) -> Vec<(Span, RestrictedUse)> {
+        self.restricted_desugared_calls(scope, vec![(span, Operand::Held(held), &component.call)])
     }
 
     /// The receivers of each suspend call `v in a..b` makes: the range operator's on `a`, reported

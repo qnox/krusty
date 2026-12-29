@@ -142,6 +142,23 @@ impl Checker<'_> {
         }
     }
 
+    /// Record the `componentN` of a positional `_` entry, which nothing else keeps.
+    pub(super) fn record_skipped_component_suspension(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        span: Span,
+        held: Ty,
+        component: &ResolvedOperatorCall,
+    ) {
+        if self.discover_anonymous_captures {
+            return;
+        }
+        for (span, restricted) in self.skipped_component_uses(scope, span, held, component) {
+            let outer = self.expectation_frames.len();
+            self.record_pending(SuspensionSite::Desugared(span), outer, restricted);
+        }
+    }
+
     /// Keep a call with the `outer` expressions and the functions it is written in.
     fn record_pending(&mut self, site: SuspensionSite, outer: usize, restricted: RestrictedUse) {
         let ancestors = self.expectation_frames[..outer]
