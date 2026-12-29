@@ -2187,6 +2187,25 @@ pub fn run(lane: &dyn Lane) {
     if !bless {
         if let Some(baseline) = &baseline {
             let mismatches = box_ratchet::compare(baseline, &current, &corpus_cases);
+            let reasons = traced
+                .iter()
+                .chain(&compiler_panics)
+                .chain(&known_failures)
+                .chain(&failed)
+                .map(|(file, reason)| (relative(file), reason.clone()))
+                .collect();
+            super::box_junit::report(
+                platform.name(),
+                &super::box_junit::Run {
+                    outcomes: &current,
+                    expected: baseline,
+                    mismatches: &mismatches,
+                    reasons: &reasons,
+                    times: &case_times.iter().cloned().collect(),
+                    failure_list: box_ratchet::failure_path(platform, version),
+                    not_applicable_list: box_ratchet::not_applicable_path(platform, version),
+                },
+            );
             unexpected_failure_keys.extend(mismatches.unexpected_failures.iter().cloned());
             if !mismatches.is_empty() {
                 failed.push((
