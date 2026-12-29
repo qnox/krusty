@@ -30,14 +30,12 @@ struct MemberOverloadKey {
 impl Checker<'_> {
     pub(super) fn check_conflicting_member_declarations(
         &mut self,
-        scope: &CheckerScope<'_>,
         class_decl: DeclId,
         owner: Option<TypeName>,
         cl: &ClassDecl,
     ) {
         let methods: Vec<&FunDecl> = cl.methods.iter().collect();
         self.check_conflicting_member_overloads(class_decl, owner, &methods);
-        self.record_member_property_declarations(scope, class_decl, owner, cl);
     }
 
     pub(super) fn check_conflicting_member_overloads(
