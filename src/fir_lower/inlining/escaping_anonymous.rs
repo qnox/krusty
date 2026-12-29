@@ -2419,12 +2419,6 @@ fn remove_capture(
         constructor_forest,
     } = removal;
     if let Some(field) = field {
-        if ir.classes[class as usize].ctor_args.iter().any(|argument| matches!(
-            argument.provenance,
-            crate::ir::IrCtorParameterProvenance::InterfaceDelegate { field: stored, .. } if stored == field
-        )) {
-            return Err(malformed(class_name));
-        }
         shift_capture_reads(ir, class, pending_property_roots, field);
     }
     let parameter_index = u32::try_from(parameter).map_err(|_| malformed(class_name))?;
@@ -2457,14 +2451,6 @@ fn remove_capture(
         // `ctor_param_count` counts only the parameters a field stores.
         declaration.ctor_param_count -= 1;
         for argument in &mut declaration.ctor_args {
-            if let crate::ir::IrCtorParameterProvenance::InterfaceDelegate {
-                field: stored, ..
-            } = &mut argument.provenance
-            {
-                if *stored > field {
-                    *stored -= 1;
-                }
-            }
             if let Some(index) = argument.field_index.as_mut() {
                 if *index > field {
                     *index -= 1;

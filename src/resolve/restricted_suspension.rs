@@ -161,7 +161,7 @@ impl Checker<'_> {
                     (value(selection), selection.ty)
                 }
                 ResolvedContextArgument::Binding { name, .. } => {
-                    let Some(binding) = self.lookup(scope, name) else {
+                    let Some(binding) = self.context_parameter(scope, name) else {
                         continue;
                     };
                     (self.context_parameter_value(name), binding.ty)
@@ -181,7 +181,7 @@ impl Checker<'_> {
         for (span, name) in self.suspension_points.declared_context_parameters() {
             let value = ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*span));
             if tower.iter().all(|(listed, _)| *listed != value) {
-                if let Some(binding) = self.lookup(scope, name) {
+                if let Some(binding) = self.context_parameter(scope, name) {
                     tower.push((value, binding.ty));
                 }
             }
@@ -203,7 +203,16 @@ impl Checker<'_> {
         }
     }
 
-    /// A value read by the name of a context parameter of an enclosing function.
+    /// The context parameter `name` reaches, past any local that shadows its name.
+    fn context_parameter(&self, scope: &CheckerScope<'_>, name: &str) -> Option<Local> {
+        scope.ancestors().find_map(|rung| {
+            rung.own_binding(name, Ns::Value)?
+                .value()
+                .filter(|binding| binding.is_context_parameter)
+        })
+    }
+
+    /// The value of the context parameter declared as `name`.
     fn context_parameter_value(&self, name: &str) -> ReceiverValue {
         self.suspension_points
             .declared_context_parameters()
@@ -213,9 +222,15 @@ impl Checker<'_> {
             })
     }
 
+    /// The value a written receiver reads, which is a context parameter only when its name
+    /// binds to one here.
     fn named_context_value(&self, scope: &CheckerScope<'_>, receiver: ExprId) -> ReceiverValue {
         match self.file.expr(receiver) {
-            Expr::Name(name) if self.lookup(scope, name).is_some() => {
+            Expr::Name(name)
+                if self
+                    .lookup(scope, name)
+                    .is_some_and(|binding| binding.is_context_parameter) =>
+            {
                 self.context_parameter_value(name)
             }
             _ => ReceiverValue::Other,

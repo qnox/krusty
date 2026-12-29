@@ -43,11 +43,9 @@ closures/closuresAsSingleton.kt
 constants/kt9532.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
-coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
-coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
@@ -60,7 +58,6 @@ delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 fakeOverride/intersectionInLocal.kt
-fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 function/eqeq.kt
@@ -106,7 +103,6 @@ reflection/typeOf/localClass.kt
 reflection/typeOf/multiModuleNullCheck.kt
 reflection/typeOf/noReflect/nonReifiedTypeParameters/equalsOnFunctionParameters.kt
 reflection/typeOf/nonReifiedTypeParameters/equalsOnFunctionParameters.kt
-reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
 sam/samWithAbstractToString.kt

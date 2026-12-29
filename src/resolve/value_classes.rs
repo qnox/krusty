@@ -65,7 +65,7 @@ impl Checker<'_> {
         for receiver in receivers {
             let received = self.expr_types[receiver.0 as usize].platform_lower_bound();
             if self.ty_is_value_class(received) && !received.admits_null() {
-                self.narrow_platform_value(received, receiver, PlatformNarrowing::Argument);
+                self.guard_platform_value(received, receiver, PlatformNarrowing::Argument);
             }
         }
     }

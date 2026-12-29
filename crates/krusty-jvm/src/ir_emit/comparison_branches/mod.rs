@@ -138,6 +138,11 @@ impl Emitter<'_> {
         // `ifne F; iconst_1; goto E; F: iconst_0; E:`. The operand's own jump targets that
         // materialization directly, so the optimizer can thread a constant into the `ifne`.
         if let Some(operand) = self.ir.negated_operand(expression) {
+            // `!(a == b)` of a generated floating-property equality is `compare(a, b) != 0`: one
+            // materialization, not the equality's own and a second for the `Not`.
+            if self.emit_negated_floating_property_equals(operand, code) {
+                return;
+            }
             self.at_comparison_line(expression, |this| {
                 this.emit_value_with_pre_unbox_line(operand, Some(expression), code);
                 this.mark_comparison_decision(&[operand], code);
@@ -321,6 +326,46 @@ impl Emitter<'_> {
         matches!(op, IrBinOp::Eq | IrBinOp::Ne)
             && self.is_class_value(lhs)
             && self.is_class_value(rhs)
+    }
+
+    /// Emit `!(a == b)` for a generated, non-null `Float`/`Double` property equality as
+    /// `<Box>.compare(a, b) != 0`. Returns false when `operand` is any other expression.
+    fn emit_negated_floating_property_equals(
+        &mut self,
+        operand: ExprId,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let IrExpr::Call { callee, args, .. } = self.ir.expr(operand) else {
+            return false;
+        };
+        let krusty::ir::Callee::Intrinsic {
+            operation: krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty },
+            ..
+        } = &**callee
+        else {
+            return false;
+        };
+        let scalar = ty.non_null();
+        if ty.is_nullable() || !matches!(scalar, Ty::Float | Ty::Double) {
+            return false;
+        }
+        let [left, right] = args.as_slice() else {
+            return false;
+        };
+        let (left, right) = (*left, *right);
+        self.emit_value(left, code);
+        self.emit_value(right, code);
+        self.mark_comparison_decision(&[left, right], code);
+        let (owner, descriptor) = match scalar {
+            Ty::Float => ("java/lang/Float", "(FF)I"),
+            _ => ("java/lang/Double", "(DD)I"),
+        };
+        let method = self.cw.methodref(owner, "compare", descriptor);
+        code.invokestatic(method, (slot_words(scalar) * 2) as i32, 1);
+        let equal = code.new_label();
+        code.ifeq(equal);
+        self.materialize_cmp_bool(equal, code);
+        true
     }
 
     /// Negate the Boolean on the operand stack as kotlinc's `Not` materializes it:
