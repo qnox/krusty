@@ -585,6 +585,8 @@ void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
 KRef kt_list_get(KRef list, kt_int index);
+kt_int kt_list_get_int(KRef list, kt_int index);
+kt_int kt_iterator_next_int(KRef iterator);
 KRef kt_list_sub_list(KRef list, kt_int from, kt_int to);
 /* `first()` / `last()`; both raise `NoSuchElementException` on an empty list, as Kotlin does. */
 KRef kt_list_first(KRef list);
@@ -613,6 +615,8 @@ KRef kt_mutable_list_single(KRef value);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
+kt_boolean kt_mutable_list_add_int(KRef self, kt_int value);
+kt_boolean kt_mutable_collection_add_int(KRef self, kt_int value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
 void kt_mutable_list_trim_to_size(KRef self);
@@ -960,6 +964,10 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
                              kt_int size);
 
+/* Kotlin/Native's `Kotlin_String_replace`: `self` with every UTF-16 unit equal to `old_char`
+   replaced by `new_char`; a string holding none comes back as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -983,6 +991,8 @@ enum {
     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
     /* `Quirk::ArrayListAddAllAsksItsArgumentsSize`. */
     KT_LIBRARY_ADD_ALL_ASKS_ITS_ARGUMENTS_SIZE = 32,
+    /* `Quirk::NativeListKeepsBoxedInts`: a list keeps the box it was given, never raw numbers. */
+    KT_LIBRARY_LISTS_KEEP_BOXED_INTS = 64,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1171,6 +1181,12 @@ KRef kt_map_remove(KRef self, KRef key);
 void kt_map_clear(KRef self);
 kt_boolean kt_map_contains_key(KRef self, KRef key);
 kt_boolean kt_map_contains_value(KRef self, KRef value);
+/* `get` and `containsKey` at a site whose key is a number not yet boxed: the answer the generic
+   entry gives for that number's box, without making one where the map can be asked without. */
+KRef kt_map_get_long(KRef self, kt_long key);
+KRef kt_map_get_int(KRef self, kt_int key);
+kt_boolean kt_map_contains_key_long(KRef self, kt_long key);
+kt_boolean kt_map_contains_key_int(KRef self, kt_int key);
 /* The views, the same object on every call. */
 KRef kt_map_keys(KRef self);
 KRef kt_map_values(KRef self);
@@ -1179,6 +1195,9 @@ KRef kt_map_entries(KRef self);
 /* A set's members, which a map's views answer too: `keys` by key, `entries` by entry and `values`
    by value. A view has no `add`. */
 kt_boolean kt_set_contains(KRef self, KRef value);
+/* `contains` at a site whose element is a number not yet boxed; see `kt_map_get_long`. */
+kt_boolean kt_set_contains_long(KRef self, kt_long value);
+kt_boolean kt_set_contains_int(KRef self, kt_int value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
 kt_boolean kt_set_remove_all(KRef self, KRef elements);
@@ -1528,6 +1547,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
 KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
+kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */

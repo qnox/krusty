@@ -49,7 +49,7 @@ pub(crate) use actualization::PlainAlias;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
     ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
-    UnactualizedMembers,
+    UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
 };
 
 pub use super::declaration_stub::*;

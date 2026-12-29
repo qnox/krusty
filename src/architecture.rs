@@ -93,13 +93,24 @@ mod tests {
         // the backend runs exactly those.
         // A backend names the target it emits for, so the handoff can refuse an analysis checked
         // under another target's rules.
+        // The classifier view and the other contracts it re-exports are declared below this stage,
+        // in `classifier_facts` and the common contract model.
         assert_allowed_crate_modules(
             "src/backend.rs",
-            &["compilation_target", "diag", "fir", "ir", "plugins"],
+            &[
+                "classifier_facts",
+                "compilation_target",
+                "diag",
+                "fir",
+                "ir",
+                "libraries",
+                "plugins",
+            ],
         );
         assert_allowed_crate_modules_in_tree(
             "src/backend",
             &[
+                "classifier_facts",
                 // A dependency declaration's contract is the common contract model.
                 "contracts",
                 "diag",
@@ -584,9 +595,64 @@ mod tests {
         let text = fs::read_to_string(&lowerer).expect("read checked KLIB lowerer facts");
         assert!(text.contains("crate::ir::CheckedKlibDependencyFacts"));
         assert!(!text.contains("crate::fir::CheckedKlibDependencyFacts"));
-        let checker = source_path("src/resolve/dependency_body_call_edges.rs");
+        let checker = source_path("src/compiler/checked_klib_bodies.rs");
         let text = fs::read_to_string(&checker).expect("read KLIB body hierarchy checker");
-        assert!(text.contains("klib_type_facts::freeze"));
+        assert!(text.contains("type_facts::freeze"));
+    }
+
+    #[test]
+    fn the_checker_does_not_depend_on_klib_lowering() {
+        // The stages above the checker are to become their own crate, so the dependency points
+        // one way: the driver joins the checker's facts with the lowering's body queries.
+        let mut files = rust_files_under("src/resolve");
+        files.push(source_path("src/resolve.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("crate::klib_lowering"),
+                "{} names the KLIB lowering",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn shared_compiler_layers_do_not_name_the_backend_stage() {
+        // Contracts that the checker, common IR and metadata share with the backends live below
+        // the backend stage, so that stage can become its own crate.
+        let mut files = Vec::new();
+        for root in [
+            "src/resolve",
+            "src/ir",
+            "src/metadata",
+            "src/libraries",
+            "src/fir",
+        ] {
+            files.extend(rust_files_under(root));
+        }
+        for root in ["src/resolve.rs", "src/ir.rs", "src/libraries.rs"] {
+            files.push(source_path(root));
+        }
+        for path in files {
+            if path
+                .components()
+                .any(|component| component.as_os_str() == "tests")
+                || path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with("tests.rs"))
+            {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("read shared compiler source");
+            assert!(
+                !text
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .any(|line| line.contains("crate::backend")),
+                "{} names the backend stage",
+                path.display()
+            );
+        }
     }
 
     #[test]

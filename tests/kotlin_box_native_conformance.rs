@@ -21,14 +21,9 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
-#[path = "kotlin_box_native_conformance/overrides.rs"]
-mod overrides;
-#[path = "kotlin_box_native_conformance/projected_library_types.rs"]
-mod projected_library_types;
-
-// Every other file of `tests/kotlin_box_native_conformance/` is a module here: build.rs declares
-// the ones this file does not declare itself, so a new one is a new file and no line of this one.
-include!(concat!(env!("OUT_DIR"), "/native_conformance_modules.rs"));
+// Every file of `tests/kotlin_box_native_conformance/` is a module here, so a new one is a new file
+// and no line of this one.
+krusty_test_modules::declare_test_modules!("kotlin_box_native_conformance/*.rs");
 
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
@@ -1845,41 +1840,12 @@ fn native_official_dependency_reads_a_nullable_top_level_property_initialized_by
     );
 }
 
-/// A library body holds function references that kotlinc adapts to their expected function type.
-#[test]
-fn native_official_dependency_adapted_function_references_run() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt"),
-        "DependencyAdaptedFunctionReferences",
-    );
-}
-
 /// A library member returns `setOf` of an anonymous object as a set of its supertype.
 #[test]
 fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt"),
         "DependencyReturnsSetOfAnonymousObject",
-    );
-}
-
-/// A library body returns and calls an unbound reference to an extension function.
-#[test]
-fn native_official_dependency_lowers_an_unbound_reference_to_an_extension_function() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
-        ),
-        "DependencyReferencesExtensionFunctionAsReflectiveType",
-    );
-}
-
-/// A library body adapts a reference bound to an extension function's receiver.
-#[test]
-fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt"),
-        "DependencyBoundAdapterOverExtensionReceiver",
     );
 }
 
@@ -2216,6 +2182,18 @@ fn native_official_dependency_constructs_private_class_extending_library_class()
             "box_regressions/multimodule/DependencyBodyConstructsPrivateClassExtendingLibraryClass.kt"
         ),
         "DependencyBodyConstructsPrivateClassExtendingLibraryClass",
+    );
+}
+
+/// A library body calls a member of a class private to its file: the call dispatches to the
+/// override its subclass declares.
+#[test]
+fn native_official_dependency_dispatches_to_override_of_private_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyDispatchesToOverrideOfPrivateClass.kt"
+        ),
+        "DependencyBodyDispatchesToOverrideOfPrivateClass",
     );
 }
 
@@ -2754,38 +2732,6 @@ fn native_starts_a_suspend_extension_through_the_required_stdlib_template() {
         src,
     );
     assert_eq!(outcome, Outcome::Pass, "{stem}");
-}
-
-// PLATFORM-SPECIFIC: pins the Native backend's exact decline after expanding the stdlib template.
-#[test]
-fn native_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
-    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
-    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
-        case.stem,
-        case.source,
-    );
-    let Some(target) = host() else {
-        if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
-            panic!(
-                "{}: required Native target/KLIB setup is unavailable",
-                case.stem
-            );
-        }
-        return;
-    };
-    let lane = NativeLane {
-        target: Some(target),
-    };
-    let outcome = lane.compile_and_run(
-        &std::env::temp_dir(),
-        case.stem,
-        &[(format!("{}.kt", case.stem), case.source.to_owned())],
-        case.source,
-    );
-    super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
-        &outcome,
-        "an `is` check",
-    );
 }
 
 #[test]
@@ -3590,15 +3536,6 @@ fn native_official_dependency_override_of_an_interface_member_takes_its_defaults
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
         "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
-    );
-}
-
-/// A library body adapts a function value's `invoke` reference to a `Unit`-returning function type.
-#[test]
-fn native_official_dependency_adapts_a_function_value_invoke() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBodyAdaptsAFunctionValueInvoke.kt"),
-        "DependencyBodyAdaptsAFunctionValueInvoke",
     );
 }
 

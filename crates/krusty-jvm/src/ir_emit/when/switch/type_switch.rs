@@ -71,6 +71,7 @@ impl Emitter<'_> {
         Some(SwitchPlan {
             subject,
             literal_subject_line: None,
+            switch_line: None,
             dispatch: Dispatch::Type(TypeDispatch { types, cases }),
             bodies,
             default,
@@ -199,7 +200,7 @@ impl Emitter<'_> {
     pub(super) fn emit_type_dispatch(
         &mut self,
         subject: u32,
-        types: &TypeDispatch,
+        (types, switch_line): (&TypeDispatch, Option<u32>),
         branch_labels: &[Label],
         default: Label,
         code: &mut CodeBuilder,
@@ -225,6 +226,9 @@ impl Emitter<'_> {
             .cw
             .invoke_dynamic(bootstrap, "typeSwitch", "(Ljava/lang/Object;I)I");
         code.invokedynamic(invocation, 2, 1);
+        if let Some(line) = switch_line {
+            code.mark_line(line);
+        }
         let cases: Vec<_> = types
             .cases
             .iter()
