@@ -17,8 +17,11 @@ directly through the C ABI rather than through generated bridges.
 
 A user's build for any supported target, from any supported host, needs krusty and nothing else.
 This means no C compiler, no system linker, no sysroot and no per-target toolchain download. This is
-Go's defining build property, and krusty adopts it as a requirement rather than a feature. Each
-decision below is the one that keeps it:
+Go's defining build property, and krusty adopts it as a requirement rather than a feature. One
+build step is outside it by the maintainer's decision (27 Dec 2026): making a cinterop library
+from a `.def` file whose C code defines functions needs the build machine's C compiler. Compiling
+and linking a Kotlin program never does, whatever libraries it uses. Each decision below is the one
+that keeps the property:
 
 - **krusty owns its runtime.** The runtime (allocator, collector, object model, strings, process
   entry) is freestanding C under `src/native/runtime/`, compiled once per target when krusty
@@ -72,6 +75,42 @@ initially null reference slot. The slot remains a GC root between callbacks, whi
 stacks do not. Ending the lifetime removes those roots and frees the slots. This is an explicit
 embedding contract: it does not detect exits of unregistered foreign threads, emit module TLS, or
 by itself implement Kotlin `@ThreadLocal` object lowering.
+
+## Runtime state and threads
+
+Today one lock, held by a thread while it runs Kotlin or the runtime (`krusty_threads.c`), makes
+every runtime global safe: at most one thread mutates the heap, and every other thread is parked at
+a recorded point. The aim is Kotlin code running on several cores. That cannot be one change, so the
+runtime is made ready first, and what new runtime code does must not make that harder.
+
+`crates/krusty-native/runtime/state.tsv` lists every mutable global the runtime defines, read from the
+compiled objects (a test fails on a global without a row and on a row without a global). The tag says
+how the global is kept consistent:
+
+- `lock`: written by threads that run Kotlin, safe only because of the mutator lock. Each one needs
+  its own answer (per-thread, atomic, or a narrower lock) before threads run in parallel.
+- `thread`: belongs to the running thread, such as the exception in flight.
+- `world-stopped`: touched only by the collecting thread while every other thread is stopped.
+- `init-once`: written before a second thread exists, constant afterwards.
+- `atomic`: accessed with C11 atomics, the memory order stated where it is used.
+
+Rules for new runtime code:
+
+1. A new mutable global gets a row in `state.tsv` with the tag that is true now; prefer `thread`,
+   `init-once` or `atomic` over `lock`.
+2. State of one thread lives in that thread's record, not in a new global.
+3. A read of a collection never writes its storage. A reader loads the storage pointer once, takes
+   the length from the storage itself and checks the index against that, so a program's data race
+   gives a wrong answer and never an access outside the array.
+4. A lazily computed value kept in an object is a pure function of immutable data, published with one
+   aligned word. A structure of several words is built completely and published through one pointer.
+5. A loop over data a program can change reads its bound once. A loop that can run for long is written
+   so a safepoint check can be added at its back edge.
+6. A word-sized reference store into the heap from runtime C is a plain aligned store, not a
+   multi-step update.
+7. Nothing waits for a lock while holding a reference the collector must see: wait only where the
+   thread has recorded its registers and stack.
+8. Do not rely on "only one thread runs" except through a global tagged `lock`.
 
 ## The linker
 
@@ -213,6 +252,14 @@ Which programs depend on a C library at run time follows Go and its cgo mode:
   cgo does. Its threads must then start through `pthread_create`, so that libc has per-thread
   state for C code on every thread. The runtime's thread-start entry is the one switch between the
   two modes.
+- **Loading a library at run time** (`dlopen`, `dlsym`, `dlclose`) is a call only a dynamic loader
+  can serve, so a program that reaches one is dynamic too. The trigger is reachability, as for
+  every C library call: the target's C library facts carry `libc.so.6`, `libpthread.so.0` and
+  `libdl.so.2` (glibc 2.19, the oldest the target supports, keeps `dlopen` and `dlsym` in the last
+  two; newer releases keep them as stubs of the same symbols), and the link imports a name from
+  them only when nothing else defines it. A program that never calls them stays static, and
+  `-ldl` alone changes nothing. The library it loads is the program's own business: it is
+  found by the loader at run time.
 - **macOS and Windows** have no stable system-call ABI, so programs there always import
   `libSystem` or `kernel32` dynamically, as Go programs do.
 
@@ -279,9 +326,20 @@ The goal is compatibility with Kotlin/Native's cinterop at the source level. Cod
 unchanged.
 
 - **Direct calls, never bridges.** Kotlin/Native's platform klibs reach C through LLVM-bitcode
-  stubs (`@CCall(id = "knifunptr_…")` plus `cstubs.bc`), which krusty cannot link. Kotlin/Native's
-  *direct* call mode (`cinterop -Xccall-mode direct`, the `both` default for user libraries) puts
-  everything a direct call needs into the metadata:
+  stubs (`@CCall(id = "knifunptr_…")` plus `cstubs.bc`). krusty links no LLVM: it reads that
+  bitcode itself (`crates/krusty-native/src/bitcode`) and translates the helpers a program
+  reaches into Cranelift functions. The translator handles helpers that only call and return
+  pointers, integers and floats; any other helper is an error that names it and the instruction,
+  and so is one whose parameters or result carry an attribute that changes the C calling
+  convention (`byval`, `sret`, `inreg`, `signext`, `zeroext`, …), never a translation that passes
+  the value plainly. A program links a published library's stubs the same way: a declaration
+  annotated `@CCall(id = …)` references the id as a symbol, and when the program leaves that symbol
+  undefined the link looks it up among the globals of each interop library's `cstubs.bc`,
+  translates the helper the global points at and defines the symbol with it. Only helpers the
+  program reaches are translated, so an unused helper the translator would refuse is harmless; a
+  reached one it refuses fails the link with its name. Kotlin/Native's *direct* call mode
+  (`cinterop -Xccall-mode direct`, the `both` default for user libraries) puts everything a direct
+  call needs into the metadata:
   - `@CCall.Direct(name = "deflate")` on each function
   - `@CStruct.MemberAt(offset)` on struct fields
   - `@CStruct.VarType(size, align)` on struct companions
@@ -295,12 +353,22 @@ unchanged.
   Kotlin/Native's `cinterop -Xccall-mode direct` is used only as the reference its output is
   compared with, in tests. The platform libraries (`platform.posix`, `platform.linux`,
   `platform.zlib`) are made the same way from Kotlin/Native's own `.def` files.
-- **What direct mode cannot express**, Kotlin/Native's direct mode cannot either: a function
-  defined in the `.def` file itself, and a macro that expands to an expression rather than a
-  constant. `errno` is the important case: it is `(*__errno_location())`. Both are declared, with
-  a `@CCall.Direct` name that says why they cannot be called. Calling them needs code, and the
-  plan is for krusty's cinterop to emit such accessors as Cranelift functions in the library
-  rather than compile C.
+- **What direct mode cannot express**, Kotlin/Native's direct mode cannot either: a macro that
+  expands to an expression rather than a constant. `errno` is the important case: it is
+  `(*__errno_location())`. It is declared, with a `@CCall.Direct` name that says why it cannot be
+  called.
+- **A function the `.def` file itself defines** (the code after `---`) is compiled when the library
+  is made, by the build machine's C compiler (`KRUSTY_CINTEROP_CC`, else `clang`, `cc` or `gcc` on
+  the path), into an object under the library's `included/` directory. Its functions are exported
+  under a name that carries the library's, so two libraries that each define a `static` helper of
+  one name link into one program. Only the sysroot's headers are searched, never the host's. Only
+  `clang` is told the target, so a library for another target than the host's needs `clang`; any
+  other compiler is refused for it by name rather than shipping a host object. A build that finds no
+  compiler fails and says to install one. `-Xskip-def-code` leaves the code out instead: the
+  functions stay declared but not callable, and the build needs no compiler and cannot depend on
+  one. The platform libraries are made that way, so what they contain does not depend on the build
+  machine. A program that links a library takes an `included/*.a` member only when it defines a
+  symbol the program still needs, as a linker takes an archive member.
 - **The library is metadata only** (`src/native/cinterop/library/`), laid out as
   `cinterop -Xccall-mode direct` lays one out: manifest, module header and package fragments, with
   no IR and no bitcode. A dependency KLIB's body that calls one of its C functions links to that

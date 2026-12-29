@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use krusty::kotlin_version::QuirkFixes;
 use krusty_native::cinterop::CinteropOptions;
 use krusty_native::NativeTarget;
 
@@ -31,6 +32,11 @@ Options:
         (krusty's own) { String }
     -Xgenerator-identity -> print what makes krusty's platform libraries and exit; `just
         platform-libraries` records it beside them
+    -Xkotlinc-compatible -> reproduce kotlinc-native's defects instead of fixing them
+    -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, when
+        -Xkotlinc-compatible reproduces them
+    -Xskip-def-code -> leave the C code of the .def file out: building needs no C compiler, and the
+        functions that code defines stay declared but not callable
     -help, -h -> Usage info
 ";
 
@@ -55,9 +61,20 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut no_pack = false;
     let mut module_name = None;
     let mut stock_only_signatures = None;
+    let mut fixes = QuirkFixes::NONE;
+    let mut compatible = false;
+    let mut skip_def_code = false;
     let mut libraries = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
+        if argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
+            compatible = true;
+            continue;
+        }
+        if let Some(requested) = QuirkFixes::from_argument(argument) {
+            fixes = fixes.union(requested?);
+            continue;
+        }
         let (name, joined) = match argument.split_once('=') {
             Some((name, value)) if name.starts_with('-') => (name, Some(value.to_string())),
             _ => (argument.as_str(), None),
@@ -94,6 +111,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             "-Xmodule-name" => module_name = Some(value()?),
             "-library" | "-l" => libraries.push(PathBuf::from(value()?)),
             "-Xstock-only-signatures" => stock_only_signatures = Some(PathBuf::from(value()?)),
+            "-Xskip-def-code" => skip_def_code = true,
             "-Xccall-mode" => match value()?.as_str() {
                 "direct" => {}
                 other => {
@@ -137,7 +155,15 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.no_pack = no_pack;
     options.module_name = module_name;
     options.stock_only_signatures = stock_only_signatures;
+    options.skip_def_code = skip_def_code;
     options.libraries = libraries;
+    // Like a Kotlin/Native compilation, cinterop follows the language and the C library by
+    // default, and only `-Xkotlinc-compatible` reproduces kotlinc-native's defects.
+    options.fixes = if compatible {
+        fixes
+    } else {
+        QuirkFixes::contract().union(fixes)
+    };
     Ok(Invocation::Build(Box::new(options)))
 }
 
@@ -154,7 +180,7 @@ mod tests {
         let mut command = arguments(
             "-def zlib.def -o out/zlib -target linux_arm64 -pkg z -compiler-option -DX=1 \
              -linker-option=-lm -header extra.h -nopack -no-default-libs -Xccall-mode direct \
-             -Xmodule-name zz -Xstock-only-signatures stock.sigs -compiler-options",
+             -Xmodule-name zz -Xstock-only-signatures stock.sigs -Xskip-def-code -compiler-options",
         );
         command.push("-I/a -I/b".to_string());
         let Invocation::Build(options) = parse(&command).expect("parses") else {
@@ -174,7 +200,33 @@ mod tests {
         expected.no_pack = true;
         expected.module_name = Some("zz".to_string());
         expected.stock_only_signatures = Some(PathBuf::from("stock.sigs"));
+        expected.skip_def_code = true;
         assert_eq!(*options, expected);
+    }
+
+    #[test]
+    fn a_library_is_made_with_the_defects_fixed_unless_kotlinc_compatible_is_asked() {
+        use krusty::kotlin_version::Quirk;
+        let fixes = |line: &str| {
+            let Invocation::Build(options) = parse(&arguments(line)).expect("parses") else {
+                panic!("not a build");
+            };
+            options.fixes
+        };
+        assert_eq!(fixes("-def z.def"), QuirkFixes::contract());
+        assert_eq!(fixes("-def z.def -Xkotlinc-compatible"), QuirkFixes::NONE);
+        let named = fixes(
+            "-def z.def -Xkotlinc-compatible \
+             -Xfix-kotlinc-defects=NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable",
+        );
+        assert!(named.fixes(Quirk::NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable));
+        let refusal = QuirkFixes::from_argument("-Xfix-kotlinc-defects=NoSuchQuirk")
+            .expect("a fix argument")
+            .expect_err("no quirk has that name");
+        assert_eq!(
+            parse(&arguments("-def z.def -Xfix-kotlinc-defects=NoSuchQuirk")),
+            Err(refusal)
+        );
     }
 
     #[test]

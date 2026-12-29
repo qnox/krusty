@@ -155,6 +155,7 @@ fn a_read_enum_freezes_its_inherited_dispatch_member() {
         [],
         &[],
         &[type_name("kotlin/time/DurationUnit")],
+        None,
     )
     .expect("freeze the enum's initialization and inherited dispatch");
     assert!(facts.member_edges().contains_key(compare));

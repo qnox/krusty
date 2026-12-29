@@ -84,6 +84,9 @@ pub(super) enum Holder {
     /// A `MethodParameters` name of the method at this position: ASM interns it in
     /// `visitParameter`, which a transformed method's node replays after the transformer ran.
     Parameter(usize),
+    /// An annotation of the method at this position: ASM interns it in `visitAnnotation`, which a
+    /// transformed method's node replays after its parameters and before its code.
+    Annotation(usize),
 }
 
 impl Holder {
@@ -91,7 +94,7 @@ impl Holder {
     pub(super) fn is_header_or_class(self) -> bool {
         matches!(
             self,
-            Holder::Class | Holder::LateClass(_) | Holder::Parameter(_)
+            Holder::Class | Holder::LateClass(_) | Holder::Parameter(_) | Holder::Annotation(_)
         )
     }
 }
@@ -484,18 +487,26 @@ impl Reader<'_> {
             ("RuntimeInvisibleAnnotations", Scope::Class) => {
                 self.class_invisible_annotations()?;
             }
+            (
+                "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations",
+                Scope::Method(method),
+            ) => {
+                self.annotations(Holder::Annotation(method))?;
+            }
             ("RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations", _) => {
                 self.annotations(class)?;
             }
             (
                 "RuntimeVisibleParameterAnnotations" | "RuntimeInvisibleParameterAnnotations",
-                Scope::Method(_),
+                Scope::Method(method),
             ) => {
                 for _ in 0..self.u1()? {
-                    self.annotations(class)?;
+                    self.annotations(Holder::Annotation(method))?;
                 }
             }
-            ("AnnotationDefault", Scope::Method(_)) => self.element(class)?,
+            ("AnnotationDefault", Scope::Method(method)) => {
+                self.element(Holder::Annotation(method))?;
+            }
             ("RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations", _) => {
                 for _ in 0..self.u2()? {
                     self.type_annotation(class)?;
