@@ -126,7 +126,6 @@ use java_operator_convention::{
 pub struct JvmLibraries {
     cp: std::sync::Arc<Classpath>,
     source_headers: SharedCell<source_module_headers::SourceModuleHeaders>,
-    common_expectations: std::sync::Arc<super::common_metadata::CommonExpectationIndex>,
     optional_annotations: super::optional_annotations::OptionalAnnotationIndex,
     builtins_customizer: JvmBuiltInsCustomizer,
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` callables newer than this
@@ -316,7 +315,6 @@ impl JvmLibraries {
     /// classify every candidate before the caller filters by [`FnKind`].
     fn top_level_overloads(&self, name: &str, pkg: TypeName) -> Vec<FunctionInfo> {
         let mut overloads = Vec::new();
-        let cm = &self.common_expectations;
         let namespace = SymbolNamespace::Package(pkg);
         for c in self.cp.functions_in_scope(name, &[pkg]) {
             // Accessors and functions share the bytecode static-method index.
@@ -523,16 +521,9 @@ impl JvmLibraries {
             };
             self.publish_function_deprecation(Some(&mut function), meta.deprecation.as_deref());
             overloads.push(function);
-            normalize_tail(
-                &self.cp,
-                cm,
-                namespace,
-                name,
-                c.compiler_stdlib,
-                &mut overloads,
-            );
+            normalize_tail(&self.cp, namespace, name, c.compiler_stdlib, &mut overloads);
         }
-        builtin_package_functions::append(&self.cp, cm, pkg, namespace, name, &mut overloads);
+        builtin_package_functions::append(&self.cp, pkg, namespace, name, &mut overloads);
         overloads
     }
 
@@ -865,16 +856,10 @@ impl JvmLibraries {
                 message: format!("cannot load Kotlin builtins dependency: {error}"),
             })?;
         cp.validate_catalog()?;
-        let common_expectations =
-            super::common_metadata::CommonExpectationIndex::load(cp.common_expectation_klib())
-                .map_err(|error| crate::libraries::PlatformInitializationError {
-                    message: format!("cannot load Kotlin common-expectation dependency: {error}"),
-                })?;
         let optional_annotations = super::optional_annotations::OptionalAnnotationIndex::load(&cp)?;
         Ok(JvmLibraries {
             cp,
             source_headers: Default::default(),
-            common_expectations,
             optional_annotations,
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),

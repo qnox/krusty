@@ -3,6 +3,7 @@
 use krusty::fx_hash::{HashMap, HashSet};
 
 mod copied_frame_results;
+mod copied_function_return;
 mod inline_coercion;
 mod spliced_lambda_return;
 
@@ -176,8 +177,11 @@ impl Emitter<'_> {
             discard_after_scope,
         } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
         let mut discard_after_frame = discard_after_frame;
-        self.operand_lines.frame_joined_only_by_jumps =
-            code.is_dead() && self.unit_lambda_brace_depth() > brace_join_depth;
+        // A frame that ends its loop's body is followed by the loop's back jump, not by code on the
+        // resumed line, so kotlinc's `nop` for the lambda's last return is not written.
+        self.operand_lines.frame_joined_only_by_jumps = code.is_dead()
+            && terminal_target.is_none()
+            && self.unit_lambda_brace_depth() > brace_join_depth;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
             if let Some(words) = discard_after_frame.take() {
@@ -699,12 +703,23 @@ impl Emitter<'_> {
         }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+        // kotlinc writes the call's line again before the cast of an inlined call's result.
+        let restored_line = (self.declared_block == Some(block))
+            .then_some(arg)
+            .filter(|arg| self.ir.inline_call_sites.contains(arg))
+            .and_then(|arg| self.ir.source_line(arg))
+            .map(|line| self.mapped_expression_line(arg, line));
+        (code.stack_height() - before == 1)
+            .then_some(PendingResultCast::Call(target, restored_line))
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
         match cast {
-            PendingResultCast::Call(target) => {
+            PendingResultCast::Call(target, restored_line) => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
             }
             PendingResultCast::Suspension(result) => {
@@ -1079,101 +1094,8 @@ impl Emitter<'_> {
         true
     }
 
-    /// The block, reached from `value` through empty carrier blocks, that ends in a
-    /// `suspendCoroutineUninterceptedOrReturn` block whose result its value coerces to `Unit`.
-    /// kotlinc's inlined function returns that result: the frame's return comes before the pop
-    /// of it, which the discarding caller emits.
-    fn suspension_returned_as_unit(&self, mut value: u32) -> Option<u32> {
-        loop {
-            let IrExpr::Block {
-                stmts,
-                value: Some(inner),
-            } = self.ir.expr(value)
-            else {
-                return None;
-            };
-            if let Some(&last) = stmts.last() {
-                return (self.is_unit_value(*inner) && self.ir.is_unintercepted_suspension(last))
-                    .then_some(value);
-            }
-            value = *inner;
-        }
-    }
-
-    /// Whether `value` is `Unit.INSTANCE`, through blocks without statements.
-    fn is_unit_value(&self, mut value: u32) -> bool {
-        while let IrExpr::Block {
-            stmts,
-            value: Some(inner),
-        } = self.ir.expr(value)
-        {
-            if !stmts.is_empty() {
-                return false;
-            }
-            value = *inner;
-        }
-        matches!(self.ir.expr(value), IrExpr::UnitInstance)
-    }
-
     fn closes_copied_function_frame(&self, block: u32) -> bool {
         self.ir.inline_copy_provenance(block).is_some() && self.opens_function_frame(block)
-    }
-
-    /// kotlinc's inliner replaces a copied callee's return with `nop; goto end`
-    /// (`MethodInliner.processReturns`). The return keeps its line, the returned expression's
-    /// last, so a multi-line body ends on that line. The jump ends the coroutine transformer's
-    /// search for the line after a suspension point (`nextDefinitelyHitLineNumber`); the optimizer
-    /// then removes it.
-    fn return_from_copied_function(&mut self, value: Option<u32>, code: &mut CodeBuilder) {
-        // A body whose every path returns inside has no return at its end: kotlinc's inliner
-        // writes the `nop; goto` at those returns, so nothing follows the last path's end.
-        let returns_only = self
-            .inline_returns
-            .take_frame_exit_reached_by_returns_only();
-        if code.is_dead() || returns_only {
-            return;
-        }
-        // A nested copied call returns its own value: this frame's return is that call's. An
-        // inlined lambda's invocation is a call of the callee's own, whose line its frame's close
-        // already restored, so the return stays on it.
-        let mut returned = value;
-        // A `suspendCoroutineUninterceptedOrReturn` block is an inline call of its own, which
-        // ends on its own last line.
-        while let Some(IrExpr::Block {
-            stmts,
-            value: Some(inner),
-        }) = returned
-            .filter(|&expression| {
-                !self.closes_copied_function_frame(expression)
-                    && !self.ir.is_unintercepted_suspension(expression)
-            })
-            .map(|expression| self.ir.expr(expression))
-        {
-            if self.opens_spliced_lambda_frame(stmts) {
-                returned = None;
-                break;
-            }
-            // A checked coercion to `Unit` ends where the expression it coerces ends: that
-            // expression is what kotlinc's inlined function returns.
-            if matches!(self.ir.expr(*inner), IrExpr::UnitInstance) {
-                if let Some(&coerced) = stmts.last() {
-                    returned = Some(coerced);
-                    break;
-                }
-            }
-            returned = Some(*inner);
-        }
-        if let Some((returned, line)) = returned.and_then(|returned| {
-            self.ir
-                .end_line(returned)
-                .or_else(|| self.ir.source_line(returned))
-                .filter(|line| *line != 0)
-                .map(|line| (returned, line))
-        }) {
-            self.mark_expression_line(returned, line, code);
-        }
-        code.nop();
-        jump_to_next(code);
     }
 
     /// Whether `block`, a same-module inline function's expansion, is entered with an empty
@@ -1554,6 +1476,36 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
+    /// Whether the variable `declaration` is bound straight from a local's read.
+    fn binds_local_read(&self, declaration: u32) -> bool {
+        matches!(
+            self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(init), .. } if self.plain_local_operand(*init)
+        )
+    }
+
+    /// Whether the variable `declaration` is bound straight from a read of an earlier variable of
+    /// `block` itself (the call's receiver operand): the read is the first instruction of its
+    /// store, where the call's line starts. A local read from outside the block keeps the lines
+    /// its own emission writes.
+    fn reads_variable_of_block(&self, block: u32, declaration: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        let IrExpr::Variable {
+            init: Some(init), ..
+        } = self.ir.expr(declaration)
+        else {
+            return false;
+        };
+        let IrExpr::GetValue(read) = self.ir.expr(*init) else {
+            return false;
+        };
+        stmts.iter().take_while(|&&statement| statement != declaration).any(|&statement| {
+            matches!(self.ir.expr(statement), IrExpr::Variable { index, .. } if index == read)
+        })
+    }
+
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
     /// the call's operands. kotlinc's `genValueAndPut` stores each straight into its parameter
     /// slot, with no line of its own, as a same-module call's operands are bound
@@ -1572,13 +1524,37 @@ impl Emitter<'_> {
         if index < opening.marker_index {
             if opening.binds_operands {
                 self.copied_operand_binding = Some(statement);
+            } else if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            ) && !code.is_dead()
+            {
+                // The lambda's parameter takes the call's operand ahead of the frame marker, and
+                // the call's line starts at that store, after the operand's own lines.
+                if let Some(line) = opening.line {
+                    if self.reads_variable_of_block(opening.block, statement) {
+                        self.mark_expression_line(opening.block, line, code);
+                        self.operand_lines.receiver_line_written = Some(statement);
+                    } else if !self.binds_local_read(statement) {
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
+                    }
+                }
+            } else if self.ir.debug_local_provenance(statement).is_none()
+                && self.ir.call_operand_bindings.contains(&statement)
+                && !self.binds_local_read(statement)
+            {
+                // The call's receiver is evaluated first and stored into its parameter slot with
+                // no line of its own.
+                self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
                 // A value class local is stored into the receiver through the box coercion the
                 // inliner erases, so the line starts at that store.
                 if let Some(line) = opening.line {
                     if self.receiver_stores_value_class_local(statement) {
-                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
                     } else {
                         self.mark_expression_line(opening.block, line, code);
                     }
@@ -2986,7 +2962,7 @@ fn jump_to_next(code: &mut CodeBuilder) {
 /// The narrowing of a block's trailing call result that waits for the block's locals to end.
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
-    Call(Ty),
+    Call(Ty, Option<u32>),
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }

@@ -2133,7 +2133,7 @@ fn emit_class(
         }
         ctor.ensure_locals(max_slot);
         ctor.link();
-        if byte_parity {
+        if byte_parity && !env.run.emission_failed() {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }
         if env.run.add_method_sig(
@@ -4073,6 +4073,9 @@ struct Emitter<'a> {
     /// A `try` a local declaration stores: kotlinc's `visitVariable` marks the initializer's line
     /// before it loads the `try`'s saved value.
     declared_try: Option<ExprId>,
+    /// The inlined-call block a named local declaration stores: kotlinc's `visitVariable` marks
+    /// the initializer's line again before it narrows the block's erased result.
+    declared_block: Option<ExprId>,
     /// Whether this method records source-local debug entries.
     record_locals: bool,
     /// The source class whose primary-constructor property initializers and `init` blocks are
@@ -4124,6 +4127,8 @@ struct Emitter<'a> {
     /// Active `finally` bodies, outermost first. A source-level control transfer executes these
     /// before leaving its protected region; the stack carries exact IR identities, not syntax.
     return_finalizers: Vec<u32>,
+    /// The line of the inlined call whose cleanup a `finally` in `return_finalizers` is.
+    inlined_finalizer_lines: HashMap<u32, u32>,
     /// Protected-region accumulators for the active `try`s, outermost first. A copy of a finalizer
     /// must not lie inside the ranges of its own `try` or of any `try` nested in it, or an exception
     /// raised while the finalizer runs re-enters a handler the transfer has already left.
@@ -4238,6 +4243,7 @@ impl<'a> Emitter<'a> {
             statement_line: None,
             comparison_line: None,
             declared_try: None,
+            declared_block: None,
             record_locals: false,
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
@@ -4263,6 +4269,7 @@ impl<'a> Emitter<'a> {
                 }),
             inline_scope_units: Vec::new(),
             return_finalizers: Vec::new(),
+            inlined_finalizer_lines: HashMap::default(),
             protected_regions: Vec::new(),
             terminal_statement_target: None,
             regeneration_site: None,
