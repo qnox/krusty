@@ -245,7 +245,7 @@ impl BodyLowering<'_, '_, '_> {
     /// Deliberately NOT through [`Self::runtime_call`]: the check that helper emits would branch
     /// on a slot this very call just set, which is the jump below written twice.
     pub(super) fn throw(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
-        let thrown = self.expression(operand)?;
+        let thrown = self.coerce(operand, Ty::obj("kotlin/Throwable"))?;
         if self.terminated {
             return Ok(None);
         }

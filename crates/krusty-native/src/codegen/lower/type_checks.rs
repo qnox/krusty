@@ -9,6 +9,9 @@
 //! `super::objects`.
 
 mod exact_class;
+mod library_results;
+
+pub(super) use library_results::coerced_results;
 
 use super::*;
 use crate::intrinsics::reflection_types;
@@ -358,11 +361,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // class over a reference carrier is already a nullable pointer, but coercing it
             // to `Any` here would allocate its value-class box and hand that box to a
             // consumer which still expects the underlying carrier.
-            Some(_) => {
+            Some(ty) => {
                 let Some(value) = self.expression(operand)? else {
                     return Ok(None);
                 };
-                value
+                if self.terminated {
+                    return Ok(None);
+                }
+                self.checked_library_result(operand, value, ty)?
             }
             None => self.reference(operand)?,
         };
