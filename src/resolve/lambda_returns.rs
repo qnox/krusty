@@ -954,9 +954,9 @@ impl Checker<'_> {
             };
         }
         match result_constraint {
-            LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
-                self.expr_declared(scope, body, expected)
-            }
+            LambdaResultConstraint::Fixed(expected) => self.expr_declared(scope, body, expected),
+            // A bound on an open result is a hint: no declaration fixes the body to it.
+            LambdaResultConstraint::Bounded(expected) => self.expr_expected(scope, body, expected),
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
                 self.expr(scope, body)
             }
