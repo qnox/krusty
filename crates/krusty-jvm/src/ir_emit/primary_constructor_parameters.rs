@@ -66,7 +66,7 @@ pub(super) fn primary_ctor_source_parameters<'a>(
     ir: &IrFile,
     c: &'a IrClass,
 ) -> Vec<SourceCtorParameter<'a>> {
-    let mut parameters = source_parameters(c);
+    let mut parameters = source_parameters(ir, c);
     if !annotates_parameter_nullability(ir, c) {
         for parameter in &mut parameters {
             parameter.nullability = 0;
@@ -75,7 +75,7 @@ pub(super) fn primary_ctor_source_parameters<'a>(
     parameters
 }
 
-fn source_parameters(c: &IrClass) -> Vec<SourceCtorParameter<'_>> {
+fn source_parameters<'a>(ir: &IrFile, c: &'a IrClass) -> Vec<SourceCtorParameter<'a>> {
     let prefix = c.constructor_prefix_count as usize;
     if c.ctor_args.is_empty() {
         return c.fields[..c.ctor_param_count as usize]
@@ -84,6 +84,7 @@ fn source_parameters(c: &IrClass) -> Vec<SourceCtorParameter<'_>> {
             .skip(prefix)
             .map(|(index, field)| SourceCtorParameter {
                 nullability: declared_nullability_kind(
+                    ir,
                     super::field_nullability::declared_field_type(c, index),
                     field.ty,
                 ),
@@ -104,9 +105,10 @@ fn source_parameters(c: &IrClass) -> Vec<SourceCtorParameter<'_>> {
                     let declared = argument
                         .declared_ty
                         .unwrap_or_else(|| super::field_nullability::declared_field_type(c, field));
-                    declared_nullability_kind(declared, stored)
+                    declared_nullability_kind(ir, declared, stored)
                 }
                 None => declared_nullability_kind(
+                    ir,
                     argument.declared_ty.unwrap_or(argument.ty),
                     argument.ty,
                 ),

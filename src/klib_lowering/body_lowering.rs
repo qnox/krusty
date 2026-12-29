@@ -510,8 +510,8 @@ pub(super) trait CallLinker {
     fn inherited_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
-    ) -> Option<crate::metadata::klib_ir::KlibIrSignature> {
-        None
+    ) -> Result<Option<crate::metadata::klib_ir::KlibIrSignature>, KlibBodyDeclineReason> {
+        Ok(None)
     }
 
     /// The function a file-local call invokes: a top-level function private to the lowered
@@ -523,6 +523,15 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
         Ok(None)
+    }
+
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
     }
 
     fn link_local_function(
@@ -677,6 +686,19 @@ pub(super) trait CallLinker {
     ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
         let _ = (symbol, supertypes, declared_supertypes, property);
         Ok(Vec::new())
+    }
+
+    /// Publish the edge by which a member overrides the `invoke` of the function type `symbol`
+    /// names, when it names one. A linker with no declaration source cannot realize that
+    /// declaration.
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Lowered<()> {
+        let _ = (ir, symbol, member);
+        Ok(())
     }
 
     /// The provider callable `identity` publishes an override edge as.
@@ -835,6 +857,30 @@ pub(super) struct StaticField {
     pub(super) writable: bool,
 }
 
+/// The body of the function that stores `value`, a top-level property's initial value, in the
+/// property's static.
+pub(super) fn static_store_body(ir: &mut IrFile, field: StaticField, value: ExprId) -> ExprId {
+    let store = match field.storage {
+        StaticStorage::Local(index) => ir.add_expr(IrExpr::SetStatic { index, value }),
+        StaticStorage::External { module, file, slot } => ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                entry: crate::ir::DependencySupportEntry::StaticWrite { module, file, slot },
+                params: vec![field.ty],
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: None,
+            args: vec![value],
+        }),
+    };
+    ir.set_logical_type(store, Ty::Unit);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![store],
+        value: None,
+    });
+    ir.callable_scopes.insert(body);
+    body
+}
+
 /// What an accessor call reaches.
 pub(super) enum LinkedAccessorCall {
     /// The provider's property, read or written through its accessor.
@@ -921,6 +967,8 @@ pub(super) struct BodyLowering<'a> {
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
+    /// Whether this body is a closure's own, lowered inside the body that declares it.
+    nested_closure: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -964,6 +1012,7 @@ impl<'a> BodyLowering<'a> {
             frame_stores: HashMap::default(),
             lowered_stores: HashSet::default(),
             frame_values_recorded: false,
+            nested_closure: false,
         })
     }
 

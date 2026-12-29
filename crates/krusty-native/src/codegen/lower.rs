@@ -27,10 +27,12 @@ mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
+mod conditions;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
 mod dispatch;
+mod dominated_null_checks;
 mod entry;
 mod enums;
 mod equality;
@@ -76,6 +78,7 @@ mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
+mod value_classes;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
@@ -127,14 +130,15 @@ pub struct Lowered {
     pub value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
 }
 
-/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
-/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Flags for a load or store through a reference the program already holds: aligned by
 /// construction, and non-trapping because null receivers are checked before any access.
 fn trusted() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
+/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
+/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
+/// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
 fn isa_for(
     target: NativeTarget,
     verify: bool,
@@ -146,7 +150,7 @@ fn isa_for(
     let mut flags = settings::builder();
     for (name, value) in [
         ("is_pic", "false"),
-        ("opt_level", "none"),
+        ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "true"),
     ] {
@@ -230,7 +234,19 @@ pub struct FileInput<'a> {
     /// The classes earlier files of the source module laid out, which a class of this file may
     /// extend.
     pub laid_out: &'a LaidOutClasses,
+    /// The layouts, slots and interface numbers of this file's classes, planned once before any
+    /// unit it selects was lowered.
+    pub class_model: ClassModel,
+    /// What each class a later file extends publishes by declaration identity, from the plan.
+    pub class_slots: HashMap<
+        krusty::ir::ClassId,
+        krusty::backend::class_tables::module_slots::PublishedClassSlots,
+    >,
+    /// The classes of this file another file of the module extends.
+    pub extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
 }
+
+pub(in crate::codegen) use module_abi::planned_class_slots;
 
 pub fn lower_file(
     input: FileInput<'_>,
@@ -265,25 +281,13 @@ pub fn lower_file(
         slot_plan,
         module_facts,
         laid_out,
+        class_model,
+        class_slots,
+        extended,
     } = input;
     if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
         program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
     }
-    let class_model = model::build(
-        ir,
-        value_classes,
-        slot_plan,
-        &mut dependency_interface_numbers.extended,
-        laid_out,
-        callables,
-    )?;
-    let extended = extended_elsewhere(
-        ir,
-        unit_kind,
-        module_facts,
-        classifiers,
-        dependency_signatures,
-    )?;
     let exported = module_abi::exported_classes(&class_model, &extended);
     // Another file calls a default-argument entry by the one symbol its identity names.
     if let Some(declaration) = ir.default_entries.keys().find(|&&declaration| {
@@ -338,6 +342,7 @@ pub fn lower_file(
         module_facts,
         laid_out,
         extended,
+        class_slots,
         exported,
         class_descriptors: Vec::new(),
         value_boxes: Vec::new(),
@@ -503,7 +508,7 @@ pub fn lower_file(
 /// link to find. Of a support unit's classes, the dependency classes the module plan numbers are
 /// the ones a source file extends: through a named class, or through the local class of an inline
 /// template a call expands there.
-fn extended_elsewhere(
+pub(super) fn extended_elsewhere(
     ir: &IrFile,
     unit_kind: krusty::backend::CheckedIrUnitKind,
     module_facts: &krusty::backend::BackendModuleFacts,
@@ -582,6 +587,11 @@ struct FileLowering<'a> {
     value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
     /// The classes of this file another file of the module extends.
     extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
+    /// What each class of `extended` publishes by declaration identity, as the plan numbered it.
+    class_slots: HashMap<
+        krusty::ir::ClassId,
+        krusty::backend::class_tables::module_slots::PublishedClassSlots,
+    >,
     /// The classes of `extended` and their superclasses here, whose table entries another file
     /// links by symbol.
     exported: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
@@ -990,6 +1000,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
+        let null_checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1016,6 +1027,7 @@ impl<'a> FileLowering<'a> {
                     handlers: Vec::new(),
                     propagate: None,
                     check_failures: check_failures::CheckFailures::default(),
+                    null_checks: dominated_null_checks::NullChecks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
@@ -1053,10 +1065,12 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
+                null_checks = std::mem::take(&mut body.null_checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
+        null_checks.drop_dominated(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
@@ -1231,6 +1245,8 @@ struct BodyLowering<'a, 'b, 'c> {
     propagate: Option<Block>,
     /// The blocks this frame's failed checks raise their exceptions in.
     check_failures: check_failures::CheckFailures,
+    /// The null tests this frame has emitted, for the pass that drops the dominated ones.
+    null_checks: dominated_null_checks::NullChecks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
@@ -1765,16 +1781,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.coerce(cond, Ty::Boolean)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(condition) = condition else {
-            return Err("a loop condition of no value".into());
-        };
-        self.builder
-            .ins()
-            .brif(condition, body_block, &[], exit, &[]);
+        self.branch_on(cond, body_block, exit)?;
         Ok(())
     }
 
@@ -1877,18 +1884,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.coerce(*condition, Ty::Boolean)?;
-                    if self.terminated {
-                        break;
-                    }
-                    let Some(condition) = condition else {
-                        return Err("a condition of no value".into());
-                    };
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(condition, then_block, &[], else_block, &[]);
+                    if !self.branch_on(*condition, then_block, else_block)? {
+                        break;
+                    }
                     self.continue_in(then_block);
                     self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
@@ -2965,6 +2965,7 @@ fn describe(node: &IrExpr) -> String {
 mod tests {
     use super::*;
     use cranelift_codegen::ir::ArgumentExtension;
+    use cranelift_codegen::settings::OptLevel;
 
     #[test]
     fn a_nullable_primitive_is_carried_as_a_reference() {
@@ -3006,6 +3007,14 @@ mod tests {
                 isa_for(target, true).unwrap().flags().enable_verifier(),
                 "{target}"
             );
+        }
+    }
+
+    #[test]
+    fn every_target_compiles_with_the_optimizer() {
+        for &target in NativeTarget::ALL {
+            let isa = isa_for(target, false).unwrap();
+            assert!(isa.flags().opt_level() == OptLevel::Speed, "{target}");
         }
     }
 }
