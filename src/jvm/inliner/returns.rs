@@ -146,10 +146,33 @@ fn drop_generated_return_landing(node: &mut MethodNode) {
     else {
         return;
     };
-    if matches!(node.nodes[landing], Node::Insn(Insn::Op(RETURN)))
-        && !is_marked_return(&node.nodes, landing)
+    if !matches!(node.nodes[landing], Node::Insn(Insn::Op(RETURN)))
+        || is_marked_return(&node.nodes, landing)
     {
-        node.nodes.remove(landing);
+        return;
+    }
+    // The jumps to that join are the lambda's early returns. kotlinc's inliner finds a return at
+    // each of them and replaces it with `nop; goto end`.
+    let joins: Vec<LabelId> = node.nodes[..landing]
+        .iter()
+        .rev()
+        .take_while(|entry| !matches!(entry, Node::Insn(_)))
+        .filter_map(|entry| match entry {
+            Node::Label(label) => Some(*label),
+            _ => None,
+        })
+        .collect();
+    node.nodes.remove(landing);
+    let mut at = 0;
+    while at < node.nodes.len() {
+        if matches!(
+            &node.nodes[at],
+            Node::Insn(Insn::Jump { op: GOTO, target }) if joins.contains(target)
+        ) {
+            node.nodes.insert(at, Node::Insn(Insn::Op(NOP)));
+            at += 1;
+        }
+        at += 1;
     }
 }
 
@@ -280,5 +303,34 @@ mod tests {
             1
         );
         assert_eq!(goto_ends(&node, end), 1);
+    }
+
+    /// An early return of a generated-landing lambda is a jump to the landing, and kotlinc's
+    /// inliner leaves `nop; goto end` for it.
+    #[test]
+    fn a_jump_to_the_generated_landing_keeps_the_nop_of_a_return() {
+        let mut node = MethodNode::new(0, "f", "()V");
+        let landing = node.new_label();
+        let end = node.new_label();
+        node.nodes = vec![
+            Node::Insn(Insn::Jump {
+                op: GOTO,
+                target: landing,
+            }),
+            Node::Label(landing),
+            Node::Insn(Insn::Op(RETURN)),
+            Node::Label(end),
+        ];
+        process_returns_dropping_generated_landing(&mut node, end);
+        assert_eq!(
+            node.instructions().cloned().collect::<Vec<_>>(),
+            vec![
+                Insn::Op(0x00),
+                Insn::Jump {
+                    op: GOTO,
+                    target: landing,
+                },
+            ]
+        );
     }
 }

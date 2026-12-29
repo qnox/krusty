@@ -924,18 +924,15 @@ impl Emitter<'_> {
                 return;
             }
         };
-        // A `Unit` labeled return (`return@let`, `return@outer`) breaks to the loop exit of the
-        // frame the return names. That exit is already `end`. Only the frame's synthetic trailing
-        // break falls through its closing brace instead of taking the exit.
-        let target = if brk {
-            label
-                .as_deref()
-                .and_then(|frame| self.unit_return_fallthrough(transfer, frame))
-                .unwrap_or(open.end)
-        } else {
-            open.cont
-        };
         self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
+        // A `Unit` frame's synthetic trailing break is where its body ends: kotlinc has no jump
+        // there, so the code falls into what follows the frame.
+        if self.is_trailing_unit_return(transfer) {
+            return;
+        }
+        // A `Unit` labeled return (`return@let`, `return@outer`) breaks to the loop exit of the
+        // frame the return names.
+        let target = if brk { open.end } else { open.cont };
         let transfer_line = inline_return.then(|| code.current_line()).flatten();
         let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if cleanup.survives {

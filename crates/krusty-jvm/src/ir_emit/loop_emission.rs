@@ -77,14 +77,13 @@ impl Emitter<'_> {
             entry_stack_height,
         });
         let trailing_unit_return = self.trailing_unit_return_break(body, label.as_deref());
-        // A `Unit` frame's labeled return keeps this loop exit. The exit is bound after the
-        // lambda's closing brace, and only the synthetic trailing break falls into the brace.
-        let brace_fallthrough = label.as_deref().and_then(|frame| {
-            self.defer_unit_frame_loop_end(frame, end)
-                .then(|| code.new_label())
-        });
-        if let (Some(frame), Some(trailing)) = (label.clone(), trailing_unit_return) {
-            self.enter_unit_return_frame(frame, trailing, brace_fallthrough);
+        // A `Unit` frame's labeled return keeps this loop exit, which is then bound after the
+        // lambda's closing brace.
+        let end_deferred = label
+            .as_deref()
+            .is_some_and(|frame| self.defer_unit_frame_loop_end(frame, end));
+        if let Some(trailing) = trailing_unit_return {
+            self.enter_unit_return_frame(trailing);
         }
         let enclosing_terminal_target = self.terminal_statement_target.replace(bottom);
         // A lowered `for` loop's body is a transparent scope (kotlinc's `IrComposite`): what it
@@ -171,7 +170,8 @@ impl Emitter<'_> {
                 self.block_depth -= 1;
                 self.restore_slot_scope(saved, code);
             }
-        } else {
+        } else if trailing_unit_return.is_none() {
+            // A `Unit` frame's body ends the frame: it is no loop, so it has no back edge.
             code.goto(start);
         }
         self.loop_stack.pop();
@@ -181,9 +181,7 @@ impl Emitter<'_> {
         {
             self.inline_returns.note_frame_exit(code.is_dead());
         }
-        if let Some(fallthrough) = brace_fallthrough {
-            self.bind(fallthrough, code);
-        } else {
+        if !end_deferred {
             self.bind(end, code);
         }
         code.mark_marker_end();
