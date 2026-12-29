@@ -392,7 +392,7 @@ fn local_classifier_inline_host_body_reports_errors_once() {
         &mut diagnostics,
     );
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let _census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert_single_unresolved_reference(&diagnostics, source, "missingValue", "LocalInlineHostDiag");
 }
 
@@ -439,7 +439,7 @@ fn local_classifier_inline_member_reports_errors_once() {
             &mut diagnostics,
         );
         assert!(analysis.streamed.is_some(), "{stem}: Pass 1 must finalize");
-        let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let _census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         assert_single_unresolved_reference(&diagnostics, source, "missingValue", stem);
     }
 
@@ -479,7 +479,7 @@ fn local_classifier_inline_member_reports_errors_once() {
             |_, _| {},
             &mut diagnostics,
         );
-        let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let _census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         assert_single_unresolved_reference(&diagnostics, source, "missingInline", stem);
     }
 }
