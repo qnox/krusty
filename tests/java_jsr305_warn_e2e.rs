@@ -668,3 +668,60 @@ fn a_lambda_parameter_keeps_the_mark_of_the_value_it_takes() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
+
+#[test]
+fn a_lambda_receiver_keeps_the_mark_of_the_value_it_takes() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        class Holder<T>(val value: T) { fun use(block: (T) -> Unit) = block(value) }\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        fun need(value: String) {}\n\
+        fun String?.orBlank() = 0\n\
+        \n\
+        fun receivers(part: String) {\n\
+        \x20   maybe().run { keep(length) }\n\
+        \x20   maybe().run { keep(this.length) }\n\
+        \x20   with(maybe()) { keep(substring(1)) }\n\
+        \x20   maybe().apply { keep(length) }\n\
+        \x20   maybe().run { need(this) }\n\
+        \x20   maybe().run { val typed: String = this }\n\
+        \x20   maybe().run { keep(this + part) }\n\
+        \x20   maybe().run { keep(this[0]) }\n\
+        \x20   maybe().run { keep(part in this) }\n\
+        \x20   maybe().run { for (c in this) {} }\n\
+        \x20   maybe().run { keep(\"$length\") }\n\
+        \x20   maybe().run { keep(::length) }\n\
+        \x20   maybe().run here@ { keep(this@here.length) }\n\
+        \x20   maybe().run { run { keep(length) } }\n\
+        \x20   maybe().run { listOf(part).forEach { keep(length + it.length) } }\n\
+        \x20   with(Holder(maybe())) { use { keep(it.length) } }\n\
+        \x20   with(maybe()) { keep(orBlank()) }\n\
+        \x20   with(maybe()) { if (this != null) keep(this.length) }\n\
+        \x20   with(maybe()) { if (this != null) keep(substring(1)) }\n\
+        \x20   with(maybe()) { keep(this?.length) }\n\
+        \x20   \"\".run { keep(length) }\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("10:24", "String?"),
+        unsafe_receiver("11:24", "String?"),
+        unsafe_receiver("12:26", "String?"),
+        unsafe_receiver("13:26", "String?"),
+        mismatch("14:24", "String?", "String"),
+        mismatch("15:39", "String?", "String"),
+        unsafe_receiver("16:24", "String?"),
+        unsafe_receiver("17:24", "String?"),
+        unsafe_receiver("18:32", "String?"),
+        unsafe_receiver("19:29", "String?"),
+        unsafe_receiver("20:26", "String?"),
+        unsafe_receiver("21:24", "String?"),
+        unsafe_receiver("22:30", "String?"),
+        unsafe_receiver("23:30", "String?"),
+        unsafe_receiver("24:47", "String?"),
+        unsafe_receiver("25:40", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
