@@ -14,12 +14,17 @@ const PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineFunctionReturnsFromLambda.kt");
 const NESTED_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineFunctionsNestedDeeply.kt");
+const ENCLOSING_LAMBDA_PROGRAM: &str = include_str!(
+    "box_regressions/multimodule/libraryInlineLambdaReturnsFromEnclosingInlineLambda.kt"
+);
 const IDENTITY_NULL_PROOF_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryIdentityNullTestProvesNonNull.kt");
 const OPEN_CLASS_DEFAULTS_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassLeavingDefaults.kt");
 const WHEN_OVER_VALUE_CLASS_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineWhenOverValueClassLambdaResults.kt");
+const SHARED_STDLIB_CALL_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/libraryAndProgramCallTheSameStdlibInlineFunction.kt");
 const FORWARDING_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassForwardingLambdas.kt");
 
@@ -47,6 +52,12 @@ fn deeply_nested_library_inline_calls_expand_from_serialized_inline_calls() {
 }
 
 #[test]
+fn a_return_from_a_lambda_nested_in_inline_calls_leaves_its_enclosing_lambda_in_serialized_inline_calls(
+) {
+    library_inline_returns_run(ENCLOSING_LAMBDA_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
 fn an_identity_null_test_proves_a_type_parameter_value_non_null_in_serialized_inline_calls() {
     library_inline_returns_run(IDENTITY_NULL_PROOF_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
 }
@@ -68,6 +79,11 @@ fn a_when_typed_by_a_type_parameter_over_value_class_arms_expands_from_serialize
         WHEN_OVER_VALUE_CLASS_PROGRAM,
         &["-Xklib-ir-inliner=disabled"],
     );
+}
+
+#[test]
+fn a_program_expands_a_stdlib_inline_call_a_library_body_also_makes() {
+    library_inline_returns_run(SHARED_STDLIB_CALL_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// Produce the program's library with `producer_arguments`, then compile and run its consumer

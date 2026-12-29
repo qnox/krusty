@@ -107,6 +107,50 @@ pub(super) fn emitted_dependency_callables(
         .collect())
 }
 
+/// The members `source` calls with arguments left out whose defaults a declaration owns, by the
+/// identity of that declaration: each is reached through the entry that fills the defaults in,
+/// then dispatches on the receiver, as kotlinc's caller-side module builds it from the defaults
+/// the KLIB declares.
+pub(super) fn omitted_default_members(
+    source: &CheckedIrFile<'_>,
+) -> Result<Vec<KlibDependencyCallable>, String> {
+    let mut members = Vec::new();
+    for expression in crate::ir::emitted_body_roots(&source.ir)
+        .into_iter()
+        .flat_map(|root| crate::ir::value_namespace_expressions(&source.ir, root))
+    {
+        let IrExpr::Call { callee, .. } = source.ir.expr(expression) else {
+            continue;
+        };
+        let Callee::External {
+            target,
+            default_provider,
+            defaults,
+            ..
+        } = &**callee
+        else {
+            continue;
+        };
+        if defaults.is_empty() {
+            continue;
+        }
+        let provider = source
+            .callables
+            .callable(default_provider.unwrap_or(*target))
+            .ok_or("a call omitting arguments has no frozen provider fact")?;
+        if !provider.is_member_function() {
+            continue;
+        }
+        let Some(identity) = provider.dependency_callable.clone() else {
+            continue;
+        };
+        if !members.contains(&identity) {
+            members.push(identity);
+        }
+    }
+    Ok(members)
+}
+
 /// The dependency interface members the classes of `ir` inherit with a body and do not override.
 /// A target that dispatches through interface records calls each of them from its class's record,
 /// so they are emitted uses even though no expression of the file calls them.
@@ -186,6 +230,9 @@ pub(super) struct ClosureRoots<'r, 'a> {
     /// The dependency members the emitted source calls through dispatch, which release the
     /// inherited defaults implementing them as a walked body's call does.
     pub(super) dispatched_calls: &'r HashSet<KlibDependencyCallable>,
+    /// The bodyless members whose omitted defaults the unit reaches through a forwarder: each is
+    /// declared like a callee, so lowering finds its frozen declaration.
+    pub(super) forwarded: &'r [KlibDependencyCallable],
 }
 
 /// Freeze declaration contracts along the exact producer graph before ordinary body lowering.
@@ -234,6 +281,25 @@ pub(super) fn declarations(
         dispatched_calls: roots.dispatched_calls,
         capabilities,
     };
+    // A forwarded member is called by the forwarder entry, never walked: its declaration is
+    // evidence the unit needs, as a class's declaration evidence is.
+    for member in roots.forwarded {
+        if !state.declared.insert(member.clone()) {
+            continue;
+        }
+        let provided = platform
+            .external_callable_by_dependency(member)
+            .ok_or_else(|| format!("a forwarded KLIB member has no provider: {member:?}"))?;
+        // An interface member is reached through the interface's own dispatch declaration.
+        let of_interface = provided
+            .1
+            .klib_body_callable()
+            .and_then(|callable| callable.class_contract())
+            .is_some_and(|class| class.kind == crate::libraries::TypeKind::Interface);
+        if !of_interface {
+            state.declarations.push(provided);
+        }
+    }
     // An object the emitted source reads as a value is materialized as one a body reads.
     for class in root_objects {
         walk_declared_instances(
@@ -429,6 +495,12 @@ pub(super) fn declarations(
                 crate::klib_lowering::declaring_class_constructors(bodies, &identity)
                     .into_iter()
                     .map(|constructor| (constructor, None)),
+            );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
             );
             read_values(
                 platform,
@@ -1186,9 +1258,14 @@ fn next_pending(
         let (released, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.inherited_defaults)
             .into_iter()
             .partition(|(default, _)| {
-                default.implemented.iter().any(|callee| {
-                    visited.contains(callee) || state.dispatched_calls.contains(callee)
-                })
+                // A call of the default's own declaration reaches it as well: `implemented` lists
+                // the declarations it overrides, and an instance whose class inherits it answers
+                // a call named by the declaring interface from its record.
+                std::iter::once(&default.body)
+                    .chain(&default.implemented)
+                    .any(|callee| {
+                        visited.contains(callee) || state.dispatched_calls.contains(callee)
+                    })
             });
         state.inherited_defaults = waiting;
         if released.is_empty() {
