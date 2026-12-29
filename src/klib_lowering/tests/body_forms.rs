@@ -2403,7 +2403,7 @@ fn stdlib_range_literal_negation_lowers_past_the_membership() {
     let libraries = stdlib(&root);
     let fact = frozen_function(&libraries, "kotlin/text", "checkRadix", None, &[Ty::Int]);
     let callable = fact.klib_body_callable().expect("signed");
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -2453,7 +2453,7 @@ fn stdlib_range_literal_membership_is_a_bounds_comparison_after_realization() {
     // A target laying out `CharRange` itself, as Native and Wasm do: the range operator is the
     // construction checked FIR lowers a source `a..b` to.
     let represents_every_classifier = |_: crate::types::TypeName| true;
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [callable],

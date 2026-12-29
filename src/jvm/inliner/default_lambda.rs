@@ -285,8 +285,8 @@ fn parameter_assignments(
         }
         expected_slot += descriptors::size(parameter) as u16;
         fields.push(CapturedField {
-            name: name.clone(),
-            desc: desc.clone(),
+            name: name.to_string(),
+            desc: desc.to_string(),
         });
     }
     if !matches!(instructions.next(), Some(Insn::Var { op: ALOAD, slot: 0 })) {

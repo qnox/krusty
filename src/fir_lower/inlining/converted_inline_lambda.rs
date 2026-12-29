@@ -756,23 +756,23 @@ mod tests {
         }));
     }
 
+    /// kotlinc inlines the adapted reference of a converted value as it does a literal: the
+    /// inlined `test` invokes `g` itself and declares no adapter class.
     #[test]
-    fn a_function_value_keeps_its_suspend_conversion() {
+    fn a_suspend_converted_function_value_is_invoked_in_place() {
         let ir = lower(
             "suspend inline fun foo(f: suspend () -> String) = f()\n\
              suspend fun test(g: () -> String): String = foo(g)\n",
-            "SuspendConversionValueKeepsCarrier",
+            "SuspendConversionValueInPlace",
         );
         let test = function_body(&ir, "test");
-        assert!(subtree_contains(&ir, test, &|expression| {
-            matches!(
-                expression,
-                IrExpr::CallableReference(reference)
-                    if matches!(
-                        reference.target,
-                        IrCallableReferenceTarget::FunctionValueConversion { .. }
-                    )
-            )
-        }));
+        assert!(!subtree_contains(&ir, test, &|expression| matches!(
+            expression,
+            IrExpr::CallableReference(_) | IrExpr::Lambda { .. }
+        )));
+        assert!(subtree_contains(&ir, test, &|expression| matches!(
+            expression,
+            IrExpr::InvokeFunction { .. }
+        )));
     }
 }

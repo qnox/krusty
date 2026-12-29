@@ -8,7 +8,7 @@ use crate::types::TypeName;
 /// `noinline`/`vararg`/`recv_fun`/`nullable`/`suspend_fun`/`has_type_facts`/`no_infer` bytes into one. Read through
 /// the `MetaValueParam` accessors of the same names; built with the `with_*` chain. Headroom for
 /// their accessors below.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MvpFlags(u16);
 
 impl MvpFlags {
@@ -83,7 +83,7 @@ impl MvpFlags {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct MetaValueParam {
     pub ty: Option<TypeName>,
     pub name: String,
