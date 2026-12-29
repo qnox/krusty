@@ -240,7 +240,6 @@ delegation/delegationByIfExpr.kt
 delegation/delegationComplex.kt
 delegation/delegationToIntersectionType.kt
 delegation/delegationToIntersectionType3.kt
-delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
 diagnostics/functions/tailRecursion/kt47084_lambdaInDefaultArgument.kt
