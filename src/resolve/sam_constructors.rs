@@ -477,10 +477,11 @@ fn infer_application(
         // the interface, it can take the bounds of the parameter it stands for.
         Some(alias) => (
             alias.open.clone(),
-            alias
-                .bounded
-                .then(|| alias.open_formal_bounds(&classifier.type_param_bounds))
-                .unwrap_or_default(),
+            if alias.bounded {
+                alias.open_formal_bounds(&classifier.type_param_bounds)
+            } else {
+                Vec::new()
+            },
             Vec::new(),
         ),
         None => (
