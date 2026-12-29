@@ -5,15 +5,15 @@
 //! the body reads itself, where it first reads them: `prefix + count` in a member captures `this`
 //! first, `count + prefix` captures `count` first, and `if (length > 0) "" + count + prefix` in a
 //! member extension takes the extension receiver, then `count`, then `this`. After those come the
-//! captures of each nested lambda, called local function and created anonymous object, in the
-//! order the body meets them and each in that callee's own order: `plainIt { prefix } + count`
+//! captures of each nested lambda, called local function, created anonymous object and
+//! constructed local class, in the order the body meets them and each in that callee's own order: `plainIt { prefix } + count`
 //! captures `count`, then `this`.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use super::{
-    DeclarationId, FirBody, FirCaptureSource, FirExprKind, FirStatementKind, LocalCallableId,
-    OriginStore,
+    DeclarationId, FirBody, FirCaptureSource, FirExprId, FirExprKind, FirStatementKind,
+    LocalCallableId, OriginStore,
 };
 use crate::fir::FirLocalClassCaptureSource;
 
@@ -116,8 +116,8 @@ struct Closure {
     includes: Vec<Include>,
 }
 
-/// A closure a body meets: a nested or called lifted callable, or an anonymous object, whose
-/// captures are already final in its own order.
+/// A closure a body meets: a nested or called lifted callable, or an anonymous object or local
+/// class, whose captures are already final in its own order.
 enum Include {
     Callable(usize),
     Object(Vec<CaptureKey>),
@@ -211,45 +211,71 @@ fn closure_of(
             .and_then(|scope| scopes[scope].get(callable))
             .copied()
     };
+    let read_key = |kind: &FirExprKind| match kind {
+        FirExprKind::CapturedValueRead {
+            enclosing_depth,
+            source,
+        }
+        | FirExprKind::CapturedValueWrite {
+            enclosing_depth,
+            source,
+            ..
+        } => Some(CaptureKey::Value {
+            supplier: supplier(*enclosing_depth)?,
+            source: FirCaptureSource::Value(*source),
+        }),
+        FirExprKind::CapturedImplicitReceiver {
+            enclosing_depth,
+            current,
+            depth,
+            path,
+        } => Some(CaptureKey::Receiver {
+            supplier: supplier(*enclosing_depth)?,
+            current: *current,
+            depth: *depth,
+            path: path.clone(),
+        }),
+        _ => None,
+    };
+    // A local class declared outside this body takes its captures as operands of the
+    // construction: those reads are the class's closure, not ones the source writes here.
+    let operands = body
+        .expressions
+        .iter()
+        .filter_map(|expression| match &expression.kind {
+            FirExprKind::ConstructorCall(call) => call.external_capture_arguments.as_deref(),
+            _ => None,
+        })
+        .flatten()
+        .map(|argument| argument.value)
+        .collect::<HashSet<_>>();
     let mut reads = Vec::new();
     let mut includes = Vec::new();
-    for expression in &body.expressions {
+    for (raw, expression) in body.expressions.iter().enumerate() {
         let Some(position) = origins
             .source_span(expression.origin)
             .map(|(_, span)| span.lo)
         else {
             continue;
         };
+        let id = FirExprId::from_raw(index(raw));
+        if let Some(key) = read_key(&expression.kind) {
+            if !operands.contains(&id) {
+                reads.push((position, key));
+            }
+            continue;
+        }
         match &expression.kind {
-            FirExprKind::CapturedValueRead {
-                enclosing_depth,
-                source,
-            }
-            | FirExprKind::CapturedValueWrite {
-                enclosing_depth,
-                source,
-                ..
-            } => {
-                if let Some(supplier) = supplier(*enclosing_depth) {
-                    let source = FirCaptureSource::Value(*source);
-                    reads.push((position, CaptureKey::Value { supplier, source }));
-                }
-            }
-            FirExprKind::CapturedImplicitReceiver {
-                enclosing_depth,
-                current,
-                depth,
-                path,
-            } => {
-                if let Some(supplier) = supplier(*enclosing_depth) {
-                    let key = CaptureKey::Receiver {
-                        supplier,
-                        current: *current,
-                        depth: *depth,
-                        path: path.clone(),
-                    };
-                    reads.push((position, key));
-                }
+            FirExprKind::ConstructorCall(call) => {
+                let keys = call
+                    .external_capture_arguments
+                    .iter()
+                    .flat_map(|arguments| arguments.iter())
+                    .filter_map(|argument| {
+                        read_key(&body.expressions[argument.value.raw() as usize].kind)
+                    })
+                    .collect();
+                includes.push((position, Include::Object(keys)));
             }
             FirExprKind::LocalCall { target, .. }
             | FirExprKind::LocalCallableReference { target, .. } => {

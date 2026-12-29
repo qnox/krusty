@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -1765,12 +1765,6 @@ impl super::Emitter<'_> {
                 if self.has_retained_mapped_inline_unit_line(e) {
                     self.mark_expression_start(e, code);
                     code.nop();
-                } else if self.transformer_owns_method()
-                    && self.has_retained_inline_unit_without_line(e)
-                {
-                    // A nested inline call's unit, in a body the coroutine transformer builds,
-                    // takes its line from the lines around it and keeps the `nop` closing the call.
-                    code.nop();
                 }
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
@@ -1841,19 +1835,13 @@ impl super::Emitter<'_> {
                     }
                     _ => {
                         // kotlinc declares the checked value's temporary before evaluating it, so
-                        // the locals the operand allocates sit above that slot. A checked
-                        // extension receiver declares none.
-                        let reserved = matches!(
-                            check,
-                            NullCheck::Named {
-                                site: NullCheckSite::Value,
-                                ..
-                            }
-                        )
-                        .then(|| {
-                            self.frame
-                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
-                        });
+                        // the locals the operand allocates sit above that slot.
+                        let reserved = (matches!(check, NullCheck::Named { .. })
+                            && self.receivers_ahead_evaluating == 0)
+                            .then(|| {
+                                self.frame
+                                    .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                            });
                         self.emit_value(*operand, code);
                         if let Some(reserved) = reserved {
                             self.frame.leave_temp(reserved);

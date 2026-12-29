@@ -142,6 +142,17 @@ impl Checker<'_> {
         true
     }
 
+    /// A value argument of a parameter whose declaration rejects `null`. The call may bind a type
+    /// parameter to a platform type (`T : Any` bound to `String!`), but the declaration still takes
+    /// a checked value, so the check is against the non-null face of the bound parameter.
+    pub(super) fn narrow_platform_argument(&mut self, expected: Ty, argument: ExprId) {
+        self.narrow_platform_value(
+            expected.platform_lower_bound(),
+            argument,
+            PlatformNarrowing::Argument,
+        );
+    }
+
     /// The value of a `return` in expression position (`x ?: return java()`) leaving the
     /// function: typed against the declared result, and a platform value is committed to it as a
     /// return statement commits one.
