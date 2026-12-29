@@ -356,6 +356,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// `cinterop -Xccall-mode direct` marks every function a header defines with a body as having
+    /// no callable symbol ("defined in a header file"), `extern inline` ones included. Only
+    /// internal linkage leaves a function without a symbol: an `extern inline` function (glibc's
+    /// `stat`) is still defined by the C library the program links, and a program calls it by that
+    /// symbol, as it does through the stock platform libraries.
+    NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
@@ -914,6 +925,17 @@ quirks! {
     /// krusty's Native runtime walks the collection until its iterator ends, and the copying
     /// constructor asks the size once.
     ArrayListAddAllAsksItsArgumentsSize {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native keeps the box a boxed `Int` came in when it is added to a list, so reading it
+    /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
+    /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
+    /// that was added is not the box that comes back. Kotlin promises nothing about the identity
+    /// of a boxed number.
+    NativeListKeepsBoxedInts {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,

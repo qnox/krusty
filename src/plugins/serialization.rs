@@ -720,7 +720,22 @@ fn decode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
         return None;
     }
     let fq = ty.kotlin_class_internal()?;
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "decodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)B",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "decodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)S",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "decodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)C",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "decodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)I",
@@ -781,7 +796,22 @@ fn encode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
     }
     let fq = ty.kotlin_class_internal()?;
     let d = "Lkotlinx/serialization/descriptors/SerialDescriptor;";
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "encodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IB)V",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "encodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IS)V",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "encodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IC)V",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "encodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;II)V",
