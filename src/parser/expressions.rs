@@ -468,12 +468,25 @@ impl Parser<'_> {
                 // infix functions and parse as such here (`a until b` → `a.until(b)`); the `for`/`in`
                 // forms recognize them separately before reaching this point.
                 let is_soft_kw = matches!(name, "is" | "as" | "in");
-                let next_starts_expr = self.infix_operand_follows();
+                // A label after an operand is no label: kotlinc reads the identifier as the
+                // operation reference and reports the `@` that follows it.
+                let label_follows = self.at_label_definition_at(self.i);
+                let next_starts_expr = label_follows || self.infix_operand_follows();
                 if !is_soft_kw && next_starts_expr {
                     let name = name.to_string();
                     let lspan = self.file.expr_spans[lhs.0 as usize];
                     let name_span = self.tok().span;
                     self.bump(); // infix function name
+                    if label_follows {
+                        // `a l@ b`: the identifier is the operation reference and the `@` after it
+                        // opens an annotation that names nothing.
+                        let at = self.tok().span;
+                        self.file.recovered_syntax_errors.push((
+                            at,
+                            "Syntax error: Expected annotation identifier after '@'.",
+                        ));
+                        self.bump(); // '@'
+                    }
                     self.skip_semicolons();
                     self.relabel_left_operand(label_mark, Some(&name));
                     // operand binds at additive precedence or tighter

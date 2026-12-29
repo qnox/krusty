@@ -1650,6 +1650,9 @@ pub struct File {
     /// and is discarded with the active body AST after checking.
     pub statement_annotations: crate::fx_hash::HashMap<StmtId, Vec<UseSiteAnnotation>>,
     pub expression_annotations: crate::fx_hash::HashMap<ExprId, Vec<UseSiteAnnotation>>,
+    /// Grammar errors after which kotlinc's parser still builds the whole tree, so the frontend
+    /// goes on to check it and reports the semantic errors beside them.
+    pub recovered_syntax_errors: Vec<(Span, &'static str)>,
     /// Number of source lines, including a final empty line after a trailing newline.
     pub source_line_count: u32,
     pub decls: Vec<DeclId>,
