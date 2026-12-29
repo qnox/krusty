@@ -335,7 +335,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(());
         }
         let is_null = self.is_null(receiver);
-        self.fail_if(is_null, CheckFailure::NullReceiver, &[])
+        let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
+        self.null_checks.record(branch, receiver, passed);
+        Ok(())
     }
 
     /// The receiver of a member access, evaluated to a reference.

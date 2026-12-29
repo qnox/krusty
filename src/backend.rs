@@ -142,6 +142,8 @@ pub struct CheckedIrFile<'a> {
     /// The compiler plugins have realized what they declared at the handoff and rewritten this
     /// file's bodies. A file is realized once, by whichever consumer needs the realized IR first.
     pub(crate) plugins_realized: bool,
+    /// Set once safe-call equalities have taken their guarded form.
+    pub(crate) safe_call_equalities_folded: bool,
 }
 
 impl<'a> CheckedIrFile<'a> {
@@ -158,6 +160,16 @@ impl<'a> CheckedIrFile<'a> {
             self.module_name,
             &self.classifiers,
         );
+    }
+
+    /// Fold each equality with a safe-call operand into the call's null guard, so a null receiver
+    /// short-circuits the other operand. This runs after compiler plugins, which see the comparison
+    /// as written, and before anything normalizes the order operands are evaluated in. Both the
+    /// common preparation and the emission handoff ask for it; the first one does it.
+    pub(crate) fn fold_safe_call_equalities(&mut self) {
+        if !std::mem::replace(&mut self.safe_call_equalities_folded, true) {
+            self.ir.fold_safe_call_equalities();
+        }
     }
 
     /// The source file (by index into the module's sources) and span a checked node came from.
@@ -194,6 +206,7 @@ impl<'a> CheckedIrFile<'a> {
             stems: meta.stems,
             origins: meta.origins,
             plugins_realized: false,
+            safe_call_equalities_folded: false,
         }
     }
 }
@@ -459,6 +472,18 @@ pub trait Backend: Sync {
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
+
+    /// Plan a dependency support unit's classes (layouts, slots, interface numbers) before the
+    /// support units its bodies select are lowered, so those units read the plan instead of
+    /// waiting for this unit's object. The plan is made once: [`Backend::lower_ir_file`] of the
+    /// same unit consumes it. A backend whose units do not read each other's layouts plans nothing.
+    fn plan_dependency_unit(
+        &self,
+        _file: &mut CheckedIrFile<'_>,
+        _state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) {
+    }
 
     /// The state one source file lowers against on its own, for a backend whose files are
     /// independent: lowering a file reads what the module fixed before its first file and never
