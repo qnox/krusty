@@ -27,7 +27,7 @@ impl IrFile {
     /// and completed its declaration signature. Targets only realize the selected tests.
     pub(crate) fn record_function_bridge_parameters(
         &mut self,
-        classifiers: &dyn crate::backend::BackendClassifierSource,
+        classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
     ) {
         let adapters = self.function_value_adapters();
         self.function_bridge_parameters = with_declarations(classifiers, |declarations| {
@@ -73,7 +73,7 @@ impl IrFile {
     /// test a function value's entry makes.
     fn override_entry_test(
         &self,
-        classifiers: &dyn crate::backend::BackendClassifierSource,
+        classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
         function: Option<FunId>,
         parameter: Ty,
     ) -> Option<Ty> {
@@ -98,7 +98,7 @@ impl IrFile {
     /// result instead of throwing.
     pub fn override_bridge_checks(
         &self,
-        classifiers: &dyn crate::backend::BackendClassifierSource,
+        classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
         edge: &super::IrFunctionOverride,
         function: Option<FunId>,
     ) -> Vec<BridgeArgumentCheck> {
@@ -133,7 +133,7 @@ impl IrFile {
     /// `null`, `-1`) instead of casting it: the edge's recorded collection barrier, or a member of
     /// a mapped collection classifier that has one.
     pub fn special_collection_bridge(
-        classifiers: &dyn crate::backend::BackendClassifierSource,
+        classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
         edge: &super::IrFunctionOverride,
     ) -> bool {
         edge.collection_barrier.is_some()
@@ -157,7 +157,7 @@ impl IrFile {
 }
 
 fn with_declarations<R>(
-    classifiers: &dyn crate::backend::BackendClassifierSource,
+    classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
     use_declarations: impl FnOnce(&ReifiedDeclarations<'_>) -> R,
 ) -> R {
     let declarations = ReifiedDeclarations {
@@ -218,7 +218,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::backend::{BackendClassifierFact, BackendClassifierSource};
+    use crate::classifier_facts::{BackendClassifierFact, BackendClassifierSource};
     use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
     use crate::ir::{IrFunction, IrFunctionOverride};
     use crate::libraries::{CollectionBarrier, CollectionBarrierOutcome};
