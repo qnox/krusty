@@ -7,6 +7,7 @@ mod annotation_kclass;
 mod anonymous_context_labels;
 mod array_casts;
 pub mod backend;
+mod barrier_argument_checks;
 mod bridge_adaptations;
 pub mod bridges;
 mod builtin_member_operations;
