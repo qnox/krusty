@@ -1133,6 +1133,8 @@ impl Emitter<'_> {
             }
             let outer_cast =
                 std::mem::replace(&mut self.inline_only_operand_cast, target.inline_only);
+            let ahead = supplies[index] == Supply::StoredAhead;
+            self.receivers_ahead_evaluating += u32::from(ahead);
             self.emit_call_operand(
                 call_expression,
                 leading_non_argument_operands,
@@ -1142,6 +1144,7 @@ impl Emitter<'_> {
                 code,
             );
             self.inline_only_operand_cast = outer_cast;
+            self.receivers_ahead_evaluating -= u32::from(ahead);
             if index < leading_non_argument_operands {
                 self.cast_dispatch_receiver(args[index], physical[index], code);
             }
@@ -1576,8 +1579,38 @@ impl Emitter<'_> {
         let parameter_slot = physical.iter().take(index).map(|ty| slot_words(*ty)).sum();
         target.inline_only
             && extension_receiver
-            && krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, call.args[index])
+            && self.operand_runs_extension_receiver_assertion(call.args[index])
             && inliner::loads_local_repeatedly(callee, parameter_slot)
+    }
+
+    /// Whether evaluating `operand` runs kotlinc's implicit not-null assertion over an extension
+    /// receiver outside any inline call. An inline call inside the operand stores its own
+    /// arguments, the checked receiver among them, at its own slots and hands them back, so the
+    /// assertion does not move the slot of the enclosing call's argument.
+    pub(super) fn operand_runs_extension_receiver_assertion(&self, operand: u32) -> bool {
+        if matches!(
+            self.ir.expr(operand),
+            IrExpr::NotNullAssert { check, .. } if check.guards_extension_receiver()
+        ) {
+            return true;
+        }
+        if self.runs_inline_body(operand) {
+            return false;
+        }
+        let mut found = false;
+        krusty::ir::for_each_child(&self.ir.exprs, operand, &mut |child| {
+            found = found || self.operand_runs_extension_receiver_assertion(child);
+        });
+        found
+    }
+
+    fn runs_inline_body(&self, call: u32) -> bool {
+        self.ir.compiled_inline_call(call).is_some()
+            || matches!(
+                self.ir.expr(call),
+                IrExpr::Call { callee, .. }
+                    if matches!(&**callee, Callee::Static { inline, .. } if *inline != krusty::libraries::InlineKind::None)
+            )
     }
 
     fn is_extension_receiver_argument(

@@ -70,6 +70,7 @@ pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow};
 mod host_imports;
 pub use checked_bodies::{IrCheckedClassInitializer, IrCheckedConstructorBody};
 mod known_call_expansion;
+mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{
@@ -135,6 +136,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -1111,7 +1113,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
