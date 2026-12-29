@@ -136,6 +136,7 @@ pub(super) fn unboxed_property_comparison(
     let operand = Operand {
         nullable,
         unboxed: true,
+        arrives_boxed: false,
         ty: Ty::nullable(carrier),
     };
     let comparison = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, left, right));
