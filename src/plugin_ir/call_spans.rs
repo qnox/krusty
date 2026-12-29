@@ -186,6 +186,23 @@ fn edge_children(file: &File, id: ExprId) -> (Option<ExprId>, Option<ExprId>) {
             };
             (left, args.last().copied())
         }
+        // `value in container` is `container.contains(value)`: the value is written first.
+        Expr::Call { callee, args } if file.operator_token_spans.contains_key(&id.0) => {
+            match file.expr(*callee) {
+                Expr::Member { receiver, name } if name == "contains" => {
+                    (args.first().copied(), Some(*receiver))
+                }
+                _ => (None, None),
+            }
+        }
+        // The `not` that `!in` wrote shares its operator with the call, and starts where it does.
+        Expr::Unary { operand, .. }
+            if file.operator_token_spans.contains_key(&id.0)
+                && file.operator_token_spans.get(&id.0)
+                    == file.operator_token_spans.get(&operand.0) =>
+        {
+            (Some(*operand), Some(*operand))
+        }
         Expr::Unary { operand, .. } => (None, Some(*operand)),
         Expr::NotNull { operand } | Expr::Is { operand, .. } | Expr::As { operand, .. } => {
             (Some(*operand), None)

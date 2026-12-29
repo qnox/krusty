@@ -10,6 +10,16 @@ fun missing(bag: Bag, value: Int): Boolean = value !in bag
 
 fun substring(text: String): Boolean = "a" in text
 
+fun grouped(bag: Bag, value: Int): Boolean = (value) in (bag)
+
+fun groupedMissing(bag: Bag, value: Int): Boolean = (value) !in (bag)
+
+fun groupedBucket(bag: Bag, value: Int): Int = when (value) {
+    in (bag) -> 1
+    !in (bag) -> 2
+    else -> 3
+}
+
 fun bucket(bag: Bag, value: Int): String = when (value) {
     in bag -> "bag"
     !in bag -> "none"
