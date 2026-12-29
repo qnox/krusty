@@ -10,6 +10,7 @@
 //! The outermost type of an `is`/`as` target may be written bare (`x is Box`): its arguments come
 //! from the operand's type, so only the arguments nested inside it are checked here.
 
+use super::expression_qualifiers::QualifierBinding;
 use super::{candidate_display, function_type_ref_shape, Checker, ExprId};
 use crate::ast::TypeRef;
 use crate::diag::{names, NamedMessage, Span};
@@ -87,6 +88,71 @@ impl Checker<'_> {
             span,
             wrong_type_argument_count_message(expected, declaration),
         );
+    }
+}
+
+impl Checker<'_> {
+    /// Report the first segment of a callable reference's left side whose type argument count is
+    /// wrong: written arguments must match the segment's own parameters, and a segment enclosing an
+    /// inner class cannot be left bare when a later one writes arguments. Returns whether it
+    /// reported.
+    pub(super) fn report_reference_chain_arity(
+        &mut self,
+        segments: &[(ExprId, QualifierBinding, bool)],
+    ) -> bool {
+        let written = |checker: &Self, segment: ExprId| {
+            checker
+                .file
+                .call_type_args
+                .get(&segment.0)
+                .map_or(0, |list| list.arguments.len())
+        };
+        // A typealias applies its own parameters, which the alias application checks.
+        let classifier = |checker: &Self, index: usize| match segments.get(index) {
+            Some(&(_, QualifierBinding::Classifier(internal), false)) => {
+                let internal = checker.libraries.canonical_source_type_name(internal);
+                checker
+                    .fed_source()
+                    .classifier(internal)
+                    .map(|declaration| (internal, declaration))
+            }
+            _ => None,
+        };
+        for (index, &(segment, ..)) in segments.iter().enumerate() {
+            let Some((internal, declaration)) = classifier(self, index) else {
+                continue;
+            };
+            let count = written(self, segment);
+            let expected = declaration.own_type_parameter_count;
+            if count == expected {
+                continue;
+            }
+            if count == 0 {
+                let encloses_inner = classifier(self, index + 1)
+                    .is_some_and(|(_, next)| next.outer_instance.is_some());
+                let later_written = segments[index + 1..]
+                    .iter()
+                    .any(|&(later, ..)| written(self, later) > 0);
+                if !encloses_inner || !later_written {
+                    continue;
+                }
+            }
+            let list = self.file.call_type_args.get(&segment.0);
+            let span = list.map_or(self.file.expr_spans[segment.0 as usize], |list| list.span);
+            // The written name: a local class's identity does not carry it.
+            let name = match self.file.expr(segment) {
+                crate::ast::Expr::Name(name) | crate::ast::Expr::Member { name, .. } => name,
+                _ => internal.nested_segment_ref(),
+            };
+            let display = candidate_display::classifier_header_display(name, &declaration);
+            report_wrong_type_argument_count(
+                self.diags,
+                span,
+                wrong_type_argument_count_message(expected, &display),
+            );
+            return true;
+        }
+        false
     }
 }
 

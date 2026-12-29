@@ -156,50 +156,45 @@ impl Checker<'_> {
             Expr::CallableRef { name, .. } if name == "class"
         );
 
+        // Every segment is bound before any of them is applied: a chain with a wrong type
+        // argument count is reported once and none of its segments is applied.
         let root = self.qualifier_root_step(scope, Some(*root_expression), root_name)?;
-        let (mut prefix, root_alias) = (root.resolved, root.alias);
-        if let Some(binding) = QualifierBinding::of(prefix) {
-            bound.push((*root_expression, binding, root_alias.is_some()));
-        }
-        let (mut applied_parent, mut final_class_literal_arguments_checked) =
-            match (prefix, root_alias) {
-                (ResolvedQualifier::Classifier(internal), alias) => {
-                    let (applied, checked) = self.applied_callable_ref_classifier(
-                        scope,
-                        AppliedCallableRefSegment {
-                            expression: *root_expression,
-                            internal,
-                            display_name: root_name,
-                            alias,
-                            bound_outer: None,
-                        },
-                        diagnostic_site,
-                        class_literal,
-                    );
-                    (Some(applied), checked)
-                }
-                (ResolvedQualifier::Package(_) | ResolvedQualifier::Value, _) => (None, false),
-            };
-
+        let mut prefix = root.resolved;
+        let mut steps = vec![(*root_expression, root_name, prefix, root.alias)];
+        let mut failed = None;
         for (segment_expression, segment) in segments.iter().skip(1) {
             // The ordinary qualifier step continues the chain with the classifier as written: a
             // JDK class a Kotlin classifier maps onto (`java.lang.String`) keeps its own statics.
             // Only the applied type reads the mapped Kotlin declaration.
-            let step = self.qualifier_step(prefix, Some(*segment_expression), segment)?;
-            let selected_alias = step.alias;
-            prefix = step.resolved;
-            if let Some(binding) = QualifierBinding::of(prefix) {
-                bound.push((*segment_expression, binding, selected_alias.is_some()));
+            match self.qualifier_step(prefix, Some(*segment_expression), segment) {
+                Ok(step) => {
+                    prefix = step.resolved;
+                    steps.push((*segment_expression, segment, prefix, step.alias));
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
             }
-            let (next_applied, checked) = match prefix {
+        }
+        bound.extend(steps.iter().filter_map(|(segment, _, resolved, alias)| {
+            QualifierBinding::of(*resolved).map(|binding| (*segment, binding, alias.is_some()))
+        }));
+        let miscounted = !class_literal && self.report_reference_chain_arity(bound);
+
+        let mut applied_parent = None;
+        let mut final_class_literal_arguments_checked = false;
+        for (segment_expression, segment, resolved, alias) in steps {
+            let (next_applied, checked) = match resolved {
+                ResolvedQualifier::Classifier(_) if miscounted => (Some(Ty::Error), false),
                 ResolvedQualifier::Classifier(internal) => {
                     let (applied, checked) = self.applied_callable_ref_classifier(
                         scope,
                         AppliedCallableRefSegment {
-                            expression: *segment_expression,
+                            expression: segment_expression,
                             internal,
                             display_name: segment,
-                            alias: selected_alias,
+                            alias,
                             bound_outer: applied_parent,
                         },
                         diagnostic_site,
@@ -211,6 +206,9 @@ impl Checker<'_> {
             };
             applied_parent = next_applied;
             final_class_literal_arguments_checked = checked;
+        }
+        if let Some(error) = failed {
+            return Err(error);
         }
 
         match (prefix, applied_parent) {

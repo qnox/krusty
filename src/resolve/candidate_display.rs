@@ -424,6 +424,14 @@ pub(super) fn classifier_access_display_from_shape(
     internal: TypeName,
     shape: &crate::libraries::LibraryType,
 ) -> String {
+    classifier_header_display(internal.nested_segment_ref(), shape)
+}
+
+/// [`classifier_access_display_from_shape`] for a classifier shown as `name`.
+pub(super) fn classifier_header_display(
+    name: &str,
+    shape: &crate::libraries::LibraryType,
+) -> String {
     let kind = match shape.kind {
         crate::libraries::TypeKind::Class => "class",
         crate::libraries::TypeKind::Interface => "interface",
@@ -448,31 +456,34 @@ pub(super) fn classifier_access_display_from_shape(
     } else {
         format!(" : {}", supertypes.join(", "))
     };
-    let own_type_parameters = shape
+    // kotlinc lists a classifier's own parameters, then each one it captures as `Outer(X)`.
+    let parameters = shape
         .type_params
         .iter()
         .zip(shape.type_param_variances.iter())
-        .take(shape.own_type_parameter_count)
-        .map(|(name, variance)| {
+        .enumerate()
+        .map(|(index, (name, variance))| {
+            let name = crate::types::type_parameter_source_name(name);
+            if index >= shape.own_type_parameter_count {
+                return format!("Outer({name})");
+            }
             let variance = match variance {
                 crate::types::TypeVariance::Invariant => "",
                 crate::types::TypeVariance::In => "in ",
                 crate::types::TypeVariance::Out => "out ",
             };
-            format!(
-                "{variance}{}",
-                crate::types::type_parameter_source_name(name)
-            )
+            format!("{variance}{name}")
         })
         .collect::<Vec<_>>();
-    let type_parameters = if own_type_parameters.is_empty() {
+    let type_parameters = if parameters.is_empty() {
         String::new()
     } else {
-        format!("<{}>", own_type_parameters.join(", "))
+        format!("<{}>", parameters.join(", "))
     };
-    format!(
-        "{} {}{type_parameters}{supertypes}",
-        kind,
-        internal.nested_segment_ref()
-    )
+    let inner = if shape.outer_instance.is_some() {
+        "inner "
+    } else {
+        ""
+    };
+    format!("{inner}{kind} {name}{type_parameters}{supertypes}")
 }
