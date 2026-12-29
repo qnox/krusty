@@ -232,6 +232,29 @@ impl Emitter<'_> {
                 && self.ir.physical_type(checked).is_some())
     }
 
+    /// The generic call whose erased reference slot `expression` reads as a scalar.
+    pub(super) fn scalar_read_of_erased_call(
+        &self,
+        expression: krusty::ir::ExprId,
+    ) -> Option<krusty::ir::ExprId> {
+        match self.ir.expr(expression) {
+            krusty::ir::IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if self.is_call_result_boundary(expression, *arg)
+                && self
+                    .ir
+                    .physical_type(*arg)
+                    .is_some_and(|slot| ir_ty_to_jvm(&slot).is_reference())
+                && !ir_ty_to_jvm(&self.value_ty(expression)).is_reference() =>
+            {
+                Some(*arg)
+            }
+            _ => None,
+        }
+    }
+
     /// The value beneath every null assertion over `expression`: the slot those checks read.
     fn asserted_value(&self, mut expression: krusty::ir::ExprId) -> krusty::ir::ExprId {
         while let IrExpr::NotNullAssert { operand, .. } = self.ir.expr(expression) {
