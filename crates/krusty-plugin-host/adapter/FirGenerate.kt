@@ -23,7 +23,6 @@ import org.jetbrains.kotlin.fir.declarations.FirRegularClass
 import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.declarations.FirOuterClassTypeParameterRef
 import org.jetbrains.kotlin.fir.declarations.builder.buildFile
-import org.jetbrains.kotlin.fir.expressions.FirAnnotation
 import org.jetbrains.kotlin.fir.extensions.declarationGenerators
 import org.jetbrains.kotlin.fir.extensions.extensionService
 import org.jetbrains.kotlin.fir.extensions.predicateBasedProvider
@@ -405,18 +404,6 @@ private class Generation(
     private fun resolved(ref: FirTypeRef, of: String): ConeKotlinType =
         (ref as? FirResolvedTypeRef)?.coneType ?: throw Refused("the plugin left a type of $of unresolved")
 
-    private fun DataOutputStream.writeAnnotations(annotations: List<FirAnnotation>) {
-        writeInt(annotations.size)
-        for (annotation in annotations) {
-            val id = resolved(annotation.annotationTypeRef, "an annotation").classId
-                ?: throw Refused("a generated annotation has no class")
-            if (annotation.argumentMapping.mapping.isNotEmpty()) {
-                throw Refused("the plugin generated the annotation ${id.asFqNameString()} with arguments, which krusty does not take yet")
-            }
-            writeClassId(id)
-        }
-    }
-
     private fun DataOutputStream.writeStatus(status: FirDeclarationStatus, name: String) {
         writeVisibility(status.visibility, name)
         writeModality(status.modality)
@@ -477,7 +464,7 @@ private class Generation(
     }
 }
 
-private fun DataOutputStream.writeClassId(id: ClassId) {
+internal fun DataOutputStream.writeClassId(id: ClassId) {
     writeString(id.packageFqName.asString())
     val names = id.relativeClassName.pathSegments()
     writeInt(names.size)
