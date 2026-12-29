@@ -24,7 +24,9 @@ pub(crate) use bound_inner_constructors::bound_inner_constructor_candidates;
 pub(crate) use bound_inner_constructors::BoundInnerConstructorContext;
 
 use super::{
-    classifier_bindings, projected_supertypes,
+    classifier_bindings,
+    member_specialization::override_types_equivalent,
+    projected_supertypes,
     qualified_classifiers::{direct_nested_classifier_suffix, UnresolvedSegment},
     resolution_subtype, specialize_call_sig, specialize_callable, specialize_member_type,
     ty_subst_keep_unbound, PropertyAccess, TypePosition,
@@ -79,27 +81,8 @@ pub(crate) fn override_parameter_types_match(
                     inherited_formals,
                 );
                 inherited == implementation
-                    || resolution_subtype(source, inherited, implementation)
-                        && resolution_subtype(source, implementation, inherited)
-                        && crate::assignable::parameter_faces_agree(
-                            inherited,
-                            implementation,
-                            &|owner, index| classifier_parameter_is_flexible(source, owner, index),
-                        )
+                    || override_types_equivalent(source, inherited, implementation)
             })
-}
-
-/// Whether the `index`th type parameter of `owner` is declared flexible, as a Java classifier's
-/// parameters are (`Any!`), so that an `out` projection of its argument admits either face.
-fn classifier_parameter_is_flexible(
-    source: &dyn SymbolSource,
-    owner: TypeName,
-    index: usize,
-) -> bool {
-    source
-        .classifier(owner)
-        .and_then(|class| class.type_parameters.type_param_bounds.get(index).cloned())
-        .is_some_and(|bounds| bounds.iter().any(|bound| bound.is_platform_nullable()))
 }
 
 pub(crate) struct OverrideInputShape<'a> {
