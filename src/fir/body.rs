@@ -1738,6 +1738,8 @@ pub struct FirBody {
     /// The lifted capture parameters' physical order, when it is not the values then the receivers
     /// (see [`capture_parameters`]).
     capture_parameters: Box<[FirCaptureParameter]>,
+    /// The reads that load a delegated local's delegate for one of its accessor calls.
+    delegate_reads: Vec<FirExprId>,
     sam_conversions: Vec<FirSamConversion>,
     platform_narrowings: Vec<FirPlatformNarrowing>,
     cast_parameter_names: Vec<crate::ir::CastParameterNames>,
@@ -1813,6 +1815,7 @@ impl FirBody {
             capture_declaration_ordinals: Box::default(),
             implicit_receiver_captures: Vec::new(),
             capture_parameters: Box::default(),
+            delegate_reads: Vec::new(),
             sam_conversions: Vec::new(),
             platform_narrowings: Vec::new(),
             cast_parameter_names: Vec::new(),
@@ -2880,6 +2883,7 @@ impl FirBody {
             + self.captures.len() * std::mem::size_of::<FirCapture>()
             + self.capture_declaration_ordinals.len() * std::mem::size_of::<u32>()
             + self.capture_parameters.len() * std::mem::size_of::<FirCaptureParameter>()
+            + self.delegate_reads.len() * std::mem::size_of::<FirExprId>()
             + self.implicit_receiver_captures.len()
                 * std::mem::size_of::<FirImplicitReceiverCapture>()
             + self

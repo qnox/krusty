@@ -7,7 +7,8 @@
 //! member extension takes the extension receiver, then `count`, then `this`. After those come the
 //! captures of each nested lambda, called local function, created anonymous object and
 //! constructed local class, in the order the body meets them and each in that callee's own order: `plainIt { prefix } + count`
-//! captures `count`, then `this`.
+//! captures `count`, then `this`. A delegated local is read through its local accessor, so its
+//! delegate is one of those callees' captures, not a read of the body's own.
 
 use crate::fx_hash::{HashMap, HashSet};
 
@@ -25,6 +26,11 @@ pub enum FirCaptureParameter {
 }
 
 impl FirBody {
+    /// Record that `read` loads a delegated local's delegate for an accessor call.
+    pub(crate) fn mark_delegate_read(&mut self, read: FirExprId) {
+        self.delegate_reads.push(read);
+    }
+
     /// The lifted capture parameters in physical order.
     pub fn capture_parameters(&self) -> Vec<FirCaptureParameter> {
         if !self.capture_parameters.is_empty() {
@@ -116,8 +122,8 @@ struct Closure {
     includes: Vec<Include>,
 }
 
-/// A closure a body meets: a nested or called lifted callable, or an anonymous object or local
-/// class, whose captures are already final in its own order.
+/// A closure a body meets: a nested or called lifted callable, or an anonymous object, local
+/// class or delegated local's accessor, whose captures are already final in its own order.
 enum Include {
     Callable(usize),
     Object(Vec<CaptureKey>),
@@ -298,7 +304,9 @@ fn closure_of(
         };
         let id = FirExprId::from_raw(index(raw));
         if let Some(key) = read_key(&expression.kind) {
-            if !operands.contains(&id) {
+            if body.delegate_reads.contains(&id) {
+                includes.push((position, Include::Object(vec![key])));
+            } else if !operands.contains(&id) {
                 reads.push((position, key));
             }
             continue;
