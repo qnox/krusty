@@ -1728,7 +1728,9 @@ impl Body<'_> {
         self.throw_class_cast_unless()?;
         self.code.local_get(value);
         self.reject_null(REFERENCE, null)?;
-        if let Some(structure) = structure {
+        if let Some(structure) =
+            structure.filter(|_| self.library_class_with_builtin_instances(tested).is_none())
+        {
             self.code.ref_cast(!non_null, HeapType::Concrete(structure));
         } else if tested == Ty::String {
             self.code.ref_cast(!non_null, STRING_HEAP);
@@ -1783,6 +1785,14 @@ impl Body<'_> {
             .classifier(name)
             .is_some_and(|fact| !fact.source && fact.value_declaration.is_none())
             .then_some(name)
+    }
+
+    /// The library class `ty` names when builtin values are below it (`Number` above `Int`) and the
+    /// program's classes below it gave it a structure: its values are those classes' objects and
+    /// the builtin boxes, which are no objects of that structure.
+    fn library_class_with_builtin_instances(&self, ty: Ty) -> Option<TypeName> {
+        self.library_classifier_of_type(ty)
+            .filter(|&classifier| !self.classifiers.builtin_subtypes(classifier).is_empty())
     }
 
     /// Replace the reference on the stack with whether it is an instance of the library
@@ -1947,7 +1957,21 @@ impl Body<'_> {
             ) {
                 (Some(interface), _) => self.interface_test(interface, nullable),
                 (None, Some(structure)) => {
-                    self.code.ref_test(nullable, HeapType::Concrete(structure));
+                    match self.library_class_with_builtin_instances(tested) {
+                        // The class's own objects, or a builtin value recorded below it.
+                        Some(classifier) => {
+                            let value = self.local(REFERENCE);
+                            self.code
+                                .local_tee(value)
+                                .ref_test(nullable, HeapType::Concrete(structure))
+                                .local_get(value);
+                            self.library_classifier_test(classifier, nullable);
+                            self.code.op(OR32);
+                        }
+                        None => {
+                            self.code.ref_test(nullable, HeapType::Concrete(structure));
+                        }
+                    }
                 }
                 (None, None) => match self.library_classifier_of_type(tested) {
                     Some(classifier) => self.library_classifier_test(classifier, nullable),
