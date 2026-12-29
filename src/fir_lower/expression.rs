@@ -1348,7 +1348,8 @@ impl BodyLowering<'_> {
                 source,
             } => self.captured_value(*enclosing_depth, *source)?,
             FirExprKind::ClassStorageRead { owner, field } => {
-                self.class_storage_read(*owner, *field)?
+                let read = self.class_storage_read(*owner, *field)?;
+                self.capture_read_at_narrowed_type(read, expression.ty.get())
             }
             FirExprKind::ConstructorCaptureRead {
                 owner,
