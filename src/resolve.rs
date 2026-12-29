@@ -35,6 +35,7 @@ use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns,
 mod callable_signature;
 mod class_capture_discovery;
 mod file_check;
+mod inlined_lambda_marking;
 use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
 mod diagnostic_function;
@@ -22721,6 +22722,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_type_tys: HashMap::default(),
         unresolved_type_segments: HashMap::default(),
         active_lexical_policies: Vec::new(),
+        written_lambda_policies: HashMap::default(),
         lexical_policy_facts: HashMap::default(),
         command_line_opt_ins: std::cell::OnceCell::new(),
         call_argument_expressions: std::cell::OnceCell::new(),
@@ -22923,7 +22925,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         postponed_call_constraints: Vec::new(),
         postponed_argument_depth: 0,
         omit_unshaped_any_receiver_type: 0,
-        expected_declared: false,
+        expected_provenance: Default::default(),
         expectation_frames: Vec::new(),
         unreachable_statement_depth: 0,
         annotation_argument_depth: 0,
@@ -24469,6 +24471,9 @@ struct Checker<'a> {
     /// Lexical policies (`@Suppress`, opt-in acceptance) inherited from annotated enclosing
     /// declarations, statements and expressions.
     active_lexical_policies: Vec<LexicalPolicy>,
+    /// The policies the annotations written on a lambda opened while it was checked, for the
+    /// diagnostics decided once its call is selected.
+    written_lambda_policies: HashMap<ExprId, Vec<LexicalPolicy>>,
     /// Each annotation application's policies, keyed by the application's span, resolved once
     /// from its checked application.
     lexical_policy_facts: HashMap<(u32, u32), std::rc::Rc<[LexicalPolicy]>>,
@@ -24897,9 +24902,9 @@ struct Checker<'a> {
     /// input type. Such an input is checked as `Any` only to expose body errors; kotlinc does not
     /// print that recovery placeholder as an explicit receiver type.
     omit_unshaped_any_receiver_type: usize,
-    /// Whether [`Self::expected`] comes from a declaration, assignment or return (see
-    /// [`Self::expr_declared`]). Consumed with it.
-    expected_declared: bool,
+    /// Where [`Self::expected`] comes from: a declaration, assignment or return (see
+    /// [`Self::expr_declared`]) or a lower bound. Consumed with it.
+    expected_provenance: conditional_branch::ExpectationProvenance,
     /// The expressions being checked, innermost last, each with its expectation's provenance.
     expectation_frames: Vec<conditional_branch::ExpectationFrame>,
     /// Nonzero while checking a statement that cannot execute because an earlier statement in the
@@ -27347,37 +27352,6 @@ impl<'a> Checker<'a> {
         update(&mut info);
         self.expr_lowers.insert(e, ExprLowering::Lambda(info));
     }
-    /// Commit inline-lambda capture semantics from one already-selected callable. Candidate probing may
-    /// contextually type a lambda, but only selection may decide whether that lambda is spliced or
-    /// boxes its captures (`crossinline`/`noinline`). The checker-owned slot map supplies the exact parameter
-    /// for named/default/trailing-lambda calls, so lowering never reconstructs this decision from syntax.
-    fn mark_selected_inline_lambdas(
-        &mut self,
-        call: ExprId,
-        inline: crate::libraries::InlineKind,
-        call_sig: &CallSig,
-    ) {
-        let Some(slots) = self.resolved_call_arg_slots.get(&call).cloned() else {
-            return;
-        };
-        for (parameter, argument) in slots.into_iter().enumerate() {
-            let Some(argument) = argument else { continue };
-            if !matches!(self.file.expr(argument), Expr::Lambda { .. }) {
-                continue;
-            }
-            let target = if inline.can_inline()
-                && call_sig
-                    .inline_modifiers
-                    .get(parameter)
-                    .is_some_and(|modifier| modifier.runs_in_caller_frame())
-            {
-                LambdaCapture::InlineSplice
-            } else {
-                LambdaCapture::Closure
-            };
-            self.update_lambda_info(argument, |info| info.capture = target);
-        }
-    }
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
@@ -27550,7 +27524,12 @@ impl<'a> Checker<'a> {
         }
         let reopened_return = self.apply_reopened_call_solutions(call, &mut selected_bindings);
         let reopened_bindings = reopened_return.then(|| selected_bindings.clone());
-        self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            call,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         if let Some(signature) = selected.generic_sig.as_ref() {
             let mut actuals = Vec::new();
             let infer_all_arguments = selected_bindings.is_empty();
@@ -33431,7 +33410,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if !enhanced && !receiver_capture::parameter_admits_null(declared) {
-            self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
+            self.narrow_platform_argument(expected, argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
@@ -34655,7 +34634,7 @@ impl<'a> Checker<'a> {
             self.expr_stack.push(e);
         }
         let expected = self.expected.take();
-        let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
+        let provenance = std::mem::take(&mut self.expected_provenance).when(expected.is_some());
         // Guard against a stack overflow on a pathologically deep expression: past the limit the
         // expression types as `Error` (the file is skipped, never crashed).
         self.expr_depth += 1;
@@ -34673,12 +34652,12 @@ impl<'a> Checker<'a> {
         // is a stack-pointer read; `stacker` chains further segments only when the current one
         // runs low (see [`crate::wide_stack`]).
         self.expectation_frames
-            .push(conditional_branch::ExpectationFrame::new(e, declared));
+            .push(conditional_branch::ExpectationFrame::new(e, provenance));
         let policy_depth = self.push_expression_policies(scope, e);
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
-        let t = self.completed_call_result(e, t, expected, declared);
+        let t = self.completed_call_result(e, t, expected, provenance.declared);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
         }
@@ -34719,7 +34698,7 @@ impl<'a> Checker<'a> {
                 return expected;
             }
         }
-        self.expected_declared |= self.block_forwards_declared_expectation();
+        self.forward_expectation_provenance();
         self.expected = Some(expected);
         self.expr(scope, e)
     }
@@ -36074,8 +36053,7 @@ impl<'a> Checker<'a> {
             // result of a nested `if`/`when` branch or block. Delegate to the shared typed-lambda
             // check (the same path a HOF/typed-initializer argument takes).
             // A written function classifier (`Function1<Any?, *>`) is the same function shape.
-            let expected = expected.map(|ty| self.declared_function_semantic_type(ty));
-            if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
+            if let Some(signature) = self.lambda_literal_function_type(e, &params, expected) {
                 return self.check_lambda_with_function_type_labeled(
                     scope,
                     e,
@@ -40710,7 +40688,12 @@ impl<'a> Checker<'a> {
         } else {
             self.clear_selected_generic_call(e);
         }
-        self.mark_selected_inline_lambdas(e, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            e,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         let context_args = shape.context_sources.clone();
         let implicit_context_args = context_args.iter().flatten().cloned().collect::<Vec<_>>();
         self.mark_context_extension_receiver_used(scope, e, &implicit_context_args);
@@ -41464,13 +41447,7 @@ impl<'a> Checker<'a> {
                 signature,
                 specialized_params,
                 has_receiver,
-                // A result that mentions only the enclosing declarations' own type parameters is
-                // as fixed as a concrete one; only a callee's open formal leaves it to inference.
-                result_constraint: if Self::type_is_lexically_fixed(scope, signature.ret) {
-                    LambdaResultConstraint::Fixed(signature.ret)
-                } else {
-                    LambdaResultConstraint::Open
-                },
+                result_constraint: self.function_result_constraint(scope, signature.ret),
             },
             label,
         )
@@ -41518,7 +41495,7 @@ impl<'a> Checker<'a> {
             label,
             LambdaCheckMode {
                 suspend: signature.suspend,
-                coerce_return_to_unit: signature.ret == Ty::Unit,
+                coerce_return_to_unit: result_constraint.coerces_to_unit(signature.ret),
                 result_constraint,
             },
         )

@@ -77,7 +77,6 @@ use self::method_body_cache::{
     global_entry_body_cache, global_entry_class_bodies_cache, BodyCache, ClassBodiesCache,
 };
 pub use self::process_caches::forget_entries;
-pub(in crate::jvm) use self::process_caches::track as track_process_cache;
 use self::process_caches::EntryCache;
 use self::property_access::*;
 use self::value_class_erasure::metadata_value_class_underlying;
