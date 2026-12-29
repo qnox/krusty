@@ -162,9 +162,25 @@ impl Checker<'_> {
             );
             // An expectation that reaches the elvis types it, so each operand converts to that
             // type where it produces the value.
+            // A conditional's branch is converted to the conditional's type once, as a whole, so
+            // only an elvis the expectation reaches directly (or through another elvis) is typed
+            // at it.
+            let direct = self
+                .expectation_frames
+                .iter()
+                .rev()
+                .nth(1)
+                .is_none_or(|frame| {
+                    !matches!(
+                        self.file.expr(frame.expression()),
+                        Expr::If { .. } | Expr::When { .. } | Expr::Try { .. }
+                    )
+                });
             match fixed {
                 Some(wide)
-                    if result != wide
+                    if direct
+                        && rt != Ty::Nothing
+                        && result != wide
                         && !result.is_nullable()
                         && !wide.is_nullable()
                         && result.is_reference()

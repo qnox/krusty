@@ -118,6 +118,17 @@ impl Emitter<'_> {
             }
             conditional = *value;
         }
+        // An elvis whose fallback never returns (`v ?: throw …`) has the left operand's type, so
+        // its consumer converts the value once after the join.
+        if let IrExpr::When {
+            branches,
+            origin: krusty::ir::IrWhenOrigin::Synthesized,
+        } = self.ir.expr(conditional)
+        {
+            if branches.iter().any(|(_, body)| self.diverges(*body)) {
+                return None;
+            }
+        }
         (matches!(self.ir.expr(conditional), IrExpr::When { .. })
             && !self.erased_results.contains(&conditional)
             && self.when_value_ty(conditional).is_reference()
@@ -281,6 +292,7 @@ impl Emitter<'_> {
                     false,
                     false,
                     (emission.result_ty, emission.branch_cast),
+                    true,
                     code,
                 )
             } else {
@@ -595,6 +607,7 @@ impl Emitter<'_> {
                         is_stmt,
                         keeps_value,
                         (result_ty, branch_cast),
+                        false,
                         code,
                     );
                     if !diverges || index + 1 < branches.len() {
@@ -629,6 +642,7 @@ impl Emitter<'_> {
                         is_stmt,
                         keeps_value,
                         (result_ty, branch_cast),
+                        false,
                         code,
                     );
                 }
@@ -656,6 +670,7 @@ impl Emitter<'_> {
         is_stmt: bool,
         discarded_join: bool,
         (result_ty, branch_cast): (Ty, Option<Ty>),
+        of_elvis: bool,
         code: &mut CodeBuilder,
     ) -> bool {
         if is_stmt {
@@ -698,7 +713,9 @@ impl Emitter<'_> {
             };
             // A nested conditional arm (`a ?: b ?: c`) takes the consumer's conversion in its own
             // arms, as kotlinc types the whole chain at the consumer's type.
-            if let Some(target) = branch_cast {
+            // Only an elvis's own arms pass it down: a conditional converts its branch once, after
+            // the branch's own join.
+            if let Some(target) = branch_cast.filter(|_| of_elvis) {
                 if self
                     .conditional_distributing_to(body, ir_ty_to_jvm(&target))
                     .is_some_and(|conditional| {
@@ -817,6 +834,7 @@ impl Emitter<'_> {
                 emission.is_stmt,
                 emission.discarded_join,
                 (emission.result_ty, emission.branch_cast),
+                true,
                 code,
             );
         if diverges {
@@ -835,6 +853,7 @@ impl Emitter<'_> {
             emission.is_stmt,
             emission.discarded_join,
             (emission.result_ty, emission.branch_cast),
+            true,
             code,
         );
         self.bind(emission.end, code);
