@@ -336,7 +336,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let is_null = self.is_null(receiver);
         let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
-        self.null_checks.record(branch, receiver, passed);
+        self.value_facts
+            .null_checks
+            .record(branch, receiver, passed);
         Ok(())
     }
 
@@ -781,11 +783,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let Some(value) = coerced else {
                         return Ok(None);
                     };
-                    if op != IrTypeOp::CastNonNull
-                        || type_operand.is_nullable()
-                        || self.carrier(type_operand) != Carrier::Ref
-                    {
+                    if self.carrier(type_operand) != Carrier::Ref {
                         return Ok(Some(value));
+                    }
+                    if op != IrTypeOp::CastNonNull || type_operand.is_nullable() {
+                        return Ok(Some(self.as_declared(value)));
                     }
                     return self.erased_non_null_cast(value, type_operand);
                 };

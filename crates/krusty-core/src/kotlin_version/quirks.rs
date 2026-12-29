@@ -1167,6 +1167,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// kotlinc-native 2.4 types a variable by the values stored in it, so `===` between two `Any`
+    /// variables that each hold an `Int` (`val one: Any = f(); val other: Any = f(); one === other`)
+    /// compares the numbers and answers true for two boxes. So it does for any other primitive and
+    /// for a value class. kotlinc on the JVM, kotlinc-wasm and kotlinc-native from 2.5.0 compare
+    /// the boxes.
+    NativeIdentityComparesHeldScalarsByValue {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Native],
+    }
     /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
     /// wrapper on kotlinc-native (debug mode) and kotlinc-wasm, so the `Long` throws
     /// `ClassCastException`. kotlinc on the JVM null-checks the object and reads it through

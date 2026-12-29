@@ -49,6 +49,7 @@ pub(super) fn runtime_value_box(
 impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
+        let holding = self.conversion_holding(arg, target);
         let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
         let Some(value) = self.expression(arg)? else {
             // `Unit` is a value in Kotlin, and a position that wants a reference wants that value:
@@ -63,7 +64,11 @@ impl BodyLowering<'_, '_, '_> {
             return Ok(Some(value));
         }
         let source = self.physical_type(arg);
-        self.convert(value, source, target)
+        let converted = self.convert(value, source, target)?;
+        if let Some(answered) = converted {
+            self.note_conversion(value, answered, holding);
+        }
+        Ok(converted)
     }
 
     /// An argument evaluated once, at its own type, for a call whose arms each convert it from
@@ -92,7 +97,7 @@ impl BodyLowering<'_, '_, '_> {
     /// primitive again would answer a new box with another identity, which `===` can tell apart
     /// outside the range the runtime caches. A coercion that converts a declaration's erased
     /// result to its use-site type keeps its own conversion semantics.
-    fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
+    pub(super) fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
         if self.carrier(target) != Carrier::Ref {
             return None;
         }

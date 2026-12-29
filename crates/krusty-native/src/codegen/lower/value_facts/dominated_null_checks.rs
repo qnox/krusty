@@ -9,10 +9,6 @@
 //! The decision is made on the finished function, from its control-flow graph alone. It does not
 //! depend on which construct each test was lowered for, so it holds for every one of them.
 
-use cranelift_codegen::dominator_tree::DominatorTree;
-use cranelift_codegen::flowgraph::ControlFlowGraph;
-use cranelift_codegen::ir::Function;
-
 use super::*;
 
 /// One null test: the branch that ends its block, the value it tests, and the block it goes to
@@ -25,13 +21,13 @@ struct NullCheck {
 
 /// The null tests of one function, in the order they were emitted.
 #[derive(Default)]
-pub(super) struct NullChecks {
+pub(in super::super) struct NullChecks {
     checks: Vec<NullCheck>,
 }
 
 impl NullChecks {
     /// Remember that `branch` goes to `passed`, and only it does, when `value` is not `null`.
-    pub(super) fn record(&mut self, branch: Inst, value: Value, passed: Block) {
+    pub(in super::super) fn record(&mut self, branch: Inst, value: Value, passed: Block) {
         self.checks.push(NullCheck {
             branch,
             value,

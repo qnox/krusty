@@ -649,8 +649,13 @@ impl BodyLowering<'_, '_, '_> {
             }
             let left = self.reference(lhs)?;
             let right = self.reference(rhs)?;
-            let condition = comparison(op, true).expect("identity");
-            return Ok(Some(self.builder.ins().icmp(condition, left, right)));
+            let same = self.same_reference(left, right)?;
+            return Ok(Some(if op == IrBinOp::RefNe {
+                let one = self.builder.ins().iconst(types::I8, 1);
+                self.builder.ins().bxor(same, one)
+            } else {
+                same
+            }));
         }
 
         let Some(left) = self.expression(lhs)? else {
