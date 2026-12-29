@@ -165,6 +165,18 @@ incremental=(-C opt-level=2 -C incremental=/t/inc "$link")
 [ "$(KRUSTY_HARNESS_OPT_LEVEL=0 passed "${incremental[@]}")" = "--crate-name krusty -C opt-level=2 -C incremental=/t/inc $link " ] ||
   fail "the library keeps its optimization"
 
+# The overridden harness is removed from the list of a build's artifacts, complete or not.
+source "$repo/scripts/rustc-memory-budget.sh"
+printf 'krusty\tlib\t%s\nkrusty_jvm\tlib\t%s\n' "$fixture/harness-bin" "$fixture/other-bin" >"$fixture/artifacts"
+: >"$fixture/harness-bin"
+: >"$fixture/other-bin"
+KRUSTY_HARNESS_OPT_LEVEL= drop_overridden_harness "$fixture/artifacts"
+[ -e "$fixture/harness-bin" ] || fail "a harness built as the profile says is kept"
+KRUSTY_HARNESS_OPT_LEVEL=0 drop_overridden_harness "$fixture/artifacts"
+[ ! -e "$fixture/harness-bin" ] || fail "an overridden harness is removed"
+[ -e "$fixture/other-bin" ] || fail "no other binary is removed"
+KRUSTY_HARNESS_OPT_LEVEL=0 drop_overridden_harness "" || fail "a run that built nothing has nothing to remove"
+
 # Without a budget nothing is held back, and a displaced wrapper still runs rustc.
 finish plain
 printf '#!/usr/bin/env bash\n: >"$STANDIN_DIR/inner.ran"\nexec "$@"\n' >"$fixture/inner"

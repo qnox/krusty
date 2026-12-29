@@ -218,14 +218,12 @@ merge_dir=""
 lint_logs=""
 artifacts=""
 logdir=""
-harness=""
 cleanup() {
   [ "${#lint_pids[@]}" = 0 ] || kill "${lint_pids[@]}" 2>/dev/null || true
   [ -z "$merge_dir" ] || { git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true; rm -rf "$merge_dir"; }
   [ -z "$lint_logs" ] || rm -rf "$lint_logs"
   [ -z "$logdir" ] || rm -rf "$logdir"
-  [ -z "$artifacts" ] || rm -f "$artifacts"
-  [ -z "$harness" ] || [ -z "$KRUSTY_HARNESS_OPT_LEVEL" ] || rm -f "$harness"
+  [ -z "$artifacts" ] || { drop_overridden_harness "$artifacts"; rm -f "$artifacts"; }
 }
 trap cleanup EXIT
 
@@ -316,7 +314,6 @@ with_build_lock build_test_binaries
 binary() { # <target name> <target kind>
   awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { path = $3 } END { print path }' "$artifacts"
 }
-harness="$(binary krusty lib)"
 
 # The CLI (`target/gate/krusty`), built once on demand into KRUSTY_BIN. It is the same cargo
 # invocation as the test binaries (same packages, same targets, plus the CLI), not a separate
