@@ -1048,7 +1048,7 @@ fn a_library_without_complete_executable_ir_is_refused() {
             String::new(),
             format!(
                 "{}:1:1: error: krusty: the KLIB writer does not support a library whose complete \
-                 executable IR it cannot serialize: top-level functions, properties and classes\n\
+                 executable IR it cannot serialize: the function `one`\n\
                  fun one(): Int = same(1)\n^\n",
                 first.display()
             )
