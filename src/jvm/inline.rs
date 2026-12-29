@@ -2563,6 +2563,7 @@ mod tests {
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
+            inline_local_ranges: Vec::new(),
             dead_lines: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
@@ -2591,6 +2592,7 @@ mod tests {
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
+            inline_local_ranges: Vec::new(),
             dead_lines: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
@@ -2900,6 +2902,7 @@ mod tests {
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
+            inline_local_ranges: Vec::new(),
             dead_lines: Vec::new(),
         };
         assert!(!is_reified_inline(&body));

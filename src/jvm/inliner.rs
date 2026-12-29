@@ -52,6 +52,7 @@ use crate::jvm::{
     bytecode_passes::fix_stack::{fix_stack, FixStackError},
     bytecode_passes::insn_list::EditableMethod,
     bytecode_passes::local_slots,
+    bytecode_passes::spliced_locals,
     bytecode_passes::temporaries,
 };
 
@@ -245,6 +246,8 @@ fn preprocess_node_before_inline(
     node: MethodNode,
     parameters: &Parameters,
 ) -> Result<MethodNode, InlineError> {
+    let mut node = node;
+    spliced_locals::preprocess_spliced_bodies_before_inline(&mut node);
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
     crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)

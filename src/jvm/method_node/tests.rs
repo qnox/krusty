@@ -727,6 +727,7 @@ fn a_jump_target_bound_after_the_line_stands_behind_it() {
         lines: &lines,
         locals: &[],
         jumps_after_line: &after,
+        inline_local_ranges: &[],
         dead_lines: &[],
     };
     let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
@@ -766,6 +767,7 @@ fn only_the_jump_recorded_for_an_offset_stands_behind_its_line() {
         lines: &lines,
         locals: &[],
         jumps_after_line: &after,
+        inline_local_ranges: &[],
         dead_lines: &[],
     };
     let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
@@ -806,6 +808,7 @@ fn the_after_line_fact_follows_the_jump_through_a_rewrite_that_moves_offsets() {
         lines: &lines,
         locals: &[],
         jumps_after_line: &after,
+        inline_local_ranges: &[],
         dead_lines: &[],
     };
     let mut node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
@@ -837,6 +840,7 @@ fn a_dead_line_stands_ahead_of_the_instruction_where_code_resumed() {
         lines: &[],
         locals: &[],
         jumps_after_line: &[],
+        inline_local_ranges: &[],
         dead_lines: &dead,
     };
     let node = MethodNode::read_code(0x0008, "f", "()V", &attribute, &TestPool::new()).unwrap();
