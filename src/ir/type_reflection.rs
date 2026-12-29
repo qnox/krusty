@@ -274,6 +274,30 @@ impl IrFile {
         })
     }
 
+    /// The declarations of the type parameters the class `owner` captures from the classes around
+    /// it, as an inner class does: each is declared by the class signature that owns it.
+    pub(crate) fn captured_class_type_parameters(
+        &self,
+        owner: crate::types::TypeName,
+    ) -> Vec<&IrTypeParameter> {
+        let Some(class) = self
+            .classes
+            .iter()
+            .find(|class| class.fq_name_id() == owner)
+        else {
+            return Vec::new();
+        };
+        class
+            .captured_type_params
+            .iter()
+            .filter_map(|name| {
+                self.class_signatures()
+                    .flat_map(|(_, signature)| signature.type_params.iter())
+                    .find(|parameter| parameter.semantic_name == *name)
+            })
+            .collect()
+    }
+
     /// The type parameters of the callables the class `owner` is lexically declared in: the
     /// callable it is declared in, that callable's own dispatch class's, and so on outward.
     pub(crate) fn enclosing_callable_type_parameters(

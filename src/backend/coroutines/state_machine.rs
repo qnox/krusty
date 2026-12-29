@@ -549,6 +549,15 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
             .into_iter()
             .flatten(),
     );
+    // An inner class names the parameters of the classes around it, which it captures without
+    // declaring: each is declared by the class that owns it.
+    if let Some(owner) = ir
+        .functions
+        .get(function as usize)
+        .and_then(|function| function.dispatch_receiver)
+    {
+        declared.extend(ir.captured_class_type_parameters(owner));
+    }
     // A parameter only the lambda's captured values name is still the frame's to declare.
     declared.extend(
         ir.recorded_lambda_closure_type_parameters(function)
