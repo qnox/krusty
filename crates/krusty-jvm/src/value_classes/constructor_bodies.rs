@@ -18,7 +18,8 @@ pub(super) type SlotTypes = HashMap<u32, Ty>;
 
 /// Slot types for code rooted at `roots` running over `params`.
 pub(super) fn slot_map(
-    exprs: &[IrExpr],
+    ir: &IrFile,
+    under: &super::Under,
     roots: impl IntoIterator<Item = ExprId>,
     params: &[Ty],
 ) -> SlotTypes {
@@ -29,11 +30,13 @@ pub(super) fn slot_map(
         .collect();
     let mut reach = HashSet::default();
     for root in roots {
-        collect_reachable(exprs, root, &mut reach);
+        collect_reachable(&ir.exprs, root, &mut reach);
     }
     for id in reach {
-        if let IrExpr::Variable { index, ty, .. } = &exprs[id as usize] {
-            slots.insert(*index, *ty);
+        if let IrExpr::Variable { index, ty, .. } = &ir.exprs[id as usize] {
+            let slot_ty =
+                super::inline_body_slots::erased_type_parameter_slot_ty(ir, id, *ty, under);
+            slots.insert(*index, slot_ty);
         }
     }
     slots
@@ -52,8 +55,12 @@ pub(super) struct ConstructorSlots {
 impl ConstructorSlots {
     /// `primary` holds each class's primary constructor parameter types and `secondary` each
     /// secondary constructor's, both captured before erasure.
-    pub(super) fn capture(ir: &IrFile, primary: &[Vec<Ty>], secondary: &[Vec<Vec<Ty>>]) -> Self {
-        let exprs = &ir.exprs;
+    pub(super) fn capture(
+        ir: &IrFile,
+        under: &super::Under,
+        primary: &[Vec<Ty>],
+        secondary: &[Vec<Vec<Ty>>],
+    ) -> Self {
         let classes = ir.classes.iter().enumerate();
         Self {
             init: classes
@@ -61,7 +68,7 @@ impl ConstructorSlots {
                 .map(|(class, declaration)| {
                     declaration
                         .init_body
-                        .map(|root| slot_map(exprs, [root], &primary[class]))
+                        .map(|root| slot_map(ir, under, [root], &primary[class]))
                 })
                 .collect(),
             secondary: classes
@@ -79,7 +86,7 @@ impl ConstructorSlots {
                                 .chain(constructor.defaults.iter().flatten())
                                 .copied()
                                 .chain(constructor.body);
-                            slot_map(exprs, roots, params)
+                            slot_map(ir, under, roots, params)
                         })
                         .collect()
                 })
@@ -92,14 +99,14 @@ impl ConstructorSlots {
                         .iter()
                         .chain(&declaration.super_args)
                         .copied();
-                    slot_map(exprs, roots, &primary[class])
+                    slot_map(ir, under, roots, &primary[class])
                 })
                 .collect(),
             companion_initializer: classes
                 .clone()
                 .map(|(_, declaration)| {
                     ir.companion_clinit_body(declaration.fq_name)
-                        .map(|root| (root, slot_map(exprs, [root], &[])))
+                        .map(|root| (root, slot_map(ir, under, [root], &[])))
                 })
                 .collect(),
             primary_defaults: classes
@@ -108,7 +115,7 @@ impl ConstructorSlots {
                         .into_iter()
                         .flatten()
                         .flatten()
-                        .map(|&root| (root, slot_map(exprs, [root], &primary[class])))
+                        .map(|&root| (root, slot_map(ir, under, [root], &primary[class])))
                         .collect()
                 })
                 .collect(),
