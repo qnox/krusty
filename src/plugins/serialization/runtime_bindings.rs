@@ -110,6 +110,9 @@ pub(super) const COMPOSITE_DECODER: &str = "kotlinx/serialization/encoding/Compo
 
 pub(super) const REFERENCE_ARRAY_SERIALIZER: &str =
     "kotlinx/serialization/internal/ReferenceArraySerializer";
+pub(super) const OBJECT_SERIALIZER: &str = "kotlinx/serialization/internal/ObjectSerializer";
+pub(super) const POLYMORPHIC_SERIALIZER: &str = "kotlinx/serialization/PolymorphicSerializer";
+pub(super) const SEALED_CLASS_SERIALIZER: &str = "kotlinx/serialization/SealedClassSerializer";
 
 /// The runtime serializers constructed over the serializers of a type's arguments, with how many
 /// `KSerializer` operands each constructor takes.
@@ -144,6 +147,34 @@ fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
         vec![
             Ty::obj_args("kotlin/reflect/KClass", &[element_class]),
             Ty::obj_args(KSERIALIZER, &[element]),
+        ],
+    ));
+    // The constructors that also take the class's serial-info annotations: `ObjectSerializer<T :
+    // Any>(String, T, Array<Annotation>)`, `PolymorphicSerializer<T : Any>(KClass<T>,
+    // Array<Annotation>)` and `SealedClassSerializer<T : Any>(String, KClass<T>, Array<KClass<out
+    // T>>, Array<KSerializer<out T>>, Array<Annotation>)`.
+    let base = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let base_class = Ty::obj_args("kotlin/reflect/KClass", &[base]);
+    let annotations = Ty::obj_args("kotlin/Array", &[Ty::obj("kotlin/Annotation")]);
+    signatures.push((OBJECT_SERIALIZER, vec![Ty::String, base, annotations]));
+    signatures.push((POLYMORPHIC_SERIALIZER, vec![base_class, annotations]));
+    signatures.push((
+        SEALED_CLASS_SERIALIZER,
+        vec![
+            Ty::String,
+            base_class,
+            Ty::obj_args(
+                "kotlin/Array",
+                &[Ty::obj_args(
+                    "kotlin/reflect/KClass",
+                    &[Ty::out_projection(base)],
+                )],
+            ),
+            Ty::obj_args(
+                "kotlin/Array",
+                &[Ty::obj_args(KSERIALIZER, &[Ty::out_projection(base)])],
+            ),
+            annotations,
         ],
     ));
     signatures

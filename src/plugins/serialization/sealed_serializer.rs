@@ -21,8 +21,6 @@ use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp, IrTypeParame
 use crate::plugins::PluginContext;
 use crate::types::{ty_subst_keep_unbound, Ty, TypeName};
 
-const SEALED_CLASS_SERIALIZER_FQ: &str = "kotlinx/serialization/SealedClassSerializer";
-
 /// `new SealedClassSerializer(…)` for the sealed `class_id`.
 pub(super) fn sealed_class_serializer(
     ir: &mut IrFile,
@@ -58,10 +56,12 @@ pub(super) fn sealed_class_serializer(
     });
     let serial_info_unsupported = annotations::class_has_serial_info(ctx, ir, class_id);
     let class_annotations = serial_info_annotations(ir, class_name, serial_info_unsupported);
-    ir.new_external(
-        SEALED_CLASS_SERIALIZER_FQ,
-        "(Ljava/lang/String;Lkotlin/reflect/KClass;[Lkotlin/reflect/KClass;\
-         [Lkotlinx/serialization/KSerializer;[Ljava/lang/annotation/Annotation;)V",
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let class = crate::types::type_name(super::runtime_bindings::SEALED_CLASS_SERIALIZER);
+    super::runtime_bindings::SerializationRuntime::construct(
+        ir,
+        class,
+        runtime.standard_constructor(class),
         vec![
             serial_name,
             base_kclass,

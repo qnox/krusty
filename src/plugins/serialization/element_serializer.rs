@@ -1099,6 +1099,7 @@ mod tests {
     fn external_object_serial_info_remains_an_exact_residual() {
         let object = type_name("fixtures/Singleton");
         let mut ir = IrFile::default();
+        super::super::runtime_bindings::record_for_test(&mut ir);
         let expression = emit_element_serializer(
             &mut ir,
             ElementSerializerPlan::Object {
