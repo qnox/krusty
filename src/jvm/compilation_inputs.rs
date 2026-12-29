@@ -77,6 +77,8 @@ pub struct JvmCompilationInputInventory {
     ct_sym_release: Option<u8>,
     /// The selected pre-jimage JDK's other runtime archives (see [`JdkApi`]).
     jdk_companions: Vec<PathBuf>,
+    /// The distribution's common stdlib KLIB beside `kotlin-stdlib.jar`. Only its presence is
+    /// used: it marks that jar as the compiler's stdlib ahead of an earlier copy.
     common_expectation_klib: Option<PathBuf>,
 }
 

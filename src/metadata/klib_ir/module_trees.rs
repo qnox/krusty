@@ -24,10 +24,11 @@ use super::tree::{
     KlibIrArena, KlibIrClass, KlibIrClassId, KlibIrFileEntry, KlibIrFunction, KlibIrFunctionId,
     KlibIrMember, KlibIrProperty,
 };
+use super::tree_decoding::class_scan::declared_classes;
 use super::tree_decoding::{decode_declaration, ir_file_header, top_level_signature, Msg};
 use super::tree_source::TreeSource;
 use super::{KlibIrDeclarationTree, KlibIrDecodeError};
-use crate::metadata::id_signature::KlibDeclarationSignature;
+use crate::metadata::id_signature::{KlibDeclarationSignature, KlibPublicIdSignature};
 
 const DECLARATIONS: &str = "irDeclarations.knd";
 const FILES: &str = "files.knf";
@@ -115,6 +116,8 @@ pub struct KlibIrModuleTrees {
     index: StructureIndex,
     body_declarations: Mutex<BodyDeclarations>,
     file_private_functions: Mutex<FilePrivateFunctions>,
+    /// See [`Self::local_class_supertypes`].
+    local_class_supertypes: OnceLock<Result<Vec<KlibPublicIdSignature>, KlibIrDecodeError>>,
 }
 
 /// What opening one serialized file found.
@@ -328,11 +331,62 @@ impl KlibIrModuleTrees {
 
     /// The failure of a tree that did not decode when asked for, if one did not.
     pub fn decode_failure(&self) -> Option<&KlibIrDecodeError> {
-        self.slots.iter().find_map(|slot| {
-            slot.decoded
-                .get()
-                .and_then(|decoded| decoded.as_ref().err())
-        })
+        self.slots
+            .iter()
+            .find_map(|slot| {
+                slot.decoded
+                    .get()
+                    .and_then(|decoded| decoded.as_ref().err())
+            })
+            .or_else(|| {
+                self.local_class_supertypes
+                    .get()
+                    .and_then(|read| read.as_ref().err())
+            })
+    }
+
+    /// The public classes the file-local classes of this library directly name as supertypes, a
+    /// class listed once for each class naming it. A body can declare such a class, so every body
+    /// is read, once per module, but no tree is built or kept. Empty when a declaration does not
+    /// decode, which [`Self::decode_failure`] then reports.
+    pub(crate) fn local_class_supertypes(&self) -> &[KlibPublicIdSignature] {
+        self.local_class_supertypes
+            .get_or_init(|| crate::wide_stack::on_wide_stack(|| self.read_local_class_supertypes()))
+            .as_deref()
+            .unwrap_or_default()
+    }
+
+    fn read_local_class_supertypes(&self) -> Result<Vec<KlibPublicIdSignature>, KlibIrDecodeError> {
+        let mut supertypes = Vec::new();
+        let Some(source) = self.source.as_ref() else {
+            // A module built from trees already holds every class it declares.
+            for (arena, class) in self.local_classes() {
+                supertypes.extend(
+                    class
+                        .supertypes
+                        .iter()
+                        .filter_map(|&ty| arena.public_class(ty))
+                        .cloned(),
+                );
+            }
+            return Ok(supertypes);
+        };
+        for slot in &self.slots {
+            let bytes = source
+                .declaration(slot.file, slot.declaration)
+                .expect("the declaration was indexed from these tables");
+            let classes = source.with_file(slot.file, |tables| declared_classes(tables, bytes))?;
+            for class in classes {
+                let signature = &class.symbol.signature;
+                if class.symbol.kind == KlibIrSymbolKind::Class
+                    && (matches!(signature, KlibIrSignature::FileLocal { .. })
+                        || self.index.local_classes.contains_key(signature))
+                {
+                    supertypes.extend(class.public_supertypes);
+                }
+            }
+        }
+        Ok(supertypes)
     }
 
     /// How many trees have been decoded.
@@ -502,6 +556,30 @@ impl KlibIrModuleTrees {
         entry
             .top_level
             .then(|| self.resolve_function(entry, signature))?
+    }
+
+    /// The function private to its file under the file-local `signature` that its tree declares:
+    /// the top-level declaration or accessor of [`Self::file_private_function`], or a member of
+    /// the class the tree declares or of a class nested in it. A function local to a body, a
+    /// lambda's included, is declared by none of them.
+    pub(crate) fn file_local_declared_function(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let entry = self.local_function_entry(signature)?;
+        let (arena, function) = self.resolve_function(entry, signature)?;
+        let tree = self.tree(entry.tree as usize)?;
+        let id = KlibIrFunctionId(
+            u32::try_from(
+                arena
+                    .functions
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, function))?,
+            )
+            .expect("arena fits u32"),
+        );
+        (entry.top_level || tree.declaration.declares_class_member(&tree.arena, id))
+            .then_some((arena, function))
     }
 
     /// The serialized file whose top-level declaration, or top-level property accessor, is the
@@ -746,6 +824,14 @@ impl KlibIrModuleTrees {
     /// The class private to the serialized file `file` whose file-private identity has the paths
     /// `path`. `None` unless exactly one class has them.
     pub(crate) fn file_private_class_at(
+        &self,
+        file: u32,
+        path: &crate::metadata::id_signature::KlibDeclarationPath,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        self.file_private_class_in(file, path)
+    }
+
+    fn file_private_class_in(
         &self,
         file: u32,
         path: &crate::metadata::id_signature::KlibDeclarationPath,
@@ -1109,6 +1195,16 @@ pub fn read_declaration_trees_where(
     KlibIrModuleTrees::open(archive, false, keep)?.decoded_in_full()
 }
 
+/// Open Kotlin 2.4's prepared-inline-function component, keeping the declarations whose identity
+/// `keep` accepts and decoding each tree the first time something asks for it, as
+/// [`open_declaration_trees`] opens the ordinary component.
+pub(crate) fn open_inlinable_declaration_trees_where(
+    archive: &KlibArchive,
+    keep: impl FnMut(&KlibIrSignature) -> bool,
+) -> Result<KlibIrModuleTrees, KlibIrDecodeError> {
+    KlibIrModuleTrees::open(archive, true, keep)
+}
+
 /// Open a KLIB's ordinary IR, decoding each declaration tree the first time something asks for
 /// it. A tree that does not decode reports its failure then ([`KlibIrModuleTrees::decode_failure`]).
 pub fn open_declaration_trees(
@@ -1117,5 +1213,7 @@ pub fn open_declaration_trees(
     KlibIrModuleTrees::open(archive, false, |_| true)
 }
 
+#[cfg(test)]
+mod body_local_function_tests;
 #[cfg(test)]
 mod tests;

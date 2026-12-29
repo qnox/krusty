@@ -149,10 +149,20 @@ pub(super) fn emit_accessor(
         .collect::<Vec<_>>();
     let identities =
         secondary_constructor_identities(ir, class, constructor, &owner_prefix, &parameters);
+    // The accessor annotates every physical parameter, so the synthetic ones ahead of the source
+    // parameters take an empty entry each.
+    let annotated = if constructor.parameter_annotations.is_empty() {
+        Vec::new()
+    } else {
+        std::iter::repeat_with(Default::default)
+            .take(parameters.len() - constructor.params.len())
+            .chain(constructor.parameter_annotations.iter().cloned())
+            .collect::<Vec<_>>()
+    };
     let attributes = secondary_annotations_ride_accessor(class, constructor).then_some(
         MarkerAccessorAttributes {
             annotations: &constructor.annotations,
-            parameters: &[],
+            parameters: &annotated,
         },
     );
     emit_ctor_marker_accessor(owner, &parameters, &identities, attributes, cw);

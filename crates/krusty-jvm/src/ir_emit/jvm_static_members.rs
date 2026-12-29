@@ -715,6 +715,7 @@ fn default_accessor_bridge_shape(
         PropertyAccessorSide::Setter => (vec![accessor], Ty::Unit),
     };
     let nullability = crate::declared_type_nullability::declared_annotation(
+        ir,
         declared.ty,
         parameters.first().copied().unwrap_or(result),
     );
