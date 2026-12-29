@@ -137,7 +137,9 @@ private fun serve() {
             }
             FIR_STATUS -> {
                 val reply = answer {
-                    FirStatuses(firStatuses(request.readModuleHeaders(), current?.firRegistrars ?: emptyList()))
+                    val headers = request.readModuleHeaders()
+                    val registrars = current?.firRegistrars ?: emptyList()
+                    FirStatuses(withSourceSession(registrars) { firStatuses(headers, it) })
                 }
                 send(frames) { reply.write(this) }
             }
