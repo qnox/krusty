@@ -64,6 +64,11 @@ pub(super) struct StringBuilders {
     /// `(builder, index: Int, value: String?) -> builder`: places `value`, or `"null"`, at the
     /// unit `index`, which the caller checked lies within the units in use.
     pub(super) insert_string: u32,
+    /// `(builder, index: Int, count: Int)`: room for `count` units at `index`, the units from
+    /// there on moved up; the count in use is unchanged until `count_units`.
+    pub(super) open_gap: u32,
+    /// `(builder, count: Int)`: counts `count` more units in use.
+    pub(super) count_units: u32,
     /// `(builder, index: Int) -> builder`: removes the unit `index`, which the caller checked lies
     /// within the units in use, moving the units after it down.
     pub(super) delete_at: u32,
@@ -142,6 +147,8 @@ impl StringBuilders {
             append_clamped_range: module.declare(),
             append_char: module.declare(),
             insert_string: module.declare(),
+            open_gap: module.declare(),
+            count_units: module.declare(),
             delete_at: module.declare(),
             to_string,
             length: module.declare(),
@@ -171,6 +178,8 @@ impl StringBuilders {
         builders.define_append_string(module, layout);
         builders.define_append_char(module, layout, reserve);
         builders.define_insert_string(module, layout, reserve);
+        builders.define_open_gap(module, layout);
+        builders.define_count_units(module, layout);
         builders.define_delete_at(module, layout);
         builders.define_to_string(module, layout, objects);
         builders.define_length(module, layout);
@@ -353,6 +362,52 @@ impl StringBuilders {
         code.local_get(builder);
         let locals = vec![ValType::reference(layout.chars), ValType::I32, ValType::I32];
         module.define(self.insert_string, Function { ty, locals, code });
+    }
+
+    fn define_open_gap(&self, module: &mut Module, layout: Layout) {
+        let ty = module.func_type(vec![REFERENCE, ValType::I32, ValType::I32], vec![]);
+        let (builder, index, count) = (0, 1, 2);
+        let mut code = Code::default();
+        code.local_get(builder)
+            .local_get(count)
+            .call(self.ensure_capacity)
+            .drop_();
+        layout.storage(&mut code, builder);
+        code.local_get(index).local_get(count).op(ADD32);
+        layout.storage(&mut code, builder);
+        code.local_get(index);
+        layout.length(&mut code, builder);
+        code.local_get(index)
+            .op(SUB32)
+            .array_copy(layout.chars, layout.chars);
+        module.define(
+            self.open_gap,
+            Function {
+                ty,
+                locals: Vec::new(),
+                code,
+            },
+        );
+    }
+
+    fn define_count_units(&self, module: &mut Module, layout: Layout) {
+        let ty = module.func_type(vec![REFERENCE, ValType::I32], vec![]);
+        let (builder, count) = (0, 1);
+        let mut code = Code::default();
+        code.local_get(builder)
+            .ref_cast(false, HeapType::Concrete(layout.object));
+        layout.length(&mut code, builder);
+        code.local_get(count)
+            .op(ADD32)
+            .struct_set(layout.object, LENGTH_FIELD);
+        module.define(
+            self.count_units,
+            Function {
+                ty,
+                locals: Vec::new(),
+                code,
+            },
+        );
     }
 
     fn define_delete_at(&self, module: &mut Module, layout: Layout) {

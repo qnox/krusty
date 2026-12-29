@@ -1,11 +1,12 @@
-//! `StringBuilder.append(CharSequence?)` and its ranged overload follow each Kotlin/Wasm target's own stdlib.
+//! `StringBuilder.append(CharSequence?)`, its ranged overload and `insert(Int, CharSequence?)`
+//! follow each Kotlin/Wasm target's own stdlib.
 //!
 //! PLATFORM-SPECIFIC: the two Wasm stdlibs append a sequence by different protocols, which a
 //! custom `CharSequence` observes. Kotlin/Wasm JS appends `value.toString()`, and its
 //! `StringBuilder(content: CharSequence)` renders `content` the same way. Kotlin/Wasm WASI reads
 //! `value.length` in `append`, again in `appendRange`'s bounds check, and then each `value[index]`,
-//! and its constructor first sizes the builder by `content.length`. One shared program cannot assert
-//! both, so this owning test runs the same complete program under the exact Kotlin/Wasm reference
+//! and its constructor first sizes the builder by `content.length`; `insert` renders on JS and
+//! copies units on WASI in the same way. One shared program cannot assert both, so this owning test runs the same complete program under the exact Kotlin/Wasm reference
 //! compiler for each target and requires the product program to observe what it observes.
 
 use super::{focused_wasm_lane_available, WasmLane};
@@ -259,4 +260,113 @@ fun observed(): String {
 #[test]
 fn a_ranged_append_checks_and_copies_as_each_reference_target_does() {
     matches_each_reference_target("wasmCharSequenceRangeAppends", RANGE_PROGRAM);
+}
+
+/// `insert(Int, CharSequence?)`: the reads a sequence observes, the builder its getter sees, what
+/// a throwing getter and an invalid index leave behind, beside a `null`, a `String`, a
+/// `StringBuilder` held as a `CharSequence`, and the `Any?` overload, which renders.
+const INSERT_PROGRAM: &str = r#"
+class Probe(
+    private val text: String,
+    private val watched: StringBuilder? = null,
+    private val failAt: Int = -1,
+    private val grows: StringBuilder? = null,
+    private val growth: String = "Z",
+) : CharSequence {
+    private var lengths = 0
+    private var gets = 0
+    private var renders = 0
+    private val seen = StringBuilder()
+    override val length: Int
+        get() {
+            lengths++
+            return text.length
+        }
+    override fun get(index: Int): Char {
+        gets++
+        if (watched != null) seen.append("" + watched.length + ":" + watched.toString() + ",")
+        if (grows != null) grows.append(growth)
+        if (index == failAt) throw IllegalStateException("get")
+        return text[index]
+    }
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = text
+    override fun toString(): String {
+        renders++
+        return "<" + text + ">"
+    }
+    fun reads(): String = "" + lengths + "/" + gets + "/" + renders + "/" + seen
+}
+
+fun outcome(target: StringBuilder, block: () -> Unit): String {
+    val result = try {
+        block()
+        "ok"
+    } catch (e: IndexOutOfBoundsException) {
+        "IndexOutOfBounds"
+    } catch (e: IllegalStateException) {
+        "IllegalState"
+    }
+    return result + "[" + target.length + ":" + target + "]"
+}
+
+fun observed(): String {
+    val middle = StringBuilder("abcd")
+    val direct = Probe("XY")
+    middle.insert(2, direct as CharSequence)
+
+    val watching = StringBuilder("abcd")
+    val watcher = Probe("XY", watched = watching)
+    watching.insert(1, watcher as CharSequence)
+
+    val failing = StringBuilder("abcdef")
+    val broken = Probe("XYZ", failAt = 1)
+    val thrown = outcome(failing) { failing.insert(2, broken as CharSequence) }
+
+    // The getter appends within the capacity, over the tail the insert moved up.
+    val roomy = StringBuilder(64)
+    roomy.append("abcdef")
+    val appending = Probe("XY", grows = roomy)
+    val appendedInside = outcome(roomy) { roomy.insert(3, appending as CharSequence) }
+
+    // The getter grows the backing array: the unit goes to the array taken first.
+    val grown = StringBuilder(16)
+    grown.append("ab")
+    val growing = Probe("Q", grows = grown, growth = "01234567890123456789")
+    val grew = outcome(grown) { grown.insert(1, growing as CharSequence) }
+
+    val outside = StringBuilder("ab")
+    val unused = Probe("XY")
+    val rejected = outcome(outside) { outside.insert(3, unused as CharSequence) }
+    val negative = outcome(outside) { outside.insert(-1, unused as CharSequence) }
+    val skipped = Probe("XY")
+    val refused = outcome(outside) { outside.insert(3, skipped as Any) }
+
+    val controls = StringBuilder("[]")
+    val nothing: CharSequence? = null
+    val string: CharSequence = "S"
+    val builder: CharSequence = StringBuilder("B")
+    controls.insert(1, nothing)
+    controls.insert(1, string)
+    controls.insert(1, builder)
+    controls.insert(1, controls as CharSequence)
+
+    val rendered = StringBuilder("()")
+    val any = Probe("XY")
+    rendered.insert(1, any as Any)
+
+    return "direct " + middle + " " + direct.reads() +
+        ", watching " + watching + " " + watcher.reads() +
+        ", thrown " + thrown + " " + broken.reads() +
+        ", appended " + appendedInside + " " + appending.reads() +
+        ", grew " + grew + " " + growing.reads() +
+        ", outside " + rejected + " " + negative + " " + unused.reads() +
+        ", refused " + refused + " " + skipped.reads() +
+        ", controls " + controls +
+        ", rendered " + rendered + " " + any.reads()
+}
+"#;
+
+#[test]
+fn a_custom_char_sequence_is_inserted_as_each_reference_target_inserts_it() {
+    matches_each_reference_target("wasmCharSequenceInserts", INSERT_PROGRAM);
 }
