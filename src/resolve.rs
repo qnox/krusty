@@ -22223,7 +22223,14 @@ pub(crate) fn binary_result_with(
             }
         }
         BinOp::Add => {
-            if lt == Ty::String || rt == Ty::String {
+            // `+` concatenates through `String.plus(Any?)`, `String?.plus(Any?)` and
+            // `Char.plus(String)`: the receiver decides, so a numeric or `Any` receiver with a
+            // `String` operand has no `plus`.
+            if lt.non_null() == Ty::String
+                || lt.non_null() == Ty::Nothing
+                || lt == Ty::Null
+                || (lt == Ty::Char && rt == Ty::String)
+            {
                 Ty::String // concat
             } else if lt == Ty::Char && rt == Ty::Int {
                 Ty::Char // `Char.plus(Int)` → Char (wraps mod 2^16)
