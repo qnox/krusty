@@ -35,7 +35,14 @@ impl Checker<'_> {
                 &crate::assignable::TyCtx::new(),
                 self,
                 narrowed,
-                declared,
+                // A declared class that names a type variable (`Source<T>`) is kept by its
+                // erased class: the narrowed subclass supplies the arguments.
+                match declared.kind() {
+                    crate::types::TyKind::Obj(class, _) if declared.mentions_ty_param() => {
+                        Ty::obj_name(class)
+                    }
+                    _ => declared,
+                },
             ))
         .then_some(declared)
     }
