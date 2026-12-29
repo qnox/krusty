@@ -30,12 +30,13 @@ use std::path::PathBuf;
 use super::compiler_headers::preprocessor_for;
 use super::declarations::parse_with_macros;
 use super::def_file::{CompilerOptions, DefFile};
-use super::model::Origin;
+use super::model::{Origin, Storage};
 use super::preprocessor::IncludeDir;
 use crate::NativeTarget;
 use callables::{function_stubs, global_property, Definition};
 use headers::{header_id, header_name, HeaderFilter};
 use krusty::klib::write::{KlibPlatform, KlibStamp, KlibWriter};
+use krusty::kotlin_version::{Quirk, QuirkFixes};
 use mirror::{EnumStyles, Mapper};
 use registry::Registry;
 use stub::Package;
@@ -57,6 +58,9 @@ pub(crate) struct InteropRequest<'a> {
     pub(crate) extra_headers: Vec<String>,
     /// Compiler options given beside the `.def` file (`-compiler-option`), after its own.
     pub(crate) extra_compiler_options: Vec<String>,
+    /// The kotlinc quirks this library is built without: a fixed defect gives the behavior the
+    /// language and the C library say, and an unfixed one reproduces kotlinc-native's cinterop.
+    pub(crate) fixes: QuirkFixes,
     /// The libraries the `.def` file's `depends` names, which declare their own headers' types.
     pub(crate) dependencies: Vec<InteropDependency>,
 }
@@ -250,13 +254,21 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         if excluded.contains(&*function.name) {
             continue;
         }
-        let definition = function.has_body.then(|| {
-            if &*function.origin.file == MAIN_FILE {
-                Definition::DefFile
-            } else {
-                Definition::Header
+        // A body in a header leaves a function without a symbol only when its linkage is internal.
+        // An `extern` one (glibc's `extern inline` of `stat`) is still defined by the C library the
+        // program links. `cinterop -Xccall-mode direct` marks it uncallable all the same.
+        let definition = match function.has_body {
+            false => None,
+            true if &*function.origin.file == MAIN_FILE => Some(Definition::DefFile),
+            true if function.storage == Storage::Extern
+                && request.fixes.fixes(
+                    Quirk::NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable,
+                ) =>
+            {
+                None
             }
-        });
+            true => Some(Definition::Header),
+        };
         if let Ok(stubs) = function_stubs(&mapper, function, definition) {
             contents.functions.extend(stubs);
         }
