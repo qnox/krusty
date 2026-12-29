@@ -187,7 +187,8 @@ kt_int kt_builtin_hash_code(KRef self) {
         /* A string's text never changes, so its hash is kept once computed. The slot is the `cursor`
            of `KString`, which only a lookup on NON-ASCII text uses (see `kt_string_get`), so an
            ASCII string, whose unit count equals its byte count, has it free. Zero means not
-           computed yet; a stored value sets bit 32, so a hash of zero is still told apart. */
+           computed yet; a stored value sets bit 32, so a hash of zero is still told apart. Other
+           text keeps the hash of a long string in its side table. */
         KString *string = (KString *)self;
         bool ascii = length < INT32_MAX && ((KString *)self)->units_plus_one == length + 1;
         if (ascii) {
@@ -195,6 +196,10 @@ kt_int kt_builtin_hash_code(KRef self) {
             if (cached != 0) {
                 return (kt_int)(uint32_t)cached;
             }
+        }
+        uint32_t kept = 0;
+        if (!ascii && kt_string_kept_long_hash(self, &kept)) {
+            return (kt_int)kept;
         }
         /* ASCII is one unit per byte, so the leading run needs no decoding. Eight bytes at a time
            the hash is `h * 31^8 + sum(b[k] * 31^(7 - k))`, whose eight products do not wait for
@@ -252,6 +257,8 @@ kt_int kt_builtin_hash_code(KRef self) {
         }
         if (ascii) {
             __atomic_store_n(&string->cursor, ((uint64_t)1 << 32) | hash, __ATOMIC_RELAXED);
+        } else {
+            kt_string_keep_long_hash(self, hash);
         }
         return (kt_int)hash;
     }
