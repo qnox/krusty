@@ -21,6 +21,9 @@ pub(super) struct ReferenceInputOrigins {
     declared: TypeVariableInputs,
     /// The declared inputs whose call variable was still open when the reference was resolved.
     open_at_resolution: std::cell::Cell<TypeVariableInputs>,
+    /// The type variables the call declares itself, once its callee is known. A reference input
+    /// naming any other type parameter is not one of them.
+    own_formals: Option<Vec<crate::types::TyParamName>>,
 }
 
 impl ReferenceInputOrigins {
@@ -35,10 +38,28 @@ impl Checker<'_> {
         if !matches!(self.file.expr(argument), Expr::CallableRef { .. }) {
             return;
         }
-        self.reference_type_variable_inputs
+        let origins = self
+            .reference_type_variable_inputs
             .entry(argument)
-            .or_default()
-            .declared = TypeVariableInputs::of_declared(declared);
+            .or_default();
+        origins.declared =
+            TypeVariableInputs::of_declared(declared, origins.own_formals.as_deref());
+    }
+
+    /// Record the type variables the call passing the callable reference `argument` declares
+    /// itself, so that a receiver's type argument an enclosing declaration's type parameter
+    /// substituted is not taken for one of them.
+    pub(super) fn record_reference_own_formals(
+        &mut self,
+        argument: ExprId,
+        formals: &[crate::types::TyParamName],
+    ) {
+        if matches!(self.file.expr(argument), Expr::CallableRef { .. }) {
+            self.reference_type_variable_inputs
+                .entry(argument)
+                .or_default()
+                .own_formals = Some(formals.to_vec());
+        }
     }
 
     /// Record the type-variable inputs of every callable-reference argument of a call whose
@@ -62,6 +83,9 @@ impl Checker<'_> {
                 .copied()
                 .unwrap_or(source);
             if let Some(&declared) = declared.get(parameter) {
+                if let Some(generic) = signature.generic_sig.as_ref() {
+                    self.record_reference_own_formals(argument, &generic.formals);
+                }
                 self.record_reference_type_variable_inputs(argument, declared);
             }
         }

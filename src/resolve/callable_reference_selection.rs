@@ -385,7 +385,15 @@ impl TypeVariableInputs {
 
     /// The type-variable inputs of `declared`, the call's declared parameter type with only its
     /// receiver's type arguments substituted.
-    pub(super) fn of_declared(declared: Ty) -> Self {
+    ///
+    /// Only a variable the call itself declares is one (`own_formals`): a type parameter in the
+    /// declared input is a receiver's type argument already substituted by an enclosing
+    /// declaration's own type parameter otherwise. `None` for a call whose formals are not known
+    /// separately, where every type parameter is the call's own.
+    pub(super) fn of_declared(
+        declared: Ty,
+        own_formals: Option<&[crate::types::TyParamName]>,
+    ) -> Self {
         let TyKind::Fun(function) = declared.non_null().kind() else {
             return Self::NONE;
         };
@@ -394,11 +402,11 @@ impl TypeVariableInputs {
             .iter()
             .take(u64::BITS as usize)
             .enumerate()
-            .filter(|(_, input)| {
-                matches!(
-                    input.non_null().kind(),
-                    TyKind::TyParam(..) | TyKind::Var(..)
-                )
+            .filter(|(_, input)| match input.non_null().kind() {
+                TyKind::TyParam(name, _) | TyKind::Var(name, _) => {
+                    own_formals.is_none_or(|formals| formals.contains(&name))
+                }
+                _ => false,
             })
             .fold(0, |bits, (index, _)| bits | 1 << index);
         Self(bits)
@@ -1496,16 +1504,32 @@ mod tests {
     fn a_bare_or_nullable_formal_input_is_a_type_variable_input() {
         let t = formal("call:T");
         let declared = Ty::fun(vec![t, Ty::nullable(t), Ty::array(t), Ty::String], Ty::Int);
-        let inputs = TypeVariableInputs::of_declared(declared);
+        let inputs = TypeVariableInputs::of_declared(declared, None);
         assert_eq!(
             (0..5).map(|index| inputs.has(index)).collect::<Vec<_>>(),
             [true, true, false, false, false]
         );
         assert_eq!(
-            TypeVariableInputs::of_declared(Ty::nullable(declared)),
+            TypeVariableInputs::of_declared(Ty::nullable(declared), None),
             inputs
         );
-        assert_eq!(TypeVariableInputs::of_declared(t), TypeVariableInputs::NONE);
+        assert_eq!(
+            TypeVariableInputs::of_declared(t, None),
+            TypeVariableInputs::NONE
+        );
+    }
+
+    #[test]
+    fn an_enclosing_declarations_type_parameter_is_not_a_variable_of_the_call() {
+        let own = formal("call:R");
+        let outer = formal("outer:T");
+        let declared = Ty::fun(vec![outer, own], Ty::Int);
+        let own_formals = [crate::types::TyParamName::new("call:R")];
+        let inputs = TypeVariableInputs::of_declared(declared, Some(&own_formals));
+        assert_eq!(
+            (0..2).map(|index| inputs.has(index)).collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]

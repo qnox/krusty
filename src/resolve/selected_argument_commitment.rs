@@ -115,6 +115,22 @@ pub(super) enum CalleeDeclaration<'p> {
 }
 
 impl<'p> CalleeDeclaration<'p> {
+    /// The type variables the callee declares itself, when its generic signature is known.
+    pub(super) fn own_formals(self) -> Option<&'p [crate::types::TyParamName]> {
+        match self {
+            Self::Function(function) => function
+                .callable
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.as_slice()),
+            Self::Member { member, .. } | Self::Constructor(member) => member
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.as_slice()),
+            Self::Signature(_) => None,
+        }
+    }
+
     pub(super) fn member(name: &'p str, member: &'p crate::libraries::LibraryMember) -> Self {
         Self::Member { name, member }
     }
@@ -719,6 +735,9 @@ impl Checker<'_> {
             source_declared_type,
             source_intersection,
         } = input;
+        if let Some(formals) = callee.own_formals() {
+            self.record_reference_own_formals(argument, formals);
+        }
         self.expect_call_arg_labeled(
             scope,
             ParameterTypeExpectation {
