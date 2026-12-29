@@ -1016,6 +1016,7 @@ name = "krusty-wasm"
 version = "0.0.1"
 dependencies = [
  "krusty",
+ "krusty-test-support",
 ]
 
 [[package]]
