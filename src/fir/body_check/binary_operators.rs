@@ -147,15 +147,15 @@ impl BodyFirChecker<'_> {
         // A nullable equality over floating-bounded type parameters is IEEE 754 equality of the
         // bounds, as it is over the floating types themselves.
         let nullable = lhs_ty.is_nullable() || rhs_ty.is_nullable();
-        let [lhs_ty, rhs_ty] = [lhs_ty, rhs_ty].map(|ty| {
+        let bounds = [(lhs, lhs_ty), (rhs, rhs_ty)].map(|(operand, ty)| {
             let read = ty.through_nullable_scalar_bound();
-            let floating = matches!(read.non_null(), Ty::Float | Ty::Double);
-            if nullable && floating {
-                read
-            } else {
-                ty
-            }
+            let declared = self.info.semantic_ty(operand).non_null();
+            (nullable
+                && matches!(read.non_null(), Ty::Float | Ty::Double)
+                && declared.ty_param_bound().is_some())
+            .then_some(read)
         });
+        let [lhs_ty, rhs_ty] = [bounds[0].unwrap_or(lhs_ty), bounds[1].unwrap_or(rhs_ty)];
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"
@@ -183,8 +183,8 @@ impl BodyFirChecker<'_> {
             };
             return Ok(FirExprKind::NullableNumericComparison {
                 operation,
-                lhs: self.equality_operand(lhs, enhanced[0])?,
-                rhs: self.equality_operand(rhs, enhanced[1])?,
+                lhs: self.equality_operand(lhs, enhanced[0], bounds[0])?,
+                rhs: self.equality_operand(rhs, enhanced[1], bounds[1])?,
                 lhs_primitive: resolved(self, lhs, lhs_primitive)?,
                 rhs_primitive: resolved(self, rhs, rhs_primitive)?,
                 comparison: resolved(self, expression, comparison)?,
@@ -237,10 +237,11 @@ impl BodyFirChecker<'_> {
             .expr_span(primitive)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let comparison_resolved = self.resolved_type(comparison_span, comparison)?;
+        let [nullable_side, primitive_side] = [!nullable_first, nullable_first].map(usize::from);
         let nullable_expr =
-            self.equality_operand(nullable, enhanced[usize::from(!nullable_first)])?;
+            self.equality_operand(nullable, enhanced[nullable_side], bounds[nullable_side])?;
         let mut primitive_expr =
-            self.equality_operand(primitive, enhanced[usize::from(nullable_first)])?;
+            self.equality_operand(primitive, enhanced[primitive_side], bounds[primitive_side])?;
         if primitive_source_ty != comparison {
             let origin = self
                 .body
@@ -268,13 +269,27 @@ impl BodyFirChecker<'_> {
     }
 
     /// An equality operand read at `wrapper` when the checker selected that view of it (an
-    /// enhanced primitive-typed call result compared as its nullable wrapper), else as checked.
+    /// enhanced primitive-typed call result compared as its nullable wrapper), at `bound` when it
+    /// is a value of a floating-bounded type parameter, else as checked.
     fn equality_operand(
         &mut self,
         operand: ExprId,
         wrapper: Option<Ty>,
+        bound: Option<Ty>,
     ) -> Result<FirExprId, BodyCheckFailure> {
         let value = self.expression(operand)?;
+        if let Some(bound) = bound {
+            let span = self
+                .file
+                .expr_span(operand)
+                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+            let target = self.resolved_type(span, bound)?;
+            let actual = self.expression_type(operand)?;
+            let cause = self.expression_origin(operand)?;
+            let conversion =
+                self.selected_value_conversion_from(operand, value, actual, target, cause)?;
+            return Ok(self.convert_fir_value(value, target, conversion));
+        }
         let Some(wrapper) = wrapper else {
             return Ok(value);
         };
