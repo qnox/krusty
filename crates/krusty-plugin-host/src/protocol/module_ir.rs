@@ -11,7 +11,8 @@ use super::{
 use krusty_plugin_api::ir::{
     BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
     ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr,
-    ParameterIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    ParameterIr, PropertyIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr,
+    WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -23,6 +24,7 @@ fn put_file(payload: &mut Vec<u8>, file: &FileIr) {
     put_str(payload, &file.package);
     put_str(payload, &file.text);
     put_list(payload, &file.functions, put_function);
+    put_list(payload, &file.properties, put_property);
     put_list(payload, &file.classes, put_class);
 }
 
@@ -51,6 +53,17 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
     });
     put_list(payload, &class.super_types, put_type);
     put_list(payload, &class.functions, put_function);
+    put_list(payload, &class.properties, put_property);
+}
+
+fn put_property(payload: &mut Vec<u8>, property: &PropertyIr) {
+    put_span(payload, property.span);
+    put_span(payload, property.accessors);
+    put_str(payload, &property.name);
+    put_visibility(payload, property.visibility);
+    payload.push(u8::from(property.mutable));
+    put_type(payload, &property.ty);
+    put_expression(payload, &property.initializer);
 }
 
 fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
@@ -303,6 +316,7 @@ fn read_file(payload: &mut Payload) -> io::Result<FileIr> {
         package: payload.string()?,
         text: payload.string()?,
         functions: payload.list(read_function)?,
+        properties: payload.list(read_property)?,
         classes: payload.list(read_class)?,
     })
 }
@@ -336,6 +350,19 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
         },
         super_types: payload.list(read_type)?,
         functions: payload.list(read_function)?,
+        properties: payload.list(read_property)?,
+    })
+}
+
+fn read_property(payload: &mut Payload) -> io::Result<PropertyIr> {
+    Ok(PropertyIr {
+        span: read_span(payload)?,
+        accessors: read_span(payload)?,
+        name: payload.string()?,
+        visibility: read_visibility(payload)?,
+        mutable: payload.byte()? != 0,
+        ty: read_type(payload)?,
+        initializer: read_expression(payload)?,
     })
 }
 
@@ -550,6 +577,7 @@ mod tests {
                 path: "/a.kt".into(),
                 package: String::new(),
                 text: "fun f() = 7".into(),
+                properties: Vec::new(),
                 functions: vec![FunctionIr {
                     span: Span { start: 0, end: 11 },
                     name: "f".into(),
@@ -590,6 +618,8 @@ mod tests {
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
         expected.extend_from_slice(&[1, 0, 0, 0, 11, 0, 0, 0, 11, 3]);
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 1, 0, 0, 0, 7]);
+        // No properties.
+        expected.extend_from_slice(&[0, 0, 0, 0]);
         // No classes.
         expected.extend_from_slice(&[0, 0, 0, 0]);
         assert_eq!(payload, expected);
@@ -763,7 +793,21 @@ mod tests {
     fn classes_member_calls_and_get_object_round_trip() {
         let int = int();
         let mut module = module();
+        let property = PropertyIr {
+            span: Span { start: 3, end: 12 },
+            accessors: Span { start: 3, end: 8 },
+            name: "count".into(),
+            visibility: Visibility::Private,
+            mutable: true,
+            ty: int.clone(),
+            initializer: ExpressionIr {
+                span: Span { start: 11, end: 12 },
+                kind: ExpressionKind::Constant(Constant::Int(1)),
+            },
+        };
+        module.files[0].properties.push(property.clone());
         module.files[0].classes.push(ClassIr {
+            properties: vec![property],
             span: Span { start: 0, end: 20 },
             name: "Boxer".into(),
             kind: ClassKind::Class,

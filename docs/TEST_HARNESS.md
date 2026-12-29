@@ -53,6 +53,25 @@ existing runner recovery. Native e2e verdict failures retain source, executable 
 CI uploads these directories as `e2e-failures` and `conformance-failures-<version>-<target>`, including
 when the test step fails. These are outputs of the original attempt, not diagnostic reruns.
 
+## Test and lint reports
+
+With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the formats other tools read:
+
+- **JUnit XML** for tests. `run_test_binary` (`scripts/quiet-test-binary.sh`) records libtest's JSON
+  events and `cargo2junit` converts them, one `<phase>.xml` per run, with every test's time and each
+  failure's whole output. A test that was still running when its run timed out or died has failed. A
+  box lane also writes `box-<lane>.xml` (`tests/box_junit.rs`) with one test case per corpus case,
+  named by its corpus key. A failure's `type` is `outcome-changed`, `stale-expectation` (the message
+  names the list to remove the case from) or `invalid-expectation`; a known failure is skipped.
+- **SARIF** for diagnostics. `scripts/sarif-report.sh` hands `clippy-sarif` the errors of a build that
+  did not compile, or the findings `just clippy-baseline-check` rejected. `scripts/run-jvm-build.sh`
+  does the same with `errorformat` for the kotlinc and javac errors of a Gradle or Maven build.
+
+The CI jobs set the variable, add the JUnit reports Gradle writes itself, and upload the directory as
+the artifact `reports-<job id>`, on success and failure alike. A failure outside these (a formatting
+check, a download, a lost runner) has no report: read the job's log. `scripts/install-report-tools.sh`
+pins the converters. Without them the harness runs the same and says which report is missing.
+
 ## Agent Quick Reference
 
 - Use `./run-tests.sh` for the full suite; it provisions kotlinc and the Kotlin codegen/box corpus.

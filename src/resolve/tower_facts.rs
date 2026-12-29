@@ -112,7 +112,7 @@ mod tests {
             &Session::default(),
             &mut diagnostics,
         );
-        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         assert!(diagnostics.diags.is_empty());
         COMPUTED.with(|computed| computed.borrow().clone())
     }

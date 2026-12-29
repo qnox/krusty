@@ -19,7 +19,7 @@
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
 #      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
 #      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
-#      the pinned IntelliJ patch, the site's reading of the quirk table, and, when the change
+#      the pinned IntelliJ patch, the site's build and tests, and, when the change
 #      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
@@ -238,8 +238,8 @@ lint_job "workflow pins" scripts/check-workflow-pins.sh
 lint_job "cache writers" scripts/check-cache-writers.sh
 lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh origin/master
 lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
-# The site's compatibility page reads the quirk table; CI rejects an entry the page cannot read.
-lint_job "the site reads the quirk table" scripts/check-quirk-table.sh
+# The site is built from files outside site/; CI rejects a change the page cannot follow.
+lint_job "the site builds and its tests pass" scripts/check-site.sh
 # The scripts' own tests, which `just lint` depends on. A merge that changes none of them runs the
 # very scripts and recipes master's own run already checked.
 if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then

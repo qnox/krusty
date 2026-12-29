@@ -4,7 +4,7 @@
 //! those locations into `LineNumberTable` marks without teaching expression emission how the maps
 //! are represented.
 
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 
 use super::Emitter;
@@ -39,13 +39,21 @@ pub(super) struct OperandLines {
     /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
     /// lambda node marks that closing line on its own return instruction instead.
     pub(super) omitted_evaluated_result_end: Option<ExprId>,
-    /// The call line a value class local receiver marks at its store, the block it belongs to
-    /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
-    pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
+    /// The call line marked at a receiver's or lambda parameter's store: the declaration that
+    /// takes it (an operand of the receiver that declares locals of its own does not), the block
+    /// it belongs to and the line (see [`Emitter::loads_value_class_local_receiver`]).
+    pub(super) value_class_receiver_line: Option<(ExprId, ExprId, u32)>,
+    /// The receiver variable whose store the call line was just marked at: its initializer's own
+    /// line is not marked again ahead of the store.
+    pub(super) receiver_line_written: Option<ExprId>,
     /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// The operand of the coercion that narrows the initializer of a vararg's array temporary,
+    /// when that operand is a bytecode-inlined call. kotlinc declares the temporary as a variable
+    /// and marks its initializer's line again after the inlined body, before the narrowing cast.
+    pub(super) array_temporary_initializer: Option<ExprId>,
     /// How each emitted property read was physically realized, by that read, for the platform-value
     /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
     pub(super) property_read_realizations:
@@ -104,7 +112,7 @@ impl Emitter<'_> {
     /// a condition, or by the elvis whose left value is a safe call (kotlinc's
     /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
     pub(super) fn restores_line_after_inline(&self) -> bool {
-        self.inside_condition || self.inside_folded_elvis_safe_call.is_some()
+        self.inside_condition || self.inside_folded_elvis_safe_call
     }
 
     /// Mark the line a catch-all finalizer copy's block emission marks first.
@@ -367,7 +375,15 @@ impl Emitter<'_> {
         // kotlinc's `visitCall` marks an inline call where its source starts
         // (`markLineNumber(startOffset = true)`), so a call chained onto a receiver on an earlier
         // line opens on the receiver's line; the inlined body's opening `nop` marks the call's own.
-        let line = if crate::line_numbers::realizes_inlined_call(self.ir, expression) {
+        let line = if crate::line_numbers::realizes_inlined_call(self.ir, expression)
+            || matches!(
+                self.ir.expr(expression),
+                IrExpr::NotNullAssert {
+                    check: NullCheck::Source,
+                    ..
+                }
+            ) {
+            // The `!!` operator's call starts where the whole expression does.
             self.ir.start_line(expression)
         } else {
             self.ir.source_line(expression)
@@ -691,17 +707,6 @@ impl Emitter<'_> {
                 )
             })
             .map_or(frame.line, u32::from)
-    }
-
-    /// A retained inline `Unit` whose call line comes from its inline provenance and which has no
-    /// source line of its own.
-    pub(super) fn has_retained_inline_unit_without_line(&self, expression: ExprId) -> bool {
-        self.ir.retains_inline_unit_line(expression)
-            && self
-                .ir
-                .inline_copy_provenance(expression)
-                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()))
-            && self.ir.source_line(expression).is_none()
     }
 
     pub(super) fn has_retained_mapped_inline_unit_line(&self, expression: ExprId) -> bool {

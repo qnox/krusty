@@ -20,7 +20,7 @@
 //! The kotlin-stdlib jar is located from local caches (`common::stdlib_jar`) and supplied via
 //! `-classpath` only to `// WITH_STDLIB` tests, plus the JVM runner's runtime classpath.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -38,12 +38,14 @@ use super::box_jvm_compile::{
     compile_blocks, compile_module_test, compile_multifile, find_box_class, unit_options,
     COROUTINE_HELPERS, T_EMIT,
 };
-use super::box_ratchet::{self, Outcome, Platform};
+use super::box_ratchet::{self, Platform};
 use super::box_reference_classes;
 use super::common;
 
 #[path = "kotlin_box_ir_jvm_conformance/entry.rs"]
 mod entry;
+#[path = "kotlin_box_ir_jvm_conformance/outcomes.rs"]
+mod outcomes;
 pub(super) use super::box_jvm_compile::{compile_box_case, CompileFailure, CompiledClasses};
 
 // BoxRunner.java source embedded at compile time; compiled once at test start.
@@ -2401,6 +2403,9 @@ fn kotlin_codegen_box_conformance() {
     for f in failures.iter().take(fail_cap) {
         eprintln!("  FAIL {f}");
     }
+    if !no_run && super::box_junit::requested() {
+        outcomes::report(&box_dir, &results, &corpus);
+    }
     if score_on {
         // A reference compile/infrastructure failure fails the run with the identifiable case(s) and
         // cause — never counted as a normal zero-credit box failure, never silently dropped.
@@ -2520,22 +2525,7 @@ fn check_jvm_outcomes(
         failures.len(),
         failures.join("\n  ")
     );
-    let outcomes: BTreeMap<String, Outcome> = results
-        .iter()
-        .map(|(file, result, _)| {
-            let outcome = match result {
-                TestResult::Pass => Outcome::Pass,
-                TestResult::Fail(_) => Outcome::Fail,
-                TestResult::NotApplicable {
-                    excluded_by_target: true,
-                } => box_ratchet::source_exclusion(version, box_dir, file),
-                TestResult::NotApplicable {
-                    excluded_by_target: false,
-                } => Outcome::NotApplicable,
-            };
-            (box_ratchet::corpus_key(box_dir, file), outcome)
-        })
-        .collect();
+    let outcomes = outcomes::by_key(box_dir, results);
     let bless = box_ratchet::bless_requested(env("KRUSTY_BLESS_BOX_EXPECTATIONS").as_deref())
         .unwrap_or_else(|error| panic!("{error}"));
     if bless {
