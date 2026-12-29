@@ -76,6 +76,8 @@ mod krusty_case_workers;
 mod mock_runtime_support;
 #[path = "native_dependency_body_conversions.rs"]
 mod native_dependency_body_conversions;
+#[path = "native_dependency_crossinline_storage.rs"]
+mod native_dependency_crossinline_storage;
 #[path = "native_dependency_default_lambda_twice.rs"]
 mod native_dependency_default_lambda_twice;
 #[path = "native_dependency_delegated_property_setter.rs"]
@@ -86,6 +88,8 @@ mod native_dependency_file_private_class_properties;
 mod native_dependency_generic_member_reference;
 #[path = "native_dependency_inherited_stable_property.rs"]
 mod native_dependency_inherited_stable_property;
+#[path = "native_dependency_initializer_captures.rs"]
+mod native_dependency_initializer_captures;
 #[path = "native_dependency_local_function_reference.rs"]
 mod native_dependency_local_function_reference;
 #[path = "native_dependency_super_secondary_constructor.rs"]
