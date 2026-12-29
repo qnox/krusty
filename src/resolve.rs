@@ -41767,7 +41767,7 @@ impl<'a> Checker<'a> {
                     scope,
                     e,
                     body,
-                    receiver_label,
+                    label,
                     result_constraint,
                     |c, result_constraint| {
                         c.type_lambda_body(scope, e, body, coerce, result_constraint)
