@@ -205,7 +205,7 @@ pub(crate) fn inherited_override_result(inherited: &FunctionInfo) -> Ty {
         Some(declaration) => super::member_specialization::retain_flexible_type_arguments(
             declaration.signature.ret,
             specialized,
-            super::member_specialization::BoundTypeParameters::Rigid,
+            super::member_specialization::BoundTypeParameters::Flexible,
         ),
         None => specialized,
     }

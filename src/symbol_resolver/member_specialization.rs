@@ -502,11 +502,9 @@ fn specialize_member_type_with_unbound(
 /// What a Java type variable that a slot binds to a type parameter becomes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundTypeParameters {
-    /// An override slot: a variable bound to a reference type, a type parameter included, is that
-    /// type flexibly (`Consumer<in T!>`), so an override states either face of it.
-    Rigid,
-    /// A result slot: substituting the caller's `T` for the flexible variable gives `T!`
-    /// (`Arrays.asList(t)` is a `List<T!>`), as any other substituted type.
+    /// A result slot or an override slot: substituting a type for the flexible variable gives
+    /// `T!` (`Arrays.asList(t)` is a `List<T!>`; `Consumer<? super U>` with `U = Int` is
+    /// `Consumer<in Int!>`), as any other substituted type.
     Flexible,
     /// A parameter slot: as [`Flexible`](Self::Flexible), and a variable bound to a nullable type
     /// `N` is `(N & Any)..N`, so the parameter admits the not-null argument as well
@@ -594,7 +592,6 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
                         if specialized_bound.is_platform_nullable()
                 )
                 && match type_parameters {
-                    BoundTypeParameters::Rigid => specialized.is_reference(),
                     // A Java type variable is a reference. An explicit primitive argument is
                     // that variable's boxed platform type (`Box.create<Int>()` is `Box<Int!>!`),
                     // not the rigid scalar `Int`.
