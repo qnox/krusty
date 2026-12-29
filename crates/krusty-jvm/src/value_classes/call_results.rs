@@ -67,10 +67,15 @@ impl<'a> CallTypes<'a> {
             .obj_internal()
     }
 
+    /// The declared type of the static at `index`.
+    pub(super) fn static_type(&self, index: u32) -> Option<Ty> {
+        Some(self.statics.get(index as usize)?.ty)
+    }
+
     /// The declared type of the static at `index` when it is a built-in unsigned one.
     pub(super) fn static_unsigned(&self, index: u32) -> Option<Ty> {
-        let declared = self.statics.get(index as usize)?.ty;
-        declared.non_null().is_unsigned().then_some(declared)
+        self.static_type(index)
+            .filter(|declared| declared.non_null().is_unsigned())
     }
 
     /// Whether the lowering recorded the call at `id` as a value-class construction.
