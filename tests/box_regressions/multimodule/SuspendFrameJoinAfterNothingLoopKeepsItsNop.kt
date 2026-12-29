@@ -49,6 +49,27 @@ class Latch {
         return got + 2
     }
 
+    // A `Unit` result is the suspension's result returned from the inlined function: its `return`
+    // comes before the caller's pop of that result.
+    private var unitWaiter: Continuation<Unit>? = null
+
+    private suspend fun parkUnit() = parkWith<Unit> sc@{ cont ->
+        loopUntilReturned { round ->
+            if (round == 2) {
+                unitWaiter = cont
+                return@sc
+            }
+        }
+    }
+
+    suspend fun acquireUnit() {
+        parkUnit()
+    }
+
+    fun releaseUnit() {
+        unitWaiter!!.resume(Unit)
+    }
+
     fun release(value: Int) {
         waiter!!.resume(value)
     }
@@ -72,5 +93,11 @@ fun box(): String {
         .startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
     if (second != -1) return "Fail early second: $second"
     latch.release(40)
-    return if (second == 42) "OK" else "Fail second: $second"
+    if (second != 42) return "Fail second: $second"
+    var released = false
+    suspend { latch.acquireUnit(); released = true }
+        .startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
+    if (released) return "Fail early unit"
+    latch.releaseUnit()
+    return if (released) "OK" else "Fail unit"
 }

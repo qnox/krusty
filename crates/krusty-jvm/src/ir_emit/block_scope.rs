@@ -210,6 +210,10 @@ impl Emitter<'_> {
             if let Some(invocation) = close_discarded_provider_frame {
                 self.close_provider_invocation_frame(invocation, code);
             }
+            // A discarded copied function's return stays ahead of the pop of its result.
+            if discard_after_frame.is_some() && self.opens_same_module_function_frame(block) {
+                self.return_from_copied_function(value, code);
+            }
             if !close_lambda_before_locals && discard_after_close.is_none() {
                 lambda_returned = self.return_from_spliced_lambda(&body_stmts, code);
             }
@@ -355,6 +359,7 @@ impl Emitter<'_> {
         let mut deferred_invocation_result = None;
         let mut deferred_call_result_cast = None;
         let mut copied_frame_result = None;
+        let mut retained_suspension = false;
         let optimized_postfix = self.emit_postfix_iinc(block, false, code);
         if !optimized_postfix {
             let mut normalize_at_frame = delayed_marker.filter(|_| delays_stack_normalization);
@@ -415,6 +420,18 @@ impl Emitter<'_> {
                 self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                     && !lambda_frame_open
                     && self.feeds_lambda_receiver(&stmts[index..], value);
+                if index + 1 == stmts.len()
+                    && self.operand_lines.retained_suspension_tail == Some(block)
+                {
+                    self.operand_lines.retained_suspension_tail = None;
+                    self.operand_lines.retained_suspension_result = Some(statement);
+                    self.emit_value(statement, code);
+                    self.operand_lines.retained_suspension_result = None;
+                    self.operand_lines.binds_external_operand = false;
+                    retained_suspension = !code.is_dead();
+                    dead = code.is_dead();
+                    break;
+                }
                 self.emit(statement, code);
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
@@ -425,7 +442,7 @@ impl Emitter<'_> {
                 }
                 code.restore_stack(&base);
             }
-            if !dead {
+            if !dead && !retained_suspension {
                 if let Some(value) = value {
                     self.mark_statement_line(value, code);
                     if self.opens_spliced_lambda_frame(stmts) {
@@ -824,7 +841,9 @@ impl Emitter<'_> {
             self.erased_results.insert(result);
         }
         let before = code.stack_height();
+        self.operand_lines.retained_suspension_tail = self.suspension_returned_as_unit(value);
         self.emit_value(value, code);
+        self.operand_lines.retained_suspension_tail = None;
         self.erased_results.remove(&result);
         let words = code.stack_height() - before;
         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16)
@@ -1057,6 +1076,28 @@ impl Emitter<'_> {
         true
     }
 
+    /// The block, reached from `value` through empty carrier blocks, that ends in a
+    /// `suspendCoroutineUninterceptedOrReturn` block whose result its value coerces to `Unit`.
+    /// kotlinc's inlined function returns that result: the frame's return comes before the pop
+    /// of it, which the discarding caller emits.
+    fn suspension_returned_as_unit(&self, mut value: u32) -> Option<u32> {
+        loop {
+            let IrExpr::Block {
+                stmts,
+                value: Some(inner),
+            } = self.ir.expr(value)
+            else {
+                return None;
+            };
+            if let Some(&last) = stmts.last() {
+                return (matches!(self.ir.expr(*inner), IrExpr::UnitInstance)
+                    && self.ir.is_unintercepted_suspension(last))
+                .then_some(value);
+            }
+            value = *inner;
+        }
+    }
+
     fn closes_copied_function_frame(&self, block: u32) -> bool {
         self.ir.inline_copy_provenance(block).is_some() && self.opens_function_frame(block)
     }
@@ -1094,6 +1135,14 @@ impl Emitter<'_> {
             if self.opens_spliced_lambda_frame(stmts) {
                 returned = None;
                 break;
+            }
+            // A checked coercion to `Unit` ends where the expression it coerces ends: that
+            // expression is what kotlinc's inlined function returns.
+            if matches!(self.ir.expr(*inner), IrExpr::UnitInstance) {
+                if let Some(&coerced) = stmts.last() {
+                    returned = Some(coerced);
+                    break;
+                }
             }
             returned = Some(*inner);
         }

@@ -583,6 +583,11 @@ impl Emitter<'_> {
         let Some(result) = self.transformed_result(e) else {
             return;
         };
+        let leave = if self.operand_lines.retained_suspension_result == Some(e) {
+            SuspensionResult::Erased
+        } else {
+            leave
+        };
         let block = self.is_transformed_block(e);
         if result == Ty::Nothing {
             code.note_never_returning_call();

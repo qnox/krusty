@@ -42,6 +42,11 @@ pub(super) struct OperandLines {
     /// The frame about to close ends in code that never falls off its end, so only the local
     /// returns that jump to its join reach what follows.
     pub(super) frame_joined_only_by_jumps: bool,
+    /// The block that leaves its trailing suspension's result on the stack for the discarding
+    /// caller of the copied function it ends, instead of popping it before the frame's return.
+    pub(super) retained_suspension_tail: Option<u32>,
+    /// The suspension point being closed whose erased result stays on the stack for that caller.
+    pub(super) retained_suspension_result: Option<u32>,
     /// The call line a value class local receiver marks at its store, the block it belongs to
     /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
     pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
