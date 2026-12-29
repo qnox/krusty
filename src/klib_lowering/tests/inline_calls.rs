@@ -1161,6 +1161,58 @@ fn a_nested_generic_inline_call_binds_the_outer_formals_to_the_calls_type_argume
 }
 
 #[test]
+fn a_nested_generic_inline_copy_names_the_outer_formal_until_the_outer_call_fixes_it() {
+    // caller(Unit) -> outer<P>(x) -> id<P>(x). Splicing `id` into `outer` binds id's formal to
+    // outer's, still a type parameter, and the copy must name it: the splice of `outer` into the
+    // caller then fixes it to `Unit`, which changes how the value is held.
+    let demo = demo_inlining(
+        &[
+            ("id", &[T::P], T::P),
+            ("outer", &[T::P], T::P),
+            ("caller", &[T::Unit], T::Unit),
+        ],
+        &["id", "outer"],
+        |name, body| match name {
+            "id" => sole_return(body),
+            "outer" => {
+                let argument = body.param(0);
+                let call = body.generic_call("id", vec![argument], T::P, T::P);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.generic_call("outer", vec![argument], T::Unit, T::Unit);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "outer", "id"])
+        .expect("the nested generic inline calls expand");
+    let ir = unit.ir();
+    validated(ir);
+    let caller = function_named(ir, "caller");
+    let opaque = |ty: Option<crate::types::Ty>| {
+        ty.is_some_and(|ty| matches!(ty.non_null().kind(), crate::types::TyKind::TyParam(..)))
+    };
+    let unspecialized = ir
+        .exprs
+        .iter()
+        .enumerate()
+        .filter(|(id, _)| {
+            reached(ir, caller)
+                .iter()
+                .any(|reached| std::ptr::eq(*reached, &ir.exprs[*id]))
+        })
+        .filter(|(id, _)| opaque(ir.logical_type(*id as u32)))
+        .count();
+    assert_eq!(
+        unspecialized, 0,
+        "no copy in the caller keeps a type parameter the caller's call fixed to Unit"
+    );
+}
+
+#[test]
 fn a_declined_generic_inline_expansion_leaves_no_signature_on_a_reused_function_id() {
     let demo = demo_inlining(
         &[

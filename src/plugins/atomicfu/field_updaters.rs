@@ -30,8 +30,10 @@ use crate::types::{type_name, Ty, Visibility};
 /// for its operations.
 pub(super) struct LoweredUpdater {
     pub(super) class: ClassId,
-    /// The private static getter of the updater, or the getter of the array.
+    /// The static getter of the updater, or the getter of the array.
     pub(super) getter: u32,
+    /// Whether a class nested in the atomic's class needs an accessor to call that getter.
+    pub(super) private_getter: bool,
     pub(super) value: AtomicValue,
     pub(super) handler: ExtensionHandler,
 }
@@ -100,7 +102,10 @@ pub(super) fn transform(ir: &mut IrFile) {
     let mut accessors = crate::fx_hash::HashMap::default();
     for operation in &operations {
         let updater = &lowered[operation.updater];
-        if operation.caller != updater.class && !accessors.contains_key(&operation.updater) {
+        if updater.private_getter
+            && operation.caller != updater.class
+            && !accessors.contains_key(&operation.updater)
+        {
             accessors.insert(operation.updater, updater_accessor(ir, updater));
         }
     }
@@ -269,12 +274,14 @@ fn lower_declaration(
         param_checks: Vec::new(),
     });
     ir.synthetic_methods.insert(getter);
-    ir.set_method_visibility(getter, Visibility::Private);
+    // The updater's getter is as visible as the atomic property the updater replaces.
+    ir.set_method_visibility(getter, atomic.visibility);
     ir.classes[class as usize].methods.push(getter);
     publish(ir, owner, getter, vec![]);
     LoweredUpdater {
         class,
         getter,
+        private_getter: atomic.visibility == Visibility::Private,
         value: updater.value,
         handler: ExtensionHandler::FieldUpdater,
     }

@@ -1188,26 +1188,29 @@ impl Emitter<'_> {
         let call_line = outermost_call_line.or(caller_line).unwrap_or(1);
         let claimable = self.claimable_lines();
         let bodies = self.bodies;
+        // A call inside a body expanded in IR is numbered after that body's scope.
+        self.number_enclosing_scope_frames(code);
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
-        let mapped_default_line = self.inline_scopes.is_some_and(|scopes| {
+        let default_numbers_root_first = self.inline_scopes.is_some_and(|scopes| {
             self.copied_frames
                 .open
                 .iter()
                 .rfind(|frame| frame.default.is_some())
                 .is_some_and(|frame| {
-                    frame.default_body_scope.is_some()
-                        || frame
+                    frame.default_body_scope.is_none()
+                        && frame
                             .scopes_numbered
-                            .is_some_and(|before| scopes.inlined > before)
+                            .is_none_or(|before| scopes.inlined <= before)
                 })
         });
-        let marker_line = if mapped_default_line {
-            // A previously numbered scope keeps the stub's mapped call line. Earlier releases
-            // use the first marker's line for the outer call, even if it is in a default body.
-            caller_line.or(outermost_call_line)
-        } else {
+        // A nested call site keeps its own mapped line, as kotlinc's inliner remaps it with the
+        // body it sits in. Releases before 2.5 use the first marker's line for the outer call,
+        // even if it is in a default body nothing was numbered in yet.
+        let marker_line = if default_numbers_root_first {
             outermost_call_line.or(caller_line)
+        } else {
+            caller_line.or(outermost_call_line)
         };
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
             scopes.call_site_line = marker_line.map_or(-1, i32::from);
@@ -1853,6 +1856,14 @@ impl Emitter<'_> {
         // own slot narrows it, as for an ordinary call's operand.
         let source = if ir_ty_to_jvm(&physical[index]).is_jvm_scalar() {
             self.emit_consumed_operand(expression, code)
+        } else if self.emit_erased_suspension_result(
+            expression,
+            ir_ty_to_jvm(&physical[index]),
+            code,
+        ) {
+            // An `Object` slot takes a suspension point's result as the callee returned it,
+            // whatever type it was substituted to.
+            Ty::obj("java/lang/Object")
         } else if let Some(wrapper) = self.emit_retained_array_element(expression, code) {
             wrapper
         } else if let Some(wrapper) = self.emit_retained_wrapper(expression, code) {

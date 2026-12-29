@@ -1420,12 +1420,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 .declarations
                 .contains(&declaration)
         });
-        // Named-class delegates run in its constructor. Anonymous delegates are explicit
-        // construction operands, evaluated on the enclosing rung by `expression`.
-        if !anonymous {
-            for delegation in &class.interface_delegations {
-                self.expression(delegation.value, uses);
-            }
+        // The constructor evaluates the delegate expressions, ahead of its initializers.
+        for delegation in &class.interface_delegations {
+            self.expression(delegation.value, uses);
         }
         for step in &class.init_order {
             match step {
