@@ -72,5 +72,8 @@ fun box(): String {{\n\
 #[test]
 fn the_shared_type_use_contextual_program_runs_on_the_jvm() {
     const SHARED: &str = include_str!("box_regressions/serialization/typeUseContextual.kt");
-    assert_eq!(both_compilers_box(SHARED, "type_use_contextual_shared"), "OK");
+    assert_eq!(
+        both_compilers_box(SHARED, "type_use_contextual_shared"),
+        "OK"
+    );
 }
