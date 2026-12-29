@@ -64,7 +64,8 @@ With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the f
   named by its corpus key. A failure's `type` is `outcome-changed`, `stale-expectation` (the message
   names the list to remove the case from) or `invalid-expectation`; a known failure is skipped.
 - **SARIF** for diagnostics. `scripts/sarif-report.sh` hands `clippy-sarif` the errors of a build that
-  did not compile, or the findings `just clippy-baseline-check` rejected.
+  did not compile, or the findings `just clippy-baseline-check` rejected. `scripts/run-jvm-build.sh`
+  does the same with `errorformat` for the kotlinc and javac errors of a Gradle or Maven build.
 
 The CI jobs set the variable, add the JUnit reports Gradle writes itself, and upload the directory as
 the artifact `reports-<job id>`, on success and failure alike. A failure outside these (a formatting

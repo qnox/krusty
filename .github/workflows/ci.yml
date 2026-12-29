@@ -303,7 +303,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: install the report converters
         continue-on-error: true
-        run: scripts/install-report-tools.sh cargo2junit
+        run: scripts/install-report-tools.sh cargo2junit errorformat
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
@@ -386,7 +386,8 @@ jobs:
         run: |
           set -euo pipefail
           version=$(just version)
-          scripts/package-gradle-plugin.sh "$version" "$PWD/dist-gradle"
+          bash scripts/run-jvm-build.sh gradle-plugin \
+            scripts/package-gradle-plugin.sh "$version" "$PWD/dist-gradle"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.gradle-plugin.outcome == 'success'
         with:
@@ -402,7 +403,8 @@ jobs:
         run: |
           set -euo pipefail
           version=$(just version)
-          scripts/package-maven-plugin.sh "$version" "$PWD/dist-maven"
+          bash scripts/run-jvm-build.sh maven-plugin \
+            scripts/package-maven-plugin.sh "$version" "$PWD/dist-maven"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.maven-plugin.outcome == 'success'
         with:
@@ -415,7 +417,9 @@ jobs:
       - name: test the Analysis API session provider
         id: analysis-api
         continue-on-error: true
-        run: tools/krusty-analysis-api/gradlew --no-daemon -p tools/krusty-analysis-api test
+        run: >-
+          bash scripts/run-jvm-build.sh analysis-api
+          tools/krusty-analysis-api/gradlew --no-daemon -p tools/krusty-analysis-api test
       - name: require every check of this job
         if: always()
         run: |
