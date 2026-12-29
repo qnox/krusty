@@ -27,6 +27,7 @@ mod callback_parameters;
 mod composable_types;
 mod declarations;
 mod inline_library_calls;
+mod plain_lambdas;
 mod property_reads;
 mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
@@ -598,7 +599,7 @@ pub(super) fn record(
         }
         if let Some(what) = (!plain)
             .then(|| {
-                unsupported_body_expression(ir, body.block, &lambda_arguments, &lambdas, &inlined)
+                unsupported_body_expression(ir, body.block, (&lambda_arguments, &lambdas, &inlined))
             })
             .flatten()
         {
@@ -1424,20 +1425,42 @@ fn unsupported_plain_body(
 fn unsupported_body_expression(
     ir: &IrFile,
     block: ExprId,
-    passed: &[LambdaArgument],
-    lambdas: &[Option<u32>],
-    inlined: &crate::fx_hash::HashSet<ExprId>,
+    (passed, lambdas, inlined): (
+        &[LambdaArgument],
+        &[Option<u32>],
+        &crate::fx_hash::HashSet<ExprId>,
+    ),
 ) -> Option<&'static str> {
-    unsupported_body_roots(ir, vec![block], passed, lambdas, inlined)
+    unsupported_body_roots(ir, vec![block], (passed, lambdas, inlined))
 }
 
 fn unsupported_body_roots(
     ir: &IrFile,
-    mut pending: Vec<ExprId>,
-    passed: &[LambdaArgument],
-    lambdas: &[Option<u32>],
-    inlined: &crate::fx_hash::HashSet<ExprId>,
+    roots: Vec<ExprId>,
+    (passed, lambdas, inlined): (
+        &[LambdaArgument],
+        &[Option<u32>],
+        &crate::fx_hash::HashSet<ExprId>,
+    ),
 ) -> Option<&'static str> {
+    // A lambda kotlinc leaves un-memoized stays as written, numbered before the group's own.
+    let handled = passed
+        .iter()
+        .map(|argument| argument.lambda)
+        .chain(inlined.iter().copied())
+        .collect::<crate::fx_hash::HashSet<_>>();
+    let unmemoized = roots
+        .iter()
+        .flat_map(|&root| plain_lambdas::plain_lambdas(ir, root, &handled, true))
+        .filter(|fact| {
+            matches!(
+                fact.memoization,
+                plain_lambdas::LambdaMemoization::Skipped(_)
+            )
+        })
+        .map(|fact| fact.lambda)
+        .collect::<crate::fx_hash::HashSet<_>>();
+    let mut pending = roots;
     while let Some(expression) = pending.pop() {
         match &ir.exprs[expression as usize] {
             IrExpr::Return(_) => return Some("a `return` in a composable function"),
@@ -1460,6 +1483,7 @@ fn unsupported_body_roots(
             }
             // A lambda an inline library composable inlines runs in place and is never emitted.
             IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
+            IrExpr::Lambda { .. } if unmemoized.contains(&expression) => {}
             IrExpr::Lambda { .. } => return Some("a lambda in a composable function"),
             _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
         }
@@ -2316,9 +2340,9 @@ impl BodyScope<'_> {
         // one is remembered in the composition this lambda's group opens.
         let nested = lambda_arguments(ir, self.source, &direct, self.composable);
         let unsupported_body = if result.is_some() {
-            unsupported_body_roots(ir, roots.clone(), &nested, &[], &Default::default())
+            unsupported_body_roots(ir, roots.clone(), (&nested, &[], &Default::default()))
         } else {
-            unsupported_body_expression(ir, body.block, &nested, &[], &Default::default())
+            unsupported_body_expression(ir, body.block, (&nested, &[], &Default::default()))
         };
         if let Some(what) = unsupported_body {
             reject(rejections, what);

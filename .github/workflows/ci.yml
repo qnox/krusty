@@ -148,6 +148,9 @@ jobs:
       - name: no unlisted binary files
         id: binary_files
         run: scripts/check-binary-files.sh
+      - name: outside code is listed in the third-party notices
+        id: third_party_notices
+        run: python3 scripts/check-third-party-notices.py
       # The pin rules live in the script, which scripts/smoke.sh runs too.
       - name: actions are pinned to a commit
         id: action_pins
@@ -169,9 +172,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
-      - name: the site reads the quirk table
-        id: quirk_table
-        run: scripts/check-quirk-table.sh
+      - name: the site builds and its tests pass
+        id: site
+        run: scripts/check-site.sh
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.0
@@ -202,7 +205,7 @@ jobs:
           || steps.gradle_wrappers.outcome == 'failure' || steps.binary_files.outcome == 'failure'
           || steps.action_pins.outcome == 'failure'
           || steps.jdk_pins.outcome == 'failure' || steps.cache_writers.outcome == 'failure'
-          || steps.quirk_table.outcome == 'failure'
+          || steps.site.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
         run: echo "check-failed=true" >> "$GITHUB_OUTPUT"
@@ -749,6 +752,11 @@ jobs:
       matrix: ${{ steps.versions.outputs.matrix }}
       max: ${{ steps.versions.outputs.max }}
       runs-on: ${{ steps.route.outputs.runs-on }}
+    # The e2e and conformance jobs sample the binaries built here by frame pointer
+    # (scripts/ci-perf.sh); without them a sample has no callers. Set for the whole job so that
+    # rust-cache keys the cached dependencies on the flag too.
+    env:
+      RUSTFLAGS: -C force-frame-pointers=yes
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1670,7 +1678,17 @@ jobs:
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE: "1"
+          # Each plugin corpus's counts, for the metrics page's plugin table.
+          KRUSTY_PLUGIN_CORPUS_SUMMARY: ${{ github.workspace }}/plugins.txt
         run: just conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
+      - name: upload plugin corpus results
+        if: always() && matrix.target == 'jvm'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-pct-${{ matrix.version }}
+          path: plugins.txt
+          # A passing corpora step must have written it; a failed one may have stopped first.
+          if-no-files-found: ${{ steps.non_box.outcome == 'success' && 'error' || 'ignore' }}
       # kotlinc's diagnostics test data, scored by false accepts against
       # tests/diagnostics_false_accepts and by reported diagnostics against
       # tests/diagnostics_ledger_mismatches. Its kotlinc results are box reference compiles, restored
@@ -2163,6 +2181,8 @@ jobs:
             tests="$tests verify_task_reports_an_unsupported_kotlin_gradle_plugin verify_task_reports_projects_that_each_load_the_plugin"
             tests="$tests verify_task_reports_a_kotlin_gradle_plugin_older_than_the_plugin_api"
             tests="$tests body_only_dependency_edit_keeps_dependent_compile_up_to_date"
+            tests="$tests one_krusty_process_serves_every_task_of_a_build"
+            tests="$tests a_compile_that_ends_the_shared_process_is_run_again_on_its_own"
             tests="$tests oss_corpus_init_script_applies_the_packaged_plugin"
             tests="$tests compose_refusal_is_handed_to_kotlinc_with_its_classes"
           fi

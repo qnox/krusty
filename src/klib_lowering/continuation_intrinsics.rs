@@ -200,3 +200,25 @@ pub(super) fn authenticate_unintercepted_suspension(
     }
     Ok(Some(call))
 }
+
+/// Whether `selected` is the standard library's `kotlin.coroutines.coroutineContext`, whose
+/// provider authenticated it as that intrinsic: the getter of a top-level property of no
+/// parameters that reads the context of the body's own continuation, and has no body of its own
+/// (it throws `NotImplementedError("Implemented as intrinsic")`).
+pub(super) fn is_coroutine_context(
+    selected: KlibBodyCallable<'_>,
+) -> Result<bool, KlibBodyDeclineReason> {
+    if selected.compiler_intrinsic() != Some(CompilerIntrinsic::CoroutineContext) {
+        return Ok(false);
+    }
+    if !selected.is_top_level()
+        || selected.context_count() != 0
+        || !selected.params().is_empty()
+        || selected.ret() != Ty::obj("kotlin/coroutines/CoroutineContext")
+    {
+        return Err(mismatch(
+            "the coroutine context intrinsic has a different selected call shape",
+        ));
+    }
+    Ok(true)
+}

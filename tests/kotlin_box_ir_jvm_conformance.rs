@@ -1256,6 +1256,11 @@ fn compose_library_lambda_parameters_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_unmemoized_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("unmemoizedLambdas");
+}
+
+#[test]
 fn compose_overloaded_recomposition_lambdas_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("overloadedRecompositionLambdas");
 }

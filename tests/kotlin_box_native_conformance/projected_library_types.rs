@@ -23,6 +23,17 @@ fn native_official_dependency_reads_out_projected_holder() {
     );
 }
 
+/// A library call of a generic member that a file-private class inherits from a public class.
+#[test]
+fn native_official_dependency_calls_a_generic_member_inherited_through_a_private_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
+        ),
+        "DependencyCallsAGenericMemberInheritedThroughAPrivateClass",
+    );
+}
+
 /// A library body passes a star-projected class value where its own unchecked cast named the
 /// class with an argument.
 #[test]
@@ -40,5 +51,16 @@ fn native_official_dependency_constructor_literal_returns_early_runs() {
     run_native_against_official_producer(
         include_str!("../box_regressions/multimodule/DependencyConstructorLiteralReturns.kt"),
         "DependencyConstructorLiteralReturns",
+    );
+}
+
+/// A library call of a type-parameter result through a star-projected receiver.
+#[test]
+fn native_official_dependency_type_parameter_result_through_a_star_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyCallsATypeParameterResultThroughAStar.kt"
+        ),
+        "DependencyCallsATypeParameterResultThroughAStar",
     );
 }

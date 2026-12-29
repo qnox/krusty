@@ -5,6 +5,10 @@
 use super::common;
 
 const CALLS: &str = include_str!("box_regressions/multimodule/inferredResultThroughAliasCall.kt");
+const QUALIFIED: &str =
+    include_str!("box_regressions/multimodule/inferredResultThroughQualifiedAliasCall.kt");
+const IMPLICIT: &str =
+    include_str!("box_regressions/multimodule/inferredResultThroughImplicitReceiverAliasCall.kt");
 const READS: &str = include_str!("box_regressions/multimodule/inferredResultThroughAliasRead.kt");
 const ARGUMENTS: &str =
     include_str!("box_regressions/multimodule/inferredResultThroughAliasArguments.kt");
@@ -97,4 +101,14 @@ fn the_complete_merged_alias_argument_program_matches_kotlin() {
 #[test]
 fn the_complete_context_projected_alias_argument_program_matches_kotlin() {
     assert_complete_program("inferred_result_context_alias_arguments", CONTEXT);
+}
+
+#[test]
+fn the_complete_package_qualified_alias_call_program_matches_kotlin() {
+    assert_complete_program("inferred_result_qualified_alias_calls", QUALIFIED);
+}
+
+#[test]
+fn the_complete_implicit_receiver_alias_call_program_matches_kotlin() {
+    assert_complete_program("inferred_result_implicit_receiver_alias_calls", IMPLICIT);
 }

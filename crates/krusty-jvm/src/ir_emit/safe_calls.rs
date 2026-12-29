@@ -17,6 +17,12 @@ pub(super) struct SafeCallChainState {
     null_results: HashMap<Label, u32>,
     /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
     members: HashSet<u32>,
+    /// Safe-call receiver temporaries whose slot was reused from a stable local rather than
+    /// entered into `FrameMap`.
+    reused_receivers: HashSet<u32>,
+    /// Folded elvis temporaries keyed by the outermost safe-call guard that binds them right
+    /// before evaluating its selector.
+    elvis_temporaries_for_guards: HashMap<u32, (u32, Ty)>,
 }
 
 impl SafeCallChainState {
@@ -64,6 +70,22 @@ impl SafeCallChainState {
     pub(super) fn is_member(&self, block: u32) -> bool {
         self.members.contains(&block)
     }
+
+    pub(super) fn mark_reused_receiver(&mut self, index: u32) {
+        self.reused_receivers.insert(index);
+    }
+
+    pub(super) fn is_reused_receiver(&self, index: u32) -> bool {
+        self.reused_receivers.contains(&index)
+    }
+
+    pub(super) fn record_elvis_temporary_for_guard(&mut self, guard: u32, index: u32, ty: Ty) {
+        self.elvis_temporaries_for_guards.insert(guard, (index, ty));
+    }
+
+    pub(super) fn take_elvis_temporary_for_guard(&mut self, guard: u32) -> Option<(u32, Ty)> {
+        self.elvis_temporaries_for_guards.remove(&guard)
+    }
 }
 
 /// The selector being emitted and the local its guard proved non-null on that path.
@@ -107,6 +129,7 @@ impl Emitter<'_> {
             return false;
         }
         self.slots.insert(temporary, (slot, ty));
+        self.safe_call_chains.mark_reused_receiver(temporary);
         true
     }
 
@@ -118,8 +141,17 @@ impl Emitter<'_> {
             {
                 return true;
             }
+            // A lambda's body is its own codegen in kotlinc (a spliced one is expanded where the
+            // call places it), so a suspension in it never sits between the guard's load and the
+            // selector's.
+            let body = match self.ir.expr(expression) {
+                IrExpr::Lambda { inline_body, .. } => *inline_body,
+                _ => None,
+            };
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-                pending.push(child);
+                if Some(child) != body {
+                    pending.push(child);
+                }
             });
         }
         false
@@ -183,6 +215,28 @@ impl Emitter<'_> {
             }
         }
         false
+    }
+
+    /// Whether `value` is what a safe call an elvis folds selects. kotlinc folds the two into one
+    /// expression typed by the elvis, so such a selector is read at the elvis's own type and is not
+    /// kept boxed for the safe call's nullable join.
+    pub(super) fn is_elvis_safe_call_selector(&self, value: u32) -> bool {
+        self.ir.safe_calls.iter().any(|&block| {
+            let IrExpr::Block {
+                value: Some(guard), ..
+            } = self.ir.expr(block)
+            else {
+                return false;
+            };
+            let IrExpr::When { branches, .. } = self.ir.expr(*guard) else {
+                return false;
+            };
+            matches!(
+                branches.as_slice(),
+                [_, (None, selector)]
+                    if safe_call_selector_boundary(self.ir, *selector) == value
+            ) && crate::line_numbers::is_elvis_operand(self.ir, block)
+        })
     }
 
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
