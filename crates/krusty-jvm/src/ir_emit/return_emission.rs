@@ -308,6 +308,7 @@ impl Emitter<'_> {
             let kept = code.set_kept_dead_lines(true);
             self.mark_return(returned, code);
             code.set_kept_dead_lines(kept);
+            code.keep_dead_lines_after_cleanup();
         }
     }
 
