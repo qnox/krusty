@@ -97,6 +97,57 @@ impl super::Checker<'_> {
             })
     }
 
+    /// `signature`'s parameters with each leading context parameter specialized by what the
+    /// explicit type arguments and the value arguments already say, so that a context value is
+    /// chosen for `Slot<T>` knowing `T` (`context(s: Slot<T>) fun <T> f(x: T)` called as `f(2)`
+    /// takes the `Slot<Int>`, not a nearer `Slot<String>`).
+    pub(super) fn context_parameters_under_arguments(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        type_args: &[Ty],
+        (call_sig, context_count): (&super::CallSig, usize),
+        partial: &[Option<Ty>],
+        (argument_names, trailing_lambda): (Option<&[Option<String>]>, bool),
+    ) -> Vec<Ty> {
+        let mut params = signature.params.clone();
+        if context_count == 0 || context_count > params.len() {
+            return params;
+        }
+        let value_parameters = (context_count..params.len()).collect::<Vec<_>>();
+        let value_call_sig = call_sig.select_parameters(&value_parameters);
+        let Some(mapping) = super::call_argument_parameter_indices(
+            partial.len(),
+            value_parameters.len(),
+            argument_names,
+            trailing_lambda,
+            &value_call_sig,
+        ) else {
+            return params;
+        };
+        let mut bindings = crate::symbol_resolver::seeded_gsig_binds(signature, type_args);
+        let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
+            signature,
+            mapping.iter().zip(partial).filter_map(|(&value, actual)| {
+                let parameter = value_parameters[value];
+                let actual = (*actual).filter(|actual| {
+                    *actual != Ty::Error && self.postponed_type_variables_in(*actual).is_empty()
+                })?;
+                call_sig
+                    .parameter_contributes_to_inference(parameter)
+                    .then_some((parameter, actual, false))
+            }),
+            call_sig.vararg_index,
+        );
+        for (formal, actual) in inferred {
+            bindings.entry(formal).or_insert(actual);
+        }
+        for parameter in &mut params[..context_count] {
+            *parameter = crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings);
+        }
+        params
+    }
+
     /// The number of leading context parameters of a local function declaration.
     pub(super) fn local_function_context_count(&self, declaration: crate::ast::StmtId) -> usize {
         match self.file.stmt(declaration) {

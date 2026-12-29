@@ -177,9 +177,16 @@ impl Checker<'_> {
                 );
                 continue;
             }
+            let context_wanted = self.context_parameters_under_arguments(
+                &signature,
+                type_args,
+                (&candidate.call_sig, candidate.context_count),
+                &partial,
+                (argument_names, trailing_lambda),
+            );
             let (initial_shape, missing_context) = match self.contextual_call_shape(
                 scope,
-                &signature.params,
+                &context_wanted,
                 &candidate.call_sig,
                 candidate.context_count,
                 argument_names,
