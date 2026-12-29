@@ -347,33 +347,39 @@ impl BodyFirChecker<'_> {
                 )
             })
             .transpose()?;
-        // kotlinc compares a value of an unsigned-bounded type parameter as a reference, so both
-        // operands of such an equality are consumed as `Any?`.
-        let compares_references = matches!(
+        // kotlinc compares by the left operand. A value of an unsigned-bounded type parameter is a
+        // reference there; an unsigned left operand takes the other as `equals(Any?)` does. So the
+        // right operand of such an equality is consumed as `Any?`, and the left one when it is
+        // itself of such a parameter.
+        let equality = matches!(
             operation,
             FirBinaryOperation::Equal | FirBinaryOperation::NotEqual
-        ) && [lhs_type, rhs_type]
-            .iter()
-            .any(|ty| ty.get().is_unsigned_bounded_type_parameter());
+        );
+        let [left_reference, right_reference] = [lhs_type, rhs_type]
+            .map(|ty| equality && ty.get().is_unsigned_bounded_type_parameter());
         // Without a common numeric type, an operand of a scalar-bounded type parameter is still
         // consumed as that scalar. Unsigned values keep the reference they are compared as.
-        let target = |ty: ResolvedTy| -> Result<Option<ResolvedTy>, BodyCheckFailure> {
-            if compares_references {
-                let any = ResolvedTy::new(Ty::nullable(Ty::obj("kotlin/Any")));
-                return Ok(Some(any.expect("Any? is a publishable FIR type")));
-            }
-            let scalar = ty.get().through_scalar_bound();
-            if promoted.is_some() || scalar == ty.get() || scalar.is_unsigned() {
-                return Ok(promoted);
-            }
-            let span = self.file.expr_span(expression);
-            self.resolved_type(
-                span.expect("a checked binary expression has a source span"),
-                scalar,
-            )
-            .map(Some)
-        };
-        let (lhs_target, rhs_target) = (target(lhs_type)?, target(rhs_type)?);
+        let target =
+            |ty: ResolvedTy, reference: bool| -> Result<Option<ResolvedTy>, BodyCheckFailure> {
+                if reference {
+                    let any = ResolvedTy::new(Ty::nullable(Ty::obj("kotlin/Any")));
+                    return Ok(Some(any.expect("Any? is a publishable FIR type")));
+                }
+                let scalar = ty.get().through_scalar_bound();
+                if promoted.is_some() || scalar == ty.get() || scalar.is_unsigned() {
+                    return Ok(promoted);
+                }
+                let span = self.file.expr_span(expression);
+                self.resolved_type(
+                    span.expect("a checked binary expression has a source span"),
+                    scalar,
+                )
+                .map(Some)
+            };
+        let (lhs_target, rhs_target) = (
+            target(lhs_type, left_reference)?,
+            target(rhs_type, left_reference || right_reference)?,
+        );
         self.checked_binary_expression_at_targets(
             operation,
             BinaryOperand {

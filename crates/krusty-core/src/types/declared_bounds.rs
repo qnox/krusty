@@ -1,4 +1,5 @@
-//! The nullability of a type parameter read from all of its declared bounds.
+//! What a type parameter's declared bounds say about a value of it: its nullability, and the
+//! builtin scalar it is read as.
 
 use super::{Ty, TyKind};
 use crate::fx_hash::HashSet;
@@ -46,6 +47,28 @@ impl Ty {
             };
             bound.occurrence_admits_null(parameter, declared, seen)
         })
+    }
+}
+
+impl Ty {
+    /// The builtin scalar a type parameter's bounds lead to (`T : Int`, or `U : T`), which is how
+    /// an operator reads a value of that parameter. Every other type is itself.
+    pub fn through_scalar_bound(self) -> Ty {
+        let mut bound = self;
+        while let Some(next) = bound.ty_param_bound() {
+            bound = next.canonical_semantic();
+        }
+        if bound.is_builtin_scalar() {
+            bound
+        } else {
+            self
+        }
+    }
+
+    /// Whether this is a type parameter bounded by an unsigned type. Its values travel as the
+    /// unsigned carrier but are compared and appended as the unsigned values they are.
+    pub fn is_unsigned_bounded_type_parameter(self) -> bool {
+        self.ty_param_bound().is_some() && self.through_scalar_bound().is_unsigned()
     }
 }
 

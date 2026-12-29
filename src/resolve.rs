@@ -22271,7 +22271,7 @@ pub(crate) fn binary_result_with(
                 matches!(
                     wrapper.kind(),
                     TyKind::Nullable(inner) | TyKind::PlatformNullable(inner)
-                        if inner == primitive
+                        if inner.through_scalar_bound() == primitive.through_scalar_bound()
                             || inner.unboxed_primitive() == Some(primitive)
                 )
             };
