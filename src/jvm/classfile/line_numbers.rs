@@ -341,6 +341,19 @@ impl CodeBuilder {
         }
     }
 
+    /// Code that ends dead states `line` once more: kotlinc's dead-code pass leaves that entry in
+    /// the table at offset 0 though no reachable code follows it.
+    pub fn mark_line_ending_dead_code(&mut self, line: u32) {
+        if !self.dead {
+            return;
+        }
+        let kept = std::mem::replace(&mut self.dead_line.kept, true);
+        self.mark_line(line);
+        self.dead_line.kept = kept;
+        let pc = self.bytes.len().min(usize::from(u16::MAX)) as u16;
+        self.dead_line.revive(&mut self.line_marks, pc);
+    }
+
     /// The code being written ends on a call that never returns: the dead run that follows it
     /// started right after that call.
     pub fn note_never_returning_call(&mut self) {
@@ -509,7 +522,16 @@ impl CodeBuilder {
     /// Forget the lines dead code marked so far. kotlinc removes the dead code of a lambda's
     /// body before it inlines it, so only the marks made around the inlined body remain.
     pub fn drop_dead_lines(&mut self) {
-        self.dead_line.pending.clear();
+        if !self.dead_line.after_cleanup {
+            self.dead_line.pending.clear();
+        }
+    }
+
+    /// The dead code written so far is a return's line stated after an inlined cleanup: it is
+    /// code of the inlined callee, which kotlinc's removal of the lambda's dead code leaves, so
+    /// [`Self::drop_dead_lines`] keeps it.
+    pub fn keep_dead_lines_after_cleanup(&mut self) {
+        self.dead_line.after_cleanup = !self.dead_line.pending.is_empty();
     }
 
     /// Keep the dead lines written where the code resumed, even when a line is marked there
@@ -618,6 +640,8 @@ pub(super) struct DeadLine {
     /// The entries of the line dead code last put in effect, while the code is still
     /// unreachable.
     pending: Vec<u16>,
+    /// The pending line is a return's, stated after an inlined cleanup.
+    after_cleanup: bool,
     /// The entries written for the pending line where reachable code resumed: the first one's
     /// index in the table, how many there are and the offset code resumed at. They are removed
     /// again when another entry is recorded there before any instruction.
@@ -645,7 +669,12 @@ impl DeadLine {
     /// Dead code marked `line`, which the mapper now holds.
     fn marked(&mut self, line: u16) {
         if self.pending.last().is_some_and(|&pending| pending != line) {
-            self.pending.clear();
+            // A return's line stated after an inlined cleanup survives the line the caller
+            // resumes on that kotlinc writes after it: both end up at offset 0.
+            if !(self.after_cleanup && self.kept) {
+                self.pending.clear();
+                self.after_cleanup = false;
+            }
         }
         if self.kept {
             self.pending.push(line);
@@ -655,6 +684,7 @@ impl DeadLine {
     /// Reachable code resumes at `pc`: the pending line is written at offset 0 in this place.
     fn revive(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
         self.revived = None;
+        self.after_cleanup = false;
         if self.pending.is_empty() {
             return;
         }
@@ -934,6 +964,43 @@ mod tests {
         code.bind(target);
         code.ret_void();
         assert_eq!(code.line_marks(), &[(0, 3), (0, 6)]);
+    }
+
+    /// A return's line stated after an inlined cleanup stays when the caller's line follows it,
+    /// and is dropped by the lambda's dead-code removal only where it is not such a return's.
+    #[test]
+    fn a_return_line_after_an_inlined_cleanup_survives_the_callers_resumption_line() {
+        let mut code = CodeBuilder::new(0);
+        code.mark_line(15);
+        code.athrow();
+        let kept = code.set_kept_dead_lines(true);
+        code.mark_line(16);
+        code.set_kept_dead_lines(kept);
+        code.keep_dead_lines_after_cleanup();
+        code.drop_dead_lines();
+        let kept = code.set_kept_dead_lines(true);
+        code.mark_line(14);
+        code.set_kept_dead_lines(kept);
+        code.revive_dead_line();
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 15), (0, 16), (0, 14)]);
+    }
+
+    #[test]
+    fn dead_lines_of_a_lambda_body_are_dropped_before_the_callers_resumption_line() {
+        let mut code = CodeBuilder::new(0);
+        code.mark_line(15);
+        code.athrow();
+        let kept = code.set_kept_dead_lines(true);
+        code.mark_line(16);
+        code.set_kept_dead_lines(kept);
+        code.drop_dead_lines();
+        let kept = code.set_kept_dead_lines(true);
+        code.mark_line(14);
+        code.set_kept_dead_lines(kept);
+        code.revive_dead_line();
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 15), (0, 14)]);
     }
 
     #[test]
