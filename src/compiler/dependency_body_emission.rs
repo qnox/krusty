@@ -722,6 +722,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     objects: root_objects,
                     boxed_arrays,
                     dispatched_calls: &dispatched_calls,
+                    expansion_copies: facts.inline_bodies(),
                     forwarded: &forwarded_members,
                 },
                 &externals,
