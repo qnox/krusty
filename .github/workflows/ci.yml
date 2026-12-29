@@ -98,6 +98,10 @@ jobs:
       contents: read
     outputs:
       check-failed: ${{ steps.check_failed.outputs.check-failed }}
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       # GitHub's Azure runners mount / with online TRIM (discard), so every deleted file waits on the
       # disk's unmap, and deleting a tree takes about ten times as long (runnersbench.com, Azure x64:
@@ -106,6 +110,8 @@ jobs:
       - &nodiscard
         name: mount / without TRIM on a GitHub-hosted runner
         if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        # Runs before the checkout, so the job's own shell, scripts/ci-step.py, is not there yet.
+        shell: bash
         run: sudo mount -o remount,nodiscard /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -259,6 +265,10 @@ jobs:
       gradle_plugin: ${{ steps.gradle-plugin.outcome }}
       maven_plugin: ${{ steps.maven-plugin.outcome }}
       analysis_api: ${{ steps.analysis-api.outcome }}
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -408,6 +418,10 @@ jobs:
       # extra job token also lets rustc run more LLVM threads. Four jobs fit in 16 GB, which is
       # what GitHub's four-core runners use; eight do not.
       CARGO_BUILD_JOBS: "4"
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -757,6 +771,10 @@ jobs:
     # rust-cache keys the cached dependencies on the flag too.
     env:
       RUSTFLAGS: -C force-frame-pointers=yes
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -855,6 +873,10 @@ jobs:
       contents: read
       # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
       id-token: write
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1176,6 +1198,10 @@ jobs:
       KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
       # Each target row keeps its own kotlinc box reference cache; see its restore step.
       BOX_REFERENCES: box-reference-classes-${{ matrix.target != 'jvm' && format('{0}-', matrix.target) || '' }}${{ matrix.version }}
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2056,6 +2082,10 @@ jobs:
     # A lane takes under 10 minutes; one stuck on its runner (a download that never finished) ran for
     # hours, holding the batch that waits on it.
     timeout-minutes: 30
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2215,6 +2245,10 @@ jobs:
       maven: ${{ steps.maven.outcome }}
       bazel_8_4_2: ${{ steps.bazel-8-4-2.outcome }}
       bazel_9_3_1: ${{ steps.bazel-9-3-1.outcome }}
+    # A failed step ends its log with its errors in one form (docs/CI_ERRORS.md).
+    defaults:
+      run:
+        shell: python3 scripts/ci-step.py {0}
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
