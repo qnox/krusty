@@ -91,8 +91,7 @@ fn reload(body: &Body, from: Option<NodeId>, slot: u16) -> Option<(NodeId, Optio
 /// of it. Also that instruction. A return is followed by kotlinc's dead `nop`, which counts as the
 /// fall-through into the target, unless the constant-condition analysis already deleted it
 /// (`allow_return_termination`), or the inliner did (the return came out of an inlined body); a
-/// transformed coroutine's generated safe-call temporary has no such `nop` either, unlike
-/// kotlinc's pre-transform input.
+/// transformed coroutine's body has no such `nop` either, unlike kotlinc's pre-transform input.
 fn only_jumps_to(
     body: &Body,
     target: LabelId,
@@ -213,9 +212,7 @@ pub(super) fn fold(
         let Some((op, target)) = null_jump(body.insn(jump)) else {
             continue;
         };
-        let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-        let Some((start, jumps)) =
-            only_jumps_to(body, target, generated_receiver || dead_code_removed)
+        let Some((start, jumps)) = only_jumps_to(body, target, post_coroutine || dead_code_removed)
         else {
             continue;
         };
@@ -383,8 +380,7 @@ fn kotlinc_could_rewrite(
     let Some((op, target)) = null_jump(body.insn(jump)) else {
         return false;
     };
-    let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-    let Some((start, jumps)) = only_jumps_to(body, target, generated_receiver || dead_code_removed)
+    let Some((start, jumps)) = only_jumps_to(body, target, post_coroutine || dead_code_removed)
     else {
         // A protected range's bound at the target may be a rewrite kotlinc makes, but its matcher
         // still needs the reload to follow the check: an instruction in between (the `nop` that

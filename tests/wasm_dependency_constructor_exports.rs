@@ -1065,6 +1065,64 @@ fn wasm_legacy_dependency_lowers_a_destructuring_declaration_composite() {
     std::fs::remove_dir_all(work).expect("remove the destructuring fixture directory");
 }
 
+/// A library function that references a member through a subtype of its declaring class without
+/// binding a receiver (`Sub::label`, declared by `Base`) lowers from its body. The library is
+/// produced from the fixture's source with the Kotlin 2.0.0 Wasm compiler, so no archive is kept.
+#[test]
+fn wasm_legacy_dependency_lowers_an_unbound_reference_through_a_subtype() {
+    let source = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Main.kt");
+    let producer = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Producer.kt");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "legacyUnboundSubtypeReference") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work = crate::common::scratch_dir().expect("allocate the unbound reference directory");
+    let producer_path = work.join("Producer.kt");
+    let consumer_path = work.join("Main.kt");
+    std::fs::write(&producer_path, producer).expect("write the unbound reference producer");
+    std::fs::write(&consumer_path, source).expect("write the unbound reference consumer");
+    let library_path = produce_kotlin_2_0_0_wasm_library(&work, &producer_path, "unboundReference");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        backend.compilation_target(),
+        &work,
+        &[producer_path, consumer_path],
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the unbound reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings").arg(work.join("box.mjs"));
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the unbound reference directory");
+}
+
 /// The library `producer` compiles to under the Kotlin 2.0.0 Wasm JS compiler and standard
 /// library, written to `<directory>/<name>.klib`.
 fn produce_kotlin_2_0_0_wasm_library(
@@ -1732,15 +1790,38 @@ fun box(): String {
     if (probe() != 42) return "fail: probe"
     if (!absent()) return "fail: absent"
     if (publicCounter() == null) return "fail: direct call"
+    if (publicCounter()!!.twice(2) != 10) return "fail: member call"
     return "OK"
 }
 "#;
 
-/// A `js(…)` function of an official producer's library returns an object of an `external`
-/// interface, which a function of the library then calls a method on.
-#[test]
-fn wasm_official_dependency_js_function_returns_an_external_object() {
-    let source = JS_RETURNS_EXTERNAL_OBJECT;
+/// A library's top-level property initialized by `js(…)` to an object of a file-private `external`
+/// interface, which a function of the library then calls a method on. The initializer runs in the
+/// library file's initialization, which is a different lowering from a function body's `js(…)`.
+const JS_PROPERTY_INITIALIZER: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsproperty
+
+private external interface Tripler : JsAny {
+    fun twice(value: Int): Int
+}
+
+private val tripler: Tripler? = js("({ twice: (value) => value * 3 })")
+
+fun tripled(): Int = tripler!!.twice(2)
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsproperty
+
+fun box(): String {
+    if (tripled() != 6) return "fail: initializer"
+    return "OK"
+}
+"#;
+
+fn run_js_program_against_official_producer(source: &str, stem: &str) {
     let target = WasmTarget::Js;
     let prepared =
         krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
@@ -1754,7 +1835,7 @@ fn wasm_official_dependency_js_function_returns_an_external_object() {
     );
     let outcome = consumer.lane.run_artifacts(
         &consumer.work,
-        "officialJsReturnsExternalObject",
+        stem,
         "import",
         source,
         box_lane::CompiledProgram {
@@ -1764,6 +1845,26 @@ fn wasm_official_dependency_js_function_returns_an_external_object() {
     );
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(consumer.work).unwrap();
+}
+
+/// A `js(…)` function of an official producer's library returns an object of an `external`
+/// interface, which a function of the library then calls a method on.
+#[test]
+fn wasm_official_dependency_js_function_returns_an_external_object() {
+    run_js_program_against_official_producer(
+        JS_RETURNS_EXTERNAL_OBJECT,
+        "officialJsReturnsExternalObject",
+    );
+}
+
+/// A `js(…)` property initializer of an official producer's library file runs with the file's
+/// initialization, and the object it stores is called through a file-private `external` interface.
+#[test]
+fn wasm_official_dependency_js_property_initializer() {
+    run_js_program_against_official_producer(
+        JS_PROPERTY_INITIALIZER,
+        "officialJsPropertyInitializer",
+    );
 }
 
 /// A library file with a top-level initializer that has an effect, and a `js(…)` function of it
@@ -1798,27 +1899,5 @@ fun box(): String {
 
 #[test]
 fn wasm_official_dependency_js_function_runs_the_file_initializer() {
-    let target = WasmTarget::Js;
-    let prepared =
-        krusty::conformance::prepare_test_source(JS_INIT_ORDER, WasmLane { target }.test_target());
-    let source = prepared.as_str();
-    let work = crate::common::scratch_dir().expect("official dependency producer directory");
-    let consumer = compile_consumer_against_official_producer(source, target, &[], work);
-    assert!(
-        consumer.diags.diags.is_empty(),
-        "{:#?}",
-        consumer.diags.diags
-    );
-    let outcome = consumer.lane.run_artifacts(
-        &consumer.work,
-        "officialJsInitOrder",
-        "import",
-        source,
-        box_lane::CompiledProgram {
-            artifacts: consumer.artifacts,
-            native_imports: Vec::new(),
-        },
-    );
-    assert_eq!(outcome, Outcome::Pass);
-    std::fs::remove_dir_all(consumer.work).unwrap();
+    run_js_program_against_official_producer(JS_INIT_ORDER, "officialJsInitOrder");
 }
