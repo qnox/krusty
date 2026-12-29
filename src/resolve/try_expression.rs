@@ -195,7 +195,11 @@ impl Checker<'_> {
             &branch_types,
             result,
         );
+        let joined = result;
         let result = self.try_result_under_expectation(scope, wanted, result);
+        if result != joined {
+            self.record_widened_try_flow_type(e, joined);
+        }
         self.complete_conditional_branches(
             scope,
             e,
