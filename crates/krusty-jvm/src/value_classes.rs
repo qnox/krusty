@@ -54,6 +54,7 @@ mod round_trip_casts;
 mod sam_names;
 mod sole_property_concat;
 mod source_call_parameters;
+mod static_storage;
 mod substitution_coercions;
 mod suspend_results;
 mod synth_members;
@@ -719,7 +720,7 @@ pub(crate) fn lower_value_classes(
                 declared_sigs.push((
                     fid as u32,
                     source_name.clone(),
-                    declared_params[fid].clone(),
+                    realized_members.source_parameters(fid as u32, &declared_params[fid]),
                     orig_rets[fid],
                 ));
             }
@@ -869,9 +870,7 @@ pub(crate) fn lower_value_classes(
                     k.checked_sub(usize::from(lowered_value_members.contains(&(fid as u32))));
                 let declared_drops_guard = source_index
                     .and_then(|index| orig_params[fid].get(index))
-                    .is_some_and(|t| {
-                        is_vc_ty(t) && !parameter_guards::carrier_keeps_guard(&t.non_null(), &under)
-                    });
+                    .is_some_and(|t| parameter_guards::declared_drops_guard(t, &under));
                 let physical_is_ref = f
                     .params
                     .get(k)
@@ -1324,6 +1323,7 @@ pub(crate) fn lower_value_classes(
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
     let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
+    let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {
@@ -3093,6 +3093,16 @@ pub(crate) fn lower_value_classes(
                     Some(t) => vec![(*value, *t)],
                     None => continue,
                 },
+                IrExpr::PropertyWrite { value, .. } => match supertype_property_writes.get(&id) {
+                    Some(ty) => vec![(*value, *ty)],
+                    None => continue,
+                },
+                IrExpr::SetStatic { index, value } => {
+                    match static_storage::supertype_slot(ir, *index, &under) {
+                        Some(ty) => vec![(*value, ty)],
+                        None => continue,
+                    }
+                }
                 // A shared-cell write/init (`Ref$ObjectRef.element = <vc>`): boundary ONLY when the
                 // cell's pre-erasure element is the BOXED nullable `X?` form — a NON-null element is
                 // the value's own unboxed underlying (even an `Object` underlying: the cell is the
@@ -3160,6 +3170,26 @@ pub(crate) fn lower_value_classes(
                 target = Ty::nullable(boxed);
             }
             record_value_boundary(&mut ops, &ir.exprs, &repr_ctx, default, target, &under);
+        }
+    }
+    // A static's initializer is stored by `<clinit>` with no write node: adapt its root here.
+    for (index, slots) in orig_static_slots.iter().enumerate() {
+        let init = ir.statics[index].init;
+        if let Some((init, ty)) = init.zip(static_storage::supertype_slot(ir, index as u32, &under))
+        {
+            let repr_ctx = ReprCtx {
+                exprs: &ir.exprs,
+                funcs: &ir.functions,
+                rets: &orig_rets,
+                fields: &orig_fields,
+                slots,
+                under: &under,
+                types: CallTypes::of(ir),
+                physical: ir.node_types(),
+                field_getters: &field_getters,
+                carrier_unboxes: &carrier_unboxes,
+            };
+            record_value_boundary(&mut ops, &ir.exprs, &repr_ctx, init, ty, &under);
         }
     }
     // A constructor delegation is not an IR `Call` node: superclass and secondary `this(...)`/
@@ -3298,28 +3328,7 @@ pub(crate) fn lower_value_classes(
     // boundary decisions above are complete; emission reads them as physical descriptors.
     constructor_bodies::erase_delegation_targets(ir, &under);
 
-    // Execute the storage realization decided above. A facade property marked erased takes the
-    // carrier; every other value-class-typed static keeps the boxed field (`box_tail` only boxes
-    // an unboxed `constructor-impl`/`unbox-impl` tail). Facade setter mangling covers every value
-    // class in `callable_under` (built-in unsigned types included): a value-class parameter always
-    // contributes to the JVM setter name even when storage stays boxed or natively carried.
-    for si in 0..ir.statics.len() {
-        let declared = ir.statics[si].ty;
-        if let Some(x) = declared
-            .non_null()
-            .obj_internal()
-            .filter(|fq| under.contains_key(fq))
-        {
-            let erased = ir.statics[si].erased_declared_ty.is_some();
-            if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
-                box_tail(ir, root, x);
-            }
-            if erased {
-                ir.statics[si].ty = erase(&declared, &under);
-            }
-        }
-        accessor_names::stamp_facade_setter(ir, si as u32, declared, &callable_under);
-    }
+    static_storage::realize(ir, &under, &callable_under);
 
     let lambda_implementation_ids: HashSet<u32> = ir
         .exprs

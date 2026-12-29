@@ -128,6 +128,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -1130,7 +1131,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
@@ -3028,7 +3029,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
+pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
 pub use exported_entries::RuntimeBinding;
