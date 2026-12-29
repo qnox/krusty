@@ -926,12 +926,7 @@ fn inferred_dependency_materializes_an_otherwise_unobserved_bound_formal() {
     };
     let mut bindings = GSigBinds::from_iter([("E".into(), any)]);
 
-    complete_dependency_instantiated_bound_bindings(
-        &signature,
-        &mut bindings,
-        0,
-        OpenBy::Signature,
-    );
+    complete_dependency_instantiated_bound_bindings(&signature, &mut bindings, 0);
 
     assert_eq!(
         bindings.get("T"),
@@ -947,12 +942,7 @@ fn inferred_dependency_materializes_an_otherwise_unobserved_bound_formal() {
         return_policy: crate::libraries::GenericReturnPolicy::Exact,
     };
     let mut unconstrained = GSigBinds::default();
-    complete_dependency_instantiated_bound_bindings(
-        &plain,
-        &mut unconstrained,
-        0,
-        OpenBy::Signature,
-    );
+    complete_dependency_instantiated_bound_bindings(&plain, &mut unconstrained, 0);
     assert!(unconstrained.is_empty());
 }
 

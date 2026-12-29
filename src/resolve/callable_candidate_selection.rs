@@ -834,7 +834,6 @@ impl Checker<'_> {
                 &signature,
                 &mut bindings,
                 type_args,
-                crate::symbol_resolver::OpenBy::Signature,
             );
             let only_input_actuals = initial_shape
                 .context_actual_types

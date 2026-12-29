@@ -739,7 +739,6 @@ fn refined_delegate_ty(
             signature,
             &mut bindings,
             0,
-            crate::symbol_resolver::OpenBy::Inputs,
         );
     }
     Some(crate::symbol_resolver::ty_subst_keep_unbound(
