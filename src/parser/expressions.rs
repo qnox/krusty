@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// How deep the type-argument lookahead descends before it gives up and leaves the nesting to
+/// the type parser's own guard.
+const TYPE_LOOKAHEAD_DEPTH_LIMIT: u32 = 64;
+
 mod value_use;
 
 impl Parser<'_> {
@@ -53,7 +57,7 @@ impl Parser<'_> {
         // kotlinc takes a `<…>` after an operand as type arguments whenever it parses as a type
         // list, whatever follows: `f(a < b, c > d)` passes one `a<b, c>` qualifier and an infix
         // `d`, not two comparisons.
-        self.lookahead_type_list_after(self.i + 1).is_some()
+        self.lookahead_type_list_after(self.i + 1, 0).is_some()
             || self.lookahead_is_postfix_type_arguments_by_follow()
     }
 
@@ -90,9 +94,9 @@ impl Parser<'_> {
 
     /// Token index just after the `>` closing a type-argument list whose first token is at `j`,
     /// when the tokens form one under the type grammar.
-    fn lookahead_type_list_after(&self, mut j: usize) -> Option<usize> {
+    fn lookahead_type_list_after(&self, mut j: usize, depth: u32) -> Option<usize> {
         loop {
-            j = self.lookahead_type_projection_end(j)?;
+            j = self.lookahead_type_projection_end(j, depth)?;
             match self.t.get(j)?.kind {
                 TokenKind::Comma => {
                     j += 1;
@@ -114,7 +118,7 @@ impl Parser<'_> {
         })
     }
 
-    fn lookahead_type_projection_end(&self, mut j: usize) -> Option<usize> {
+    fn lookahead_type_projection_end(&self, mut j: usize, depth: u32) -> Option<usize> {
         match self.t.get(j)?.kind {
             TokenKind::Star => return Some(j + 1),
             TokenKind::KwIn => j += 1,
@@ -129,10 +133,13 @@ impl Parser<'_> {
             }
             _ => {}
         }
-        self.lookahead_type_end(j)
+        self.lookahead_type_end(j, depth)
     }
 
-    fn lookahead_type_end(&self, mut j: usize) -> Option<usize> {
+    fn lookahead_type_end(&self, mut j: usize, depth: u32) -> Option<usize> {
+        if depth > TYPE_LOOKAHEAD_DEPTH_LIMIT {
+            return None;
+        }
         while self.t.get(j)?.kind == TokenKind::At {
             j = self.lookahead_after_type_annotation(j)?;
         }
@@ -144,16 +151,16 @@ impl Parser<'_> {
         }
         match self.t.get(j)?.kind {
             TokenKind::LParen => {
-                j = self.lookahead_parenthesized_types_end(j)?;
+                j = self.lookahead_parenthesized_types_end(j, depth + 1)?;
                 if self.t.get(j).map(|token| token.kind) == Some(TokenKind::Arrow) {
-                    j = self.lookahead_type_end(j + 1)?;
+                    j = self.lookahead_type_end(j + 1, depth + 1)?;
                 }
             }
             TokenKind::Ident => {
                 j += 1;
                 loop {
                     if self.t.get(j)?.kind == TokenKind::Lt {
-                        j = self.lookahead_type_list_after(j + 1)?;
+                        j = self.lookahead_type_list_after(j + 1, depth + 1)?;
                     }
                     if self.t.get(j).map(|token| token.kind) != Some(TokenKind::Dot) {
                         break;
@@ -161,11 +168,11 @@ impl Parser<'_> {
                     match self.t.get(j + 1)?.kind {
                         TokenKind::Ident => j += 2,
                         TokenKind::LParen => {
-                            j = self.lookahead_parenthesized_types_end(j + 1)?;
+                            j = self.lookahead_parenthesized_types_end(j + 1, depth + 1)?;
                             if self.t.get(j)?.kind != TokenKind::Arrow {
                                 return None;
                             }
-                            j = self.lookahead_type_end(j + 1)?;
+                            j = self.lookahead_type_end(j + 1, depth + 1)?;
                             break;
                         }
                         _ => return None,
@@ -178,13 +185,13 @@ impl Parser<'_> {
             j += 1;
         }
         if self.t.get(j).map(|token| token.kind) == Some(TokenKind::Amp) {
-            j = self.lookahead_type_end(j + 1)?;
+            j = self.lookahead_type_end(j + 1, depth + 1)?;
         }
         Some(j)
     }
 
     /// Token index after the `)` closing the parenthesized type list that opens at `j`.
-    fn lookahead_parenthesized_types_end(&self, mut j: usize) -> Option<usize> {
+    fn lookahead_parenthesized_types_end(&self, mut j: usize, depth: u32) -> Option<usize> {
         j += 1;
         loop {
             match self.t.get(j)?.kind {
@@ -196,7 +203,7 @@ impl Parser<'_> {
                 }
                 _ => {}
             }
-            j = self.lookahead_type_end(j)?;
+            j = self.lookahead_type_end(j, depth)?;
             match self.t.get(j)?.kind {
                 TokenKind::Comma => j += 1,
                 TokenKind::RParen => return Some(j + 1),

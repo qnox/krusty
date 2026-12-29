@@ -346,6 +346,24 @@ fn beyond_depth_guard_generic_type_nesting_degrades_on_two_mib_stack() {
 }
 
 #[test]
+fn beyond_depth_guard_type_arguments_of_a_call_degrade_on_two_mib_stack() {
+    // The call-site lookahead that decides whether `<…>` is a type-argument list walks the same
+    // nesting before `parse_type` and its guard run; it must stop descending instead of
+    // overflowing, and leave the one depth diagnostic to the type parser.
+    let src = format!(
+        "fun g() = f<{}Int{}>()\n",
+        "List<".repeat(5000),
+        ">".repeat(5000)
+    );
+    let es = parse_only_on_regression_stack(src);
+    let depth_diagnostics = es
+        .iter()
+        .filter(|m| m.contains("type nesting too deep"))
+        .count();
+    assert_eq!(depth_diagnostics, 1, "got: {es:?}");
+}
+
+#[test]
 fn deep_block_nesting_compiles_on_two_mib_stack() {
     // 400 nested `while (true) { … }` statement blocks — `parse_stmt` → `parse_block_expr` →
     // `parse_stmt` recursion, which never passes through `parse_bp`. 400 is inside the checker's
