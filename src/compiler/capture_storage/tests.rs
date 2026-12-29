@@ -93,7 +93,7 @@ fn an_unread_field_retires_without_changing_constructor_transport() {
 
 #[test]
 fn a_read_in_another_class_or_unattached_template_keeps_storage() {
-    for kind in 0..2 {
+    for kind in 0..3 {
         let mut ir = captured_class();
         let receiver = ir.add_expr(IrExpr::GetValue(0));
         let read = ir.add_expr(match kind {
@@ -365,7 +365,7 @@ fn legacy_implicit_field_mapping_keeps_the_entire_owner_layout() {
 
 #[test]
 fn receiver_owner_must_be_the_exact_declared_classifier() {
-    for kind in 0..3 {
+    for kind in 0..2 {
         let mut ir = captured_class();
         let capture = ir.classes[0].ctor_args[0].capture.as_mut().unwrap();
         let Some(IrCapturedReceiver::Enclosing { owner, .. }) = capture.receiver.as_mut() else {
