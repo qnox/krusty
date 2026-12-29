@@ -468,11 +468,11 @@ pub(super) struct RuntimeEntry<'c> {
 }
 
 /// The runtime entry that takes or answers a bare scalar where the call site holds one: an element
-/// read at an `Int` site hands over the number rather than a box the site would unbox, and an
-/// `Int` appended to a list is stored as the number rather than as a box made for it. The twin and
-/// the generic entry do the same thing to any list; only what travels between them differs, so
-/// any list the generic entry handles, the twin handles. A set or a map asked for a number is
-/// asked with the number, where the generic entry would be handed a box made only for the
+/// read at an `Int` or `Long` site hands over the number rather than a box the site would unbox,
+/// and an `Int` or `Long` appended to a list is stored as the number rather than as a box made for
+/// it. The twin and the generic entry do the same thing to any list; only what travels between them
+/// differs, so any list the generic entry handles, the twin handles. A set or a map asked for a
+/// number is asked with the number, where the generic entry would be handed a box made only for the
 /// question. `operands` are the physical types of the call's arguments.
 pub(super) fn scalar_entry(
     symbol: &str,
@@ -484,6 +484,8 @@ pub(super) fn scalar_entry(
     Some(match (symbol, operands, ret) {
         ("kt_list_get", _, Ty::Int) => ("kt_list_get_int", carried.to_vec(), Ty::Int),
         ("kt_iterator_next", _, Ty::Int) => ("kt_iterator_next_int", carried.to_vec(), Ty::Int),
+        ("kt_list_get", _, Ty::Long) => ("kt_list_get_long", carried.to_vec(), Ty::Long),
+        ("kt_iterator_next", _, Ty::Long) => ("kt_iterator_next_long", carried.to_vec(), Ty::Long),
         ("kt_mutable_list_add", [Some(Ty::Int)], _) if answer == Ty::Boolean => (
             "kt_mutable_list_add_int",
             vec![carried[0], Ty::Int],
@@ -492,6 +494,11 @@ pub(super) fn scalar_entry(
         ("kt_mutable_collection_add", [Some(Ty::Int)], _) if answer == Ty::Boolean => (
             "kt_mutable_collection_add_int",
             vec![carried[0], Ty::Int],
+            Ty::Boolean,
+        ),
+        ("kt_mutable_list_add", [Some(Ty::Long)], _) if answer == Ty::Boolean => (
+            "kt_mutable_list_add_long",
+            vec![carried[0], Ty::Long],
             Ty::Boolean,
         ),
         (
