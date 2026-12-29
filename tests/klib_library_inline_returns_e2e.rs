@@ -21,6 +21,8 @@ const IDENTITY_NULL_PROOF_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryIdentityNullTestProvesNonNull.kt");
 const OPEN_CLASS_DEFAULTS_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassLeavingDefaults.kt");
+const SHARED_STDLIB_CALL_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/libraryAndProgramCallTheSameStdlibInlineFunction.kt");
 const FORWARDING_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassForwardingLambdas.kt");
 
@@ -67,6 +69,11 @@ fn an_inline_member_of_an_open_class_leaving_defaults_expands_from_serialized_in
 fn an_inline_member_forwarding_lambdas_to_an_open_class_member_expands_from_serialized_inline_calls(
 ) {
     library_inline_returns_run(FORWARDING_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_program_expands_a_stdlib_inline_call_a_library_body_also_makes() {
+    library_inline_returns_run(SHARED_STDLIB_CALL_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// Produce the program's library with `producer_arguments`, then compile and run its consumer

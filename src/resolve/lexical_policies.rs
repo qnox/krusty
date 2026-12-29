@@ -437,9 +437,52 @@ impl Checker<'_> {
     ) -> usize {
         let depth = self.active_lexical_policies.len();
         if let Some(annotations) = self.file.expression_annotations.get(&expression).cloned() {
-            self.open_use_site_policies(scope, &annotations, AnnotationHostKind::Expression);
+            let host = match self.file.expr(expression) {
+                Expr::Lambda { .. } => AnnotationHostKind::AnonymousFunction,
+                _ if self.file.anonymous_object_classes.contains_key(&expression) => {
+                    AnnotationHostKind::ObjectLiteral
+                }
+                _ => AnnotationHostKind::Expression,
+            };
+            self.open_use_site_policies(scope, &annotations, host);
         }
         depth
+    }
+
+    /// kotlinc's NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION: lambda `lambda` is an inlined
+    /// argument, which has no function to keep an annotation on, so only a source annotation may be
+    /// written on it.
+    pub(super) fn check_inlined_lambda_annotations(&mut self, lambda: ExprId) {
+        let name = crate::diag::names::NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION;
+        let Some(annotations) = self.file.expression_annotations.get(&lambda).cloned() else {
+            return;
+        };
+        // The lambda's own `@Suppress` applies to the annotations written on it.
+        let depth = self.active_lexical_policies.len();
+        if let Some(opened) = self.written_lambda_policies.get(&lambda).cloned() {
+            self.active_lexical_policies.extend(opened);
+        }
+        let suppressed = self.suppresses_diagnostic(name.as_str());
+        self.active_lexical_policies.truncate(depth);
+        if suppressed {
+            return;
+        }
+        for written in &annotations {
+            let annotation = &written.annotation;
+            let retained = self
+                .applied_annotations
+                .get(&(annotation.span.lo, annotation.span.hi))
+                .is_some_and(|applied| {
+                    applied.retention != crate::types::AnnotationRetention::Source
+                });
+            if retained {
+                self.diags.error_named(
+                    Span::new(annotation.at, annotation.application_end),
+                    name,
+                    "The lambda expression here is an inlined argument, so this annotation cannot be stored anywhere.",
+                );
+            }
+        }
     }
 
     /// Check lambda `e` under the annotations written on it (`@Ann { … }`, `f @Ann { … }`): they
@@ -454,6 +497,14 @@ impl Checker<'_> {
         open_input: bool,
     ) -> Ty {
         let depth = (!open_input).then(|| self.push_expression_policies(scope, e));
+        if let Some(depth) = depth {
+            let opened = self.active_lexical_policies[depth..].to_vec();
+            if opened.is_empty() {
+                self.written_lambda_policies.remove(&e);
+            } else {
+                self.written_lambda_policies.insert(e, opened);
+            }
+        }
         let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
             scope, e, shape, label, mode,
         );

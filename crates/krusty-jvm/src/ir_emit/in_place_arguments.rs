@@ -8,6 +8,12 @@ use krusty::types::TyKind;
 
 use super::Emitter;
 
+/// Each expression's marker-stream unit, and the units kotlinc cannot parse.
+pub(super) type InlineArgumentUnits = (
+    std::collections::HashMap<u32, u32>,
+    std::collections::HashSet<u32>,
+);
+
 /// The facts about an argument's code that only emission knows: whether a node is written as
 /// straight-line code with no local of its own.
 pub(super) trait EmittedShape {
@@ -219,9 +225,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::UnitInstance => true,
         // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
-        IrExpr::New { args, defaults, .. }
-            if defaults.is_empty() && shape.plain_construction(expression) =>
-        {
+        IrExpr::New { args, .. } if shape.plain_construction(expression) => {
             arguments_movable(ir, args, shape)
         }
         // An ordinary function or getter invoke stores nothing: kotlinc's `sb.appendLine(word())`
@@ -354,6 +358,153 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // An element makes the builder store the array, and that call keeps its parameter slots.
         IrExpr::Vararg { elements, .. } if elements.is_empty() => true,
         _ => false,
+    }
+}
+
+impl Emitter<'_> {
+    /// Whether kotlinc skips its in-place argument transformation for the unit holding `call`: the
+    /// method being emitted, or the body of one lambda an inline call expands (each body is its own
+    /// marker stream, transformed before it is spliced). `IrInlineCodegen.genValueAndPut` writes an
+    /// argument's END marker once the value is a local read, whether or not the call writes the
+    /// matching START and call markers (only a call whose arguments may be placed in place does).
+    /// One `@InlineOnly` call that is not placed in place and reads a caller local as an argument
+    /// (`println(v)`) leaves a stray END, the marker grammar no longer parses, and
+    /// `InplaceArgumentsMethodTransformer` leaves every call of that unit's arguments stored: it
+    /// only strips the markers.
+    pub(super) fn inline_arguments_poisoned(&self, call: u32) -> bool {
+        let (unit_of, poisoned) = self.inline_argument_units.get_or_init(|| {
+            let mut unit_of = std::collections::HashMap::new();
+            let mut poisoned = std::collections::HashSet::new();
+            let Some(root) = self
+                .function
+                .and_then(|function| self.ir.functions[function as usize].body)
+            else {
+                return (unit_of, poisoned);
+            };
+            let mut pending = vec![(root, root)];
+            while let Some((expression, unit)) = pending.pop() {
+                if unit_of.insert(expression, unit).is_some() {
+                    continue;
+                }
+                if self.leaves_stray_argument_end(expression) {
+                    poisoned.insert(unit);
+                }
+                self.for_each_body_child(expression, &mut |child, expanded| {
+                    pending.push((child, if expanded { child } else { unit }));
+                });
+            }
+            (unit_of, poisoned)
+        });
+        unit_of
+            .get(&call)
+            .is_some_and(|unit| poisoned.contains(unit))
+    }
+
+    /// The children of `expression` whose code lands in the method being emitted, and whether each
+    /// starts a unit of its own. A lambda's `inline_body` is its own function's template, in its own
+    /// value numbering: it joins this method only where an inline call expands the literal, as a
+    /// unit of its own, so any other lambda contributes its captures alone.
+    fn for_each_body_child(&self, expression: u32, visit: &mut impl FnMut(u32, bool)) {
+        match self.ir.expr(expression) {
+            IrExpr::Lambda { captures, .. } => {
+                captures.iter().for_each(|&capture| visit(capture, false))
+            }
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts
+                .iter()
+                .any(|&statement| self.opens_lambda_frame(statement)) =>
+            {
+                stmts.iter().for_each(|&statement| visit(statement, false));
+                visit(*value, true);
+            }
+            IrExpr::Call { args, .. } => {
+                krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                    let expanded = args.iter().enumerate().any(|(index, &argument)| {
+                        argument == child
+                            && (0..=1).any(|leading| {
+                                self.is_inlined_literal(expression, leading, index, argument)
+                                    == Ok(true)
+                            })
+                    });
+                    visit(child, false);
+                    if expanded {
+                        if let IrExpr::Lambda {
+                            inline_body: Some(body),
+                            ..
+                        } = self.ir.expr(child)
+                        {
+                            visit(*body, true);
+                        }
+                    }
+                });
+            }
+            _ => krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                visit(child, false)
+            }),
+        }
+    }
+
+    /// Whether `statement` is the frame marker an inline expansion opens for a lambda body: the
+    /// block's value is then that body, a marker stream of its own.
+    fn opens_lambda_frame(&self, statement: u32) -> bool {
+        matches!(self.ir.expr(statement), IrExpr::InlineFrameMarker)
+            && matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            )
+    }
+
+    /// A classpath `@InlineOnly` static call whose arguments are not placed in place but one of
+    /// which (an extension receiver excepted) is a plain caller local.
+    fn leaves_stray_argument_end(&self, call: u32) -> bool {
+        let IrExpr::Call {
+            callee,
+            dispatch_receiver: None,
+            args,
+        } = self.ir.expr(call)
+        else {
+            return false;
+        };
+        let Callee::Static {
+            owner,
+            name,
+            descriptor,
+            inline,
+        } = &**callee
+        else {
+            return false;
+        };
+        if self.default_call_operands.contains(call)
+            || !self
+                .call_is_inline_only(call, &owner.render(), name, descriptor, *inline)
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        let function_typed = |argument: u32| {
+            self.ir
+                .logical_type(argument)
+                .unwrap_or_else(|| self.value_ty(argument))
+                .non_null()
+                .is_fun()
+        };
+        let placed_in_place = !args.is_empty()
+            && !args.iter().any(|&argument| function_typed(argument))
+            && self
+                .bodies
+                .body(&owner.render(), name, descriptor)
+                .and_then(|body| {
+                    krusty::jvm::method_node::MethodNode::read(0x0008, name, descriptor, &body).ok()
+                })
+                .is_some_and(|declared| {
+                    krusty::jvm::inliner::can_inline_arguments_in_place(&declared)
+                });
+        !placed_in_place
+            && args.iter().enumerate().any(|(index, &argument)| {
+                self.inline_argument_omits_line(call, 0, index, true, argument)
+            })
     }
 }
 
