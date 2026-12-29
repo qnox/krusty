@@ -39,3 +39,35 @@ fn a_class_type_argument_keeps_its_platform_mark_through_a_non_null_bound() {
         "PlatformClassTypeArgumentMemberKt",
     );
 }
+
+/// A Java `@NotNull T` is `T & Any`: bound to `String!` it reads `String`, unlike the flexible read
+/// of a Kotlin `T : Any` above. An override taking `String?` therefore overrides nothing.
+#[test]
+fn a_java_not_null_type_variable_bound_to_a_platform_type_stays_non_null() {
+    let annotations = krusty::toolchain::dist_jar("annotations-13.0.jar")
+        .expect("the reference distribution carries the JetBrains annotations");
+    let (library, _) = common::javac_compile(
+        &[
+            (
+                "A.java".to_owned(),
+                "import org.jetbrains.annotations.*;\n\
+                 public interface A<T> { void foo(@NotNull T x, @Nullable T y); }\n"
+                    .to_owned(),
+            ),
+            (
+                "B1.java".to_owned(),
+                "public interface B1 extends A<String> {}\n".to_owned(),
+            ),
+        ],
+        &[annotations.clone()],
+    )
+    .expect("javac builds the Java fixture");
+    let result = common::compiler_diagnostics(
+        &[(
+            "Main.kt",
+            "interface C3 : B1 {\n    override fun foo(x: String?, y: String?)\n}\n",
+        )],
+        &[library, common::stdlib_jar(), annotations],
+    );
+    common::expect_identical_rejection(&result, "JavaNotNullTypeVariableOverride");
+}
