@@ -678,7 +678,6 @@ compiler/testData/diagnostics/tests/namedArguments/disallowForFunctionTypes.kt
 compiler/testData/diagnostics/tests/nestedClassConstructorVsMemberFunctionConflict.kt
 compiler/testData/diagnostics/tests/nestedInnerObjectCapturesOuterTypeParameters.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliasesDisabled.kt
-compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/kt1270.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
 compiler/testData/diagnostics/tests/numbers/kt45970.kt
 compiler/testData/diagnostics/tests/objects/nestedClassInAnonymousObject.kt
@@ -717,7 +716,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/flexibleReturn
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/inconsistentTypeParameterValuesHandleAllSupertypes.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/inconsistentTypeParameterValuesOnAnonymousObject.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355.kt
-compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355viaJava.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt88102.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/packagePrivateAndPublic.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/returnTypeMismatch.kt
