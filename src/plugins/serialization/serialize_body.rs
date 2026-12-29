@@ -302,6 +302,7 @@ impl SerializeBody<'_> {
                 dispatch_receiver: None,
                 args,
             });
+            ir.set_logical_type(write_self, Ty::Unit);
             declare_write_self(
                 ir,
                 write_self,
