@@ -26,10 +26,8 @@ const SOURCES: [(&str, &str); 2] = [
 #[test]
 fn a_read_only_collection_reaches_a_not_null_generic_constructor_parameter_like_kotlinc() {
     let sources = SOURCES.map(|(path, source)| (path.to_string(), source.to_string()));
-    let Some((java_dir, _)) = common::javac_compile(&sources, &[]) else {
-        eprintln!("skipping: JDK unavailable");
-        return;
-    };
+    let (java_dir, _) =
+        common::javac_compile(&sources, &[]).expect("javac compiles the Java fixture");
     common::assert_class_code_matches_kotlinc_jdk_cp(
         "NotNullCollectionConstructor",
         "import p.Box\n\
