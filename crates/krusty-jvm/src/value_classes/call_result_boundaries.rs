@@ -6,7 +6,7 @@
 //! treating a declared `Tagged<A>` result as its box before its carrier is known, and attaching a
 //! value-class representation fact to unrelated generic scalar/reference coercions.
 
-use krusty::ir::{IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use krusty::types::Ty;
 
 use super::{erase, Under};
@@ -52,7 +52,83 @@ fn physical_boundary(
     Some((declared.is_ty_param() || different_slots).then_some(physical))
 }
 
+/// Whether `coercion` reads a bare type parameter's result, which its call leaves boxed.
+fn is_generic_call_result(
+    ir: &IrFile,
+    coercion: ExprId,
+    call_result: ExprId,
+    underlying: &Under,
+) -> bool {
+    ir.declaration_result_coercions.contains(&coercion)
+        && crate::call_result_boundaries::declaration_result_call(ir, call_result)
+            .and_then(|call| ir.call_declared_ret.get(&call))
+            .is_some_and(|declared| {
+                declared.is_ty_param()
+                    && !value_class(
+                        super::member_names::value_class_bound_occurrence(*declared, underlying),
+                        underlying,
+                    )
+            })
+}
+
+/// `x!!` over a generic result read at a value class checks the reference the call left, and only
+/// then reads the value class out of it, as kotlinc does. The assertion moves beneath the
+/// declaration-result coercion, which keeps the outer expression id.
+fn check_before_reading(ir: &mut IrFile, underlying: &Under) {
+    let assertions = (0..ir.exprs.len())
+        .filter_map(|index| {
+            let assertion = ExprId::try_from(index).expect("expression arena index");
+            let IrExpr::NotNullAssert {
+                operand,
+                check: NullCheck::Source,
+            } = ir.exprs[index]
+            else {
+                return None;
+            };
+            let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } = ir.exprs[operand as usize]
+            else {
+                return None;
+            };
+            (value_class(type_operand, underlying)
+                && (is_generic_call_result(ir, operand, arg, underlying)
+                    || super::boxedness::is_erased_reference_slot_read(&ir.exprs[arg as usize])))
+            .then_some((assertion, operand, arg))
+        })
+        .collect::<Vec<_>>();
+
+    for (assertion, coercion, reference) in assertions {
+        let check = ir.exprs[assertion as usize].clone();
+        let mut read = ir.exprs[coercion as usize].clone();
+        // The read keeps the assertion's own types: its value is known not to be `null`.
+        if let IrExpr::TypeOp {
+            arg, type_operand, ..
+        } = &mut read
+        {
+            *arg = coercion;
+            *type_operand = type_operand.non_null();
+        }
+        ir.exprs[assertion as usize] = read;
+        ir.exprs[coercion as usize] = match check {
+            IrExpr::NotNullAssert { check, .. } => IrExpr::NotNullAssert {
+                operand: reference,
+                check,
+            },
+            _ => unreachable!("collected from an assertion"),
+        };
+        ir.copy_types(reference, coercion);
+        if ir.declaration_result_coercions.remove(&coercion) {
+            ir.declaration_result_coercions.insert(assertion);
+        }
+    }
+}
+
 pub(super) fn realize(ir: &mut IrFile, underlying: &Under) {
+    check_before_reading(ir, underlying);
     let mut coercions = ir
         .declaration_result_coercions
         .iter()
