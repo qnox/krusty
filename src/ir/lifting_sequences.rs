@@ -1,11 +1,14 @@
 //! The sequences kotlinc numbers the local callables it lifts in.
 
+// A target names an owner's sequences, so the owner is part of the IR contract.
+pub use crate::lifting_provenance::LiftingOwner;
+
 /// One sequence of lifted local callables: the source file that declares it, the lexical owner,
 /// and the outermost declaration name, as a [`crate::fir::FirLiftingSite`] spells them.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct IrLiftingSequence {
     pub source: crate::fir::SourceFileId,
-    pub owner: Box<str>,
+    pub owner: LiftingOwner,
     pub container: Box<str>,
 }
 
@@ -183,6 +186,7 @@ impl super::IrFile {
                     path: path.into_boxed_slice(),
                     lifted: true,
                     in_parameter_default: false,
+                    member_start: 0,
                 },
             ),
         );
@@ -341,7 +345,7 @@ mod tests {
     fn sequence() -> IrLiftingSequence {
         IrLiftingSequence {
             source: crate::fir::SourceFileId::from_raw(0),
-            owner: "file".into(),
+            owner: LiftingOwner::File,
             container: "content".into(),
         }
     }

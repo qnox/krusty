@@ -80,7 +80,7 @@ pub(super) fn memoize(
     let class_id = ir.add_class(singletons_class(singletons));
     ir.ctor_visibilities.insert(singletons, Visibility::Public);
     ir.mark_declarationless_class(singletons, crate::ir::IrDeclarationlessVisibility::Internal);
-    let owner: Box<str> = format!("class:{}", singletons.nested_segment_ref()).into();
+    let owner = crate::ir::LiftingOwner::Class(singletons.nested_segment_ref().to_string().into());
     let in_class_initializer = creation == SingletonCreation::ClassInitializer;
     let mut stores = Vec::with_capacity(lambdas.len());
     let mut getters = Vec::new();

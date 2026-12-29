@@ -140,25 +140,36 @@ pub(super) fn number(
     // and `fun `a #`()` -> `a__`) share one top-level numbering scope in declaration source
     // order, matching kotlinc's `LocalDeclarationsLowering`. Callables nested inside a lambda keep
     // their enclosing lambda's own scope (`(sequence, scope)`).
-    let mut grouped = HashMap::<(krusty::fir::SourceFileId, &str, String), Vec<_>>::default();
+    let mut grouped = HashMap::<
+        (
+            krusty::fir::SourceFileId,
+            &krusty::lifting_provenance::LiftingOwner,
+            Option<String>,
+        ),
+        Vec<_>,
+    >::default();
     for (sequence, entries) in &ir.lifting_sequences {
         for (&position, entry) in entries {
             let container = container_segment(ir, entry.container, &sequence.container);
+            // An owner numbered as a whole is one scope across its declarations.
+            let scope = (!sequence.owner.numbers_as_a_whole()).then(|| container.clone());
             grouped
-                .entry((sequence.source, sequence.owner.as_ref(), container))
+                .entry((sequence.source, &sequence.owner, scope))
                 .or_default()
-                .push((sequence, position, entry));
+                .push((sequence, position, container, entry));
         }
     }
-    for ((_source, _owner, container), mut ordered) in grouped {
+    for ((_source, owner, _), mut ordered) in grouped {
         let mut scopes =
             HashMap::<Option<(&IrLiftingSequence, u32)>, (u32, HashSet<&str>)>::default();
-        let multiple_sequences = ordered.iter().any(|&(seq, _, _)| seq != ordered[0].0);
+        // Positions of an owner numbered as a whole already run in source order across them.
+        let multiple_sequences =
+            !owner.numbers_as_a_whole() && ordered.iter().any(|&(seq, ..)| seq != ordered[0].0);
         // kotlinc's value-class lowering appends the primary `constructor-impl`, which runs the
         // `init` blocks, after the class's other declarations, so what it lifts numbers after what
         // a secondary constructor's `constructor-impl` lifts. `order` is source order otherwise,
         // including a SAM adapter inserted between two source callables.
-        ordered.sort_by_key(|&(sequence, position, entry)| {
+        ordered.sort_by_key(|&(sequence, position, _, entry)| {
             let declaration_order = if multiple_sequences {
                 entry_source_order(ir, sequence, entry.container)
             } else {
@@ -172,8 +183,8 @@ pub(super) fn number(
                 sequence.container.as_ref(),
             )
         });
-        for &(sequence, position, entry) in &ordered {
-            containers.insert((sequence, position), container.clone());
+        for (sequence, position, container, entry) in ordered {
+            containers.insert((sequence, position), container);
             if !entry.lifted && !inlined_suspend_lambdas.contains(&(sequence.clone(), position)) {
                 continue;
             }
@@ -584,12 +595,12 @@ mod tests {
     fn unnamed_initializers_match_only_init_sequences_outside_constructors() {
         let init_seq = IrLiftingSequence {
             source: SourceFileId::from_raw(0),
-            owner: "class:Demo".into(),
+            owner: krusty::lifting_provenance::LiftingOwner::Class("Demo".into()),
             container: "<init>".into(),
         };
         let prop_seq = IrLiftingSequence {
             source: SourceFileId::from_raw(0),
-            owner: "class:Demo".into(),
+            owner: krusty::lifting_provenance::LiftingOwner::Class("Demo".into()),
             container: "prop".into(),
         };
 

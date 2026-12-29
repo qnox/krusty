@@ -2449,7 +2449,7 @@ mod tests {
                 lifting: Some((
                     crate::ir::IrLiftingSequence {
                         source: crate::fir::SourceFileId::from_raw(0),
-                        owner: "sample".into(),
+                        owner: crate::ir::LiftingOwner::Class("sample".into()),
                         container: "ComposeHost".into(),
                     },
                     0,
@@ -2516,7 +2516,7 @@ mod tests {
                 lifting: Some((
                     crate::ir::IrLiftingSequence {
                         source: crate::fir::SourceFileId::from_raw(0),
-                        owner: "sample".into(),
+                        owner: crate::ir::LiftingOwner::Class("sample".into()),
                         container: "ComposeHost".into(),
                     },
                     1,
@@ -2581,7 +2581,7 @@ mod tests {
             lifting: Some((
                 IrLiftingSequence {
                     source: crate::fir::SourceFileId::from_raw(0),
-                    owner: "FixtureKt".into(),
+                    owner: crate::ir::LiftingOwner::Class("FixtureKt".into()),
                     container: "Content".into(),
                 },
                 0,

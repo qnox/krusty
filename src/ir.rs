@@ -220,7 +220,7 @@ pub use intrinsic::IrIntrinsic;
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
-pub use lifting_sequences::{AddedMember, IrLiftingRoot, IrLiftingSequence};
+pub use lifting_sequences::{AddedMember, IrLiftingRoot, IrLiftingSequence, LiftingOwner};
 pub use local_class_names::{
     IrClassDeclarationContext, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
 };

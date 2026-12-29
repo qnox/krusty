@@ -15,7 +15,7 @@ use super::{
     DeclarationId, FirBody, FirCaptureSource, FirExprId, FirExprKind, FirStatementKind,
     LocalCallableId, OriginStore,
 };
-use crate::fir::FirLocalClassCaptureSource;
+use crate::fir::{FirConstructorCaptureSite, FirLocalClassCaptureSource};
 
 /// One lifted capture parameter, by its ordinal among the body's values or receivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +224,44 @@ fn closure_of(
             supplier: supplier(*enclosing_depth)?,
             source: FirCaptureSource::Value(*source),
         }),
+        // A local class member's lambda takes the values the class captured as captures of its
+        // own, so reading one ranks it like any other captured value.
+        FirExprKind::ClassStorageCaptureRead {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        }
+        | FirExprKind::ClassStorageCaptureSharedWrite {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        } => Some(CaptureKey::Value {
+            supplier: supplier(*enclosing_depth)?,
+            source: FirCaptureSource::ClassStorage {
+                owner: *owner,
+                field: *field,
+            },
+        }),
+        FirExprKind::ConstructorCaptureRead {
+            owner,
+            field,
+            site: FirConstructorCaptureSite::Captured { enclosing_depth },
+            ..
+        }
+        | FirExprKind::ConstructorCaptureSharedWrite {
+            owner,
+            field,
+            site: FirConstructorCaptureSite::Captured { enclosing_depth },
+            ..
+        } => Some(CaptureKey::Value {
+            supplier: supplier(*enclosing_depth)?,
+            source: FirCaptureSource::ConstructorPrefix {
+                owner: *owner,
+                field: *field,
+            },
+        }),
         FirExprKind::CapturedImplicitReceiver {
             enclosing_depth,
             current,
@@ -311,6 +349,17 @@ fn closure_of(
                             current: *current,
                             depth: *depth,
                             path: path.clone(),
+                        }),
+                        FirLocalClassCaptureSource::ConstructorCapture {
+                            owner,
+                            field,
+                            site: FirConstructorCaptureSite::Captured { enclosing_depth },
+                        } => Some(CaptureKey::Value {
+                            supplier: supplier(*enclosing_depth)?,
+                            source: FirCaptureSource::ConstructorPrefix {
+                                owner: *owner,
+                                field: *field,
+                            },
                         }),
                         _ => None,
                     })

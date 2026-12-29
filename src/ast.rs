@@ -1551,12 +1551,15 @@ pub struct LocalClassNameProvenance {
 /// all depends on its type (a suspend lambda becomes a class instead), which only checking knows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiftingSite {
-    pub owner: String,
+    pub owner: crate::lifting_provenance::LiftingOwner,
     pub container: String,
     pub path: Vec<LiftingStep>,
     /// Whether a function's parameter default writes the callable: kotlinc moves a default into
     /// the function's `$default` stub, which lifts after the function's own body.
     pub in_parameter_default: bool,
+    /// Where the file writes the class member declaring the outermost callable, zero outside a
+    /// class. It places the callables of an owner numbered as a whole among its members.
+    pub member_start: u32,
 }
 
 /// A local delegated property's place in the callables and references kotlinc generates for it:

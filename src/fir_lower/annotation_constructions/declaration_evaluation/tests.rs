@@ -226,11 +226,12 @@ fn shared_delegate_template(is_getter: bool) {
         result: fixture.ty,
         source_order: 0,
         site: FirLiftingSite {
-            owner: "".into(),
+            owner: crate::lifting_provenance::LiftingOwner::File,
             container: "test".into(),
             path: Box::new([]),
             lifted: true,
             in_parameter_default: false,
+            member_start: 0,
         },
         line: 1,
     };

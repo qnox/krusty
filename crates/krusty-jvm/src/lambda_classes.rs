@@ -1991,7 +1991,7 @@ mod method_domain_tests {
         let mut ir = IrFile::default();
         let sequence = IrLiftingSequence {
             source: SourceFileId::from_raw(0),
-            owner: "Owner".into(),
+            owner: krusty::lifting_provenance::LiftingOwner::Class("Owner".into()),
             container: "declaration".into(),
         };
         let lambda = FirLiftingStep {
@@ -2019,6 +2019,7 @@ mod method_domain_tests {
                         path: path.into_boxed_slice(),
                         lifted: true,
                         in_parameter_default: false,
+                        member_start: 0,
                     },
                 ),
             );

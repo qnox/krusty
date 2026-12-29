@@ -83,7 +83,7 @@ fn super_accessors_follow_lifted_functions() {
     let lifted = method(&mut ir, class, "declared$lambda$0");
     let sequence = krusty::ir::IrLiftingSequence {
         source: krusty::fir::SourceFileId::from_raw(0),
-        owner: "demo/Sub".into(),
+        owner: krusty::lifting_provenance::LiftingOwner::Class("demo/Sub".into()),
         container: "declared".into(),
     };
     ir.lifted_functions.insert(
@@ -96,6 +96,7 @@ fn super_accessors_follow_lifted_functions() {
                 path: Box::new([]),
                 lifted: true,
                 in_parameter_default: false,
+                member_start: 0,
             },
         ),
     );

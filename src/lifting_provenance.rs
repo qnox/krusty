@@ -12,3 +12,25 @@ pub enum LiftingCallableKind {
     LocalFunction,
     LocalDelegatedPropertyAccessor,
 }
+
+/// The lexical owner whose lifted callables a target names together.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum LiftingOwner {
+    File,
+    /// A named classifier that is not local, or an entry body of an enum, by its dotted spelling.
+    Class(Box<str>),
+    /// A local class, by where the file writes it. A declaration id is only unique within its
+    /// declaration unit, while the sequences span the whole file.
+    LocalClass(u32),
+    /// An anonymous object, by where the file writes it.
+    AnonymousObject(u32),
+}
+
+impl LiftingOwner {
+    /// Whether the owner's members share one numbering. kotlinc restarts it at every declaration
+    /// of a file or a named class, but counts a local class or anonymous object as a whole, in
+    /// source order.
+    pub fn numbers_as_a_whole(&self) -> bool {
+        matches!(self, Self::LocalClass(_) | Self::AnonymousObject(_))
+    }
+}

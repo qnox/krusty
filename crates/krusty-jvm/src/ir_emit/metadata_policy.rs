@@ -258,7 +258,7 @@ mod tests {
         let local_fn = suspend_fn(&mut ir, "box$localSuspend", false);
         let sequence = IrLiftingSequence {
             source: SourceFileId::from_raw(0),
-            owner: "demo/TestKt".into(),
+            owner: krusty::lifting_provenance::LiftingOwner::Class("demo/TestKt".into()),
             container: "box".into(),
         };
         ir.lifted_functions.insert(
@@ -276,6 +276,7 @@ mod tests {
                     .into_boxed_slice(),
                     lifted: true,
                     in_parameter_default: false,
+                    member_start: 0,
                 },
             ),
         );

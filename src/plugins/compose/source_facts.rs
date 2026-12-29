@@ -593,10 +593,12 @@ pub(super) fn record(
         // the overloads written before it.
         let lifting = crate::ir::IrLiftingSequence {
             source: source.source,
-            owner: declaration.member.as_ref().map_or_else(
-                || "file".into(),
-                |member| format!("class:{}", member.simple).into(),
-            ),
+            owner: declaration
+                .member
+                .as_ref()
+                .map_or(crate::ir::LiftingOwner::File, |member| {
+                    crate::ir::LiftingOwner::Class(member.simple.to_string().into())
+                }),
             container: declaration.name.as_str().into(),
         };
         if let Some(what) = unsupported_lambda_use(
