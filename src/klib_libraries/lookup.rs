@@ -135,6 +135,7 @@ pub(super) fn declared_symbols(
                         &Default::default(),
                     )
                 })
+                .filter(is_source_candidate)
                 .collect(),
             inventory
                 .properties(package, name)
@@ -174,6 +175,13 @@ pub(super) fn declared_symbols(
     }
 }
 
+/// Whether a package's function is a candidate for a source reference. A HIDDEN one is none, as
+/// kotlinc drops it: a library's own bodies reach it by its identity, not by name. A HIDDEN member
+/// stays in its class's record, whose override edges need it, and selection skips it there.
+fn is_source_candidate(function: &FunctionInfo) -> bool {
+    !function.flags.deprecated_hidden
+}
+
 /// The written `companion fun/val C.name` declarations `package` declares under `name`, each a
 /// receiver-less candidate named through its classifier.
 fn package_companion_extensions(
@@ -193,6 +201,7 @@ fn package_companion_extensions(
                 &Default::default(),
             )
         })
+        .filter(is_source_candidate)
         .collect();
     let properties = inventory
         .companion_properties(package, name)
