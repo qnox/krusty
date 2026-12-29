@@ -464,9 +464,28 @@ fn call_with_message(
     });
     ir.copy_types(call, rewritten);
     ir.copy_position(call, rewritten);
+    // A call reordered by named arguments leaves its result type on the block around it, and the
+    // diagram moves the call out from under that block.
+    if ir.checked_type(rewritten).is_none() {
+        if let Some(ret) = returned_type(ir, rewritten) {
+            ir.set_logical_type(rewritten, ret);
+        }
+    }
     ir.call_declared_params
         .insert(rewritten, Box::new(declared_parameters));
     rewritten
+}
+
+/// The result type the function `call` calls declares.
+fn returned_type(ir: &IrFile, call: ExprId) -> Option<Ty> {
+    let IrExpr::Call { callee, .. } = &ir.exprs[call as usize] else {
+        return None;
+    };
+    match &**callee {
+        Callee::External { ret, .. } | Callee::Module { ret, .. } => Some(*ret),
+        Callee::Local { function, .. } => Some(ir.functions[*function as usize].ret),
+        _ => None,
+    }
 }
 
 /// Whether evaluating `expression` would create a function this module emits.
