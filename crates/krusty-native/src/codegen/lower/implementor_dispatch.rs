@@ -330,7 +330,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let applied_operands: Vec<(Value, Option<Ty>)> = arguments
             .iter()
             .zip(params)
-            .map(|(&value, &param)| (value, Some(param)))
+            .map(|(&value, &param)| (value, Some(parameter_slot(param))))
             .collect();
         // Runtime and linked implementations receive the same declared interface frame.
         let Some(crossed) =
@@ -341,7 +341,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let operands: Vec<(Value, Option<Ty>)> = crossed
             .iter()
             .zip(&declared_member_params)
-            .map(|(&value, &param)| (value, Some(param)))
+            .map(|(&value, &param)| (value, Some(parameter_slot(param))))
             .collect();
         let declared_ret = signature.ret;
         let produced = self.dispatch_runtime_implementations(
@@ -398,7 +398,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Option<Vec<Value>>, Unsupported> {
         let mut declared_arguments = Vec::with_capacity(operands.len());
         for (&(value, applied), &declared) in operands.iter().zip(declared_params) {
-            let Some(converted) = self.convert(value, applied, declared)? else {
+            let Some(converted) = self.convert(value, applied, parameter_slot(declared))? else {
                 return Ok(None);
             };
             declared_arguments.push(converted);
@@ -859,13 +859,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let mut operands = Vec::with_capacity(call.args.len());
         for argument in call.args {
-            let Some(value) = self.expression(*argument)? else {
+            let Some(operand) = self.operand(*argument)? else {
                 return Ok(None);
             };
-            if self.terminated {
-                return Ok(None);
-            }
-            operands.push((value, self.physical_type(*argument)));
+            operands.push(operand);
         }
         let runtime_operands = operands.clone();
         self.dispatch_by_implementor_with(
@@ -939,6 +936,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             carried,
             answer: runtime_answer,
         } = runtime;
+        let sources: Vec<Option<Ty>> = operands.iter().map(|(_, source)| *source).collect();
+        let scalar = super::lists::scalar_entry(symbol, carried, runtime_answer, &sources, ret);
+        let (symbol, carried, runtime_answer) = match &scalar {
+            Some((entry, entry_carried, entry_answer)) => {
+                (*entry, entry_carried.as_slice(), *entry_answer)
+            }
+            None => (symbol, carried, runtime_answer),
+        };
         let mut values = Vec::with_capacity(carried.len());
         values.push(object);
         for ((value, source), target) in operands.iter().zip(carried.iter().skip(1)) {
@@ -953,10 +958,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         ) {
             return self.frame_iterator_of(object, runtime_answer, ret, space);
         }
-        let (symbol, runtime_answer) = match super::lists::scalar_answer_entry(symbol, ret) {
-            Some(scalar) => (scalar, ret),
-            None => (symbol, runtime_answer),
-        };
         let Some(produced) = self.runtime_call(symbol, carried, runtime_answer, &values)? else {
             return Ok(None);
         };
@@ -1068,7 +1069,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let operands: Vec<(Value, Option<Ty>)> = arguments
             .iter()
             .zip(&params)
-            .map(|(value, ty)| (*value, Some(*ty)))
+            .map(|(value, ty)| (*value, Some(parameter_slot(*ty))))
             .collect();
         let descriptor = self.file.classes[class as usize].descriptor;
         let (symbol, runtime_params, answer) = runtime;
@@ -1184,13 +1185,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             let mut operands = Vec::with_capacity(arguments.len());
             for (&(value, source), boundary) in arguments.iter().zip(&arm.params) {
-                let Some(crossing) = self.convert(value, source, boundary.declared)? else {
+                // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                let declared = parameter_slot(boundary.declared);
+                let Some(crossing) = self.convert(value, source, declared)? else {
                     return Ok(None);
                 };
-                // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
                 let Some(converted) = self.convert(
                     crossing,
-                    Some(boundary.declared),
+                    Some(declared),
                     parameter_slot(boundary.implementation),
                 )?
                 else {

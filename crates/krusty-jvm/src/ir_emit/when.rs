@@ -478,6 +478,10 @@ impl Emitter<'_> {
             } else {
                 (is_stmt, result_ty, keeps_value, terminal_target)
             };
+            // The line goes through the inline mapping like every other mark of this expression.
+            plan.switch_line = self
+                .if_type_switch_line(expression)
+                .map(|line| self.mapped_expression_line(expression, line));
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
