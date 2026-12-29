@@ -60,6 +60,10 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The package-cache step exchanges the job's GitHub OIDC token for a cache token.
+      id-token: write
     steps:
       # GitHub's Azure runners mount / with online TRIM (discard), so every deleted file waits on the
       # disk's unmap, and deleting a tree takes about ten times as long (runnersbench.com, Azure x64:
@@ -86,6 +90,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
+      # The plugin's build resolves from Maven Central, which rate limits the runners' direct
+      # downloads; see the project job's package-cache step.
+      - name: send Gradle's downloads through the package cache
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
       - name: build krusty and its Gradle plugin
         # Frame pointers let the project jobs sample krusty's call stacks cheaply.
         env:

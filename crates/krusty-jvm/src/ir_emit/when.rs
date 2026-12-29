@@ -3,7 +3,7 @@
 
 use super::*;
 
-mod java_hash_map;
+mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
 #[cfg(test)]
@@ -299,6 +299,13 @@ impl Emitter<'_> {
                     expression: selector_boundary,
                     non_null_local,
                 });
+        if let Some((elvis_index, elvis_ty)) = self
+            .safe_call_chains
+            .take_elvis_temporary_for_guard(expression)
+        {
+            self.frame
+                .enter_without_peak(super::frame_map::FrameKey::Value(elvis_index), elvis_ty);
+        }
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
@@ -647,6 +654,7 @@ impl Emitter<'_> {
             }
             diverges
         } else {
+            let mut kept_box = false;
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
@@ -658,10 +666,23 @@ impl Emitter<'_> {
                     )
                 {
                     self.emit_consumed_operand(body, code)
+                } else if let Some(boxed) = self
+                    .smart_cast_box_read(body)
+                    .filter(|_| !ir_ty_to_jvm(&result_ty).is_jvm_scalar())
+                {
+                    // A smart cast to a primitive joined at a reference result is the box it
+                    // tested, as kotlinc's implicit cast leaves it: the one conversion is to the
+                    // type the consumer of the join asks for.
+                    kept_box = true;
+                    self.emit_consumed_operand(boxed, code)
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)
                 };
+            if let (true, Some(target)) = (kept_box, branch_cast) {
+                self.adapt_physical_operand_for(body, source, target, code);
+                return self.diverges(body);
+            }
             self.adapt_physical_operand_for(body, source, result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);

@@ -537,6 +537,14 @@ impl CodeBuilder {
         })
     }
 
+    /// Whether the last entry already numbers `line` at the cursor, as the line an inlined frame
+    /// resumes on after its return jump.
+    pub fn line_marked_at_cursor(&self, line: u16) -> bool {
+        self.line_marks
+            .last()
+            .is_some_and(|&(pc, marked)| marked == line && usize::from(pc) == self.bytes.len())
+    }
+
     /// Whether the code ends on a `Unit` load that is popped again right behind a line's `nop`
     /// anchor: an inlined expansion's closing `nop` and its discarded result. The pair is dropped
     /// when the method is finished, which leaves the `nop` as the line's only instruction.

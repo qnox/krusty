@@ -4,7 +4,7 @@
 //! those locations into `LineNumberTable` marks without teaching expression emission how the maps
 //! are represented.
 
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 
 use super::Emitter;
@@ -46,6 +46,10 @@ pub(super) struct OperandLines {
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// The operand of the coercion that narrows the initializer of a vararg's array temporary,
+    /// when that operand is a bytecode-inlined call. kotlinc declares the temporary as a variable
+    /// and marks its initializer's line again after the inlined body, before the narrowing cast.
+    pub(super) array_temporary_initializer: Option<ExprId>,
     /// How each emitted property read was physically realized, by that read, for the platform-value
     /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
     pub(super) property_read_realizations:
@@ -367,7 +371,15 @@ impl Emitter<'_> {
         // kotlinc's `visitCall` marks an inline call where its source starts
         // (`markLineNumber(startOffset = true)`), so a call chained onto a receiver on an earlier
         // line opens on the receiver's line; the inlined body's opening `nop` marks the call's own.
-        let line = if crate::line_numbers::realizes_inlined_call(self.ir, expression) {
+        let line = if crate::line_numbers::realizes_inlined_call(self.ir, expression)
+            || matches!(
+                self.ir.expr(expression),
+                IrExpr::NotNullAssert {
+                    check: NullCheck::Source,
+                    ..
+                }
+            ) {
+            // The `!!` operator's call starts where the whole expression does.
             self.ir.start_line(expression)
         } else {
             self.ir.source_line(expression)
@@ -562,6 +574,15 @@ impl Emitter<'_> {
         let call_line = frame
             .call_line
             .expect("an inline frame with a call line was selected");
+        // A lambda the caller wrote in this file is the caller's own code, however many inline
+        // bodies the splice nests it in: kotlinc keeps its lines as they are. A default lambda
+        // is the callee's code and keeps its class mapping.
+        if self.ir.lambda_class_names.contains_key(&frame.function)
+            && self.ir.source_debug.is_current(frame.source)
+            && crate::lambda_classes::inline_default_owner(self.ir, frame.function).is_none()
+        {
+            return line;
+        }
         let Some((source_file, path)) =
             self.copied_inline_file(frame.function, frame.owner, frame.source)
         else {
