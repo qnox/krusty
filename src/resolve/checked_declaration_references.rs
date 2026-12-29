@@ -3,7 +3,7 @@
 use super::*;
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind};
 
-fn resolved_call_declaration(call: &ResolvedCall) -> Option<DeclarationId> {
+pub(super) fn resolved_call_declaration(call: &ResolvedCall) -> Option<DeclarationId> {
     match call {
         ResolvedCall::Member(resolved) => resolved.member.stable_declaration,
         ResolvedCall::TopLevel(call) => call.stable_declaration,
