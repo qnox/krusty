@@ -859,7 +859,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let mut operands = Vec::with_capacity(call.args.len());
         for argument in call.args {
-            let Some(operand) = self.operand(*argument)? else {
+            let Some(operand) = self.handed_over(*argument)? else {
                 return Ok(None);
             };
             operands.push(operand);
@@ -954,7 +954,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         if let (true, Some(space)) = (
             symbol == "kt_iterable_iterator" && values.len() == 1,
-            self.frame_iterator_site,
+            self.frame.iterator_site,
         ) {
             return self.frame_iterator_of(object, runtime_answer, ret, space);
         }
