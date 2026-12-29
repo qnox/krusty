@@ -7,23 +7,23 @@ mod tests;
 use crate::ast::File;
 use crate::diag::{DiagSink, Span};
 
-pub(crate) struct ActiveBodyGroup<'a> {
-    pub(crate) file: &'a File,
-    pub(crate) declarations: &'a crate::fir::ActiveSourceDeclarations,
-    pub(crate) raw_source: usize,
-    pub(crate) source: crate::fir::SourceFileId,
-    pub(crate) group: &'a BodyCheckGroup,
-    pub(crate) streamed_cache: &'a crate::fir::StreamedModuleProjectionCache,
+pub struct ActiveBodyGroup<'a> {
+    pub file: &'a File,
+    pub declarations: &'a crate::fir::ActiveSourceDeclarations,
+    pub raw_source: usize,
+    pub source: crate::fir::SourceFileId,
+    pub group: &'a BodyCheckGroup,
+    pub streamed_cache: &'a crate::fir::StreamedModuleProjectionCache,
 }
 
 #[derive(Debug)]
-pub(crate) struct BodyCheckGroup {
-    pub(crate) root: crate::fir::DeclarationId,
+pub struct BodyCheckGroup {
+    pub root: crate::fir::DeclarationId,
     pub(crate) bodies: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    pub(crate) work: Vec<crate::fir::BodyWorkItem>,
+    pub work: Vec<crate::fir::BodyWorkItem>,
     /// Local and anonymous classifiers declared inside this group's bodies. Checking those bodies
     /// checks them, so their declaration metadata is handed off with this group's result.
-    pub(crate) local_classifiers: Vec<crate::fir::DeclarationId>,
+    pub local_classifiers: Vec<crate::fir::DeclarationId>,
 }
 
 /// Partition one active source's stable work by the parser declaration subtree needed to recreate
@@ -65,7 +65,7 @@ fn body_check_groups(
 /// Reconstruct checker roots from the one parser unit that is live now. Source containment is
 /// consulted only inside that unit to repair parser-hoisted local classifiers; no resulting root
 /// survives the callback.
-pub(crate) fn active_body_check_groups(
+pub fn active_body_check_groups(
     mut work: Vec<crate::fir::BodyWorkItem>,
     file: &File,
     active: &crate::fir::ActiveSourceDeclarations,
@@ -195,7 +195,7 @@ pub(crate) fn active_body_check_groups(
     groups
 }
 
-pub(crate) fn check_body_group(
+pub fn check_body_group(
     active_group: ActiveBodyGroup<'_>,
     symbols: &crate::resolve::PassTwoSymbols,
     index: &mut crate::fir::ResolvedModuleIndex,

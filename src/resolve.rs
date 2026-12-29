@@ -62,7 +62,7 @@ use symbol_table::{
     TopLevelPropertySelection, VisibilitySuppressions,
 };
 pub use symbol_table::{ExtPropSig, ResolvedPropertyAccess, SourcePropertySig, SymbolTable};
-pub(crate) use symbol_table::{
+pub use symbol_table::{
     MissingContextParameter, MissingContextParameters, PassTwoSymbols, PluginRuntimeInventory,
 };
 mod class_signature;
@@ -85,17 +85,17 @@ use class_signature::{
 pub use class_signature::{ClassFlags, ClassSig, DeclaredPropertySig, GenericMethod, MethodMap};
 mod abstract_obligations;
 mod argument_parameter_mapping;
-pub(crate) mod builtin_implementation;
+pub mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
-#[cfg(test)]
-pub(crate) use coroutine_runtime::selected as selected_coroutine_runtime;
-pub(crate) mod enum_entries_factory;
+#[cfg(any(test, feature = "test-support"))]
+pub use coroutine_runtime::selected as selected_coroutine_runtime;
+pub mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;
 pub mod ktype_selection;
-pub(crate) mod number_runtime;
-pub(crate) mod range_runtime;
+pub mod number_runtime;
+pub mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -145,9 +145,10 @@ mod selected_member_use;
 pub(crate) use actualization_names::actualization_type_bindings;
 #[cfg(test)]
 pub(crate) use actualization_names::resolve_actualization_classifier_for_test;
-pub(crate) use builtin_implementation::{
-    published_override_facts, record_default_provider as record_builtin_default_provider,
-    record_member as record_builtin_member, record_override_edges, RepresentedOverrides,
+pub(crate) use builtin_implementation::{published_override_facts, record_override_edges};
+pub use builtin_implementation::{
+    record_default_provider as record_builtin_default_provider,
+    record_member as record_builtin_member, RepresentedOverrides,
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
 pub(crate) use checked_constant_publication::publish_checked_compile_time_constants;
@@ -325,6 +326,7 @@ mod import_diagnostics;
 mod inspection_analysis;
 pub(crate) use import_diagnostics::{check_import_deprecations, check_module_import_paths};
 pub(crate) mod equality_bounds;
+use equality_bounds::equality_types_compatible;
 mod integer_constants;
 mod interface_delegate_calls;
 mod interface_delegation;
@@ -509,8 +511,8 @@ use signature_collection::{
     TopLevelFunctionConflictDecl, TopLevelFunctionConflictDeclaration, TopLevelFunctionConflictKey,
     TopLevelFunctionConflictRegistration,
 };
-#[cfg(test)]
-pub(crate) use signature_collection::{collect_signatures, collect_signatures_with_cp};
+#[cfg(any(test, feature = "test-support"))]
+pub use signature_collection::{collect_signatures, collect_signatures_with_cp};
 pub(crate) use signature_collection::{
     collect_signatures_with_cp_and_plugins, collect_signatures_with_cp_headers_and_local_contexts,
     PassOneHeaders,
@@ -569,9 +571,7 @@ use capture_analysis::{
     collect_closure_reassigned, local_class_declarations, local_fun_body_uses_any, used_names,
     ClosureWrite,
 };
-use capture_storage::{
-    anonymous_descendant_writes_name, local_class_capture_expressions, AnonymousSuperReadProvenance,
-};
+use capture_storage::{anonymous_descendant_writes_name, local_class_capture_expressions};
 use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
 use constant_evaluation::source_literal_constant;
@@ -619,7 +619,7 @@ use sam_constructors::{explicit_sam_application, select_sam_constructor};
 pub(crate) use serialization_generated_members::resolve as resolve_serialization_generated_member_statuses;
 use stable_path::StablePathRead;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use streaming_signature_bridge::publish_checked_local_signatures;
+pub use streaming_signature_bridge::publish_checked_local_signatures;
 use streaming_signature_bridge::*;
 pub(crate) use streaming_signature_bridge::{
     extract_source_contract_candidates, finalize_streamed_top_level_conflicts,
@@ -1465,7 +1465,7 @@ pub struct TypeInfo {
     pub resolved_calls: HashMap<ExprId, ResolvedCall>,
     /// Builtin override implementations selected for external members in this checked unit.
     /// Common lowering carries these facts into IR; backend handoff does not reopen the hierarchy.
-    pub(crate) builtin_implementations: builtin_implementation::Facts,
+    pub builtin_implementations: builtin_implementation::Facts,
     /// The exact semantic receiver selected for an unqualified member access through the implicit-receiver
     /// stack. This is deliberately separate from [`Self::resolved_calls`]: the selected callable says
     /// what to invoke, while this map says which runtime object supplies its dispatch/extension
@@ -2165,7 +2165,7 @@ impl TypeInfo {
     }
 
     /// The checked parameter type at each named declaration or lambda parameter in this unit.
-    pub(crate) fn checked_parameter_types<'a>(
+    pub fn checked_parameter_types<'a>(
         &'a self,
         file: &'a File,
     ) -> impl Iterator<Item = (Span, Ty)> + 'a {
@@ -9221,6 +9221,7 @@ impl<'a> Checker<'a> {
                 // A bare call's implicit receiver is the callee. Read it before any argument:
                 // `invoke(this as String)` must keep the receiver from before that cast.
                 let callee_receivers = self.implicit_receivers(scope);
+                let unavailable_callee_receivers = self.unavailable_implicit_receivers(scope);
                 let callee_this = self.effective_this_narrow(scope);
                 // Filled when a local receiver-function value matches this call's value-argument
                 // shape but its implicit receiver or context is absent. The failure waits until no
@@ -12284,6 +12285,26 @@ impl<'a> Checker<'a> {
                         receiver_ty,
                         span,
                         CallResultConstraint::direct(expected),
+                    ) {
+                        return ret;
+                    }
+                }
+                // The class under construction is the last candidate of every callable form.
+                if !top_level_owns_the_name {
+                    if let Some(ret) = self.call_unavailable_receiver(
+                        scope,
+                        CallArgs {
+                            call,
+                            args,
+                            arg_tys: &arg_tys,
+                        },
+                        (callee, &fname),
+                        implicit_receiver_calls::UnavailableCallRung {
+                            receivers: &unavailable_callee_receivers,
+                            expected,
+                            span,
+                        },
+                        &mut retained_receiver_call_rejections,
                     ) {
                         return ret;
                     }
@@ -22158,41 +22179,6 @@ pub(crate) fn binary_result(
     )
 }
 
-fn equality_types_compatible(
-    oracle: &dyn crate::assignable::TypeOracle,
-    left: Ty,
-    right: Ty,
-) -> bool {
-    let context = crate::assignable::TyCtx::new();
-    let erased_classifier = |ty: Ty| match ty.non_null().kind() {
-        TyKind::Obj(name, arguments) if !arguments.is_empty() => Some(Ty::obj_name(name)),
-        TyKind::Obj(name, _) => Some(Ty::obj_name(name)),
-        _ => None,
-    };
-    crate::assignable::is_assignable(&context, oracle, left, right)
-        || crate::assignable::is_assignable(&context, oracle, right, left)
-        // Two closed classifier types need a subtype relation, but a type parameter denotes an
-        // unknown member of its upper-bound domain. Equality with a concrete inhabitant of that
-        // domain is valid (`<T : Comparable<Double>> T == Double`); the runtime types can coincide.
-        || left.ty_param_bound().is_some_and(|bound| {
-            crate::assignable::is_assignable(&context, oracle, right, bound)
-        })
-        || right.ty_param_bound().is_some_and(|bound| {
-            crate::assignable::is_assignable(&context, oracle, left, bound)
-        })
-        // Equality dispatches through `equals(Any?)`; an explicit generic-interface view does not
-        // make its erased runtime domain disjoint. `Double == (0.0F as Comparable<Float>)` is
-        // therefore a valid (false) comparison even though `Double` implements
-        // `Comparable<Double>`, not `Comparable<Float>`. Preserve strict rejection for unrelated
-        // closed classifiers by still requiring a subtype relation after erasing only arguments.
-        || erased_classifier(left).zip(erased_classifier(right)).is_some_and(
-            |(left, right)| {
-                crate::assignable::is_assignable(&context, oracle, left, right)
-                    || crate::assignable::is_assignable(&context, oracle, right, left)
-            },
-        )
-}
-
 /// Same algebra, with the `===`/`!==` operand test supplied by the caller so each caller can use the
 /// classifier view it already trusts.
 pub(crate) fn binary_result_with(
@@ -22844,6 +22830,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         eager_eliminated_members: HashMap::default(),
         implicit_receiver_selections: HashMap::default(),
         dsl_scope_violations: HashSet::default(),
+        unavailable_instance_uses: HashSet::default(),
         implicit_receiver_identities: HashMap::default(),
         constructor_receiver_frames: Vec::new(),
         read_flow_roots: HashMap::default(),
@@ -22851,7 +22838,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         local_properties: Default::default(),
         local_initialization: Default::default(),
         read_callable_reference_types: HashMap::default(),
-        anonymous_super_read_provenance: HashMap::default(),
+        anonymous_super_lexical_reads: crate::fx_hash::HashSet::default(),
         member_property_read_stability: HashMap::default(),
         implicit_receiver_identity_uses: receiver_uses::ReceiverUses::default(),
         resolved_source_calls: HashMap::default(),
@@ -24198,6 +24185,10 @@ pub(crate) struct ImplicitReceiver {
     /// A nearer receiver in the tower shares a `@DslMarker` with this one, so binding it
     /// implicitly is a DSL scope violation.
     dsl_shadowed: bool,
+    /// The class under construction, while a constructor header runs before its supertype
+    /// constructor: the rung stays in the tower so a selection landing on it is reported as
+    /// `INSTANCE_ACCESS_BEFORE_SUPER_CALL` rather than resolving past it.
+    unavailable: bool,
     /// Flow has a proof on this receiver. A flexible type keeps its spelling under a null check,
     /// so the type alone does not show it.
     proven_present: bool,
@@ -24769,6 +24760,8 @@ struct Checker<'a> {
     implicit_receiver_selections: HashMap<ExprId, ImplicitReceiverSelection>,
     /// Expressions already rejected for binding a `@DslMarker`-shadowed implicit receiver.
     dsl_scope_violations: HashSet<ExprId>,
+    /// Expressions whose selection landed on the unavailable class rung of a constructor header.
+    unavailable_instance_uses: HashSet<ExprId>,
     /// Receiver-tower coordinate of each implicit receiver selected above; checker-only, it keys
     /// the smart-cast paths of member reads through that receiver.
     implicit_receiver_identities: HashMap<ExprId, (usize, usize)>,
@@ -24784,7 +24777,7 @@ struct Checker<'a> {
     /// Exact selected value/receiver identity for a bare read that an anonymous object's constructor
     /// may keep. This is recorded when the scope tower binds the expression; capture publication
     /// consumes the decision without rescanning a later scope or comparing source spellings.
-    anonymous_super_read_provenance: HashMap<ExprId, AnonymousSuperReadProvenance>,
+    anonymous_super_lexical_reads: crate::fx_hash::HashSet<ExprId>,
     /// Member property reads whose selected declaration reads the same value twice.
     member_property_read_stability: HashMap<ExprId, scope::PropertyPathStability>,
     /// Semantic uses of exact lexical receiver bindings; see [`receiver_uses`].
@@ -37654,7 +37647,7 @@ impl<'a> Checker<'a> {
         self.postponed_context_sensitive_names.remove(&e);
         // Expression checking can be revisited while inference settles. Only the binding selected
         // by this check may provide anonymous-super capture provenance.
-        self.anonymous_super_read_provenance.remove(&e);
+        self.anonymous_super_lexical_reads.remove(&e);
         let mut lookup = self.lookup(scope, &n);
         // A binding whose type is not determined YET — a sibling member, or one inherited from a
         // base class, that the engine has not resolved. Ask for it at the READ, where it is
@@ -37673,7 +37666,12 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if lookup.is_some_and(|binding| self.backing_field_shadows(&n, binding.origin)) {
+        // A property of the class under construction is a candidate of the tower's last rung, not
+        // a lexical binding that shadows an outer name of the same spelling.
+        if lookup.is_some_and(|binding| {
+            self.backing_field_shadows(&n, binding.origin)
+                || receiver_tower::is_unavailable_dispatch_property(self, scope, binding.origin)
+        }) {
             lookup = None;
         }
         if let Some(local) = lookup {
@@ -37745,10 +37743,7 @@ impl<'a> Checker<'a> {
                         .insert(e, ExprLowering::ClassStorageRead(storage));
                     self.read_flow_roots
                         .insert(e, scope::PathRoot::Value(l.flow_identity));
-                    self.anonymous_super_read_provenance.insert(
-                        e,
-                        AnonymousSuperReadProvenance::LexicalBinding(l.flow_identity),
-                    );
+                    self.anonymous_super_lexical_reads.insert(e);
                     return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                 }
                 if let ReceiverFnValueOrigin::DispatchProperty {
@@ -37841,11 +37836,6 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                if matches!(l.origin, ReceiverFnValueOrigin::DispatchProperty { .. })
-                    && receiver_tower::reject_unavailable_member(self, scope, e, &n)
-                {
-                    return self.set(e, Ty::Error);
-                }
                 let ty = self.local_narrowing(scope, &n).unwrap_or(l.ty);
                 self.record_flexible_local_read(e, &l, ty);
                 // No receiver in the tower answered, so the binding's own recorded type stands —
@@ -37879,10 +37869,7 @@ impl<'a> Checker<'a> {
                         .insert(e, scope::PathRoot::Value(l.flow_identity));
                 }
                 if matches!(l.origin, ReceiverFnValueOrigin::Local) {
-                    self.anonymous_super_read_provenance.insert(
-                        e,
-                        AnonymousSuperReadProvenance::LexicalBinding(l.flow_identity),
-                    );
+                    self.anonymous_super_lexical_reads.insert(e);
                 }
                 if matches!(l.origin, ReceiverFnValueOrigin::Local)
                     && self.closure_reassigned_before(&n, self.span(e))
@@ -37948,6 +37935,7 @@ impl<'a> Checker<'a> {
                         .and_then(|class| class.companion_object.as_ref().map(|(_, owner)| *owner))
                 });
                 let mut deferred_receivers = Vec::new();
+                let unavailable_receivers = self.unavailable_implicit_receivers(scope);
                 let mut context_parameter_receivers = Vec::new();
                 let mut qualifier_without_value = None;
                 let implicit_receivers = self.implicit_receivers(scope);
@@ -38040,7 +38028,7 @@ impl<'a> Checker<'a> {
                     .demand_rejects
                     .is_some_and(|rejects| rejects(&n, self.span(e)))
                 {
-                    name_read_demand::rejected_name(self, scope, e, &n)
+                    name_read_demand::rejected_name(self, scope, e, &n, &unavailable_receivers)
                 } else if self.module_declares_top_level_property(&n) {
                     match self.select_top_level_property(scope, &n) {
                         // A module property is REGISTERED before its type is known, as a placeholder
@@ -38184,7 +38172,9 @@ impl<'a> Checker<'a> {
                     Ty::Error
                 } else if let Some(qualifier) = qualifier_without_value {
                     self.classifier_without_companion(e, qualifier)
-                } else if let Some(ty) = name_read_demand::unresolved_name(self, scope, e, &n) {
+                } else if let Some(ty) =
+                    name_read_demand::unresolved_name(self, scope, e, &n, &unavailable_receivers)
+                {
                     // Every ordinary rung has been tried and none knew the name. When this checker
                     // is typing one declaration for the resolution engine, that can simply mean the
                     // declaration it names has not been typed YET — ask for it rather than reporting

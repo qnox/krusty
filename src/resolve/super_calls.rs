@@ -72,7 +72,7 @@ pub struct ResolvedSuperCall {
 }
 
 impl ResolvedSuperCall {
-    pub(super) fn selected(
+    pub fn selected(
         receiver: ImplicitReceiverSelection,
         dispatch_owner: TypeName,
         interface: bool,

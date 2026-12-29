@@ -28,19 +28,18 @@ mod bit_counts;
 mod char_array_text;
 mod ir_annotation_arguments;
 mod native_memory_access;
-pub(crate) use native_memory_access::is_native_memory_access_ir;
+pub use native_memory_access::is_native_memory_access_ir;
 mod package_facts;
 mod runtime_bindings;
 mod string_runtime;
-pub(crate) use runtime_bindings::{
-    is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
-};
+pub use runtime_bindings::{is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol};
 mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;
 
-pub(crate) use ir_annotation_arguments::{ir_string_annotation, names_annotation};
-pub(crate) use wasm_imports::wasm_import;
+pub use ir_annotation_arguments::ir_string_annotation;
+pub(crate) use ir_annotation_arguments::names_annotation;
+pub use wasm_imports::wasm_import;
 use wasm_operations::authenticate_ir;
 pub(super) use wasm_operations::is_wasm_operation;
 
@@ -75,23 +74,23 @@ impl KlibIntrinsicCallable {
         &self.identity
     }
 
-    pub(crate) fn operation(&self) -> CompilerIntrinsic {
+    pub fn operation(&self) -> CompilerIntrinsic {
         self.operation
     }
 
-    pub(crate) fn kind(&self) -> ExternalCallableKind {
+    pub fn kind(&self) -> ExternalCallableKind {
         self.kind
     }
 
-    pub(crate) fn receiver(&self) -> Option<Ty> {
+    pub fn receiver(&self) -> Option<Ty> {
         self.receiver
     }
 
-    pub(crate) fn params(&self) -> &[Ty] {
+    pub fn params(&self) -> &[Ty] {
         &self.params
     }
 
-    pub(crate) fn ret(&self) -> Ty {
+    pub fn ret(&self) -> Ty {
         self.ret
     }
 }
@@ -116,8 +115,8 @@ pub struct KlibIntrinsicFacts {
 }
 
 impl KlibIntrinsicFacts {
-    #[cfg(test)]
-    pub(crate) fn empty() -> &'static Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn empty() -> &'static Self {
         static EMPTY: std::sync::OnceLock<KlibIntrinsicFacts> = std::sync::OnceLock::new();
         EMPTY.get_or_init(Self::default)
     }
@@ -221,7 +220,7 @@ impl KlibIntrinsicFacts {
         );
     }
 
-    pub(crate) fn get(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
+    pub fn get(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
         self.callables
             .get(identity)
             .or_else(|| self.published_callable(identity))
@@ -247,22 +246,19 @@ impl KlibIntrinsicFacts {
 
     /// The atomic array element access `identity` declares, when it is an authenticated Native
     /// one.
-    pub(crate) fn atomic_array_element(
+    pub fn atomic_array_element(
         &self,
         identity: &KlibDependencyCallable,
     ) -> Option<AtomicOperation> {
         self.atomic_array_elements.get(identity).copied()
     }
 
-    pub(crate) fn has_atomic_fields(&self) -> bool {
+    pub fn has_atomic_fields(&self) -> bool {
         !self.atomic_fields.is_empty()
     }
 
     /// The atomic field access `identity` declares, when it is an authenticated Native one.
-    pub(crate) fn atomic_field(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Option<AtomicOperation> {
+    pub fn atomic_field(&self, identity: &KlibDependencyCallable) -> Option<AtomicOperation> {
         self.atomic_fields.get(identity).copied()
     }
 

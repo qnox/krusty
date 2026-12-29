@@ -14,7 +14,7 @@ use crate::types::{Ty, TypeName};
 
 /// The one `length` property and the one `get(Int): Char` function `CharSequence` declares, or
 /// `None` when the classpath declares no single one of either.
-pub(super) fn selected(source: &dyn SymbolSource) -> Option<CharSequenceProtocol> {
+pub fn selected(source: &dyn SymbolSource) -> Option<CharSequenceProtocol> {
     let sequence = Ty::obj_name(char_sequence());
     let lengths = crate::symbol_resolver::declared_member_callables(source, sequence, "length");
     let mut length = lengths.properties().iter().filter(|property| {

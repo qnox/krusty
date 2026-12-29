@@ -39,7 +39,7 @@ impl BodyCheckSession {
         self.active_source = Some(active.clone());
     }
 
-    pub(crate) fn absorb_retained_body(&mut self, body: &FirBody) {
+    pub fn absorb_retained_body(&mut self, body: &FirBody) {
         body.collect_class_body_contexts(&mut self.class_bodies);
         self.absorb_checked_body(body);
     }

@@ -319,7 +319,7 @@ pub(super) fn implementation_inventory(
     facts
 }
 
-pub(super) fn identity(
+pub fn identity(
     module: &str,
     package: &[&str],
     classes: &[MetadataClass<'_>],

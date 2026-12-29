@@ -86,7 +86,7 @@ impl CheckedAnnotationApplications {
 }
 
 impl TypeInfo {
-    pub(crate) fn discarded_annotation_application(&self, annotation: &AnnotationRef) -> bool {
+    pub fn discarded_annotation_application(&self, annotation: &AnnotationRef) -> bool {
         self.applied_annotations.was_discarded(annotation)
     }
 
@@ -110,7 +110,7 @@ impl TypeInfo {
             .map(Vec::as_slice)
     }
 
-    pub(crate) fn retains_suppressed_source_property_application(
+    pub fn retains_suppressed_source_property_application(
         &self,
         annotation: &AnnotationRef,
     ) -> bool {

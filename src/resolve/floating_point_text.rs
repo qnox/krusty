@@ -4,12 +4,12 @@ use crate::libraries::FloatingPointText;
 use crate::libraries::{ExternalCallableRealization, FnKind, SemanticPlatform};
 use crate::types::{type_name, SemanticCallableOwner, Ty};
 
-pub(crate) struct SelectedFloatingPointText {
+pub struct SelectedFloatingPointText {
     pub bindings: FloatingPointText,
     pub realizations: [ExternalCallableRealization; 2],
 }
 
-pub(super) fn selected(platform: &dyn SemanticPlatform) -> Option<SelectedFloatingPointText> {
+pub fn selected(platform: &dyn SemanticPlatform) -> Option<SelectedFloatingPointText> {
     let converter = platform.classifier(type_name("kotlin/internal/NumberConverter"))?;
     let (_, companion) = converter.companion_object.as_ref()?;
     let companion = *companion;

@@ -6,16 +6,16 @@ use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
 use super::ir_annotation_arguments::ir_string_annotation_arguments;
 
 /// The host function a `@WasmImport` declaration names.
-pub(crate) struct WasmImport {
-    pub(crate) module: String,
-    pub(crate) name: String,
+pub struct WasmImport {
+    pub module: String,
+    pub name: String,
 }
 
 /// Kotlin/Wasm's `@WasmImport(module, name)` on a bodyless `external` function: the host function
 /// kotlinc imports for it under `module` and `name`, the declaration's own name when `name` is
 /// left out or empty. The annotation class's public identity is the whole contract, so the
 /// declaration may be file-local, as the WASI stdlib's private `fd_write` binding is.
-pub(crate) fn wasm_import(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<WasmImport> {
+pub fn wasm_import(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<WasmImport> {
     if function.body.is_some()
         || function.constructor
         || function.dispatch_receiver.is_some()

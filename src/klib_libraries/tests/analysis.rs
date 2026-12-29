@@ -1,37 +1,8 @@
 //! Whole source sets analyzed against the Kotlin/Native stdlib KLIB as their platform.
 
-use super::super::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+use super::super::fixtures::native_stdlib;
+use super::super::KlibLibraries;
 use crate::diag::DiagSink;
-
-pub(super) fn target_stdlib(
-    target: crate::compilation_target::CompilationTarget,
-) -> Option<KlibLibraries> {
-    let stdlib = crate::toolchain::kotlin_stdlib_klib(target)?;
-    Some(
-        KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
-            stdlib,
-            match target {
-                crate::compilation_target::CompilationTarget::Native => KlibStdlibSemantics::Native,
-                crate::compilation_target::CompilationTarget::WasmJs
-                | crate::compilation_target::CompilationTarget::WasmWasi => {
-                    KlibStdlibSemantics::Wasm
-                }
-                crate::compilation_target::CompilationTarget::Js => KlibStdlibSemantics::Plain,
-                crate::compilation_target::CompilationTarget::Jvm => return None,
-            },
-        )])
-        .unwrap_or_else(|error| panic!("{error}")),
-    )
-}
-
-pub(crate) fn native_stdlib() -> Option<KlibLibraries> {
-    let libraries = target_stdlib(crate::compilation_target::CompilationTarget::Native);
-    assert!(
-        libraries.is_some() || std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
-        "KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native stdlib KLIB is provisioned"
-    );
-    libraries
-}
 
 fn diagnostics(libraries: &KlibLibraries, source: &str) -> Vec<String> {
     let mut diags = DiagSink::new();

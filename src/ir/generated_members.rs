@@ -264,7 +264,7 @@ impl IrFile {
         );
     }
 
-    pub(crate) fn publish_generated_members(
+    pub fn publish_generated_members(
         &mut self,
         owner: TypeName,
         publication: IrGeneratedMemberPublication,

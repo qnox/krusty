@@ -18,7 +18,7 @@ use crate::types::{EqualityMode, Ty};
 
 impl IrFile {
     /// Fold each equality with a safe-call operand into the call's null guard.
-    pub(crate) fn fold_safe_call_equalities(&mut self) {
+    pub fn fold_safe_call_equalities(&mut self) {
         fold_all(self);
     }
 }

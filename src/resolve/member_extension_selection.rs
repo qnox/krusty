@@ -114,7 +114,7 @@ pub(super) enum MemberExtensionLambdaShape {
 }
 
 impl MemberExtensionLambdaShape {
-    pub(super) fn selected(self) -> Option<crate::symbol_resolver::LambdaCallShape> {
+    pub fn selected(self) -> Option<crate::symbol_resolver::LambdaCallShape> {
         match self {
             Self::Selected(shape) => Some(*shape),
             Self::Absent | Self::Ambiguous => None,
@@ -848,6 +848,7 @@ mod tests {
                         current: receiver_depth == 0,
                         receiver_depth,
                         dsl_shadowed: false,
+                        unavailable: false,
                         proven_present: false,
                     }
                 },

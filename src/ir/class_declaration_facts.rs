@@ -115,11 +115,7 @@ impl IrFile {
         }
     }
 
-    pub(crate) fn record_class_source_qualified_name(
-        &mut self,
-        class: ClassId,
-        name: impl Into<String>,
-    ) {
+    pub fn record_class_source_qualified_name(&mut self, class: ClassId, name: impl Into<String>) {
         assert!(
             self.class_source_qualified_names
                 .insert(class, KtString::from(name.into()))
@@ -128,7 +124,7 @@ impl IrFile {
         );
     }
 
-    pub(crate) fn class_source_qualified_name(&self, class: ClassId) -> Option<KtString> {
+    pub fn class_source_qualified_name(&self, class: ClassId) -> Option<KtString> {
         self.class_source_qualified_names.get(&class).cloned()
     }
 
@@ -145,7 +141,7 @@ impl IrFile {
         self.class_source_orders.get(&class).copied()
     }
 
-    pub(crate) fn record_class_diagnostic_spans(
+    pub fn record_class_diagnostic_spans(
         &mut self,
         class: ClassId,
         declaration: Span,
@@ -197,7 +193,7 @@ impl IrFile {
     /// runtime-bound member (`@GCUnsafeCall`) is realized by. Any other bodyless member is abstract.
     /// An inline-only declaration keeps its body as the template each call expands, and no target
     /// emits a function for it, so a table has nothing to name there either.
-    pub(crate) fn has_implementation(&self, function: super::FunId) -> bool {
+    pub fn has_implementation(&self, function: super::FunId) -> bool {
         (self.functions[function as usize].body.is_some()
             && (!self.inline_only_fns.contains(&function) || self.overrides_a_member(function)))
             || matches!(
@@ -208,10 +204,7 @@ impl IrFile {
 
     /// The class and method index of `function` when it is a method of an open class, which a
     /// subclass may override, so a call reaches it through the class's dispatch table.
-    pub(crate) fn overridable_method(
-        &self,
-        function: super::FunId,
-    ) -> Option<(super::ClassId, u32)> {
+    pub fn overridable_method(&self, function: super::FunId) -> Option<(super::ClassId, u32)> {
         let (class, index) = self.method_slot(function)?;
         let declaration = &self.classes[class as usize];
         // An inline member is final, whatever its class: a call expands its body and dispatches
@@ -253,7 +246,7 @@ impl IrFile {
     }
 
     /// The class declaring the member `function` and its place among the class's methods.
-    pub(crate) fn method_slot(&self, function: super::FunId) -> Option<(super::ClassId, u32)> {
+    pub fn method_slot(&self, function: super::FunId) -> Option<(super::ClassId, u32)> {
         let owner = self.functions[function as usize].dispatch_receiver?;
         let class = self.class_id_by_name(owner)?;
         let index = self.classes[class as usize]
@@ -263,7 +256,7 @@ impl IrFile {
         Some((class, u32::try_from(index).ok()?))
     }
 
-    pub(crate) fn record_declared_class_self_type(&mut self, classifier: TypeName, self_type: Ty) {
+    pub fn record_declared_class_self_type(&mut self, classifier: TypeName, self_type: Ty) {
         assert_eq!(self_type.kotlin_class_internal(), Some(classifier));
         let previous = self.declared_class_self_types.insert(classifier, self_type);
         assert!(
@@ -298,11 +291,11 @@ impl IrFile {
 
     /// A lowering checkpoint retains immutable declaration facts, including owners whose class
     /// storage has not been materialized in this file yet.
-    pub(crate) fn declared_class_self_type_owners(&self) -> crate::fx_hash::HashSet<TypeName> {
+    pub fn declared_class_self_type_owners(&self) -> crate::fx_hash::HashSet<TypeName> {
         self.declared_class_self_types.keys().copied().collect()
     }
 
-    pub(crate) fn restore_declared_class_self_type_owners(
+    pub fn restore_declared_class_self_type_owners(
         &mut self,
         owners: &crate::fx_hash::HashSet<TypeName>,
     ) {
@@ -455,7 +448,7 @@ impl IrFile {
     }
 
     /// Whether this exact owner retains field-signature records whose declaration roles are opaque.
-    pub(crate) fn has_field_signatures(&self, owner: crate::types::TypeName) -> bool {
+    pub fn has_field_signatures(&self, owner: crate::types::TypeName) -> bool {
         self.field_signatures
             .get(&owner)
             .is_some_and(|records| !records.is_empty())

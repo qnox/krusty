@@ -1,6 +1,6 @@
 use super::*;
 use crate::compilation_target::CompilationTarget;
-use crate::klib_libraries::tests::assert_provider_identity;
+use crate::klib_libraries::fixtures::assert_provider_identity;
 use crate::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
 #[test]

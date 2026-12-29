@@ -190,7 +190,7 @@ impl super::FirBody {
             .record_inlined_call_conversion(origin);
     }
 
-    pub(crate) fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
+    pub fn is_inlined_call_conversion(&self, origin: OriginId) -> bool {
         self.synthetic_origins.is_inlined_call_conversion(origin)
     }
 
@@ -198,7 +198,7 @@ impl super::FirBody {
         self.synthetic_origins.record_plugin_operand(origin);
     }
 
-    pub(crate) fn is_plugin_operand_origin(&self, origin: OriginId) -> bool {
+    pub fn is_plugin_operand_origin(&self, origin: OriginId) -> bool {
         self.synthetic_origins.is_plugin_operand(origin)
     }
 }

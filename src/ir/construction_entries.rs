@@ -10,16 +10,16 @@ use crate::types::Ty;
 
 /// A class's construction entry and the construction its body answers.
 #[derive(Clone, Copy)]
-pub(crate) struct ConstructionEntry {
-    pub(crate) function: FunId,
-    pub(crate) construction: ExprId,
+pub struct ConstructionEntry {
+    pub function: FunId,
+    pub construction: ExprId,
 }
 
 impl IrFile {
     /// Build the entry constructing `class` through its primary constructor, or through its
     /// secondary constructor of that index, and record it as the class's construction entry.
     /// None when the file does not lay out the class's object.
-    pub(crate) fn add_construction_entry(
+    pub fn add_construction_entry(
         &mut self,
         class: ClassId,
         secondary: Option<usize>,
@@ -76,7 +76,7 @@ impl IrFile {
 
     /// Build the entry answering whether its one reference is an instance of `class`, and record
     /// it as that class's type-test entry. `None` when the file does not lay out the class.
-    pub(crate) fn add_type_test_entry(&mut self, class: ClassId) -> Option<FunId> {
+    pub fn add_type_test_entry(&mut self, class: ClassId) -> Option<FunId> {
         let internal = self.classes[class as usize].fq_name;
         let class_type = self.declared_class_self_type(internal)?;
         let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
@@ -91,7 +91,7 @@ impl IrFile {
     }
 
     /// A compiler-generated static function of the file returning `value`.
-    pub(crate) fn add_generated_entry(
+    pub fn add_generated_entry(
         &mut self,
         name: &str,
         parameters: Vec<Ty>,

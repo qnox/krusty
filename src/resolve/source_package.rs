@@ -6,7 +6,7 @@ use crate::types::{type_name_child, TypeName};
 
 /// The package of a source file, interned one segment at a time.
 /// An absent or empty package is the root. The conversion does not build a joined spelling.
-pub(super) fn identity(package: Option<&str>) -> TypeName {
+pub fn identity(package: Option<&str>) -> TypeName {
     let Some(package) = package.filter(|spelling| !spelling.is_empty()) else {
         return TypeName::ROOT;
     };

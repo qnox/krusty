@@ -193,7 +193,7 @@ pub(super) enum CallableEqualityBound {
 
 impl ResolvedModuleIndex {
     /// The platform declaration that realizes a checked declaration, or the declaration itself.
-    pub(crate) fn realized_declaration(
+    pub fn realized_declaration(
         &self,
         declaration: crate::fir::DeclarationId,
     ) -> crate::fir::DeclarationId {
@@ -203,7 +203,7 @@ impl ResolvedModuleIndex {
     }
 
     /// A callable replacing the checked expect declaration, from the frontend's actualization pairs.
-    pub(crate) fn actual_callable_for_expect(
+    pub fn actual_callable_for_expect(
         &self,
         expect: crate::fir::DeclarationId,
     ) -> Option<crate::fir::ResolvedCallableHeader> {
@@ -234,7 +234,7 @@ impl ResolvedModuleIndex {
             .map(Box::as_ref)
     }
 
-    pub(crate) fn annotation_constructor_callables(&self) -> Vec<CallableId> {
+    pub fn annotation_constructor_callables(&self) -> Vec<CallableId> {
         self.annotation_constructor_defaults
             .keys()
             .copied()
@@ -499,7 +499,7 @@ impl ResolvedModuleIndex {
         self.callable_default_providers.get(&callable).copied()
     }
 
-    pub(crate) fn callable_default_bitmap(&self, callable: CallableId) -> Option<Vec<bool>> {
+    pub fn callable_default_bitmap(&self, callable: CallableId) -> Option<Vec<bool>> {
         self.callable_parameters.get(&callable).map(|parameters| {
             parameters
                 .iter()
@@ -509,7 +509,7 @@ impl ResolvedModuleIndex {
     }
 
     /// Per declared parameter of `callable` (context parameters first), whether it is the `vararg`.
-    pub(crate) fn callable_vararg_bitmap(&self, callable: CallableId) -> Option<Vec<bool>> {
+    pub fn callable_vararg_bitmap(&self, callable: CallableId) -> Option<Vec<bool>> {
         self.callable_parameters.get(&callable).map(|parameters| {
             parameters
                 .iter()

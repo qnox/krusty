@@ -278,7 +278,7 @@ impl IrFile {
 
     /// Whether `edge` names `function` as its implementation: exactly, as a delegation forwarder
     /// does, or by the callable identity a source override keeps.
-    pub(crate) fn edge_implements(&self, edge: &IrFunctionOverride, function: FunId) -> bool {
+    pub fn edge_implements(&self, edge: &IrFunctionOverride, function: FunId) -> bool {
         edge.implementation_function == Some(function)
             || match edge.implementation {
                 crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {

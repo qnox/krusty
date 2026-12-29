@@ -41,14 +41,14 @@ impl ResolvedModuleIndex {
     }
 
     /// The checked file-annotation applications of `source`, in source order.
-    pub(crate) fn file_applied_annotations(&self, source: SourceFileId) -> &[ResolvedAnnotation] {
+    pub fn file_applied_annotations(&self, source: SourceFileId) -> &[ResolvedAnnotation] {
         self.file_annotations
             .get(&source)
             .map_or(&[], |facts| &facts.applications[..])
     }
 
     /// Every source's checked file-annotation applications, for sources that declare any.
-    pub(crate) fn file_annotation_applications(
+    pub fn file_annotation_applications(
         &self,
     ) -> impl Iterator<Item = (SourceFileId, &[ResolvedAnnotation])> {
         self.file_annotations

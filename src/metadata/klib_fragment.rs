@@ -43,12 +43,12 @@ pub struct KlibFileMembers {
 }
 
 /// One class of the file, as the fragment records it.
-pub(crate) struct KlibClass<'a> {
-    pub(crate) declaration: ClassDeclaration<'a>,
+pub struct KlibClass<'a> {
+    pub declaration: ClassDeclaration<'a>,
     /// Parallel to the declaration's properties: a `const val`'s value.
-    pub(crate) constants: &'a [Option<crate::ir::IrConst>],
+    pub constants: &'a [Option<crate::ir::IrConst>],
     /// Whether the file declares the class, rather than a compiler plugin generating it.
-    pub(crate) in_source_file: bool,
+    pub in_source_file: bool,
 }
 
 /// The `PackageFragment` bytes for one file declaring into `package` (its segments; empty for the
@@ -72,7 +72,7 @@ pub(crate) fn package_fragment(
 }
 
 /// Production KLIB fragment emission with the frozen classifier facts its metadata types require.
-pub(crate) fn package_fragment_with_classifier_applications(
+pub fn package_fragment_with_classifier_applications(
     package: &[&str],
     file: &KlibFileMembers,
     classes: &[KlibClass<'_>],

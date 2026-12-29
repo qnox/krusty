@@ -80,9 +80,7 @@ impl IrRangeRuntime {
 
     /// The member functions among the selections: the ones a target may run a builtin class's own
     /// override of.
-    pub(crate) fn member_callables(
-        &self,
-    ) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
+    pub fn member_callables(&self) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
         self.comparable_compare_to
             .iter()
             .chain(
@@ -94,9 +92,7 @@ impl IrRangeRuntime {
     }
 
     /// The member properties among the selections.
-    pub(crate) fn member_properties(
-        &self,
-    ) -> impl Iterator<Item = crate::fir::ExternalPropertyId> + '_ {
+    pub fn member_properties(&self) -> impl Iterator<Item = crate::fir::ExternalPropertyId> + '_ {
         self.collection_size
             .iter()
             .chain(&self.char_sequence_length)

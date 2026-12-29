@@ -44,7 +44,7 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
 
 /// Record checker-computed builtin implementation facts for a default provider (e.g. a `$default`
 /// bridge or interface default holder).
-pub(crate) fn record_default_provider(
+pub fn record_default_provider(
     facts: &mut Facts,
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,
@@ -65,7 +65,7 @@ pub(crate) fn record_default_provider(
 }
 
 /// Record checker-computed builtin implementation facts for one selected external member.
-pub(crate) fn record_member(
+pub fn record_member(
     facts: &mut Facts,
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,
@@ -187,7 +187,7 @@ pub(crate) fn published_override_facts(
 /// The builtin implementations of the selected external member `identity`, from its own
 /// declaration: its declaring classifier and its property-or-function name. A declaration that is
 /// not a member dispatches to nothing.
-pub(crate) fn for_external_member(
+pub fn for_external_member(
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,
 ) -> Result<Box<[BuiltinImplementation]>, ExternalCallableId> {
@@ -245,13 +245,13 @@ fn realized_member(
 /// member's builtin implementations at the handoff: only the target knows which builtin classes
 /// it carries in a representation of its own.
 #[derive(Clone, Copy)]
-pub(crate) struct RepresentedOverrides<'a> {
+pub struct RepresentedOverrides<'a> {
     source: &'a dyn crate::symbol_source::SymbolSource,
     represented: &'a [TypeName],
 }
 
 impl<'a> RepresentedOverrides<'a> {
-    pub(crate) fn new(
+    pub fn new(
         source: &'a dyn crate::symbol_source::SymbolSource,
         represented: &'a [TypeName],
     ) -> Self {
@@ -263,7 +263,7 @@ impl<'a> RepresentedOverrides<'a> {
 
     /// The complete facts of a member that realization calls on its own, which no source selection
     /// names and the checker therefore recorded nothing for.
-    pub(crate) fn of_runtime_member(
+    pub fn of_runtime_member(
         &self,
         identity: ExternalCallableId,
     ) -> Result<Box<[BuiltinImplementation]>, ExternalCallableId> {
@@ -274,7 +274,7 @@ impl<'a> RepresentedOverrides<'a> {
     /// represented classes below the member's owner. Completion is idempotent: an override
     /// already present is not added again, so a fact completes to the same value whichever path
     /// recorded it.
-    pub(crate) fn complete(
+    pub fn complete(
         &self,
         identity: ExternalCallableId,
         facts: &[BuiltinImplementation],

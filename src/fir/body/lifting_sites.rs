@@ -68,7 +68,7 @@ impl super::FirBody {
         self.declaration_span = Some(span);
     }
 
-    pub(crate) fn declaration_span(&self) -> Option<crate::diag::Span> {
+    pub fn declaration_span(&self) -> Option<crate::diag::Span> {
         self.declaration_span
     }
 

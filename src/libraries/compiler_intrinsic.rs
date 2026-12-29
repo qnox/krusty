@@ -9,7 +9,7 @@ pub struct ZeroDivisorCheck(Option<&'static str>);
 impl ZeroDivisorCheck {
     const JVM_MESSAGE: &'static str = "/ by zero";
 
-    pub(crate) fn for_primitive(
+    pub fn for_primitive(
         operation: PrimitiveBinaryIntrinsic,
         result: crate::types::Ty,
     ) -> Option<Self> {
@@ -45,7 +45,7 @@ impl ZeroDivisorCheck {
         self.0
     }
 
-    pub(crate) fn message_for(
+    pub fn message_for(
         target: crate::compilation_target::CompilationTarget,
         profile: crate::kotlin_version::ReferenceProfile,
     ) -> Option<&'static str> {
@@ -66,7 +66,7 @@ impl ZeroDivisorCheck {
         }
     }
 
-    pub(crate) fn with_message(mut self, message: Option<&'static str>) -> Self {
+    pub fn with_message(mut self, message: Option<&'static str>) -> Self {
         self.0 = message;
         self
     }

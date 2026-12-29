@@ -1,0 +1,22 @@
+[package]
+name = "krusty-compiler"
+version = "0.0.1"
+edition = "2021"
+description = "krusty's stages above the checker: lowering, shared backend facts and the driver"
+license = "Apache-2.0"
+repository = "https://github.com/qnox/krusty"
+
+[dependencies]
+krusty = { path = "../.." }
+krusty-plugin-api = { path = "../krusty-plugin-api" }
+stacker = "0.1.24"
+
+[features]
+# The lowering fixtures the backend crates' unit tests build their IR with.
+test-support = ["krusty/test-support"]
+# Forwards krusty's compiler tracing (`trace_compiler!`) to this crate's trace sites.
+trace = ["krusty/trace"]
+
+[dev-dependencies]
+krusty = { path = "../..", features = ["test-support"] }
+krusty-test-support = { path = "../krusty-test-support" }

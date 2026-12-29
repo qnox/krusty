@@ -338,7 +338,7 @@ pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
 /// call (kotlinc's `canBeNull`): a nullable type, or a type parameter that is not a subtype of
 /// `Any` because none of its bounds excludes null (`T : String?`, `U : T`). A definitely-non-null
 /// occurrence (`T & Any`, after `!!` or a null check) and a flexible platform type cannot.
-pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
+pub fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
     match ty.kind() {
         TyKind::Null | TyKind::Nullable(_) => true,
         TyKind::TyParam(..) | TyKind::Var(..) | TyKind::Captured(..) => {
@@ -1044,7 +1044,7 @@ fn normalized_type_argument(cx: &TyCtx, ty: Ty) -> Ty {
 /// type arguments the hierarchy carries (`Login` against `BaseCmd` → `BaseCmd<Cmd>`). This single
 /// walk serves both erased class reachability and generic argument comparison, so no caller can
 /// observe the class relationship while silently discarding the supertype template.
-pub(crate) fn applied_supertype(oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> Option<Ty> {
+pub fn applied_supertype(oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> Option<Ty> {
     let target = sup.kotlin_class_internal()?;
     let mut seen = crate::fx_hash::HashSet::default();
     // A FUNCTION TYPE has no class identity of its own — `(P) -> R` names no classifier — but it
@@ -1085,7 +1085,7 @@ fn class_assignable(oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
 /// The breadth-first applied hierarchy above `root`, `root` itself first at depth 0, where
 /// `parents` answers an applied classifier's direct supertypes. Each classifier appears once, at
 /// its first application; one declaring no supertype has `kotlin.Any`'s.
-pub(crate) fn applied_hierarchy_through(
+pub fn applied_hierarchy_through(
     root: Ty,
     mut parents: impl FnMut(TypeName, Ty) -> Vec<Ty>,
 ) -> Vec<(TypeName, Ty, usize)> {

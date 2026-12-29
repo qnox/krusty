@@ -8,7 +8,7 @@ use super::KlibDeclarationBodies;
 use crate::libraries::KlibDependencyCallable;
 
 /// Exact origin of a serialized body call in the producer's dependency graph.
-pub(crate) enum KlibCalleeOrigin {
+pub enum KlibCalleeOrigin {
     Exact(KlibDependencyCallable),
     Missing,
     Ambiguous,
@@ -16,7 +16,7 @@ pub(crate) enum KlibCalleeOrigin {
 
 /// What one file-local function slot of a module declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FileLocalFunctionKind {
+pub enum FileLocalFunctionKind {
     /// A top-level function, or an accessor of a top-level property, private to its file.
     TopLevel,
     /// A member of a class its tree declares.
@@ -28,7 +28,7 @@ pub(crate) enum FileLocalFunctionKind {
 impl KlibDeclarationBodies {
     /// What the file-local function slot `file`/`slot` of `module` declares: a top-level function or
     /// accessor private to its file, or a member of a class its tree declares.
-    pub(crate) fn file_local_function_kind(
+    pub fn file_local_function_kind(
         &self,
         module: &str,
         file: u32,
@@ -54,7 +54,7 @@ impl KlibDeclarationBodies {
 
     /// The name of the property of a class private to its file that `module` serializes with the
     /// file-local `getter`: the one property the declaring class lists under `property`.
-    pub(crate) fn file_local_member_property_name(
+    pub fn file_local_member_property_name(
         &self,
         module: &str,
         property: &KlibIrSymbol,

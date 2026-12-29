@@ -250,7 +250,7 @@ impl IrClass {
 
     /// A script's implicit receivers as the constructor parameters kotlinc appends after its
     /// template's, each initializing the receiver's field, which leads the field table.
-    pub(crate) fn script_receiver_arguments(
+    pub fn script_receiver_arguments(
         header: &crate::fir::ResolvedClassifierHeader,
     ) -> impl Iterator<Item = IrCtorArg> + '_ {
         header

@@ -9,15 +9,15 @@ use crate::types::{Ty, TyKind, TypeName};
 /// A lambda implementation split from a shared source implementation while remapping one
 /// reachable inline expansion. The lowering that owns that expansion attaches its call-site
 /// specialization record before a backend assigns any class identity.
-pub(crate) struct DetachedLambdaImplementation {
-    pub(crate) source: FunId,
-    pub(crate) target: FunId,
-    pub(crate) parent: Option<FunId>,
-    pub(crate) order: ExprId,
+pub struct DetachedLambdaImplementation {
+    pub source: FunId,
+    pub target: FunId,
+    pub parent: Option<FunId>,
+    pub order: ExprId,
     /// Whether the detached edge is still a lambda value that may materialize as a class. A direct
     /// call to a consumed implementation is specialized for ownership/signature purposes but must
     /// not consume a class ordinal merely because it retains the source lambda identity.
-    pub(crate) class_site: bool,
+    pub class_site: bool,
 }
 
 use super::{
@@ -100,7 +100,7 @@ pub struct IrLocalClassNameProvenance {
 impl crate::ir::IrFile {
     /// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
     /// `source`, `lexical_owner`, and `segments`.
-    pub(crate) fn next_local_class_name_ordinal(
+    pub fn next_local_class_name_ordinal(
         &self,
         source: IrLocalClassNameRoot,
         lexical_owner: Option<IrLocalClassOwner>,
@@ -224,7 +224,7 @@ pub type IntersectionCarrier<'a> = dyn Fn(&[Ty]) -> Option<Ty> + 'a;
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
-pub(crate) struct IdentityRemap<'a> {
+pub struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
     actualizing_expects: bool,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
@@ -235,7 +235,7 @@ pub(crate) struct IdentityRemap<'a> {
 }
 
 impl<'a> IdentityRemap<'a> {
-    pub(crate) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
+    pub fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
@@ -245,7 +245,7 @@ impl<'a> IdentityRemap<'a> {
         }
     }
 
-    pub(crate) fn classifier(&self, classifier: TypeName) -> TypeName {
+    pub fn classifier(&self, classifier: TypeName) -> TypeName {
         remapped_name(classifier, self)
     }
 
@@ -272,7 +272,7 @@ impl<'a> IdentityRemap<'a> {
         }
     }
 
-    pub(crate) fn is_identity(&self) -> bool {
+    pub fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty() && self.intersections.is_none()
     }
 }
@@ -310,7 +310,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),

@@ -15,7 +15,7 @@ use crate::types::Ty;
 /// inline template is spliced inside this body wherever it is inlined, so a return it still carries
 /// (one its own boundary already moved a frame nearer) crosses this boundary too; its separately
 /// materialized implementation is not part of this body.
-pub(crate) fn reachable_checked_returns(ir: &IrFile, root: ExprId) -> Vec<(ExprId, u32)> {
+pub fn reachable_checked_returns(ir: &IrFile, root: ExprId) -> Vec<(ExprId, u32)> {
     returns_by_body(ir, root)
         .into_iter()
         .map(|found| (found.returned, found.depth))
@@ -23,7 +23,7 @@ pub(crate) fn reachable_checked_returns(ir: &IrFile, root: ExprId) -> Vec<(ExprI
 }
 
 /// A checked return reachable from a callable's body, and whether a nested lambda body holds it.
-pub(crate) struct ReachableReturn {
+pub struct ReachableReturn {
     pub(crate) returned: ExprId,
     pub(crate) depth: u32,
     /// The return sits in the template of a lambda nested in the body, which numbers its values
@@ -32,7 +32,7 @@ pub(crate) struct ReachableReturn {
 }
 
 /// [`reachable_checked_returns`], with whether each return sits in a nested lambda's template.
-pub(crate) fn returns_by_body(ir: &IrFile, root: ExprId) -> Vec<ReachableReturn> {
+pub fn returns_by_body(ir: &IrFile, root: ExprId) -> Vec<ReachableReturn> {
     let mut out = Vec::new();
     let mut seen = crate::fx_hash::HashSet::default();
     let mut pending = vec![(root, false)];
@@ -68,7 +68,7 @@ pub(crate) fn returns_by_body(ir: &IrFile, root: ExprId) -> Vec<ReachableReturn>
 /// labelled structural exit; non-local returns remain ordinary returns and move one lexical frame
 /// nearer their checked target. Consumers clone this prepared template without repeating either
 /// decision.
-pub(crate) fn prepare_inline_template(
+pub fn prepare_inline_template(
     ir: &mut IrFile,
     root: ExprId,
     result: Ty,

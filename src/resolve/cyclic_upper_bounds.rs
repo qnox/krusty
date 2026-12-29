@@ -152,7 +152,7 @@ impl UpperBoundDiagnostic {
     }
 
     /// The identity under which a signature records this report at `span`.
-    pub(super) fn identity(self, span: Span) -> crate::diag::DiagnosticIdentity {
+    pub fn identity(self, span: Span) -> crate::diag::DiagnosticIdentity {
         match self {
             Self::Cyclic => crate::diag::DiagnosticIdentity::CyclicUpperBound { reference: span },
             Self::Array => crate::diag::DiagnosticIdentity::ArrayUpperBound { parameter: span },

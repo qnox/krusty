@@ -211,7 +211,7 @@ impl Default for StringTable<'_> {
 }
 
 impl<'a> StringTable<'a> {
-    pub(crate) fn with_local_classifiers(
+    pub fn with_local_classifiers(
         local_classifiers: &crate::fx_hash::HashSet<TypeName>,
         enum_entry_bodies: &crate::fx_hash::HashSet<TypeName>,
         anonymous_classifiers: &crate::fx_hash::HashSet<TypeName>,
@@ -548,7 +548,7 @@ impl<'a> StringTable<'a> {
     }
 
     /// A declaration's class ID, using its retained segments in either metadata carrier.
-    pub(crate) fn declaration_class_id(
+    pub fn declaration_class_id(
         &mut self,
         class: &crate::metadata::class_id::ResolvedClassId,
     ) -> Result<u32, crate::metadata::class_id::ClassIdError> {
@@ -679,11 +679,11 @@ impl<'a> StringTable<'a> {
         index
     }
 
-    pub(crate) fn serialize_types(&self) -> Pb {
+    pub fn serialize_types(&self) -> Pb {
         serialize_string_table_types(&self.records, &self.local_names, &self.record_starts)
     }
 
-    pub(crate) fn into_strings(self) -> Vec<String> {
+    pub fn into_strings(self) -> Vec<String> {
         self.strings
     }
 }
@@ -716,7 +716,7 @@ fn is_class_id(classifier: TypeName, class_id: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TypeEncodeError {
+pub enum TypeEncodeError {
     MissingTypeParameter(String),
     MissingClassifier(TypeName),
     MissingIntersectionApproximation(Ty),
@@ -798,7 +798,7 @@ impl fmt::Display for TypeEncodeError {
 /// of the scope that first writes it. A member of a local class is a child scope, so a captured
 /// parameter first written there is numbered for that member only.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct TypeParameters {
+pub struct TypeParameters {
     references: HashMap<String, TypeParameterRef>,
     captured: Rc<CapturedScope>,
 }
@@ -807,7 +807,7 @@ pub(crate) struct TypeParameters {
 /// declaration being written owns (`Type.type_parameter_name`, f9) and addresses an enclosing
 /// declaration's by table id (`Type.type_parameter`, f7), never both.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum TypeParameterRef {
+pub enum TypeParameterRef {
     /// Owned by an enclosing declaration, an inner class's outer class included: its joint id.
     Id(u64),
     /// Owned by the declaration being written, by its source name.
@@ -858,7 +858,7 @@ impl TypeParameters {
 
     /// A classifier's scope: its `own_count` parameters hold ids `0..own_count`, and each of
     /// `captured` is numbered after them on first use.
-    pub(crate) fn classifier(own_count: usize, captured: impl IntoIterator<Item = String>) -> Self {
+    pub fn classifier(own_count: usize, captured: impl IntoIterator<Item = String>) -> Self {
         Self {
             references: captured
                 .into_iter()
@@ -887,7 +887,7 @@ impl TypeParameters {
         (child, first_own)
     }
 
-    pub(crate) fn insert(&mut self, name: String, reference: TypeParameterRef) {
+    pub fn insert(&mut self, name: String, reference: TypeParameterRef) {
         self.references.insert(name, reference);
     }
 
@@ -949,7 +949,7 @@ pub(crate) fn semantic_named_type_parameters<'a>(
 /// Encode a type whose source spelling cannot name a `typealias` — a synthesized member's
 /// signature, a builtin classifier, a contract conclusion. Declared types reachable from source
 /// must use [`encode_declared_type`] so an alias spelling becomes `Type.abbreviated_type`.
-pub(crate) fn encode_type(
+pub fn encode_type(
     strings: &mut StringTable<'_>,
     ty: Ty,
     type_parameters: &TypeParameters,

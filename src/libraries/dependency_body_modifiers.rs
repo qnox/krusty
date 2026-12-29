@@ -10,14 +10,14 @@ use crate::metadata::semantic::{
 /// emission without changing the accessor's own modifier word or the serialized function flags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KlibBodyDeclarationModifiers {
-    pub(crate) is_inline: bool,
+    pub is_inline: bool,
     /// The declaration has a `reified` type parameter, whose run-time type only an expansion at
     /// each call site supplies.
-    pub(crate) has_reified_type_parameters: bool,
-    pub(crate) is_suspend: bool,
-    pub(crate) is_external: bool,
-    pub(crate) property_is_external: bool,
-    pub(crate) modality: KotlinModality,
+    pub has_reified_type_parameters: bool,
+    pub is_suspend: bool,
+    pub is_external: bool,
+    pub property_is_external: bool,
+    pub modality: KotlinModality,
 }
 
 impl KlibBodyDeclarationModifiers {
@@ -36,7 +36,7 @@ impl KlibBodyDeclarationModifiers {
 
     /// Whether a body unit lowers the declaration from its serialized body as an inline function
     /// whose every call it expands, as kotlinc expands a call of one in a library it links.
-    pub(crate) fn permits_expanded_body(self) -> bool {
+    pub fn permits_expanded_body(self) -> bool {
         self.is_inline
             && !self.is_external
             && !self.property_is_external
@@ -50,7 +50,7 @@ impl KlibBodyDeclarationModifiers {
     /// An `inline` declaration qualifies unless it has a `reified` type parameter: a call that
     /// is not expanded at its site (a delegated property's convention call, a callable reference)
     /// runs the same body as an ordinary call does.
-    pub(crate) fn permits_ordinary_body(self) -> bool {
+    pub fn permits_ordinary_body(self) -> bool {
         !(self.is_inline && self.has_reified_type_parameters)
             && !self.is_external
             && !self.property_is_external
@@ -59,7 +59,7 @@ impl KlibBodyDeclarationModifiers {
 
     /// Whether the declaration is an abstract member implementation: a call of it always reaches
     /// an override, which the receiver's class supplies.
-    pub(crate) fn declares_abstract_implementation(self) -> bool {
+    pub fn declares_abstract_implementation(self) -> bool {
         !self.is_external && !self.property_is_external && self.modality.is_abstract()
     }
 

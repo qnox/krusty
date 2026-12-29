@@ -12,20 +12,20 @@ type LexicalAccesses<'a> = (
 );
 
 /// What a frame's statements say about the values their nested declarations use.
-pub(crate) struct FrameValueUses<'a> {
+pub struct FrameValueUses<'a> {
     /// The values closures, local functions and local classes nested in the frame mention.
-    pub(crate) nested: HashSet<&'a KlibIrSymbol>,
+    pub nested: HashSet<&'a KlibIrSymbol>,
     /// The values the frame itself assigns.
-    pub(crate) writes: HashSet<&'a KlibIrSymbol>,
+    pub writes: HashSet<&'a KlibIrSymbol>,
     /// The values the nested declarations assign.
-    pub(crate) nested_writes: HashSet<&'a KlibIrSymbol>,
+    pub nested_writes: HashSet<&'a KlibIrSymbol>,
     /// The assignments the frame itself evaluates, by the value they assign.
-    pub(crate) stores: crate::fx_hash::HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
+    pub stores: crate::fx_hash::HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
 }
 
 impl KlibIrArena {
     /// The value symbols reachable from an initializer, and the callees it calls or constructs.
-    pub(crate) fn lexical_references_in_expression(
+    pub fn lexical_references_in_expression(
         &self,
         initializer: KlibIrExprId,
     ) -> (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>) {
@@ -35,7 +35,7 @@ impl KlibIrArena {
     /// The value symbols reachable through a function and its nested closures, and the callees
     /// they call or construct: a local function or class they reach captures in turn what its
     /// declaration captures.
-    pub(crate) fn lexical_references_in_body<'a>(
+    pub fn lexical_references_in_body<'a>(
         &'a self,
         function: &'a KlibIrFunction,
     ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
@@ -44,7 +44,7 @@ impl KlibIrArena {
 
     /// The lexical references after a checked lowering maps a return target to the implicit
     /// value it returns. A nested closure referring to that target reads the value in turn.
-    pub(crate) fn lexical_references_with_return_value<'a>(
+    pub fn lexical_references_with_return_value<'a>(
         &'a self,
         function: &'a KlibIrFunction,
         return_value: Option<(&KlibIrSymbol, &'a KlibIrSymbol)>,
@@ -58,7 +58,7 @@ impl KlibIrArena {
 
     /// The value symbols reachable through a block of statements (an `init` block) and its nested
     /// closures, and the callees they call or construct.
-    pub(crate) fn lexical_references_in_statements<'a>(
+    pub fn lexical_references_in_statements<'a>(
         &'a self,
         statements: &'a [KlibIrStatement],
     ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
@@ -226,7 +226,7 @@ impl KlibIrArena {
     /// Value symbols mentioned by nested declarations, writes evaluated in this frame, and value
     /// symbols nested declarations assign.
     /// A serialized symbol names one declaration, independently of its source spelling.
-    pub(crate) fn lexical_frame_value_uses<'a>(
+    pub fn lexical_frame_value_uses<'a>(
         &'a self,
         statements: &'a [KlibIrStatement],
     ) -> FrameValueUses<'a> {

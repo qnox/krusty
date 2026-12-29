@@ -27,9 +27,7 @@ pub struct NumberConversion {
 
 impl IrNumberRuntime {
     /// Every selected conversion.
-    pub(crate) fn member_callables(
-        &self,
-    ) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
+    pub fn member_callables(&self) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
         self.conversions
             .iter()
             .map(|conversion| conversion.function.function)

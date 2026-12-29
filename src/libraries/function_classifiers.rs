@@ -59,7 +59,7 @@ impl FunctionClassifier {
         )
     }
 
-    pub(crate) fn identity(self) -> TypeName {
+    pub fn identity(self) -> TypeName {
         let (package, name) = self.declaration();
         type_name_child(package, &name)
     }
@@ -200,7 +200,7 @@ pub(crate) fn property_reference_type(arity: usize, mutable: bool, args: &[Ty]) 
 
 /// Select the reflective classifier from an already-resolved function signature. Direction matters:
 /// consumers never parse a reflective classifier spelling to reconstruct callable semantics.
-pub(crate) fn function_reference_type(function: Ty) -> Option<Ty> {
+pub fn function_reference_type(function: Ty) -> Option<Ty> {
     let TyKind::Fun(signature) = function.kind() else {
         return None;
     };
@@ -432,7 +432,7 @@ pub(crate) fn normalize(function: FunctionClassifier, mut shape: LibraryType) ->
 /// Build the declaration without a target realization. Providers that have no physical function
 /// interface use this record directly; target adapters may instead pass a seed carrying opaque emit
 /// identities to [`normalize`].
-pub(crate) fn synthetic(function: FunctionClassifier) -> Arc<LibraryType> {
+pub fn synthetic(function: FunctionClassifier) -> Arc<LibraryType> {
     Arc::new(normalize(function, LibraryType::declaration_header()))
 }
 

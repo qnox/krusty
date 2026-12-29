@@ -1,8 +1,8 @@
 //! Builtin declarations of the Kotlin/Native stdlib KLIB carry the shared compiler operations.
 
 use super::super::classifier_records::classifier_record;
+use super::super::fixtures::{native_stdlib, target_stdlib};
 use super::super::lookup::declared_symbols;
-use super::analysis::{native_stdlib, target_stdlib};
 use crate::libraries::{
     CompilerIntrinsic, MemberRealization, PrimitiveBinaryIntrinsic, ResultFailureIntrinsic,
     StdlibKlibIntrinsic,

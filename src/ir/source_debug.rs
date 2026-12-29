@@ -23,7 +23,7 @@ pub struct SourceDebug {
 }
 
 impl SourceDebug {
-    pub(crate) fn from_map(
+    pub fn from_map(
         map: &crate::fir::SourceMap,
         current: SourceFileId,
         line_counts: &[u32],

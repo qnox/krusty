@@ -2,7 +2,7 @@ use super::*;
 use std::sync::atomic::Ordering::Relaxed;
 
 mod plugin_runtime;
-pub(crate) use plugin_runtime::PluginRuntimeInventory;
+pub use plugin_runtime::PluginRuntimeInventory;
 
 /// A collected TOP-LEVEL extension property: its declared type, mutability, and the source
 /// declaration key (file index, decl id) — how the backend's facade-metadata builder matches a
@@ -130,7 +130,7 @@ pub struct ResolvedPropertyAccess {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct MissingContextParameter {
+pub struct MissingContextParameter {
     pub(super) index: usize,
     pub(super) ty: Ty,
 }
@@ -150,7 +150,7 @@ impl MissingContextParameter {
 /// Every context parameter of one callable that no value fills, in declaration order. kotlinc
 /// reports each as its own `NO_CONTEXT_ARGUMENT`.
 #[derive(Clone, Debug)]
-pub(crate) struct MissingContextParameters(pub(super) Vec<MissingContextParameter>);
+pub struct MissingContextParameters(pub(super) Vec<MissingContextParameter>);
 
 impl MissingContextParameters {
     pub(super) fn displays<'a>(&'a self, names: &'a [String]) -> impl Iterator<Item = String> + 'a {
@@ -419,7 +419,7 @@ pub struct SymbolTable {
 /// graph, source spelling sidecar, or target-preparation table.  Consuming a [`SymbolTable`] into
 /// this value physically destroys all of those Pass-1 structures before ordinary bodies are
 /// reparsed.
-pub(crate) struct PassTwoSymbols {
+pub struct PassTwoSymbols {
     pub(super) compilation_id: u64,
     pub(super) compilation_target: crate::compilation_target::CompilationTarget,
     pub(super) libraries: std::sync::Arc<dyn SemanticPlatform>,
@@ -436,66 +436,64 @@ pub(crate) struct PassTwoSymbols {
 }
 
 impl PassTwoSymbols {
-    pub(crate) fn semantic_platform(&self) -> &dyn SemanticPlatform {
+    pub fn semantic_platform(&self) -> &dyn SemanticPlatform {
         &*self.libraries
     }
 
     /// A shared handle on the platform, for a consumer that outlives one borrow of these symbols.
-    pub(crate) fn shared_semantic_platform(&self) -> std::sync::Arc<dyn SemanticPlatform> {
+    pub fn shared_semantic_platform(&self) -> std::sync::Arc<dyn SemanticPlatform> {
         std::sync::Arc::clone(&self.libraries)
     }
 
     /// The runtime functions the enabled plugins declared, frozen with their provider declarations.
-    pub(crate) fn plugin_runtime(&self) -> &PluginRuntimeInventory {
+    pub fn plugin_runtime(&self) -> &PluginRuntimeInventory {
         &self.plugin_runtime
     }
 
     /// The runtime declarations selected by resolution for suspend lowering.
-    pub(crate) fn coroutine_runtime(&self) -> Option<crate::ir::IrCoroutineRuntime> {
+    pub fn coroutine_runtime(&self) -> Option<crate::ir::IrCoroutineRuntime> {
         self.coroutine_runtime
     }
 
     /// The declarations resolution selected for range realization.
-    pub(crate) fn range_runtime(&self) -> &crate::ir::IrRangeRuntime {
+    pub fn range_runtime(&self) -> &crate::ir::IrRangeRuntime {
         &self.range_runtime
     }
 
     /// The `Number` conversions resolution selected for reads of an erased generic number.
-    pub(crate) fn number_runtime(&self) -> &crate::ir::number_runtime::IrNumberRuntime {
+    pub fn number_runtime(&self) -> &crate::ir::number_runtime::IrNumberRuntime {
         &self.number_runtime
     }
 
     /// The `CharSequence` members resolution selected for a builder that reads an appended
     /// sequence through them.
-    pub(crate) fn char_sequence_protocol(&self) -> Option<crate::fir::CharSequenceProtocol> {
+    pub fn char_sequence_protocol(&self) -> Option<crate::fir::CharSequenceProtocol> {
         self.char_sequence_protocol
     }
 
     /// The `kotlin.enums.enumEntries(Array)` resolution selected for a target that builds an
     /// enum's `entries` by it.
-    pub(crate) fn enum_entries_factory(&self) -> Option<crate::fir::EnumEntriesFactory> {
+    pub fn enum_entries_factory(&self) -> Option<crate::fir::EnumEntriesFactory> {
         self.enum_entries_factory
     }
 
     /// The Wasm standard library conversions selected while the provider is available to resolution.
-    pub(crate) fn floating_point_text(
-        &self,
-    ) -> Option<&floating_point_text::SelectedFloatingPointText> {
+    pub fn floating_point_text(&self) -> Option<&floating_point_text::SelectedFloatingPointText> {
         self.floating_point_text.as_ref()
     }
 
     /// The library functions the target's C runtime calls, which the program emits although no
     /// body calls them.
-    pub(crate) fn runtime_export_roots(&self) -> &[crate::libraries::KlibDependencyCallable] {
+    pub fn runtime_export_roots(&self) -> &[crate::libraries::KlibDependencyCallable] {
         &self.runtime_export_roots
     }
 
-    pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
+    pub fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
         &self.native_plugins
     }
 
     /// What the compilation these symbols belong to reproduces of kotlinc.
-    pub(crate) fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
+    pub fn reference(&self) -> crate::kotlin_version::ReferenceProfile {
         self.session.reference()
     }
 
@@ -529,13 +527,13 @@ impl SymbolTable {
     /// The platform these symbols resolve against, for a single-source test harness that realizes
     /// a lowered file without the backend handoff.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn semantic_platform(&self) -> &dyn SemanticPlatform {
+    pub fn semantic_platform(&self) -> &dyn SemanticPlatform {
         &*self.libraries
     }
 
     /// The declarations range realization calls on its own, as the handoff selects them.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn range_runtime(&self) -> crate::ir::IrRangeRuntime {
+    pub fn range_runtime(&self) -> crate::ir::IrRangeRuntime {
         range_runtime::selected(&*self.libraries)
     }
 
@@ -564,7 +562,7 @@ impl SymbolTable {
         }
     }
 
-    pub(crate) fn into_pass_two_symbols(
+    pub fn into_pass_two_symbols(
         self,
         target: crate::compilation_target::CompilationTarget,
     ) -> PassTwoSymbols {

@@ -19,7 +19,7 @@ use super::id_signature::{
 };
 
 mod arena_construction;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod arena_fixtures;
 mod class_index;
 pub(crate) use class_index::ClassAt;
@@ -27,7 +27,7 @@ mod declaration_facts;
 mod field_storage;
 mod module_trees;
 mod reference_upgrade;
-pub(crate) mod signature_type;
+pub mod signature_type;
 mod symbols;
 pub mod tree;
 mod tree_decoding;
@@ -1538,4 +1538,4 @@ mod tests {
 }
 
 /// Shared interpretation of serialized declaration types, before any body admission or emission.
-pub(crate) mod semantic_types;
+pub mod semantic_types;

@@ -15,26 +15,26 @@ use super::specialization::specialize_inline_copy;
 use super::value_numbering::{mark_subtree, rebase_values, value_indices};
 
 /// One use of an inline function to expand.
-pub(crate) struct InlineBodySplice<'a> {
+pub struct InlineBodySplice<'a> {
     /// The inline function whose body is copied.
-    pub(crate) function: FunId,
+    pub function: FunId,
     /// The part of the function's body the use runs.
-    pub(crate) body: ExprId,
+    pub body: ExprId,
     /// The use's operand for each of the function's parameters, its dispatch receiver first.
-    pub(crate) operands: Vec<InlineOperand>,
+    pub operands: Vec<InlineOperand>,
     /// The use's type arguments, by the function's type parameter identities.
-    pub(crate) bindings: &'a HashMap<String, Ty>,
+    pub bindings: &'a HashMap<String, Ty>,
     /// The reified ones among [`Self::bindings`], at their run-time types.
-    pub(crate) reified_bindings: &'a HashMap<String, Ty>,
+    pub reified_bindings: &'a HashMap<String, Ty>,
     /// Whether the use is a statement, whose expansion produces no value.
-    pub(crate) statement: bool,
+    pub statement: bool,
     /// The prefix of the label of the loop a return leaves the copied body by.
-    pub(crate) label_prefix: &'a str,
+    pub label_prefix: &'a str,
 }
 
 /// What a parameter of the copied body reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InlineOperand {
+pub enum InlineOperand {
     /// A value the use computes, bound to a fresh local before the copied body runs.
     Value(ExprId),
     /// A local of the caller the parameter reads in place: a value already bound to it, or a
@@ -43,17 +43,17 @@ pub(crate) enum InlineOperand {
 }
 
 /// A use expanded: the operand declarations, then the copied body's effect or value.
-pub(crate) struct SplicedInlineBody {
-    pub(crate) statements: Vec<ExprId>,
-    pub(crate) produced: SplicedResult,
+pub struct SplicedInlineBody {
+    pub statements: Vec<ExprId>,
+    pub produced: SplicedResult,
     /// Each expression of the function's body, with its copy.
-    pub(crate) copies: HashMap<ExprId, ExprId>,
+    pub copies: HashMap<ExprId, ExprId>,
     /// The inline copies the expansion itself added while leaving the body's returns (the breaks
     /// that replace them and the stores of their values), which no expression of the body owns.
-    pub(crate) synthesized: Vec<ExprId>,
+    pub synthesized: Vec<ExprId>,
 }
 
-pub(crate) enum SplicedResult {
+pub enum SplicedResult {
     /// The expansion's value.
     Value(ExprId),
     /// A statement the use runs for its effect, or a frame whose result it reads after it.
@@ -62,7 +62,7 @@ pub(crate) enum SplicedResult {
 
 /// Why a use could not be expanded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InlineBodySpliceFailure {
+pub enum InlineBodySpliceFailure {
     /// The use's operands do not match the function's parameters.
     ArityMismatch,
     /// A copied expression is missing from the arena.
@@ -74,7 +74,7 @@ pub(crate) enum InlineBodySpliceFailure {
 }
 
 /// Expand `splice` with its operands bound to fresh locals from `next_temporary` on.
-pub(crate) fn splice_inline_body(
+pub fn splice_inline_body(
     ir: &mut IrFile,
     splice: InlineBodySplice<'_>,
     next_temporary: &mut u32,
@@ -413,7 +413,7 @@ fn protected_lambda_bodies(ir: &IrFile, root: ExprId) -> HashSet<ExprId> {
 /// Each function numbers its own parameters from zero, including parameters the body never reads,
 /// so the next free index has to clear both the highest index written in the arena and the highest
 /// parameter slot reserved for a function or constructor.
-pub(crate) fn fresh_value_base(ir: &IrFile) -> u32 {
+pub fn fresh_value_base(ir: &IrFile) -> u32 {
     let mut max_index = 0u32;
     let see = |max_index: &mut u32, index: u32| *max_index = (*max_index).max(index);
     for function in &ir.functions {

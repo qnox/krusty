@@ -35,7 +35,7 @@ impl ConstPool {
     }
 
     /// The internal name of the `CONSTANT_Class` at `idx`.
-    pub(super) fn class_name(&self, idx: u16) -> Option<&str> {
+    pub fn class_name(&self, idx: u16) -> Option<&str> {
         let Const::Class(utf8_idx) = self.entry_at(idx)? else {
             return None;
         };

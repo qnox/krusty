@@ -76,7 +76,7 @@ pub(super) fn publish_serializer_accessor_declaration(
     });
 }
 
-pub(crate) fn publish_generated_classifier_facts(
+pub fn publish_generated_classifier_facts(
     header: &FrontendClassifierHeader<'_>,
     classifiers: &mut Vec<GeneratedClassifierFact>,
 ) {

@@ -13,7 +13,7 @@ use crate::types::{SemanticCallRole, Ty, TypeName};
 /// The textual callable name is one component of the declaration, never its identity by itself.
 /// Consumers must match the complete record; a later KLIB provider can construct the same record
 /// only after its linkdata declaration has been joined to IR by the KLIB's stable `IdSignature`.
-pub(crate) struct BuiltinMemberDeclaration<'a> {
+pub struct BuiltinMemberDeclaration<'a> {
     pub owner: TypeName,
     pub name: &'a str,
     pub params: &'a [Ty],

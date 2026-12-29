@@ -11,18 +11,14 @@ mod result_frame;
 mod specialization;
 mod value_numbering;
 
-pub(crate) use body_splice::{
+pub use body_splice::{
     fresh_value_base, splice_inline_body, InlineBodySplice, InlineBodySpliceFailure, InlineOperand,
     SplicedResult,
 };
-pub(crate) use lambda_template::{prepare_inline_template, reachable_checked_returns};
-pub(crate) use result_frame::{
+pub use lambda_template::{prepare_inline_template, reachable_checked_returns};
+pub use result_frame::{
     frame_exit, leaves_inline_frame, produce_sole_tail_return, record_returned_result_end,
     InlineReturn,
 };
-pub(crate) use specialization::{
-    intrinsic_type_operand, specialize_inline_copy, type_operation_reifies,
-};
-pub(crate) use value_numbering::{
-    mark_subtree, rebase_values, rehome_inline_body_values, value_indices,
-};
+pub use specialization::{intrinsic_type_operand, specialize_inline_copy, type_operation_reifies};
+pub use value_numbering::{mark_subtree, rebase_values, rehome_inline_body_values, value_indices};

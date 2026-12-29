@@ -70,7 +70,7 @@ impl IrLocalPropertyLayout {
 
 impl super::IrFile {
     /// Read a generated member property whose declaration already exists in this file's IR.
-    pub(crate) fn add_generated_member_property_read(
+    pub fn add_generated_member_property_read(
         &mut self,
         class: ClassId,
         property: u32,
@@ -115,7 +115,7 @@ impl super::IrFile {
     }
 
     /// The same projection while a copied construction publishes its dispatch-class fact.
-    pub(crate) fn property_layout_for_class(
+    pub fn property_layout_for_class(
         &self,
         target: crate::fir::PropertyId,
         actual: super::ClassId,

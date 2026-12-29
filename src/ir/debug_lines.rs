@@ -27,7 +27,7 @@ pub struct IrExternalFrameLine {
 
 /// Where the `return` a `Unit` body is completed with takes its source line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UnitBodyExit {
+pub enum UnitBodyExit {
     /// A block body falls off its closing `}` on this line (kotlinc's
     /// `setExtraLineNumberForVoidReturningFunction`), marked before the return materializes.
     ClosingBrace(u32),
@@ -98,7 +98,7 @@ impl IrFile {
             .copied()
     }
 
-    pub(crate) fn mark_evaluated_result_end_line(&mut self, result: ExprId, line: u32) {
+    pub fn mark_evaluated_result_end_line(&mut self, result: ExprId, line: u32) {
         self.generated_lines
             .evaluated_result_ends
             .insert(result, line);
@@ -130,7 +130,7 @@ impl IrFile {
     }
 
     /// Mark the line an appended `return` carries: a `Unit` body's exit or an expression end.
-    pub(crate) fn mark_unit_body_exit(&mut self, returned: ExprId, exit: UnitBodyExit) {
+    pub fn mark_unit_body_exit(&mut self, returned: ExprId, exit: UnitBodyExit) {
         match exit {
             UnitBodyExit::ClosingBrace(line) => self.mark_fallthrough_return_line(returned, line),
             UnitBodyExit::ExpressionEnd(line) => self.mark_implicit_return_end_line(returned, line),
@@ -138,11 +138,11 @@ impl IrFile {
     }
 
     /// Record the exit of an accessor body, before the accessor that appends its `return` exists.
-    pub(crate) fn record_accessor_body_exit(&mut self, body: ExprId, exit: UnitBodyExit) {
+    pub fn record_accessor_body_exit(&mut self, body: ExprId, exit: UnitBodyExit) {
         self.generated_lines.accessor_body_exits.insert(body, exit);
     }
 
-    pub(crate) fn accessor_body_exit(&self, body: ExprId) -> Option<UnitBodyExit> {
+    pub fn accessor_body_exit(&self, body: ExprId) -> Option<UnitBodyExit> {
         self.generated_lines.accessor_body_exits.get(&body).copied()
     }
 
@@ -172,7 +172,7 @@ impl IrFile {
     /// at the operation's start, on `line`. A positionless dispatch receiver is that start.
     /// A context argument is not: it keeps no offsets, and a later operand marks the line.
     /// Every node of `operand` that has no line yet takes `line`.
-    pub(crate) fn build_operand_at_operation_start(&mut self, operand: ExprId, line: u32) {
+    pub fn build_operand_at_operation_start(&mut self, operand: ExprId, line: u32) {
         let mut pending = vec![operand];
         while let Some(expression) = pending.pop() {
             self.generated_lines.positionless.remove(&expression);
@@ -183,7 +183,7 @@ impl IrFile {
         }
     }
 
-    pub(crate) fn mark_invocation_result_adaptation(&mut self, expression: ExprId, line: u32) {
+    pub fn mark_invocation_result_adaptation(&mut self, expression: ExprId, line: u32) {
         self.generated_lines
             .invocation_result_adaptations
             .insert(expression, line);
@@ -202,7 +202,7 @@ impl IrFile {
     /// The expansion and invocation are separate nodes. Follow only transparent trailing-value
     /// edges: this is consumer ownership recorded after lowering, not a search for an arbitrary
     /// invocation inside the initializer.
-    pub(crate) fn mark_early_inline_result_adaptation(&mut self, expression: ExprId) {
+    pub fn mark_early_inline_result_adaptation(&mut self, expression: ExprId) {
         let mut current = expression;
         let mut expansion = None;
         loop {

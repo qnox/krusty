@@ -18,7 +18,7 @@ pub struct BodyLocalCallableDeclarationId {
 }
 
 impl BodyLocalCallableDeclarationId {
-    pub(crate) const fn new(owner: BodyOwnerId, ordinal: u32) -> Self {
+    pub const fn new(owner: BodyOwnerId, ordinal: u32) -> Self {
         Self { owner, ordinal }
     }
 }

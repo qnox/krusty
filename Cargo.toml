@@ -12,7 +12,7 @@ categories = ["compilers", "development-tools"]
 autotests = false
 
 [workspace]
-members = ["crates/krusty-artifacts", "crates/krusty-build", "crates/krusty-jvm", "crates/krusty-native", "crates/krusty-wasm", "crates/krusty-cli", "crates/krusty-lsp", "crates/krusty-core", "crates/krusty-canonical-derive", "crates/krusty-download", "crates/krusty-plugin-allopen", "crates/krusty-plugin-assignment", "crates/krusty-plugin-noarg", "crates/krusty-plugin-sam-with-receiver", "crates/krusty-plugin-api", "crates/krusty-plugin-host", "crates/krusty-test-modules", "crates/krusty-test-support", "crates/krusty-toolchain"]
+members = ["crates/krusty-artifacts", "crates/krusty-build", "crates/krusty-compiler", "crates/krusty-jvm", "crates/krusty-native", "crates/krusty-wasm", "crates/krusty-cli", "crates/krusty-lsp", "crates/krusty-core", "crates/krusty-canonical-derive", "crates/krusty-download", "crates/krusty-plugin-allopen", "crates/krusty-plugin-assignment", "crates/krusty-plugin-noarg", "crates/krusty-plugin-sam-with-receiver", "crates/krusty-plugin-api", "crates/krusty-plugin-host", "crates/krusty-test-modules", "crates/krusty-test-support", "crates/krusty-toolchain"]
 default-members = [".", "crates/krusty-cli"]
 resolver = "2"
 
@@ -70,6 +70,8 @@ dhat-heap = ["dep:dhat"]
 krusty-plugin-host = { path = "crates/krusty-plugin-host" }
 # Declares the e2e target's modules from the `tests/*_e2e.rs` files present.
 krusty-test-modules = { path = "crates/krusty-test-modules" }
+# The integration tests drive the whole compiler: this crate and the stages above the checker.
+krusty-compiler = { path = "crates/krusty-compiler" }
 # The kotlinc command-line conformance test compares the CLI's argument parser with kotlinc's own.
 krusty-cli = { path = "crates/krusty-cli" }
 krusty-jvm = { path = "crates/krusty-jvm" }
@@ -130,6 +132,10 @@ opt-level = 2
 codegen-units = 16
 
 # The backend crates run inside the same in-process corpus and e2e compiles as `krusty`.
+[profile.gate.package.krusty-compiler]
+opt-level = 2
+codegen-units = 16
+
 [profile.gate.package.krusty-jvm]
 opt-level = 2
 codegen-units = 16

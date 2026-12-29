@@ -10,7 +10,7 @@ mod super_calls;
 mod targets;
 pub(super) use targets::{is_intrinsic_const, MemberExtensionFirTarget, SelectedOperatorTarget};
 use targets::{ExpressionMemberOperatorTarget, ExternalCallTarget};
-pub(crate) use targets::{ExternalParameterSignature, ExternalReceiverParameter};
+pub use targets::{ExternalParameterSignature, ExternalReceiverParameter};
 
 use crate::resolve::ResolvedCall;
 

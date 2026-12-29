@@ -404,7 +404,7 @@ impl IrFile {
     /// insertion at the prefix's end included), the boundary to the lambda's own parameters
     /// ([`IrFile::lambda_own_params_from`]) moves by the difference; parameters after the prefix
     /// leave it where it is. Several replacements apply from the highest `parameter` down.
-    pub(crate) fn resize_lambda_capture_prefix(
+    pub fn resize_lambda_capture_prefix(
         &mut self,
         function: FunId,
         parameter: usize,
@@ -540,7 +540,7 @@ impl IrFile {
 
     /// Expansion modes parallel to [`Self::function_parameter_identities`]. `None` when the
     /// declaration published no mode or the two records disagree: the caller declines.
-    pub(crate) fn inline_expansion_modes(
+    pub fn inline_expansion_modes(
         &self,
         function: FunId,
     ) -> Option<&[crate::types::InlineExpansionMode]> {

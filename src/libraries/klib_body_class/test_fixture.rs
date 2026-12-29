@@ -8,7 +8,7 @@ use crate::metadata::id_signature::{decode_public_id_signature, KlibPublicIdSign
 use crate::metadata::protobuf::Pb;
 use crate::types::{type_name, Ty, TypeVariance};
 
-pub(crate) fn generic_member_declaration() -> (KlibBodyClassContract, KlibDependencyCallable) {
+pub fn generic_member_declaration() -> (KlibBodyClassContract, KlibDependencyCallable) {
     let owner = type_name("sample/Owner");
     let class_formal = Ty::ty_param("sample.Owner.T", Ty::nullable(Ty::obj("kotlin/Any")));
     let mut common = Pb::new();

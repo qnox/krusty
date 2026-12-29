@@ -21,10 +21,10 @@ mod checked_klib_facts;
 mod function_facts;
 pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
 mod checked_klib_sam;
-pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
-pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
+pub use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
+pub use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
 mod checked_member_call_edge;
-pub(crate) use checked_member_call_edge::CheckedMemberCallEdge;
+pub use checked_member_call_edge::CheckedMemberCallEdge;
 
 pub type ExprId = u32;
 pub type FunId = u32;
@@ -72,11 +72,9 @@ pub use js_externals::{
     IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType,
 };
 mod expect_actualization;
-pub(crate) use expect_actualization::actualized_classifier_identities;
+pub use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
-pub(crate) use expression_copy::{
-    rebind_declaration_argument_boundaries, truncate_expression_facts,
-};
+pub use expression_copy::{rebind_declaration_argument_boundaries, truncate_expression_facts};
 mod expression_provenance;
 pub use emitted_body_roots::{
     emitted_body_roots, emitted_declaration_roots, EmittedDeclaration, EmittedRoot,
@@ -116,7 +114,7 @@ pub mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 pub mod local_class_names;
-pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
+pub use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
 mod site_class_names;
@@ -152,11 +150,11 @@ mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
 mod sam_target;
 mod type_tests;
-#[cfg(test)]
-pub(crate) use type_tests::settled_instance_answer;
-pub(crate) use type_tests::{admits_null_at_runtime, SafeCastShape};
+#[cfg(any(test, feature = "test-support"))]
+pub use type_tests::settled_instance_answer;
+pub use type_tests::{admits_null_at_runtime, SafeCastShape};
 mod source_debug;
-pub(crate) use source_debug::SourceDebug;
+pub use source_debug::SourceDebug;
 mod static_properties;
 mod type_check_role;
 mod type_parameter_declarations;
@@ -177,13 +175,13 @@ pub use crate::fir::{
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
 pub use crate::types::EqualityMode;
-pub(crate) use annotations::PackagePropertyAnnotations;
+pub use annotations::PackagePropertyAnnotations;
 pub use annotations::{
     AccessorAnnotations, AnnoRetention, AnnoValue, AppliedAnnotation, DeclarationAnnotations,
     FieldAnnotations, PropertyAnnotations, RetainedAnnotation,
 };
 pub use bindings::IrBindingStability;
-pub(crate) use bottom_values::complete_bottom_value;
+pub use bottom_values::complete_bottom_value;
 pub use bottom_values::IrBottomValueCompletion;
 pub use bridges::{
     Bridge, BridgeAccessorRole, BridgeKind, BridgeParameter, BridgePropertyImplementation,
@@ -221,7 +219,7 @@ pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
-pub(crate) use lifting_sequences::IrLiftingEntry;
+pub use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{AddedMember, IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
     IrClassDeclarationContext, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
@@ -1567,7 +1565,7 @@ pub struct IrFile {
     /// without the compiler folds it as the JVM does.
     pub floating_point_text_at_run_time: bool,
     /// Whether ordinary bodies read a string constant's `length` at run time.
-    pub(crate) string_length_at_run_time: bool,
+    pub string_length_at_run_time: bool,
     /// Where a call on a `null` receiver checks nothing, as kotlinc-native and kotlinc-wasm do
     /// ([`crate::kotlin_version::Quirk::NullReceiverIsNotChecked`]), instead of throwing the JVM's
     /// `NullPointerException`. [`IrFile::record_klib_checks`] decides it for the file's
@@ -1587,7 +1585,7 @@ pub struct IrFile {
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,
     /// Guards the active-unit metadata handoff when a source is checked in several body groups.
-    pub(crate) file_annotations_attached: bool,
+    pub file_annotations_attached: bool,
     pub functions: Vec<IrFunction>,
     /// Per-parameter runtime types checked at the erased entry to a function-value adapter.
     pub(crate) function_bridge_parameters: crate::fx_hash::HashMap<FunId, Box<[Option<Ty>]>>,
@@ -1596,8 +1594,7 @@ pub struct IrFile {
     pub local_delegate_plans: Vec<IrLocalDelegatePlan>,
     /// Stable declaration identity to the file-wide plan arena. Nested callables access the
     /// declaring property's plan without copying it or manufacturing another helper.
-    pub(crate) local_delegate_plan_ids:
-        crate::fx_hash::HashMap<crate::fir::LocalDelegatedPropertyId, u32>,
+    pub local_delegate_plan_ids: crate::fx_hash::HashMap<crate::fir::LocalDelegatedPropertyId, u32>,
     /// JVM `$suspendImpl` body carriers (an interface member's, or an overridable class member's),
     /// keyed by carrier function id, with the exact owner and source-declaration function id. The JVM signature/default-stub boundaries consume
     /// these identities; they must not recover either one from the generated `$suspendImpl`
@@ -1793,7 +1790,7 @@ pub struct IrFile {
     /// Keyed by `(anonymous classifier, super-parameter slot before an outer-instance prefix)`.
     /// The value is `(anonymous constructor parameter, source type-operator shells that stay in
     /// the anonymous constructor around the forwarded value)`.
-    pub(crate) anonymous_super_forwards:
+    pub anonymous_super_forwards:
         crate::fx_hash::HashMap<(crate::fir::DeclarationId, u32), (u32, u8)>,
     /// Body-local static functions physically owned by a class, by exact function and owner
     /// identity. Their `$default` ABI uses the ordinary function marker rather than
@@ -2075,10 +2072,10 @@ pub struct IrFile {
     pub constructor_default_entries: crate::fx_hash::HashMap<(ClassId, u32), IrConstructorTarget>,
     /// Each entry another module constructs a class of this file, or reads its object, through,
     /// by the entry's `FunId`: the class it answers. See [`crate::backend::construction_entries`].
-    pub(crate) construction_entries: crate::fx_hash::HashMap<FunId, ClassId>,
+    pub construction_entries: crate::fx_hash::HashMap<FunId, ClassId>,
     /// Each exported overridable member's dispatching entry, by the member's `FunId`: the function
     /// another module's call reaches it through, which dispatches on the receiver.
-    pub(crate) dispatch_entries: crate::fx_hash::HashMap<FunId, FunId>,
+    pub dispatch_entries: crate::fx_hash::HashMap<FunId, FunId>,
     /// Each function a library binds to the Native runtime: a bodyless one to the runtime symbol
     /// it calls, one with a body to the symbol the runtime calls it back through.
     pub runtime_bindings: crate::fx_hash::HashMap<FunId, RuntimeBinding>,
@@ -2086,7 +2083,7 @@ pub struct IrFile {
     /// target's shared enum lowering ([`crate::backend::enums`]) has realized it as an ordinary
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
-    pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
+    pub enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
     /// JavaScript host implementations of checked source and dependency declarations.
@@ -2136,7 +2133,7 @@ pub struct IrFile {
     /// visibility-specific inline handling remains in [`Self::public_inline_functions`].
     pub inline_fns: crate::fx_hash::HashSet<u32>,
     /// Checked inline-accessor functions and use-site splice records, owned with property IR.
-    pub(crate) inline_property_access: properties::IrInlinePropertyAccess,
+    pub inline_property_access: properties::IrInlinePropertyAccess,
     /// Function ids with a value parameter (context parameters excluded) or extension receiver of a
     /// function type, as the checker classified the declaration.
     pub function_typed_parameter_fns: crate::fx_hash::HashSet<u32>,
@@ -2157,11 +2154,11 @@ pub struct IrFile {
     /// adapter is spliced. The declaration remains the source-evaluation point; a target may omit
     /// its initializer only when every read is an authenticated receiver-erased dependency call
     /// whose exported effect proves the exact singleton access inert.
-    pub(crate) inline_callable_reference_receiver_bindings: crate::fx_hash::HashSet<ExprId>,
+    pub inline_callable_reference_receiver_bindings: crate::fx_hash::HashSet<ExprId>,
     /// Adapter body root -> the exact value returned by that adapter. Callable-reference lowering
     /// records this while constructing the body, before wrapping it in `return`/`block`; consumers
     /// never inspect the generated body shape to recover the invocation template.
-    pub(crate) callable_reference_adapter_results: crate::fx_hash::HashMap<ExprId, ExprId>,
+    pub callable_reference_adapter_results: crate::fx_hash::HashMap<ExprId, ExprId>,
     /// Complete evaluation regions for semantically inline calls, including any source-order
     /// operand prelude and any consumed inline-body template. This target-neutral fact survives
     /// provider realization and structural expansion, so backends need not reconstruct an inline
@@ -2234,7 +2231,7 @@ pub struct IrFile {
     /// FIELD-targeted applications on parser-hoisted `companion { ... }` properties. Metadata
     /// handoff publishes them under stable property identity before common lowering realizes the
     /// exact static storage that will own them.
-    pub(crate) companion_block_field_annotations:
+    pub companion_block_field_annotations:
         crate::fx_hash::HashMap<crate::fir::PropertyId, DeclarationAnnotations>,
     /// Class identity → per-primary-constructor-parameter checked default expression (`None` =
     /// required). This is the target-neutral constructor contract. A target backend consumes it when
@@ -2566,7 +2563,7 @@ pub struct IrFile {
     /// Dependency-support function -> the exact extension receiver its serialized body does not
     /// read. A target may pass an inert carrier only when the checked call supplies a singleton of
     /// this exact type; every ordinary receiver expression remains evaluated.
-    pub(crate) singleton_extension_unread_receivers: crate::fx_hash::HashMap<FunId, Ty>,
+    pub singleton_extension_unread_receivers: crate::fx_hash::HashMap<FunId, Ty>,
     /// JVM call expression → exact physical realization inherited through its checked override
     /// target. A JVM planning pass selects this from provider-published candidates and stable
     /// function/property override identities; emission never scans source/member spellings.
@@ -2582,7 +2579,7 @@ pub struct IrFile {
     pub external_overridden_declarations: external_overrides::ExternalOverriddenDeclarations,
     /// Builtin override implementations computed by the checker for selected external members.
     /// Backends consume this fact table without traversing the source member hierarchy.
-    pub(crate) external_builtin_implementations:
+    pub external_builtin_implementations:
         crate::fx_hash::HashMap<ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
     /// The dependency member declarations this file emits as methods of a class it materializes,
     /// so an override edge naming one is an override of a method of this file.
@@ -2759,13 +2756,13 @@ impl IrFile {
 
     /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
     /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
-    pub(crate) fn folds_numeric_steps(&self) -> bool {
+    pub fn folds_numeric_steps(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.
-    pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
+    pub fn moves_unbound_callable_references_when_reordering(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
     }
@@ -3023,7 +3020,7 @@ mod external_builtin_implementations;
 mod external_overrides;
 mod generated_members;
 pub use data_class_members::IrDataClassMemberRole;
-pub(crate) use debug_lines::UnitBodyExit;
+pub use debug_lines::UnitBodyExit;
 pub use debug_locals::{IrCatchBinding, IrCatchName, IrLambdaForm, IrLambdaOrigin};
 pub use debug_locals::{IrDebugLocalProvenance, IrInlineLocalRole};
 pub use generated_members::{
@@ -3044,13 +3041,16 @@ pub use function_parameters::*;
 mod traversal;
 pub use traversal::*;
 pub mod clone;
-#[cfg(test)]
-pub(crate) use clone::make_expression_children_unique;
+pub use clone::clone_expression_with_own_lambdas;
+#[cfg(any(test, feature = "test-support"))]
+pub use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
-    clone_body_into_declaration, clone_class_method, clone_expression_dag_reusing,
-    clone_expression_with_own_lambdas, clone_function_implementation, clone_initializer_into,
-    relocate_with_operands, remap_direct_children, InitializerDestination,
+    clone_body_into_declaration, clone_initializer_into, InitializerDestination,
+};
+pub use clone::{
+    clone_class_method, clone_expression_dag_reusing, clone_function_implementation,
+    relocate_with_operands, remap_direct_children,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

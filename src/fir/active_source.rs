@@ -84,7 +84,7 @@ fn file_declaration_binding(file: &File, parser: DeclId) -> ActiveDeclarationRef
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ActiveSourceBindingError {
+pub enum ActiveSourceBindingError {
     InventoryLength,
     InventoryShape(DeclarationId),
     MissingParserDeclaration(DeclarationId),
@@ -95,7 +95,7 @@ pub(crate) enum ActiveSourceBindingError {
 /// The values are parser indices, not source coordinates. This object cannot outlive the active
 /// `File` by API convention and is dropped with it before the next bounded source is parsed.
 #[derive(Clone, Debug)]
-pub(crate) struct ActiveSourceDeclarations {
+pub struct ActiveSourceDeclarations {
     /// Parser binding of each stable declaration this unit published. Keyed by identity so binding
     /// a file does not allocate a slot for every declaration in the module.
     declarations: crate::fx_hash::HashMap<DeclarationId, ActiveDeclarationRef>,
@@ -150,13 +150,13 @@ fn alias_default_binding(
 /// This cursor is created after reparsing starts and advances only in response to parser units. It
 /// contains no body inventory and cannot select or seek to source syntax.
 #[derive(Debug)]
-pub(crate) struct ActiveSourceCursor {
+pub struct ActiveSourceCursor {
     declarations: Box<[DeclarationId]>,
     next: usize,
 }
 
 impl ActiveSourceCursor {
-    pub(crate) fn new(source: SourceFileId, index: &ResolvedModuleIndex) -> Self {
+    pub fn new(source: SourceFileId, index: &ResolvedModuleIndex) -> Self {
         let mut declarations = index
             .source_inventory(source)
             .iter()
@@ -179,7 +179,7 @@ impl ActiveSourceCursor {
         }
     }
 
-    pub(crate) fn bind_next(
+    pub fn bind_next(
         &mut self,
         file: &File,
         source: SourceFileId,
@@ -224,7 +224,7 @@ impl ActiveSourceCursor {
         Ok(active)
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
+    pub fn is_finished(&self) -> bool {
         self.next == self.declarations.len()
     }
 }
@@ -232,7 +232,7 @@ impl ActiveSourceCursor {
 impl ActiveSourceDeclarations {
     /// Stable declarations represented by this one live parser unit. The iterator exposes only
     /// semantic identities; arena bindings remain private and die with the active unit.
-    pub(crate) fn stable_declarations(&self) -> impl Iterator<Item = DeclarationId> + '_ {
+    pub fn stable_declarations(&self) -> impl Iterator<Item = DeclarationId> + '_ {
         let mut declarations = self.declarations.keys().copied().collect::<Vec<_>>();
         declarations.sort_by_key(|declaration| declaration.raw());
         declarations.into_iter()
@@ -243,7 +243,7 @@ impl ActiveSourceDeclarations {
     /// [`ActiveSourceCursor`]; inspection analysis and focused tests instead retain the complete
     /// syntax arena while consuming the same finalized declaration index. The returned table is
     /// still transient and contains parser indices rather than source coordinates.
-    pub(crate) fn bind_complete_source(
+    pub fn bind_complete_source(
         file: &File,
         source: SourceFileId,
         index: &ResolvedModuleIndex,
@@ -686,7 +686,7 @@ impl ActiveSourceDeclarations {
 
     /// Discover executable bodies from the parser unit that is live now. No body identity or body
     /// presence fact from Pass 1 participates in this enumeration.
-    pub(crate) fn ordinary_body_work(
+    pub fn ordinary_body_work(
         &self,
         file: &File,
         source: SourceFileId,
@@ -851,7 +851,7 @@ impl ActiveSourceDeclarations {
         )))
     }
 
-    pub(crate) fn constructor_property_declaration(
+    pub fn constructor_property_declaration(
         &self,
         class: DeclId,
         index: u32,
@@ -861,7 +861,7 @@ impl ActiveSourceDeclarations {
         ))
     }
 
-    pub(crate) fn class_body_property_declaration(
+    pub fn class_body_property_declaration(
         &self,
         class: DeclId,
         index: u32,
@@ -997,11 +997,7 @@ impl ActiveSourceDeclarations {
         self.canonical_bound(binding, index)
     }
 
-    pub(crate) fn function<'a>(
-        &self,
-        file: &'a File,
-        declaration: DeclarationId,
-    ) -> Option<&'a FunDecl> {
+    pub fn function<'a>(&self, file: &'a File, declaration: DeclarationId) -> Option<&'a FunDecl> {
         match self.binding(declaration)? {
             ActiveDeclarationRef::Function(declaration) => match file.decl(declaration) {
                 Decl::Fun(function) => Some(function),
@@ -1023,11 +1019,7 @@ impl ActiveSourceDeclarations {
         }
     }
 
-    pub(crate) fn property<'a>(
-        &self,
-        file: &'a File,
-        declaration: DeclarationId,
-    ) -> Option<&'a PropDecl> {
+    pub fn property<'a>(&self, file: &'a File, declaration: DeclarationId) -> Option<&'a PropDecl> {
         let property = match self.binding(declaration)? {
             ActiveDeclarationRef::Property(property)
             | ActiveDeclarationRef::Accessor { property, .. } => property,
@@ -1036,7 +1028,7 @@ impl ActiveSourceDeclarations {
         property_ref(file, property)
     }
 
-    pub(crate) fn constructor_parameter<'a>(
+    pub fn constructor_parameter<'a>(
         &self,
         file: &'a File,
         declaration: DeclarationId,
@@ -1051,7 +1043,7 @@ impl ActiveSourceDeclarations {
         class_decl(file, class)?.props.get(index as usize)
     }
 
-    pub(crate) fn class<'a>(
+    pub fn class<'a>(
         &self,
         file: &'a File,
         declaration: DeclarationId,
@@ -1062,7 +1054,7 @@ impl ActiveSourceDeclarations {
         Some((declaration, class_decl(file, declaration)?))
     }
 
-    pub(crate) fn constructor<'a>(
+    pub fn constructor<'a>(
         &self,
         file: &'a File,
         declaration: DeclarationId,
@@ -1083,7 +1075,7 @@ impl ActiveSourceDeclarations {
         }
     }
 
-    pub(crate) fn enum_entry<'a>(
+    pub fn enum_entry<'a>(
         &self,
         file: &'a File,
         declaration: DeclarationId,
@@ -1123,7 +1115,7 @@ impl ActiveSourceDeclarations {
         }
     }
 
-    pub(crate) fn span(&self, file: &File, declaration: DeclarationId) -> Option<Span> {
+    pub fn span(&self, file: &File, declaration: DeclarationId) -> Option<Span> {
         match self.binding(declaration)? {
             ActiveDeclarationRef::Function(_)
             | ActiveDeclarationRef::ClassMethod { .. }

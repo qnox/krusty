@@ -6,7 +6,7 @@ use crate::types::Ty;
 impl IrFile {
     /// Wrap a materialized function value in its already-selected functional-interface contract.
     /// Declaration selection and phase-specific naming/provenance remain with the caller.
-    pub(crate) fn sam_function_value_adapter(
+    pub fn sam_function_value_adapter(
         &mut self,
         mut target: IrSamTarget,
         function: ExprId,

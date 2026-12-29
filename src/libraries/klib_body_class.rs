@@ -7,47 +7,47 @@ use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::semantic::KotlinModality;
 use crate::types::{Ty, TypeName, TypeVariance, Visibility};
 
-#[cfg(test)]
-pub(crate) mod test_fixture;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_fixture;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct KlibBodyClassParameters {
-    pub(crate) formals: Box<[Ty]>,
-    pub(crate) bounds: Box<[Vec<Ty>]>,
-    pub(crate) variances: Box<[TypeVariance]>,
-    pub(crate) own_count: usize,
+pub struct KlibBodyClassParameters {
+    pub formals: Box<[Ty]>,
+    pub bounds: Box<[Vec<Ty>]>,
+    pub variances: Box<[TypeVariance]>,
+    pub own_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KlibBodyClassContract {
-    pub(crate) module: String,
-    pub(crate) signature: KlibPublicIdSignature,
-    pub(crate) classifier: TypeName,
-    pub(crate) parameters: KlibBodyClassParameters,
-    pub(crate) kind: super::TypeKind,
-    pub(crate) modality: KotlinModality,
-    pub(crate) is_value: bool,
-    pub(crate) is_inner: bool,
-    pub(crate) is_expect: bool,
-    pub(crate) is_external: bool,
+    pub module: String,
+    pub signature: KlibPublicIdSignature,
+    pub classifier: TypeName,
+    pub parameters: KlibBodyClassParameters,
+    pub kind: super::TypeKind,
+    pub modality: KotlinModality,
+    pub is_value: bool,
+    pub is_inner: bool,
+    pub is_expect: bool,
+    pub is_external: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
-    pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
+    pub primary_constructor: Option<KlibPublicIdSignature>,
     /// Visibility recorded by the producer for that exact primary declaration.
-    pub(crate) primary_constructor_visibility: Option<Visibility>,
+    pub primary_constructor_visibility: Option<Visibility>,
     /// The class is private, or nested in a private class: no source names it, so only an exact
     /// dependency identity reaches its members.
-    pub(crate) hidden: bool,
+    pub hidden: bool,
     /// Entries the provider paired after authenticating the plugin's parameter changes.
-    pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
+    pub compiled_constructors: Arc<[CompiledConstructorEntry]>,
     /// For the generated companion of a Native interop struct, which has no body: what its
     /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` determine.
-    pub(crate) struct_type: Option<CStructVarType>,
+    pub struct_type: Option<CStructVarType>,
     /// For an interop struct class, the size and scalar leaves a C call passes it by value by.
-    pub(crate) struct_layout: Option<CStructLayout>,
+    pub struct_layout: Option<CStructLayout>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CompiledConstructorEntry {
+pub struct CompiledConstructorEntry {
     pub(crate) signature: KlibPublicIdSignature,
     pub(crate) parameters: Box<[KlibIrSignatureType]>,
 }
@@ -55,11 +55,11 @@ pub(crate) struct CompiledConstructorEntry {
 /// The initialization of an interop struct's generated companion, as Kotlin/Native generates it at
 /// link time: `object Companion : CStructVar.Type(size, align)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CStructVarType {
-    pub(crate) size: i64,
-    pub(crate) align: i32,
+pub struct CStructVarType {
+    pub size: i64,
+    pub align: i32,
     /// The primary constructor of `kotlinx.cinterop.CStructVar.Type` the object delegates to.
-    pub(crate) super_constructor: super::KlibDependencyCallable,
+    pub super_constructor: super::KlibDependencyCallable,
 }
 
 /// The layout of an interop struct as a C call sees it: its size and every scalar it holds, nested
@@ -79,7 +79,7 @@ pub struct CStructScalar {
 }
 
 const VAR_TYPE: &str = "kotlinx/cinterop/internal/CStruct$VarType";
-pub(crate) const STRUCT_TYPE: &str = "kotlinx/cinterop/CStructVar$Type";
+pub const STRUCT_TYPE: &str = "kotlinx/cinterop/CStructVar$Type";
 
 /// The size and alignment of the single qualified `@CStruct.VarType` of `annotations`, when it
 /// carries exactly those two arguments.
@@ -104,7 +104,7 @@ pub(crate) fn c_struct_var_type(
 }
 
 impl KlibBodyClassContract {
-    pub(crate) fn compiled_constructor_parameters(
+    pub fn compiled_constructor_parameters(
         &self,
         signature: &super::KlibDeclarationSignature,
     ) -> Option<&[KlibIrSignatureType]> {
@@ -135,7 +135,7 @@ impl KlibBodyClassContract {
     /// Whether the common type model carries this class's instances as one of its builtin types,
     /// as it does an unsigned integer or an array, rather than as an instance of a class. An
     /// unsigned array is a value class over its signed array, not an array the target carries.
-    pub(crate) fn is_builtin_type(&self) -> bool {
+    pub fn is_builtin_type(&self) -> bool {
         crate::types::builtin_semantic(self.classifier).is_some()
             || (!self.is_value && Ty::obj_name(self.classifier).is_array())
     }
@@ -143,7 +143,7 @@ impl KlibBodyClassContract {
     /// Whether a support unit lays out a box of this value class, whose boxed instances dispatch
     /// to its overrides. A value class the type model classifies as a builtin scalar or array (an
     /// unsigned number or array) has none: its boxes are the target's.
-    pub(crate) fn has_unit_box(&self) -> bool {
+    pub fn has_unit_box(&self) -> bool {
         let modeled = Ty::obj_name(self.classifier).canonical_semantic();
         self.is_value && !modeled.is_builtin_scalar() && !modeled.is_array()
     }
@@ -151,7 +151,7 @@ impl KlibBodyClassContract {
     /// Whether this is an unsigned array class: a value class the type model carries as an array.
     /// Its boxes are the target's, so a target that realizes them from the class's own overrides
     /// ([`crate::backend::Backend::boxes_array_value_classes_by_overrides`]) asks for them too.
-    pub(crate) fn is_array_value_class(&self) -> bool {
+    pub fn is_array_value_class(&self) -> bool {
         self.is_value
             && Ty::obj_name(self.classifier)
                 .canonical_semantic()
@@ -160,7 +160,7 @@ impl KlibBodyClassContract {
 
     /// The dependency identity of this class's primary constructor, by which a unit selects the
     /// class when the source has no construction or member of it to select it by.
-    pub(crate) fn primary_constructor_dependency(&self) -> Option<super::KlibDependencyCallable> {
+    pub fn primary_constructor_dependency(&self) -> Option<super::KlibDependencyCallable> {
         Some(super::KlibDependencyCallable {
             module: self.module.clone(),
             declaration: super::KlibDeclarationSignature::Public(self.primary_constructor.clone()?),
@@ -171,7 +171,7 @@ impl KlibBodyClassContract {
     /// materializing no class: a final builtin type of the common type model, whose values the
     /// target carries itself, `Array<T>` and the unsigned value classes included. Such a member
     /// dispatches statically.
-    pub(crate) fn emits_receiver_members(&self) -> bool {
+    pub fn emits_receiver_members(&self) -> bool {
         self.is_builtin_type()
             && self.kind == super::TypeKind::Class
             && self.modality == KotlinModality::Final
@@ -182,7 +182,7 @@ impl KlibBodyClassContract {
     /// no storage, and its receiver is the implementing instance as the interface type. A call
     /// through the interface stays a virtual one; only a class that inherits the default
     /// reaches the body.
-    pub(crate) fn emits_default_members(&self) -> bool {
+    pub fn emits_default_members(&self) -> bool {
         self.kind == super::TypeKind::Interface && !self.is_expect && !self.is_builtin_type()
     }
 
@@ -191,7 +191,7 @@ impl KlibBodyClassContract {
     /// expected; a generic one carries its formals, which its members' bodies read. A
     /// builtin type of the common type model is neither, and neither is `kotlin.Any`, the root of
     /// every class, which each target lays out itself.
-    pub(crate) fn emits_members(&self) -> bool {
+    pub fn emits_members(&self) -> bool {
         if self.is_builtin_type() || self.classifier == crate::types::wk::any() {
             return false;
         }
@@ -213,12 +213,12 @@ impl KlibBodyClassContract {
 
     /// Whether the class's own declaration creates every instance through its
     /// primary constructor: an object its one instance, an enum class each of its entries.
-    pub(crate) fn declares_instances(&self) -> bool {
+    pub fn declares_instances(&self) -> bool {
         matches!(self.kind, super::TypeKind::Object | super::TypeKind::Enum)
     }
 
     /// This class applied to its declared formals. A non-generic class is the bare classifier.
-    pub(crate) fn self_type(&self) -> Ty {
+    pub fn self_type(&self) -> Ty {
         Ty::obj_args_name(self.classifier, &self.parameters.formals)
     }
 }
@@ -226,18 +226,18 @@ impl KlibBodyClassContract {
 /// A complete declared instance layout. Its field ordinals belong to this exact producer class;
 /// retaining the layout grants no constructor, initializer, singleton or descriptor definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct KlibClassStorage {
-    pub(crate) declaration: KlibBodyClassContract,
-    pub(crate) superclass: Ty,
-    pub(crate) fields: Vec<KlibStoredField>,
+pub struct KlibClassStorage {
+    pub declaration: KlibBodyClassContract,
+    pub superclass: Ty,
+    pub fields: Vec<KlibStoredField>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct KlibStoredField {
-    pub(crate) name: String,
-    pub(crate) ty: Ty,
-    pub(crate) final_: bool,
-    pub(crate) private: bool,
+pub struct KlibStoredField {
+    pub name: String,
+    pub ty: Ty,
+    pub final_: bool,
+    pub private: bool,
 }
 
 #[cfg(test)]

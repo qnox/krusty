@@ -14,16 +14,16 @@ pub struct DependencyGetterSignature<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum KlibAccessorRole {
+pub enum KlibAccessorRole {
     Getter,
     Setter,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KlibBodyAccessor {
-    pub(crate) property: crate::fir::ExternalPropertyId,
-    pub(crate) role: KlibAccessorRole,
-    pub(crate) name: Box<str>,
+    pub property: crate::fir::ExternalPropertyId,
+    pub role: KlibAccessorRole,
+    pub name: Box<str>,
 }
 
 impl KlibBodyAccessor {

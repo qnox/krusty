@@ -133,9 +133,9 @@ fn declared_parameters(ir: &IrFile, function: FunId) -> (Vec<Ty>, Vec<IrParamete
 
 /// Property-owned index used while checked inline accessors are materialized and spliced.
 #[derive(Default)]
-pub(crate) struct IrInlinePropertyAccess {
-    pub(crate) accessor_functions: crate::fx_hash::HashMap<crate::fir::DeclarationId, FunId>,
-    pub(crate) splices: crate::fx_hash::HashMap<ExprId, IrInlinePropertySplice>,
+pub struct IrInlinePropertyAccess {
+    pub accessor_functions: crate::fx_hash::HashMap<crate::fir::DeclarationId, FunId>,
+    pub splices: crate::fx_hash::HashMap<ExprId, IrInlinePropertySplice>,
 }
 
 /// Where a property's written accessor headers start, where their bodies or bodyless headers end,
@@ -300,7 +300,7 @@ impl IrPropertyModifiers {
     /// An `override` that is not marked `final` carries [`crate::fir::DeclarationFlags::OPEN`].
     /// An interface member is open when it has a getter and abstract when it does not, except a
     /// `private` interface property, which is always `Final`.
-    pub(crate) fn from_declaration_flags(
+    pub fn from_declaration_flags(
         flags: crate::fir::DeclarationFlags,
         visibility: crate::types::Visibility,
         in_interface: bool,
@@ -458,7 +458,7 @@ pub struct IrProperty {
 impl IrProperty {
     /// A public `val` stored in field `field` of its class, with no source declaration: the
     /// storage a dependency class's declaration records.
-    pub(crate) fn stored_value(name: String, ty: Ty, field: u32) -> Self {
+    pub fn stored_value(name: String, ty: Ty, field: u32) -> Self {
         Self {
             name,
             origin: IrPropertyOrigin::Declaration,

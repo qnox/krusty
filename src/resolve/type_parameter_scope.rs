@@ -82,7 +82,7 @@ impl TParams {
 
     /// The semantic identity of the parameter written `name`: the identity its binding carries,
     /// or the spelling itself for a parameter bound to a substitution rather than to itself.
-    pub(crate) fn identity(&self, name: &str) -> crate::types::TyParamName {
+    pub fn identity(&self, name: &str) -> crate::types::TyParamName {
         crate::types::TyParamName::new(self.bound(name).ty_param_name().unwrap_or(name))
     }
 

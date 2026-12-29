@@ -25,7 +25,7 @@ fn metadata_star_bound() -> Ty {
 /// supertype never sees the placeholder and rebuilds it from its own, wider bound. This also
 /// handles dependent/F-bounds: `Rec<R, out T : Rec<R, T>>` applied as `Rec<*, *>` gives the second
 /// star the readable bound `Rec<*, *>`, rather than the decoder placeholder `Any?`.
-pub(crate) fn application_arguments_with_star_bounds(
+pub fn application_arguments_with_star_bounds(
     formals: &crate::types::TypeParameters<Vec<Vec<Ty>>>,
     arguments: &[Ty],
 ) -> Vec<Ty> {
@@ -68,7 +68,7 @@ pub(crate) fn application_arguments_with_star_bounds(
     reconstructed
 }
 
-pub(crate) fn classifier_bindings(
+pub fn classifier_bindings(
     classifier: &crate::libraries::LibraryType,
     receiver: Ty,
 ) -> crate::types::TyParamBindings {

@@ -50,7 +50,7 @@ pub(in super::super) struct LoadedArchivePackage {
 }
 
 impl ArchivePackage {
-    pub(super) fn identity(&self) -> TypeName {
+    pub fn identity(&self) -> TypeName {
         package_identity(&self.segments)
     }
 
@@ -183,7 +183,7 @@ impl ArchiveIndex {
 
     /// An index of no packages.
     #[cfg(test)]
-    pub(in super::super) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             packages: Vec::new(),
         }

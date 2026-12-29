@@ -220,7 +220,7 @@ impl SharedCompilationState {
     /// Run `with` on the state, `T::default()` before the first use. A failed use discards the state,
     /// so the next use starts again from a default, and a use that re-enters starts from a default
     /// of its own.
-    pub(crate) fn read<T: Default + Send + 'static, E, R>(
+    pub fn read<T: Default + Send + 'static, E, R>(
         &self,
         with: impl FnOnce(&mut T) -> Result<R, E>,
     ) -> Result<R, E> {
@@ -628,10 +628,12 @@ pub trait SymbolSource {
 }
 
 mod actualization;
-pub(crate) use actualization::realized_classifier;
+pub use actualization::realized_classifier;
 
 #[cfg(test)]
-pub(crate) mod declaration_names_tests;
+mod declaration_names_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod name_records;
 
 /// An ordered federation of sources — itself a [`SymbolSource`], so it nests. Earlier children win:
 /// Callables concatenate in order (each overload keeps its own origin); the classifier comes from the
@@ -948,7 +950,7 @@ impl SymbolSource for CompositeSource<'_> {
 /// therefore retains only normalized declaration records, never syntax or executable bodies, and
 /// cannot outlive or conceal mutation of any contributing provider.
 #[derive(Default)]
-pub(crate) struct SymbolQueryCache {
+pub struct SymbolQueryCache {
     declaration_names: std::cell::RefCell<
         crate::fx_hash::HashMap<
             ClassifierDeclarationKey,
@@ -992,7 +994,7 @@ impl SymbolQueryCache {
 }
 
 /// Immutable composite view backed by a caller-owned [`SymbolQueryCache`].
-pub(crate) struct CachedCompositeSource<'a> {
+pub struct CachedCompositeSource<'a> {
     source: CompositeSource<'a>,
     cache: &'a SymbolQueryCache,
     precise_flexible_lower: bool,
@@ -1004,7 +1006,7 @@ impl<'a> CachedCompositeSource<'a> {
         self
     }
 
-    pub(crate) fn new(children: Vec<&'a dyn SymbolSource>, cache: &'a SymbolQueryCache) -> Self {
+    pub fn new(children: Vec<&'a dyn SymbolSource>, cache: &'a SymbolQueryCache) -> Self {
         Self::from_composite(CompositeSource::new(children), cache)
     }
 
@@ -1222,6 +1224,34 @@ impl SymbolSource for CachedCompositeSource<'_> {
     fn annotation_conventions(&self) -> &AnnotationConventions {
         self.source.annotation_conventions()
     }
+}
+
+/// A dependency declaration's own parameters and result, as the provider that assigned
+/// `identity` normalized them, or `None` when it cannot realize `identity`.
+pub fn realized_declaration_signature(
+    source: &dyn SymbolSource,
+    identity: crate::fir::ExternalCallableId,
+) -> Option<(Box<[Ty]>, Ty)> {
+    let realization = source.external_callable(identity)?;
+    let callable = &realization.callable;
+    let parameters = callable
+        .declared_params
+        .clone()
+        .or_else(|| {
+            callable.generic_sig.as_ref().map(|signature| {
+                if realization.kind == crate::libraries::ExternalCallableKind::Extension {
+                    signature.parameters_with_receiver(callable.context_count)
+                } else {
+                    signature.params.clone().into_boxed_slice()
+                }
+            })
+        })
+        .unwrap_or_else(|| callable.params.clone().into_boxed_slice());
+    let result = callable
+        .declared_ret
+        .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))
+        .unwrap_or(callable.ret);
+    Some((parameters, result))
 }
 
 #[cfg(test)]

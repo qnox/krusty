@@ -48,7 +48,7 @@ pub enum ResolvedParameterIdentity {
 impl ResolvedParameterIdentity {
     /// The value parameter of a property setter: its declared spelling (`set(given)`), or the
     /// synthetic value of an implicit setter, which declares none.
-    pub(crate) fn setter_value(declared_name: Option<&str>) -> Self {
+    pub fn setter_value(declared_name: Option<&str>) -> Self {
         declared_name.map_or(Self::PropertySetterValue, |name| Self::Source(name.into()))
     }
 
@@ -336,7 +336,7 @@ impl ResolvedModuleIndex {
             .unwrap_or_default()
     }
 
-    pub(crate) fn has_property_override_plan(&self, classifier: DeclarationId) -> bool {
+    pub fn has_property_override_plan(&self, classifier: DeclarationId) -> bool {
         self.override_relations.property.contains_key(&classifier)
     }
 
@@ -370,7 +370,7 @@ impl ResolvedModuleIndex {
             .unwrap_or_default()
     }
 
-    pub(crate) fn has_function_override_plan(&self, classifier: DeclarationId) -> bool {
+    pub fn has_function_override_plan(&self, classifier: DeclarationId) -> bool {
         self.override_relations.function.contains_key(&classifier)
     }
 

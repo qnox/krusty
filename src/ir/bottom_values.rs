@@ -25,11 +25,7 @@ impl IrBottomValueCompletion {
 
 /// Attach the semantic completion contract to a freshly lowered expression. The checked type is
 /// passed directly by the frontend; this module never reconstructs it from spelling or target ABI.
-pub(crate) fn complete_bottom_value(
-    ir: &mut IrFile,
-    expression: ExprId,
-    checked_type: Ty,
-) -> ExprId {
+pub fn complete_bottom_value(ir: &mut IrFile, expression: ExprId, checked_type: Ty) -> ExprId {
     if checked_type.is_nullable() || checked_type.non_null() != Ty::Nothing {
         return expression;
     }

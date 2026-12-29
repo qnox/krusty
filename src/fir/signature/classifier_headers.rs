@@ -48,7 +48,7 @@ pub(crate) struct CheckedClassifierParents {
 
 /// A classifier's resolved superclass and how many declared interfaces precede it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DeclaredSuperclass {
+pub struct DeclaredSuperclass {
     pub(crate) ty: Ty,
     pub(crate) interfaces_before: u32,
 }
@@ -109,7 +109,7 @@ fn superclass_slot(
 
 impl ResolvedClassifierHeader {
     /// Whether the source names the superclass, rather than the declaration kind implying it.
-    pub(crate) fn writes_superclass(&self) -> bool {
+    pub fn writes_superclass(&self) -> bool {
         self.superclass.is_some()
             && self.checked_parents.as_ref().is_some_and(|parents| {
                 parents.explicit_superclass.is_some() || parents.listed_superclass.is_some()
@@ -117,13 +117,13 @@ impl ResolvedClassifierHeader {
     }
 
     /// The interfaces the declaration lists before its superclass.
-    pub(crate) fn interfaces_written_before_superclass(&self) -> &[ResolvedTy] {
+    pub fn interfaces_written_before_superclass(&self) -> &[ResolvedTy] {
         &self.interfaces[..self.interfaces_before_superclass as usize]
     }
 
     /// The direct supertypes in declaration order: the superclass in its written slot among the
     /// interfaces.
-    pub(crate) fn declared_supertypes(&self) -> impl Iterator<Item = ResolvedTy> + '_ {
+    pub fn declared_supertypes(&self) -> impl Iterator<Item = ResolvedTy> + '_ {
         let (before, after) = self
             .interfaces
             .split_at(self.interfaces_written_before_superclass().len());
@@ -334,7 +334,7 @@ impl ResolvedModuleIndex {
         );
     }
 
-    pub(crate) fn publish_classifier_header(
+    pub fn publish_classifier_header(
         &mut self,
         declaration: DeclarationId,
         classifier: TypeName,

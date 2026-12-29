@@ -501,7 +501,7 @@ impl KotlinModality {
     }
 }
 
-pub(crate) fn class_kind(flags: u64) -> TypeKind {
+pub fn class_kind(flags: u64) -> TypeKind {
     match (flags >> 6) & 0x7 {
         1 => TypeKind::Interface,
         2 => TypeKind::Enum,
@@ -512,17 +512,17 @@ pub(crate) fn class_kind(flags: u64) -> TypeKind {
 }
 
 /// Whether the class kind (bits 6-8) is `COMPANION_OBJECT`: the companion of its containing class.
-pub(crate) fn class_is_companion(flags: u64) -> bool {
+pub fn class_is_companion(flags: u64) -> bool {
     (flags >> 6) & 0x7 == 6
 }
 
 /// Class flag `IS_INNER` (bit 9): an `inner class`, whose instance holds its outer one.
-pub(crate) fn class_is_inner(flags: u64) -> bool {
+pub fn class_is_inner(flags: u64) -> bool {
     flags & (1 << 9) != 0
 }
 
 /// Class flag `IS_EXTERNAL_CLASS` (bit 11).
-pub(crate) fn class_is_external(flags: u64) -> bool {
+pub fn class_is_external(flags: u64) -> bool {
     flags & (1 << 11) != 0
 }
 
@@ -532,11 +532,11 @@ pub(crate) fn class_is_data(flags: u64) -> bool {
 }
 
 /// `IS_VALUE` belongs to the metadata class word, independently of an inline representation.
-pub(crate) fn class_is_value(flags: u64) -> bool {
+pub fn class_is_value(flags: u64) -> bool {
     flags & (1 << 13) != 0
 }
 
-pub(crate) fn declaration_visibility(flags: u64) -> Visibility {
+pub fn declaration_visibility(flags: u64) -> Visibility {
     match (flags >> 1) & 0x7 {
         1 | 4 => Visibility::Private,
         2 => Visibility::Protected,
@@ -545,7 +545,7 @@ pub(crate) fn declaration_visibility(flags: u64) -> Visibility {
     }
 }
 
-pub(crate) fn declaration_modality(flags: u64) -> KotlinModality {
+pub fn declaration_modality(flags: u64) -> KotlinModality {
     match (flags >> 4) & 0x3 {
         1 => KotlinModality::Open,
         2 => KotlinModality::Abstract,

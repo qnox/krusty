@@ -30,7 +30,7 @@ mod durable_keys;
 mod options;
 mod restart_groups;
 mod runtime;
-pub(crate) mod singleton_lambdas;
+pub mod singleton_lambdas;
 mod source_facts;
 
 pub use options::ComposeOptions;

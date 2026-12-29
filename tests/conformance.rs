@@ -2,6 +2,9 @@
 //! so fast/coverage runs can skip this binary and the full harness can schedule it deliberately.
 //! This avoids result filtering after expensive tests have already run.
 
+// The whole compiler under one name: this package's library and the stages above the checker.
+extern crate krusty_compiler as krusty;
+
 // Heap profiling (`--features dhat-heap`): swap in dhat's global allocator so the profiler in the box
 // conformance harness records every allocation. Zero cost without the feature (dhat isn't compiled).
 #[cfg(feature = "dhat-heap")]

@@ -6,9 +6,10 @@ use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolK
 use crate::metadata::semantic::KotlinFunction;
 use crate::types::type_name;
 
+pub use super::ir_string_annotation;
 use super::{
-    ir_semantic_type, ir_string_annotation, wasm_shape, KlibIntrinsicCallable, KlibIntrinsicFacts,
-    KlibIntrinsicShape, TargetIntrinsicPlatform, WASM_OPERATION_PACKAGES,
+    ir_semantic_type, wasm_shape, KlibIntrinsicCallable, KlibIntrinsicFacts, KlibIntrinsicShape,
+    TargetIntrinsicPlatform, WASM_OPERATION_PACKAGES,
 };
 
 impl KlibIntrinsicFacts {

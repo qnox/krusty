@@ -6,7 +6,7 @@ use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
 
 /// The `Number` member conversions this compilation's classpath declares.
-pub(super) fn selected(source: &dyn SymbolSource) -> IrNumberRuntime {
+pub fn selected(source: &dyn SymbolSource) -> IrNumberRuntime {
     IrNumberRuntime {
         conversions: conversions(source),
     }
@@ -14,7 +14,7 @@ pub(super) fn selected(source: &dyn SymbolSource) -> IrNumberRuntime {
 
 /// The member conversion of each numeric type: the one member function of `kotlin.Number` with
 /// that conversion's name, no parameters and the numeric type as its result.
-pub(crate) fn conversions(source: &dyn SymbolSource) -> Vec<NumberConversion> {
+pub fn conversions(source: &dyn SymbolSource) -> Vec<NumberConversion> {
     [
         (Ty::Byte, "toByte"),
         (Ty::Short, "toShort"),

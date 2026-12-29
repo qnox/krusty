@@ -360,7 +360,7 @@ impl ResolvedModuleIndex {
     /// The status an `interface by` forwarder has: the override rule above applied to the
     /// declarations it overrides, nearest first. Call it once their statuses are published; a
     /// module declaration contributes its published status and a provider declaration its record.
-    pub(crate) fn delegated_function_status(
+    pub fn delegated_function_status(
         &self,
         overridden: &[ResolvedDelegatedFunctionDeclaration],
     ) -> InheritedCallableStatus {
@@ -383,7 +383,7 @@ impl ResolvedModuleIndex {
 
     /// The return-value status an `interface by` property forwarder has, as for
     /// [`Self::delegated_function_status`].
-    pub(crate) fn delegated_property_return_value_status(
+    pub fn delegated_property_return_value_status(
         &self,
         overridden: &[ResolvedDelegatedPropertyDeclaration],
     ) -> ReturnValueStatus {

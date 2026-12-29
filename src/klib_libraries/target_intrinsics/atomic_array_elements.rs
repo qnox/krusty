@@ -8,7 +8,8 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::Ty;
 
-use super::{ir_semantic_type, ir_string_annotation, ir_unit, TargetIntrinsicPlatform};
+pub use super::ir_string_annotation;
+use super::{ir_semantic_type, ir_unit, TargetIntrinsicPlatform};
 
 /// The arrays whose elements the target accesses atomically: the specialized arrays of a signed
 /// integral element, by their exact classifier identity.

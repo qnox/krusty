@@ -74,7 +74,7 @@ pub(crate) fn member_property_read_stability(
 }
 
 /// Pass-2 current-module provider. Its type deliberately cannot retain the Pass-1 symbol table.
-pub(crate) struct StreamedModuleSymbols<'a> {
+pub struct StreamedModuleSymbols<'a> {
     index: &'a ResolvedModuleIndex,
     source_file: Option<u32>,
     cache: StreamedModuleProjectionCacheRef<'a>,
@@ -105,7 +105,7 @@ type SymbolRecords = crate::fx_hash::HashMap<
 >;
 
 #[derive(Default)]
-pub(crate) struct StreamedModuleProjectionCache {
+pub struct StreamedModuleProjectionCache {
     declaration_count: std::cell::Cell<usize>,
     classifiers: std::cell::RefCell<
         crate::fx_hash::HashMap<DeclarationId, std::sync::Arc<crate::libraries::LibraryType>>,
@@ -142,7 +142,7 @@ fn projected_getter_name(name: &str, owner_is_annotation: bool) -> String {
 }
 
 impl<'a> StreamedModuleSymbols<'a> {
-    pub(crate) fn for_file(index: &'a ResolvedModuleIndex, source_file: u32) -> Self {
+    pub fn for_file(index: &'a ResolvedModuleIndex, source_file: u32) -> Self {
         Self {
             index,
             source_file: Some(source_file),

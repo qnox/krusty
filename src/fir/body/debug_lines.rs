@@ -296,7 +296,7 @@ impl FirBody {
         });
     }
 
-    pub(crate) fn place_copied_debug_lines(
+    pub fn place_copied_debug_lines(
         &mut self,
         line_at: &mut impl FnMut(SourceFileId, SourceFileId, u32) -> u32,
     ) {

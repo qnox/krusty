@@ -5,7 +5,7 @@ use super::{ResolvedModuleIndex, SourceFileId, TypeName};
 impl ResolvedModuleIndex {
     /// The dotted Kotlin declaration name of a source classifier. The stable declaration name already
     /// contains its lexical classifier path, so no JVM/internal name needs to be reinterpreted.
-    pub(crate) fn source_qualified_classifier_name(
+    pub fn source_qualified_classifier_name(
         &self,
         declaration: crate::fir::DeclarationId,
     ) -> Option<Box<str>> {

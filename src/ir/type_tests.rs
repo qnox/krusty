@@ -8,13 +8,13 @@ use super::{ExprId, IrBinOp, IrBindingStability, IrConst, IrExpr, IrFile, IrType
 use crate::types::Ty;
 
 /// The language-defined answer for an instance check that does not depend on the operand.
-pub(crate) fn settled_instance_answer(target: Ty) -> Option<bool> {
+pub fn settled_instance_answer(target: Ty) -> Option<bool> {
     (target.non_null().canonical_semantic() == Ty::Nothing).then_some(false)
 }
 
 /// kotlin IR's `IrType.isNullable()`: a nullable or flexible occurrence, or a type parameter whose
 /// bound admits `null`. A definitely-non-null `T & Any` does not.
-pub(crate) fn admits_null_at_runtime(ty: Ty) -> bool {
+pub fn admits_null_at_runtime(ty: Ty) -> bool {
     ty.admits_null() || (ty.is_ty_param() && ty.upper_bound_admits_null())
 }
 
@@ -29,7 +29,7 @@ enum TestedOperand {
 
 /// Checked facts governing how `value as? target` guards and binds its operand.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SafeCastShape {
+pub struct SafeCastShape {
     pub erased: Option<Ty>,
     pub same_erased_upper_bound: bool,
     pub reified_target: bool,
@@ -44,7 +44,7 @@ fn runtime_target_erases_to_any(runtime_target: Ty, erased: Option<Ty>) -> bool 
 
 impl IrFile {
     /// The slot a lowered `operand` reads, when it is a read of a stable binding.
-    pub(crate) fn stable_value_read(&self, operand: ExprId) -> Option<u32> {
+    pub fn stable_value_read(&self, operand: ExprId) -> Option<u32> {
         match self.expr(operand) {
             IrExpr::GetValue(slot)
                 if self.binding_read_stability.get(&operand)
@@ -59,7 +59,7 @@ impl IrFile {
     /// `operand is target` (or `!is`). A target `Nothing` has no instances, but kotlinc does not
     /// fold the test: the operand is still tested, and each backend answers it from its own
     /// representation of the uninstantiable type.
-    pub(crate) fn instance_check(&mut self, negated: bool, operand: ExprId, target: Ty) -> ExprId {
+    pub fn instance_check(&mut self, negated: bool, operand: ExprId, target: Ty) -> ExprId {
         let op = if negated {
             IrTypeOp::NotInstanceOf
         } else {
@@ -74,7 +74,7 @@ impl IrFile {
     /// it is built here for every common-IR producer. A stable read is tested and cast in place;
     /// any other operand is evaluated once into the temporary slot `temporary` allocates, which is
     /// asked for only then.
-    pub(crate) fn safe_cast(
+    pub fn safe_cast(
         &mut self,
         mut value: ExprId,
         operand_type: Ty,
@@ -205,7 +205,7 @@ impl IrFile {
     ///
     /// A stable read is tested in place. Any other operand is evaluated once into the temporary
     /// slot `temporary` allocates, which is asked for only then.
-    pub(crate) fn nullable_target_type_test(
+    pub fn nullable_target_type_test(
         &mut self,
         negated: bool,
         operand: ExprId,

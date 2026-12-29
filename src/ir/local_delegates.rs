@@ -9,7 +9,7 @@ use crate::types::Ty;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInlineDeclaration {
-    pub(crate) declaration: crate::fir::DeclarationId,
+    pub declaration: crate::fir::DeclarationId,
     pub visibility: crate::types::Visibility,
 }
 

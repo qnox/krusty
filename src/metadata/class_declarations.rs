@@ -139,24 +139,24 @@ pub(crate) trait ClassifierRenaming {
 
 impl ClassDeclarationRecord {
     /// The type parameters the class declares, with their bounds and variance.
-    pub(crate) fn declared_type_parameters(&self) -> &[crate::ir::IrTypeParameter] {
+    pub fn declared_type_parameters(&self) -> &[crate::ir::IrTypeParameter] {
         &self.type_param_bounds
     }
 
     /// The order the record lists its members in, for tests that observe it from another module.
-    #[cfg(test)]
-    pub(crate) fn member_order(&self) -> &[ClassMemberOrder] {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn member_order(&self) -> &[ClassMemberOrder] {
         &self.member_order
     }
 
     /// The primary constructor's `Constructor.flags`.
-    pub(crate) fn primary_constructor_flags(&self) -> u64 {
+    pub fn primary_constructor_flags(&self) -> u64 {
         self.primary_ctor_flags
     }
 
     /// The `Constructor.flags` of the secondary constructor at `ordinal` of the class's
     /// secondary constructors, when the record publishes it.
-    pub(crate) fn secondary_constructor_flags(&self, ordinal: usize) -> Option<u64> {
+    pub fn secondary_constructor_flags(&self, ordinal: usize) -> Option<u64> {
         let index = self
             .secondary_ordinals
             .iter()
@@ -509,7 +509,7 @@ impl ClassDeclarationRecord {
     }
 
     /// The nested classifier names as the class builder takes them.
-    pub(crate) fn nested(&self) -> Vec<&str> {
+    pub fn nested(&self) -> Vec<&str> {
         self.nested.iter().map(String::as_str).collect()
     }
 
@@ -564,7 +564,7 @@ impl ClassDeclarationRecord {
     /// builds its functions in `member_order`, then any function that order leaves out in index
     /// order, so the index order of `method_origins` differs from it for a class whose
     /// generated or delegated members sort among its own.
-    pub(crate) fn function_origins_in_metadata_order(&self) -> Vec<FunctionOrigin> {
+    pub fn function_origins_in_metadata_order(&self) -> Vec<FunctionOrigin> {
         let mut placed = vec![false; self.method_origins.len()];
         let mut order = Vec::with_capacity(self.method_origins.len());
         for member in &self.member_order {
@@ -583,7 +583,7 @@ impl ClassDeclarationRecord {
     }
 
     /// Whether a source file declares the class; see the field.
-    pub(crate) fn has_source_file(&self) -> bool {
+    pub fn has_source_file(&self) -> bool {
         self.has_source_file
     }
 
@@ -687,7 +687,7 @@ pub fn record_all(ir: &mut IrFile) {
 }
 
 /// The declaration record of class `c`; `None` when a data class lacks one of its generated members.
-pub(crate) fn build(
+pub fn build(
     ir: &IrFile,
     c: &IrClass,
     nested: &NestedClassifierInventory<'_>,
@@ -1931,14 +1931,18 @@ fn secondary_constructor_flags(visibility: Visibility, status: ReturnValueStatus
 #[path = "class_declarations/annotation_defaults_tests.rs"]
 mod annotation_defaults_tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
+
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
+    use super::fixtures::generated_function;
     use super::secondary_constructors;
     use super::{generated_function_flags, generated_functions, SecondaryConstructorRecord};
     use super::{primary_constructor_flags, secondary_constructor, secondary_constructor_flags};
     use crate::ir::{
-        CtorDelegateTarget, DeclarationAnnotations, IrFile, IrFunction,
-        IrGeneratedDeclarationDebug, IrGeneratedFunctionMetadata, IrGeneratedFunctionMetadataScope,
+        CtorDelegateTarget, DeclarationAnnotations, IrFile, IrGeneratedDeclarationDebug,
+        IrGeneratedFunctionMetadata, IrGeneratedFunctionMetadataScope,
         IrGeneratedFunctionPublication, IrGeneratedMemberPublication, IrSecondaryConstructorRole,
         IrSecondaryCtor,
     };
@@ -2148,24 +2152,6 @@ pub(crate) mod tests {
             primary_constructor_flags(Visibility::Public, Default::default()),
             6
         );
-    }
-
-    pub(crate) fn generated_function(ir: &mut IrFile, body: bool) -> u32 {
-        let body = body.then(|| {
-            ir.add_expr(crate::ir::IrExpr::Block {
-                stmts: Vec::new(),
-                value: None,
-            })
-        });
-        ir.add_fun(IrFunction {
-            name: "write$Self".to_string(),
-            params: vec![Ty::obj("sample/Value"), Ty::String, Ty::Unit],
-            ret: Ty::Unit,
-            body,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: vec![None, None, None],
-        })
     }
 
     #[test]

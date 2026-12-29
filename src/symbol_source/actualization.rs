@@ -2,7 +2,7 @@ use crate::types::TypeName;
 
 /// Resolve an expect classifier or a classifier nested inside its actual typealias target.
 /// The provider supplies the resolved alias identity for the view its caller is using.
-pub(crate) fn realized_classifier(
+pub fn realized_classifier(
     classifier: TypeName,
     actualized: &impl Fn(TypeName) -> Option<TypeName>,
 ) -> Option<TypeName> {

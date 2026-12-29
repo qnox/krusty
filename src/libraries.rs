@@ -4,7 +4,7 @@ mod annotation_application;
 mod annotation_argument_provenance;
 pub mod applier_target;
 mod array_factories;
-pub(crate) mod builtin_declaration;
+pub mod builtin_declaration;
 pub mod builtin_member_realization;
 pub(crate) mod builtin_top_level_realization;
 mod call_arg_mapping;
@@ -76,7 +76,7 @@ pub use annotation_application::{
 pub use annotation_argument_provenance::AnnotationArgumentProvenance;
 pub use call_arg_mapping::{map_call_args, ParameterSlots};
 pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
-pub(crate) use call_realization::KlibBodyCallableShape;
+pub use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
@@ -87,10 +87,8 @@ pub use call_realization::{
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
 pub use callable_scope_rung::CallableScopeRung;
 pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
-pub(crate) use classifier_application::{
-    application_arguments_with_star_bounds, classifier_bindings, classifier_type_parameter_bounds,
-    has_placeholder_star,
-};
+pub use classifier_application::{application_arguments_with_star_bounds, classifier_bindings};
+pub(crate) use classifier_application::{classifier_type_parameter_bounds, has_placeholder_star};
 pub(crate) use classifier_callables::{
     constructor_declaration_signature, constructor_generic_signature, ConstructorAlias,
     ConstructorCallConstraints,
@@ -112,14 +110,13 @@ pub use declared_result_alias::DeclaredResultAlias;
 pub use default_value::DefaultValue;
 pub use dependency_access_policy::DependencyAccessPolicy;
 pub use dependency_body_contract::DependencyBodyFacts;
-pub(crate) use dependency_body_contract::{
-    DependencyBodyProviderRole, DependencyBodyProviderSnapshot, DependencyBodySnapshot,
-};
-pub(crate) use dependency_body_modifiers::KlibBodyDeclarationModifiers;
+pub use dependency_body_contract::DependencyBodySnapshot;
+pub use dependency_body_contract::{DependencyBodyProviderRole, DependencyBodyProviderSnapshot};
+pub use dependency_body_modifiers::KlibBodyDeclarationModifiers;
 pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
-pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
+pub use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
 pub use klib_compiled_function::KlibCompiledFunctionParameters;
 pub use krusty_core::enhanced_nullability::{EnhancedResult, TypeEnhancement};
 pub use param_flags::ParamFlags;
@@ -145,9 +142,8 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::types::InlineParameterModifier;
 pub use crate::types::Visibility;
 use crate::types::{SemanticCallRole, SemanticCallableOwner, Ty, TyKind, TypeName, TypeNameList};
-pub(crate) use array_factories::{
-    klib_array_factory_signature, kotlin_array_factory_kind, primitive_klib_array_factory_signature,
-};
+pub(crate) use array_factories::kotlin_array_factory_kind;
+pub use array_factories::{klib_array_factory_signature, primitive_klib_array_factory_signature};
 pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
@@ -161,11 +157,14 @@ pub use inline_body::{
     InlineBodySource, InlineBodyValue, InlineCollectionAppend, InlineCollectionCapacity,
     InlineCollectionLocalNames, InlineIterationIndex, InlineIterationTraversal,
 };
-#[cfg(test)]
-pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
+#[cfg(any(test, feature = "test-support"))]
+pub use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    c_struct_var_type, CStructLayout, CStructScalar, CStructVarType, CompiledConstructorEntry,
-    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
+    c_struct_var_type, CStructLayout, CStructScalar, CompiledConstructorEntry,
+};
+pub use klib_body_class::{
+    CStructVarType, KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage,
+    KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
@@ -2159,7 +2158,7 @@ impl LibraryType {
     /// Publish one direct callable family while preserving the provider's authoritative declaration
     /// order. Providers call this while decoding source/class metadata; consumers must never derive
     /// the order from the hash table or from callable identities.
-    pub(crate) fn insert_declared_callables(
+    pub fn insert_declared_callables(
         &mut self,
         name: String,
         callables: Callables,

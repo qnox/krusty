@@ -524,10 +524,7 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
     out
 }
 
-pub(crate) fn annotation_pb(
-    st: &mut StringTable<'_>,
-    annotation: &crate::ir::AppliedAnnotation,
-) -> Pb {
+pub fn annotation_pb(st: &mut StringTable<'_>, annotation: &crate::ir::AppliedAnnotation) -> Pb {
     let mut out = Pb::new();
     out.field_varint(1, u64::from(st.class_id(annotation.internal)));
     let written = annotation.written_order.as_deref().unwrap_or_default();

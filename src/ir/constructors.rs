@@ -324,7 +324,7 @@ pub enum IrCapturedReceiver {
 
 /// The constructors the compiler generates for a class, by role, and the calls that select one.
 impl IrFile {
-    pub(crate) fn record_generated_secondary_constructor(
+    pub fn record_generated_secondary_constructor(
         &mut self,
         class: ClassId,
         role: IrSecondaryConstructorRole,

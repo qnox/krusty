@@ -251,7 +251,7 @@ pub struct EnumEntriesAccessor {
 }
 
 impl EnumEntriesAccessor {
-    pub(crate) fn from_member(owner: TypeName, member: &crate::libraries::LibraryMember) -> Self {
+    pub fn from_member(owner: TypeName, member: &crate::libraries::LibraryMember) -> Self {
         Self {
             owner: member.owner.unwrap_or(owner),
             name: member
@@ -295,7 +295,7 @@ impl BackendClassifierFact {
         }
     }
 
-    pub(crate) fn from_library(classifier: TypeName, shape: &LibraryType) -> Self {
+    pub fn from_library(classifier: TypeName, shape: &LibraryType) -> Self {
         Self {
             klib_identity: shape.klib_identity.clone(),
             runtime_exception: shape.runtime_exception,

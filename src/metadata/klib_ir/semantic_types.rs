@@ -26,14 +26,14 @@ use crate::types::{builtin_semantic, type_name_child, wk, Ty, TyKind, TypeName};
 
 /// A declaration type is malformed or outside the shared serialized type model.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum KlibTypeError {
+pub enum KlibTypeError {
     UnsupportedType(&'static str),
     SignatureMismatch(String),
 }
 
 /// Declaration-owned type bindings shared by provider header normalization and body checking.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct KlibTypeParameters {
+pub struct KlibTypeParameters {
     bindings: HashMap<KlibIrSymbol, Ty>,
     bounds: HashMap<String, Vec<Ty>>,
     /// The function formals declared `reified`, which are specialized at their inline site.
@@ -52,44 +52,44 @@ pub(crate) struct KlibTypeParameters {
 impl KlibTypeParameters {
     /// Bind the serialized type parameter `symbol` to `semantic`. A repeated symbol is a malformed
     /// declaration.
-    pub(crate) fn bind(&mut self, symbol: &KlibIrSymbol, semantic: Ty) -> bool {
+    pub fn bind(&mut self, symbol: &KlibIrSymbol, semantic: Ty) -> bool {
         self.bindings.insert(symbol.clone(), semantic).is_none()
     }
 
     /// Bind the type parameter `symbol` of another declaration to its `erasure`, which every use
     /// of a value of it is adapted from. A repeated symbol is a malformed declaration.
-    pub(crate) fn bind_erasure(&mut self, symbol: &KlibIrSymbol, erasure: Ty) -> bool {
+    pub fn bind_erasure(&mut self, symbol: &KlibIrSymbol, erasure: Ty) -> bool {
         self.erasures.insert(symbol.clone());
         self.bind(symbol, erasure)
     }
 
     /// Whether the serialized type parameter `symbol` is another declaration's, bound to its
     /// erasure.
-    pub(crate) fn binds_erasure(&self, symbol: &KlibIrSymbol) -> bool {
+    pub fn binds_erasure(&self, symbol: &KlibIrSymbol) -> bool {
         self.erasures.contains(symbol)
     }
 
     /// Whether any type parameter of another declaration is bound to its erasure.
-    pub(crate) fn binds_any_erasure(&self) -> bool {
+    pub fn binds_any_erasure(&self) -> bool {
         !self.erasures.is_empty()
     }
 
     /// Record the bound formal `semantic` as declared `reified`.
-    pub(crate) fn mark_reified(&mut self, semantic: Ty) {
+    pub fn mark_reified(&mut self, semantic: Ty) {
         self.reified.insert(semantic);
     }
 
     /// Whether `semantic` is a formal declared `reified`.
-    pub(crate) fn is_reified(&self, semantic: Ty) -> bool {
+    pub fn is_reified(&self, semantic: Ty) -> bool {
         self.reified.contains(&semantic)
     }
 
     /// Whether the serialized type parameter `symbol` is bound.
-    pub(crate) fn binds(&self, symbol: &KlibIrSymbol) -> bool {
+    pub fn binds(&self, symbol: &KlibIrSymbol) -> bool {
         self.bindings.contains_key(symbol)
     }
 
-    pub(crate) fn record_bounds(&mut self, formal: Ty, bounds: Vec<Ty>) -> bool {
+    pub fn record_bounds(&mut self, formal: Ty, bounds: Vec<Ty>) -> bool {
         let TyKind::TyParam(identity, _) = formal.kind() else {
             return false;
         };
@@ -99,21 +99,16 @@ impl KlibTypeParameters {
     }
 
     /// The semantic type parameter the serialized `symbol` is bound to.
-    pub(crate) fn bound(&self, symbol: &KlibIrSymbol) -> Option<Ty> {
+    pub fn bound(&self, symbol: &KlibIrSymbol) -> Option<Ty> {
         self.bindings.get(symbol).copied()
     }
 
-    pub(crate) fn declared_bounds(&self, name: &str) -> Option<&[Ty]> {
+    pub fn declared_bounds(&self, name: &str) -> Option<&[Ty]> {
         self.bounds.get(name).map(Vec::as_slice)
     }
 
     /// Retain the identity of a directly named bound before its type is normalized.
-    pub(crate) fn record_bound_classifier(
-        &mut self,
-        arena: &KlibIrArena,
-        id: KlibIrTypeId,
-        ty: Ty,
-    ) {
+    pub fn record_bound_classifier(&mut self, arena: &KlibIrArena, id: KlibIrTypeId, ty: Ty) {
         let Some(name) = ty.non_null().kotlin_class_internal() else {
             return;
         };
@@ -129,16 +124,12 @@ impl KlibTypeParameters {
         }
     }
 
-    pub(crate) fn bound_classifier(&self, name: TypeName) -> Option<&KlibIrSignature> {
+    pub fn bound_classifier(&self, name: TypeName) -> Option<&KlibIrSignature> {
         self.bound_classifiers.get(&name)
     }
 
     /// Record the declared variance of the class formal `formal`.
-    pub(crate) fn record_variance(
-        &mut self,
-        formal: Ty,
-        variance: crate::types::TypeVariance,
-    ) -> bool {
+    pub fn record_variance(&mut self, formal: Ty, variance: crate::types::TypeVariance) -> bool {
         let TyKind::TyParam(identity, _) = formal.kind() else {
             return false;
         };
@@ -149,13 +140,13 @@ impl KlibTypeParameters {
 
     /// Name the non-public classifier `signature` as `name`. A repeated signature is a malformed
     /// declaration.
-    pub(crate) fn bind_classifier(&mut self, signature: &KlibIrSignature, name: TypeName) -> bool {
+    pub fn bind_classifier(&mut self, signature: &KlibIrSignature, name: TypeName) -> bool {
         self.classifiers.insert(signature.clone(), name).is_none()
     }
 
     /// The declared variance of the formal `name`: a class formal's recorded one, otherwise the
     /// invariance every function formal has.
-    pub(crate) fn declared_variance(&self, name: &str) -> crate::types::TypeVariance {
+    pub fn declared_variance(&self, name: &str) -> crate::types::TypeVariance {
         self.variances
             .get(name)
             .copied()
@@ -210,7 +201,7 @@ fn class_type<E: From<KlibTypeError>>(
 }
 
 /// The semantic type of the KLIB type `id`, naming only the type parameters of `parameters`.
-pub(crate) fn semantic_type(
+pub fn semantic_type(
     arena: &KlibIrArena,
     parameters: &KlibTypeParameters,
     id: KlibIrTypeId,
@@ -220,7 +211,7 @@ pub(crate) fn semantic_type(
 
 /// [`semantic_type`], also admitting a non-public class `local_class` resolves inside the library
 /// whose declaration is being normalized. `Ok(None)` refuses every other non-public classifier.
-pub(crate) fn semantic_type_in<E: From<KlibTypeError>>(
+pub fn semantic_type_in<E: From<KlibTypeError>>(
     arena: &KlibIrArena,
     parameters: &KlibTypeParameters,
     id: KlibIrTypeId,
@@ -329,7 +320,7 @@ fn function_shape(
 /// suspend function type, whose invocation also takes the continuation after those parameters.
 /// The outer shape is independent of the enclosing type-parameter bindings; full argument types are
 /// checked by `semantic_type` when the body is lowered.
-pub(crate) fn closure_type_arity(arena: &KlibIrArena, id: KlibIrTypeId) -> Option<(usize, bool)> {
+pub fn closure_type_arity(arena: &KlibIrArena, id: KlibIrTypeId) -> Option<(usize, bool)> {
     let KlibIrType::Simple {
         classifier,
         nullability,
@@ -378,7 +369,7 @@ fn type_argument<E: From<KlibTypeError>>(
 
 /// The classifier a type-use annotation constructs, when its constructor is a public declaration
 /// with a valid identity path.
-pub(crate) fn annotation_classifier(annotation: &KlibIrAnnotation) -> Option<TypeName> {
+pub fn annotation_classifier(annotation: &KlibIrAnnotation) -> Option<TypeName> {
     let symbol = &annotation.access.symbol;
     if symbol.kind != KlibIrSymbolKind::Constructor {
         return None;
@@ -393,30 +384,27 @@ pub(crate) fn annotation_classifier(annotation: &KlibIrAnnotation) -> Option<Typ
 /// The source arity of an ordinary invocation the public declaration `member` is, when its
 /// function classifier declares the Kotlin function invocation role. The member is joined to the
 /// compiler-owned declaration of its exact classifier; its role, not its name, decides.
-pub(crate) fn function_invocation_arity(member: &KlibPublicIdSignature) -> Option<usize> {
+pub fn function_invocation_arity(member: &KlibPublicIdSignature) -> Option<usize> {
     invocation_arity(member, false, false)
 }
 
 /// The source arity of a declared `SuspendFunctionN.invoke`. Common CPS lowering supplies the
 /// physical trailing continuation after this semantic call has been recorded.
-pub(crate) fn suspend_function_invocation_arity(member: &KlibPublicIdSignature) -> Option<usize> {
+pub fn suspend_function_invocation_arity(member: &KlibPublicIdSignature) -> Option<usize> {
     invocation_arity(member, false, true)
 }
 
 /// A reflective function's inherited invocation, authenticated against the same builtins
 /// declaration as its ordinary function supertype, `suspend` for a `KSuspendFunctionN`. This
 /// grants no reflection-operation support.
-pub(crate) fn reference_invocation_arity(
-    member: &KlibPublicIdSignature,
-    suspend: bool,
-) -> Option<usize> {
+pub fn reference_invocation_arity(member: &KlibPublicIdSignature, suspend: bool) -> Option<usize> {
     invocation_arity(member, true, suspend)
 }
 
 /// Whether `member` is declared by a builtin function classifier (`FunctionN`, `KFunctionN`,
 /// `SuspendFunctionN` and their reflective forms). Such a reference is a function value, never a
 /// lambda converted to a functional interface.
-pub(crate) fn is_function_classifier_member(member: &KlibPublicIdSignature) -> bool {
+pub fn is_function_classifier_member(member: &KlibPublicIdSignature) -> bool {
     let Some((_, class)) = member.declaration().segments().split_last() else {
         return false;
     };
@@ -471,7 +459,7 @@ fn invocation_arity(
 }
 
 /// Intern a package identity one signature segment at a time.
-pub(crate) fn package_name(package: &[String]) -> TypeName {
+pub fn package_name(package: &[String]) -> TypeName {
     package.iter().fold(TypeName::ROOT, |parent, segment| {
         type_name_child(parent, segment)
     })
@@ -480,9 +468,7 @@ pub(crate) fn package_name(package: &[String]) -> TypeName {
 /// Intern a classifier identity one signature segment at a time. Package segments are namespace
 /// children; declaration segments after the first are nested classifiers. No qualified spelling is
 /// rendered and parsed back into the name tree.
-pub(crate) fn classifier_name(
-    signature: &KlibPublicIdSignature,
-) -> Result<TypeName, KlibTypeError> {
+pub fn classifier_name(signature: &KlibPublicIdSignature) -> Result<TypeName, KlibTypeError> {
     declaration_name(
         signature.package().segments(),
         signature.declaration().segments(),
@@ -490,7 +476,7 @@ pub(crate) fn classifier_name(
 }
 
 /// The declaring container and own segment of the classifier `signature` names.
-pub(crate) fn classifier_declaration(
+pub fn classifier_declaration(
     signature: &KlibPublicIdSignature,
 ) -> Result<crate::types::ClassifierDeclarationName, KlibTypeError> {
     let segments = signature.declaration().segments();
@@ -517,7 +503,7 @@ pub(crate) fn classifier_declaration(
 
 /// The classifier that declares the member `member`: its signature's declaration path without the
 /// member's own segment.
-pub(crate) fn member_owner(member: &KlibPublicIdSignature) -> Result<TypeName, KlibTypeError> {
+pub fn member_owner(member: &KlibPublicIdSignature) -> Result<TypeName, KlibTypeError> {
     let (_, class) =
         member
             .declaration()

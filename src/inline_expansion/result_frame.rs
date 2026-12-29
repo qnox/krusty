@@ -7,10 +7,10 @@ use crate::types::Ty;
 /// A return an inline expansion leaves through: the `return` node, its value, and whether a nested
 /// lambda's template holds it.
 #[derive(Clone, Copy)]
-pub(crate) struct InlineReturn {
-    pub(crate) returned: ExprId,
-    pub(crate) value: Option<ExprId>,
-    pub(crate) nested: bool,
+pub struct InlineReturn {
+    pub returned: ExprId,
+    pub value: Option<ExprId>,
+    pub nested: bool,
 }
 
 /// Rewrite `root` to PRODUCE the value of its sole rewritten return, or leave it exactly as it was.
@@ -21,7 +21,7 @@ pub(crate) struct InlineReturn {
 /// way left an orphan `UnitInstance` in the arena whenever the answer turned out to be no — the
 /// block shapes were restored, but the allocation was not, so a refused optimization still shifted
 /// every expression identity after it.
-pub(crate) fn produce_sole_tail_return(
+pub fn produce_sole_tail_return(
     ir: &mut crate::ir::IrFile,
     root: ExprId,
     tail: ExprId,
@@ -131,7 +131,7 @@ fn preceding_expression_end(
 /// Record the end line of a sole tail `return`'s value. kotlinc's inliner ends the expansion on a
 /// `nop` at the line of the returned expression's last token; a value that starts on the same line
 /// shares it and needs no entry of its own.
-pub(crate) fn record_returned_result_end(ir: &mut IrFile, result: ExprId) {
+pub fn record_returned_result_end(ir: &mut IrFile, result: ExprId) {
     if let Some(line) = ir
         .end_line(result)
         .filter(|line| *line != 0 && ir.source_line(result).is_some_and(|start| start != *line))
@@ -170,7 +170,7 @@ fn tail_statement_block_chain(
 /// depth 0, or one with no checked depth, belongs to the inlined body and exits its frame; its
 /// depth is consumed. A deeper return names a declaration enclosing the frame: it stays a return,
 /// one lexical frame nearer its target.
-pub(crate) fn leaves_inline_frame(ir: &mut IrFile, returned: ExprId) -> bool {
+pub fn leaves_inline_frame(ir: &mut IrFile, returned: ExprId) -> bool {
     match ir.checked_return_depths.get(&returned).copied() {
         Some(depth) if depth > 0 => {
             ir.checked_return_depths.insert(returned, depth - 1);
@@ -186,7 +186,7 @@ pub(crate) fn leaves_inline_frame(ir: &mut IrFile, returned: ExprId) -> bool {
 /// The statements that leave inline-return frame `label` with `value`: store it as the frame's
 /// result, then `break`. A return in the frame's own body stores by the result's value index; one
 /// in a nested lambda's template names the frame instead. With no result, the value still runs.
-pub(crate) fn frame_exit(
+pub fn frame_exit(
     ir: &mut IrFile,
     label: &str,
     result: Option<u32>,

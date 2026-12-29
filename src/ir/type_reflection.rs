@@ -134,10 +134,7 @@ impl IrFile {
         }
     }
 
-    pub(crate) fn record_top_level_generic_property(
-        &mut self,
-        property: IrGenericTopLevelProperty,
-    ) {
+    pub fn record_top_level_generic_property(&mut self, property: IrGenericTopLevelProperty) {
         self.type_reflection
             .top_level_generic_properties
             .push(property);
@@ -147,7 +144,7 @@ impl IrFile {
         &self.type_reflection.top_level_generic_properties
     }
 
-    pub(crate) fn record_foreign_template_source(&mut self, function: u32, source: IrModuleSource) {
+    pub fn record_foreign_template_source(&mut self, function: u32, source: IrModuleSource) {
         self.type_reflection
             .foreign_template_sources
             .insert(function, source);
@@ -215,7 +212,7 @@ impl IrFile {
 
     /// Forget what was recorded for a lambda whose function id is `first` or later, so that a
     /// lowering rolled back to a checkpoint leaves no entry for the ids a later lowering reuses.
-    pub(crate) fn truncate_lambda_type_parameters(&mut self, first: u32) {
+    pub fn truncate_lambda_type_parameters(&mut self, first: u32) {
         self.type_reflection
             .lambda_type_parameters
             .retain(|lambda, _| *lambda < first);
@@ -224,7 +221,7 @@ impl IrFile {
             .retain(|lambda, _| *lambda < first);
     }
 
-    pub(crate) fn record_lambda_type_parameters(
+    pub fn record_lambda_type_parameters(
         &mut self,
         lambda: u32,
         type_params: Vec<IrTypeParameter>,
@@ -239,7 +236,7 @@ impl IrFile {
         );
     }
 
-    pub(crate) fn record_lambda_closure_type_parameters(
+    pub fn record_lambda_closure_type_parameters(
         &mut self,
         lambda: u32,
         type_params: Vec<IrTypeParameter>,
@@ -265,7 +262,7 @@ impl IrFile {
             .map(Vec::as_slice)
     }
 
-    pub(crate) fn record_lambda_class_provenance(
+    pub fn record_lambda_class_provenance(
         &mut self,
         lambda: u32,
         provenance: LambdaClassProvenance,

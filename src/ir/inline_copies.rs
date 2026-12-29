@@ -103,7 +103,7 @@ impl IrFile {
     }
 
     /// `expression` now holds code the call site supplied rather than the inline body's.
-    pub(crate) fn unmark_inline_copy(&mut self, expression: ExprId) {
+    pub fn unmark_inline_copy(&mut self, expression: ExprId) {
         self.inline_expansions.copies.remove(&expression);
         self.inline_expansions.provenance.remove(&expression);
         self.inline_expansions.result_boundaries.remove(&expression);
@@ -122,7 +122,7 @@ impl IrFile {
     /// that is the crossinline scope's root. The root's origin is the fact, so every copy keeps
     /// it, and `body` keeps the origin it was lowered with (an inlined call's role among them).
     /// Returns the wrapper that takes `body`'s place.
-    pub(crate) fn wrap_crossinline_body(&mut self, body: ExprId) -> ExprId {
+    pub fn wrap_crossinline_body(&mut self, body: ExprId) -> ExprId {
         let wrapper = self.add_expr(IrExpr::Block {
             stmts: Vec::new(),
             value: Some(body),
@@ -279,7 +279,7 @@ impl IrFile {
     /// Mark `binding`, which copies a local nothing writes during an inline call into a parameter
     /// declared as `parameter`, as that call's local operand. `cause` is the checked origin the
     /// argument was lowered from.
-    pub(crate) fn mark_inline_local_operand(
+    pub fn mark_inline_local_operand(
         &mut self,
         binding: ExprId,
         cause: crate::fir::OriginId,
@@ -296,7 +296,7 @@ impl IrFile {
     }
 
     /// `binding` is also the store of the parameter it binds, so it keeps storage of its own.
-    pub(crate) fn unmark_inline_local_operand(&mut self, binding: ExprId) {
+    pub fn unmark_inline_local_operand(&mut self, binding: ExprId) {
         if self.is_inline_local_operand(binding) {
             self.fir_origins.remove(&binding);
         }
@@ -325,7 +325,7 @@ impl IrFile {
         )
     }
 
-    pub(crate) fn mark_inline_result_boundary(&mut self, expression: ExprId) {
+    pub fn mark_inline_result_boundary(&mut self, expression: ExprId) {
         self.inline_expansions.result_boundaries.insert(expression);
     }
 
@@ -335,7 +335,7 @@ impl IrFile {
             .contains(&expression)
     }
 
-    pub(crate) fn retain_inline_unit_line(&mut self, expression: ExprId) {
+    pub fn retain_inline_unit_line(&mut self, expression: ExprId) {
         self.inline_expansions
             .retained_unit_lines
             .insert(expression);

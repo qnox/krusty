@@ -157,7 +157,7 @@ pub struct FirLocalClassCapture {
     /// Stable semantic identity of the closure field this capture forwards. A direct capture owns
     /// its current classifier/field coordinate; a transitive capture retains the upstream one.
     /// Common lowering uses this edge instead of joining constructor prefixes by field spelling.
-    pub(crate) capture_identity: Option<ClassCaptureIdentity>,
+    pub capture_identity: Option<ClassCaptureIdentity>,
     pub source: FirLocalClassCaptureSource,
     /// `Some` exactly when the captured value is a receiver.
     pub receiver: Option<FirCapturedReceiver>,
