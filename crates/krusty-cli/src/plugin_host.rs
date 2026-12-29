@@ -36,6 +36,8 @@ pub const FIR_STATUS_TRANSFORMER: &str =
     "org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension";
 pub const FIR_SAM_CONVERSION_TRANSFORMER: &str =
     "org.jetbrains.kotlin.fir.resolve.FirSamConversionTransformerExtension";
+pub const FIR_ASSIGN_ALTERER: &str =
+    "org.jetbrains.kotlin.fir.extensions.FirAssignExpressionAltererExtension";
 /// What a plugin's FIR extensions share; the host gives it to them itself.
 pub const FIR_SESSION_COMPONENT: &str =
     "org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent";
@@ -117,6 +119,10 @@ impl FirQueryPlugin for HostedFirQueries {
     fn sam_takes_receiver(&self, converted: &ClassName) -> Result<bool, ModuleIrRefusal> {
         self.ask(|host| host.fir_sam_takes_receiver(converted))
     }
+
+    fn alters_assignment(&self, target: &ClassName) -> Result<bool, ModuleIrRefusal> {
+        self.ask(|host| host.fir_alters_assignment(target))
+    }
 }
 
 /// Whether `loaded` has FIR extensions the frontend runs, which takes the session before analysis.
@@ -187,6 +193,7 @@ pub fn validate_loaded_plugins(loaded: &[LoadedPlugin]) -> Result<(), String> {
                 FIR_ADDITIONAL_CHECKERS,
                 FIR_STATUS_TRANSFORMER,
                 FIR_SAM_CONVERSION_TRANSFORMER,
+                FIR_ASSIGN_ALTERER,
                 FIR_SESSION_COMPONENT,
             ]
             .contains(&ext.as_str())
@@ -229,10 +236,9 @@ fn transforms_statuses(plugin: &LoadedPlugin) -> bool {
 }
 
 fn answers_queries(plugin: &LoadedPlugin) -> bool {
-    plugin
-        .fir_extensions
-        .iter()
-        .any(|(extension, _)| extension == FIR_SAM_CONVERSION_TRANSFORMER)
+    plugin.fir_extensions.iter().any(|(extension, _)| {
+        extension == FIR_SAM_CONVERSION_TRANSFORMER || extension == FIR_ASSIGN_ALTERER
+    })
 }
 
 /// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules,

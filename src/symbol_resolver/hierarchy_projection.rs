@@ -357,17 +357,28 @@ impl super::SymbolResolver<'_> {
     /// of `assign`: the class of `ty`, or one of its supertypes, carries one of the compilation's
     /// assignment annotations.
     pub(crate) fn supports_assignment_overloading(&self, ty: Ty) -> bool {
-        let annotations = &self.src.annotation_conventions().assignment;
-        !annotations.is_empty()
-            && receiver_hierarchy(&self.src, ty.non_null())
-                .into_iter()
-                .filter_map(|(applied, _)| self.src.classifier(applied.obj_internal()?))
-                .any(|classifier| {
-                    classifier
-                        .annotations
-                        .iter()
-                        .any(|annotation| annotations.contains(&annotation.annotation))
+        let conventions = self.src.annotation_conventions();
+        // A hosted alterer is asked about the value's class, and walks its supertypes itself. A
+        // type parameter has no class, as in kotlinc.
+        let class = ty.non_null();
+        let hosted = conventions.hosted.as_ref().is_some_and(|queries| {
+            !class.is_ty_param()
+                && class.kotlin_class_internal().is_some_and(|class| {
+                    queries.alters_assignment(&crate::plugin_ir::types::class_name(class))
                 })
+        });
+        let annotations = &conventions.assignment;
+        hosted
+            || !annotations.is_empty()
+                && receiver_hierarchy(&self.src, ty.non_null())
+                    .into_iter()
+                    .filter_map(|(applied, _)| self.src.classifier(applied.obj_internal()?))
+                    .any(|classifier| {
+                        classifier
+                            .annotations
+                            .iter()
+                            .any(|annotation| annotations.contains(&annotation.annotation))
+                    })
     }
 }
 

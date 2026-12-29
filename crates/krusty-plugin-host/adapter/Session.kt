@@ -83,14 +83,17 @@ private class Session(private val resources: Disposable, val request: SessionReq
     /** Whether the module's IR is built: a session builds one module, as a compilation does. */
     var generated = false
 
-    /** The source session [openQuerySession] opened, and what it holds. */
-    var queries: Pair<FirSession, Disposable>? = null
+    /** The source session [openQuerySession] opened. */
+    var queries: QuerySession? = null
 
     fun close() {
-        queries?.let { Disposer.dispose(it.second) }
+        queries?.let { Disposer.dispose(it.resources) }
         Disposer.dispose(resources)
     }
 }
+
+/** A source session with the sent declarations in it, and [classes], which built them. */
+internal class QuerySession(val session: FirSession, val classes: Classes, val resources: Disposable)
 
 /** The open session. A host serves one compilation at a time. */
 private var session: Session? = null
@@ -266,8 +269,9 @@ internal fun openQuerySession(module: ModuleHeaders, registrars: List<FirExtensi
     val resources = Disposer.newDisposable("krusty plugin host query session")
     try {
         val source = inPipeline(open.request, resources) { frontend(registrars).frontendOutput.outputs.single().session }
-        addSources(module, Classes(module.classes, source.moduleData), source)
-        open.queries = source to resources
+        val classes = Classes(module.classes, source.moduleData)
+        addSources(module, classes, source)
+        open.queries = QuerySession(source, classes, resources)
     } catch (error: Throwable) {
         Disposer.dispose(resources)
         throw error
@@ -275,8 +279,8 @@ internal fun openQuerySession(module: ModuleHeaders, registrars: List<FirExtensi
 }
 
 /** The session [openQuerySession] opened. */
-internal fun querySession(): FirSession =
-    session?.queries?.first ?: throw Refused("the session's sources are not recorded")
+internal fun querySession(): QuerySession =
+    session?.queries ?: throw Refused("the session's sources are not recorded")
 
 /** Ends the open session, if one is open. */
 internal fun closeSession() {

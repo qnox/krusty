@@ -19,7 +19,7 @@ use crate::session::SessionRequest;
 mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 25;
+pub(crate) const PROTOCOL: u32 = 26;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -46,6 +46,8 @@ const FIR_SOURCES: u8 = 21;
 const FIR_SOURCES_OPENED: u8 = 22;
 const FIR_SAM: u8 = 23;
 const FIR_SAM_ANSWER: u8 = 24;
+const FIR_ASSIGN: u8 = 25;
+const FIR_ASSIGN_ANSWER: u8 = 26;
 
 /// A frame larger than this is a broken stream, not a message.
 const MAX_FRAME: u32 = 1 << 30;
@@ -84,6 +86,7 @@ pub(crate) enum Request<'a> {
     FirGenerate(&'a ModuleHeaders),
     FirSources(&'a ModuleHeaders),
     FirSam(&'a ClassName),
+    FirAssign(&'a ClassName),
     /// Read a script template's definition from its compilation configuration.
     ScriptDefinition {
         classpath: &'a [String],
@@ -107,6 +110,7 @@ pub(crate) enum Reply {
     FirGenerated(GeneratedDeclarations),
     FirSourcesOpened,
     FirSamAnswer(bool),
+    FirAssignAnswer(bool),
     ScriptDefined(ScriptTemplateDefinition),
     /// The request failed in the host; the message says why, as kotlinc would.
     Failed(String),
@@ -190,6 +194,10 @@ pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Resu
             payload.push(FIR_SAM);
             put_class_name(&mut payload, converted);
         }
+        Request::FirAssign(target) => {
+            payload.push(FIR_ASSIGN);
+            put_class_name(&mut payload, target);
+        }
         Request::ScriptDefinition {
             classpath,
             template,
@@ -244,6 +252,7 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
         FIR_GENERATED => Ok(Reply::FirGenerated(fir::read_generated(&mut payload)?)),
         FIR_SOURCES_OPENED => Ok(Reply::FirSourcesOpened),
         FIR_SAM_ANSWER => Ok(Reply::FirSamAnswer(payload.byte()? != 0)),
+        FIR_ASSIGN_ANSWER => Ok(Reply::FirAssignAnswer(payload.byte()? != 0)),
         SCRIPT_DEFINED => Ok(Reply::ScriptDefined(ScriptTemplateDefinition {
             file_extension: payload.string()?,
             base_class: if payload.byte()? != 0 {

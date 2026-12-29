@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 25
+const val PROTOCOL = 26
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -61,6 +61,8 @@ private const val FIR_SOURCES = 21
 private const val FIR_SOURCES_OPENED = 22
 private const val FIR_SAM = 23
 private const val FIR_SAM_ANSWER = 24
+private const val FIR_ASSIGN = 25
+private const val FIR_ASSIGN_ANSWER = 26
 
 /**
  * Serves requests until krusty asks it to stop or closes stdin. Either way the JVM exits at once:
@@ -164,7 +166,12 @@ private fun serve() {
             }
             FIR_SAM -> {
                 val converted = request.readClassName()
-                val reply = answer { FirSamAnswer(samTakesReceiver(querySession(), converted.classId)) }
+                val reply = answer { FirSamAnswer(samTakesReceiver(querySession().session, converted.classId)) }
+                send(frames) { reply.write(this) }
+            }
+            FIR_ASSIGN -> {
+                val type = request.readClassName()
+                val reply = answer { FirAssignAnswer(altersAssignment(querySession(), type)) }
                 send(frames) { reply.write(this) }
             }
             SCRIPT_DEFINITION -> {
@@ -252,6 +259,13 @@ private class FirSamAnswer(val takesReceiver: Boolean) : Reply {
     override fun write(out: DataOutputStream) {
         out.writeByte(FIR_SAM_ANSWER)
         out.writeBoolean(takesReceiver)
+    }
+}
+
+private class FirAssignAnswer(val alters: Boolean) : Reply {
+    override fun write(out: DataOutputStream) {
+        out.writeByte(FIR_ASSIGN_ANSWER)
+        out.writeBoolean(alters)
     }
 }
 
