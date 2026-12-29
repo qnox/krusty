@@ -611,6 +611,13 @@ impl Checker<'_> {
         iterable_ty: Ty,
     ) -> Result<Option<Ty>, ()> {
         let diagnose = statement.is_some();
+        // `iterator()` is a member call on the iterable: a smart-cast value dispatches it through
+        // the constituent of its intersection that a call `iterable.iterator()` would.
+        let iterable_ty = match self.flow_intersection_member_receiver(scope, iterable, "iterator")
+        {
+            Some(projected) => self.project_receiver_view(iterable, projected),
+            None => iterable_ty,
+        };
         let Some(mut target) = self.iterator_protocol_target(
             scope,
             statement,

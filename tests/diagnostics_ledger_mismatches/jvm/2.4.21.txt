@@ -4624,8 +4624,6 @@ compiler/testData/diagnostics/tests/smartCasts/loops/useInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/whenReturnInsideWhileTrue.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/whileTrue.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/whileTrueReturn.kt
-compiler/testData/diagnostics/tests/smartCasts/multipleResolvedCalls.kt
-compiler/testData/diagnostics/tests/smartCasts/multipleResolvedCallsOld.kt
 compiler/testData/diagnostics/tests/smartCasts/noErrorCheckForPackageLevelVal.kt
 compiler/testData/diagnostics/tests/smartCasts/noSmartcastForNonFinalMembersFromJava.kt
 compiler/testData/diagnostics/tests/smartCasts/notNullorNotNull.kt

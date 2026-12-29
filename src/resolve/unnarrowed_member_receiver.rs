@@ -189,6 +189,50 @@ impl Checker<'_> {
         }
     }
 
+    /// A value whose smart cast only adds a type beside its declared one, destructured through
+    /// components the declared type already has, is read at that declared type: kotlinc keeps no
+    /// cast and no temporary for it. A cast to a subtype still narrows the value itself.
+    pub(super) fn record_unnarrowed_destructure_source(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (initializer, actual): (ExprId, Ty),
+        components: &[super::ResolvedCall],
+    ) {
+        if self
+            .receiver_intersection_view(scope, initializer)
+            .is_none()
+        {
+            return;
+        }
+        let Some(path) = self.unnarrowed_read_path(initializer, false) else {
+            return;
+        };
+        let Some(declared) = StablePathRead::new(self)
+            .declared_ty(scope, &path)
+            .filter(|declared| !declared.is_nullable() && !components.is_empty())
+        else {
+            return;
+        };
+        let source = self.fed_source();
+        let declared_has_all = components.iter().all(|component| match component {
+            super::ResolvedCall::Member(member) => {
+                self.receiver_is_assignable(declared, member.receiver)
+            }
+            super::ResolvedCall::Extension(call) => {
+                call.callable.params.first().is_some_and(|&receiver| {
+                    crate::symbol_resolver::ReceiverMro::new(&source, declared)
+                        .binding_receiver(&source, receiver)
+                        .is_some()
+                })
+            }
+            _ => false,
+        });
+        drop(source);
+        if declared_has_all {
+            self.record_unnarrowed_argument(scope, initializer, actual, declared);
+        }
+    }
+
     /// The declared type of a smart-cast stable value that is the branch of a conditional whose
     /// expectation a declaration's result gave (a return type): kotlinc reads such
     /// a branch at its declared type when the expectation accepts it, where a call argument keeps
