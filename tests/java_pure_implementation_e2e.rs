@@ -233,3 +233,46 @@ fn the_concurrent_maps_keep_their_flexible_concurrent_map_edge_when_the_feature_
     assert_eq!(krusty, kotlinc);
     assert_eq!(kotlinc, FLEXIBLE_EDGE_ERRORS);
 }
+
+/// A factory whose result has this call's type variables as flexible arguments.
+const FLEXIBLE_FACTORY_JAVA: &[(&str, &str)] = &[(
+    "Maps.java",
+    "public class Maps {\n\
+     \x20   public static <K, V> java.util.HashMap<K, V> hash(K key, V value) { return null; }\n\
+     }\n",
+)];
+
+/// `HashMap<K!, V!>.putAll` overrides `MutableMap.putAll` through a pure implementation, and its
+/// arguments keep the flexibility the receiver bound them with: a plain `Map<K, V>` fits, and a
+/// mismatch names the flexible parameter.
+const FLEXIBLE_RECEIVER_SOURCE: &str =
+    "fun <K, V> copy(key: K, value: V, map: Map<K, V>, mutable: MutableMap<K, V>) {
+    Maps.hash(key, value).putAll(map)
+    Maps.hash(key, value).putAll(mutable)
+    Maps.hash(key, value).putAll(value)
+}
+";
+
+#[test]
+fn a_pure_implementation_keeps_the_flexibility_its_receiver_bound() {
+    let java: Vec<(String, String)> = FLEXIBLE_FACTORY_JAVA
+        .iter()
+        .map(|(name, body)| (name.to_string(), body.to_string()))
+        .collect();
+    let (library, _) = common::javac_compile(&java, &[]).expect("javac compiles the factory");
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Use.kt", FLEXIBLE_RECEIVER_SOURCE)],
+        std::slice::from_ref(&library),
+        &["-no-reflect".to_string()],
+    );
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let krusty = render(common::compiler_errors(&krusty_output));
+    let kotlinc = render(common::compiler_errors(&result.reference_stderr));
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(
+        kotlinc,
+        [
+            "Use.kt:4:34: argument type mismatch: actual type is 'V (of fun <K, V> copy)', but 'Map<out K! (of fun <K, V> copy), out V! (of fun <K, V> copy)>' was expected."
+        ]
+    );
+}

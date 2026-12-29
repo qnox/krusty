@@ -67,3 +67,32 @@ fn java_collection_face_rejections_match_kotlinc() {
          fun setSize(v: java.util.Set<String>) = v.size()\n",
     );
 }
+
+/// `Hashtable.size()` stays a function for `Dictionary.size()`'s sake, and the property `Map.size`
+/// still hides it from a call on the Java class.
+#[test]
+fn a_size_method_over_a_java_superclass_is_still_hidden_by_the_property() {
+    assert_same_diagnostics(
+        "HashtableSize.kt",
+        "fun a(p: java.util.Properties): Int = p.size() + p.size\n\
+         fun b(p: java.util.Hashtable<String, String>): Int = p.size() + p.size\n",
+    );
+}
+
+/// kotlinc lists the members a class inherits for the `Map` properties where their Kotlin names
+/// first appear among the callable names of its Java superclass chain, not grouped by whether the
+/// Java method keeps the property's name: `Properties` writes `size`, `keys`, `values`, `entries`
+/// because `Hashtable.keys()` is already a name before `values`, and `Provider` writes `values`,
+/// `keys`, `size`, `entries` because its own `values()` and `keys()` come before the `size()` it
+/// inherits.
+#[test]
+fn inherited_map_property_members_follow_the_callable_names_of_the_chain() {
+    common::assert_classes_identical_to_kotlinc(
+        "MapPropertyMemberOrder",
+        "class Props : java.util.Properties()\n\
+         class Prov : java.security.Provider(\"P\", 1.0, \"\")\n\
+         abstract class Abstract : AbstractMap<String, String>()\n\
+         class Hash : java.util.HashMap<String, String>()\n",
+        &["Props", "Prov", "Abstract", "Hash"],
+    );
+}
