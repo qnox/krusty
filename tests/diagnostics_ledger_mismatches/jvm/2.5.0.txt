@@ -2955,7 +2955,6 @@ compiler/testData/diagnostics/tests/integerLiterals/IltAsExtensionReceiver.kt
 compiler/testData/diagnostics/tests/integerLiterals/complexMapping.kt
 compiler/testData/diagnostics/tests/integerLiterals/constantUnaryOperators.kt
 compiler/testData/diagnostics/tests/integerLiterals/intToLongConversion.kt
-compiler/testData/diagnostics/tests/integerLiterals/literalsInInference.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Huge.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Small.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Useful1.kt
