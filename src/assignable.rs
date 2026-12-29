@@ -727,7 +727,19 @@ fn obj_assignable(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup: 
                 .unwrap_or(crate::types::TypeVariance::Invariant)
             {
                 crate::types::TypeVariance::Out => assignable_inner(cx, oracle, a, p),
-                crate::types::TypeVariance::In => assignable_inner(cx, oracle, p, a),
+                // A contravariant parameter admits the written argument only below the source's:
+                // a star or `out` source argument is `in Nothing`, which only `Nothing` fits
+                // (`Comparable<*>` is no `Comparable<String>`).
+                crate::types::TypeVariance::In => {
+                    if matches!(
+                        a.kind(),
+                        TyKind::StarProjection(_) | TyKind::OutProjection(_)
+                    ) {
+                        p == Ty::Nothing
+                    } else {
+                        assignable_inner(cx, oracle, p, a)
+                    }
+                }
                 crate::types::TypeVariance::Invariant => match a.kind() {
                     // `A<in X>` captures its argument as `C` with lower bound `X` and the
                     // parameter's declared upper bounds. kotlinc compares that captured type for
