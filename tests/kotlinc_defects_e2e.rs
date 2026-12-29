@@ -378,6 +378,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::AliasSamConstructorSkipsInferredBound => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/aliasSamConstructorSkipsInferredBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("failed to link".to_string()),
+            fixed: Outcome::Rejected,
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::JvmContextualReferenceBindingSeveralValuesCrashes => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/contextualReferenceBindsSeveralValues.kt"),

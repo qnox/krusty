@@ -41,5 +41,14 @@ fun box(): String {
     if (same().map("y") != "y!") return "fail 9"
     if (held().measure("four") != 4) return "fail 10"
     if (TextHolder { it.length }.measure("ab") != 2) return "fail 11"
+    if (numbered().get() + 1 != 8) return "fail 12"
     return "OK"
 }
+
+fun interface Numbered<T : Number> {
+    fun get(): T
+}
+
+typealias Numbers<E> = Numbered<E>
+
+fun numbered() = Numbers { 7 }

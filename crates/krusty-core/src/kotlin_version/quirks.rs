@@ -516,6 +516,15 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A `fun interface` constructed through a generic `typealias` does not check an inferred
+    /// alias argument against the interface parameter's bound, so `Alias { "text" }` compiles for
+    /// `typealias Alias<E> = Numbered<E>` over `Numbered<T : Number>` and fails to link at runtime.
+    AliasSamConstructorSkipsInferredBound {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// The JVM backend of kotlinc 2.4 cannot lower a callable reference that binds more than one
     /// value into its carrier: two or more context arguments, or a bound receiver together with a
     /// context argument. `FunctionReferenceLowering` and `PropertyReferenceLowering` fail with an

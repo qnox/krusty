@@ -79,7 +79,8 @@ impl Checker<'_> {
                 .get(&call)
                 .map(|signature| signature.formals.as_slice())
                 .unwrap_or_default();
-            sam_constructors::SamAliasApplication::new(application, formals)
+            let reference = &self.file.language.reference;
+            sam_constructors::SamAliasApplication::new(application, formals, reference)
         });
         let contextual = expected
             .filter(|_| alias.is_none())

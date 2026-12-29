@@ -5,6 +5,7 @@
 //! interface type. This module owns that inference boundary so ordinary constructor argument mapping
 //! never has to approximate it.
 
+use crate::kotlin_version::{Quirk, ReferenceProfile};
 use crate::libraries::{GenericReturnPolicy, GenericSig};
 use crate::symbol_resolver::{
     generic_bindings_satisfy_bounds, ty_subst_keep_unbound, unify_ty_from_symbols, GSigBinds,
@@ -35,10 +36,17 @@ pub(super) struct SamAliasApplication {
     pub application: Ty,
     /// The alias formals neither written arguments nor an expected type fixed.
     pub open: Vec<crate::types::TyParamName>,
+    /// Whether an open formal takes the bound of the interface parameter it stands for, which
+    /// kotlinc leaves unchecked ([`Quirk::AliasSamConstructorSkipsInferredBound`]).
+    bounded: bool,
 }
 
 impl SamAliasApplication {
-    pub(super) fn new(application: Ty, formals: &[crate::types::TyParamName]) -> Self {
+    pub(super) fn new(
+        application: Ty,
+        formals: &[crate::types::TyParamName],
+        reference: &ReferenceProfile,
+    ) -> Self {
         let open = formals
             .iter()
             .copied()
@@ -47,7 +55,27 @@ impl SamAliasApplication {
                 crate::types::ty_subst_formals(application, &[*formal], &bound) != application
             })
             .collect();
-        Self { application, open }
+        let bounded = !reference.has(Quirk::AliasSamConstructorSkipsInferredBound);
+        Self {
+            application,
+            open,
+            bounded,
+        }
+    }
+
+    fn open_formal_bounds(&self, classifier_bounds: &[Vec<Ty>]) -> Vec<Vec<Ty>> {
+        let arguments = self.application.type_args();
+        self.open
+            .iter()
+            .map(|&formal| {
+                arguments
+                    .iter()
+                    .zip(classifier_bounds)
+                    .filter(|(argument, _)| argument.ty_param_name() == Some(formal.as_str()))
+                    .flat_map(|(_, bounds)| bounds.iter().copied())
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -445,8 +473,16 @@ fn infer_application(
 
     let classifier = source.classifier(signature.internal)?;
     let (formals, formal_bounds, variances) = match alias {
-        // An alias formal declares no bound and no variance.
-        Some(alias) => (alias.open.clone(), Vec::new(), Vec::new()),
+        // An alias formal declares no bound and no variance. Where the alias hands it straight to
+        // the interface, it can take the bounds of the parameter it stands for.
+        Some(alias) => (
+            alias.open.clone(),
+            alias
+                .bounded
+                .then(|| alias.open_formal_bounds(&classifier.type_param_bounds))
+                .unwrap_or_default(),
+            Vec::new(),
+        ),
         None => (
             crate::types::TyParamName::all(&classifier.type_params),
             classifier.type_param_bounds.clone(),

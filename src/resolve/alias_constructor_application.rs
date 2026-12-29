@@ -140,17 +140,10 @@ impl Checker<'_> {
         {
             return Some(applied);
         }
-        let fixed = arguments
-            .iter()
-            .map(|&argument| {
-                if ty_mentions_param(argument, open) {
-                    Ty::Error
-                } else {
-                    argument
-                }
-            })
-            .collect::<Vec<_>>();
-        Some(Ty::obj_args_name(owner, &fixed))
+        Some(Ty::obj_args_name(
+            owner,
+            &alias_classifier_arguments(open, applied),
+        ))
     }
 
     /// An alias whose import rung is above every imported class of `name`.
@@ -208,12 +201,14 @@ impl Checker<'_> {
 
 /// The type arguments an alias expansion gives its classifier. One that still mentions an alias
 /// formal is left to the call, which `Ty::Error` states as an `_` placeholder does.
-pub(super) fn alias_classifier_arguments(formals: &[String], expansion: Ty) -> Vec<Ty> {
-    let open = crate::types::TyParamName::all(formals);
+pub(super) fn alias_classifier_arguments(
+    open: &[crate::types::TyParamName],
+    expansion: Ty,
+) -> Vec<Ty> {
     expansion
         .type_args()
         .iter()
-        .map(|&argument| match ty_mentions_param(argument, &open) {
+        .map(|&argument| match ty_mentions_param(argument, open) {
             true => Ty::Error,
             false => argument,
         })

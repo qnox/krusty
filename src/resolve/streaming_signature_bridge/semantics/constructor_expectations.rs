@@ -98,7 +98,10 @@ impl ProductionSignatureSemantics<'_> {
             .and_then(|selected| {
                 AppliedSourceAlias::selected(selected.alias.as_ref(), type_arguments)
             })
-            .map(|alias| alias_classifier_arguments(&alias.formals, alias.expansion));
+            .map(|alias| {
+                let formals = crate::types::TyParamName::all(&alias.formals);
+                alias_classifier_arguments(&formals, alias.expansion)
+            });
         let type_arguments = alias.as_deref().unwrap_or(type_arguments);
         let (parameters, slots) = self.with_resolver(scope, |resolver| {
             let source_probes = arguments
