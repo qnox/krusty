@@ -698,11 +698,18 @@ impl Emitter<'_> {
             // operand's, it sits between the temporary's store and its first load, which keeps
             // the pair from folding.
             let cast_line = self.ir.source_line(expression).filter(|&line| {
-                line != 0
+                check == NonNullCastCheck::Temporary
+                    && line != 0
                     && code
                         .current_line()
                         .is_some_and(|current| current != line as u16)
             });
+            // Otherwise the check is kotlinc's `checkNotNull` call over the operand: it marks the
+            // cast's line where it starts, which an inlined operand's body ahead of it has left
+            // behind.
+            if cast_line.is_none() {
+                self.mark_line_before_operands(expression, code);
+            }
             let kept_temporary = (check == NonNullCastCheck::Temporary
                 && (self.keeps_marked_body || cast_line.is_some()))
             .then(|| {
