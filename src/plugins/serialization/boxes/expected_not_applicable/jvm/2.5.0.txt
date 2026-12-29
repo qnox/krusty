@@ -1,0 +1,8 @@
+# Kotlin 2.5.0 serialization box cases that be not-applicable on jvm, relative to
+# the upstream corpus directory. Later releases with no file of their own read this one.
+# Regenerate with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local run.
+excludedFromExport.kt
+excludedFromFileExport.kt
+expectActual.kt
+multimoduleInheritanceJs.kt
+multimoduleInheritanceJsGeneric.kt
