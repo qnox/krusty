@@ -864,6 +864,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "krusty-canonical-derive"
+version = "0.0.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "krusty-cli"
 version = "0.0.1"
 dependencies = [
@@ -897,6 +906,7 @@ name = "krusty-core"
 version = "0.0.1"
 dependencies = [
  "ahash",
+ "krusty-canonical-derive",
  "unicode-general-category",
 ]
 

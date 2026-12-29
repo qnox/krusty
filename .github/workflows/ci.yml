@@ -148,6 +148,9 @@ jobs:
       - name: no unlisted binary files
         id: binary_files
         run: scripts/check-binary-files.sh
+      - name: outside code is listed in the third-party notices
+        id: third_party_notices
+        run: python3 scripts/check-third-party-notices.py
       # The pin rules live in the script, which scripts/smoke.sh runs too.
       - name: actions are pinned to a commit
         id: action_pins

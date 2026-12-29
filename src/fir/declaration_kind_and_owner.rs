@@ -37,7 +37,7 @@ impl ResolvedModuleIndex {
     /// root that body published. A hoisted local classifier is the one declaration whose anchor
     /// is cut under the place it was hoisted to, so its resolved owner may differ from it; any
     /// other declaration that both records give an owner has the same owner in both.
-    pub(crate) fn declaration_owner(&self, declaration: DeclarationId) -> Option<DeclarationId> {
+    pub fn declaration_owner(&self, declaration: DeclarationId) -> Option<DeclarationId> {
         let resolved = self
             .declaration_header(declaration)
             .and_then(|header| header.owner);

@@ -78,6 +78,33 @@ impl IrRangeRuntime {
             .map(|widening| &widening.function)
     }
 
+    /// The member functions among the selections: the ones a target may run a builtin class's own
+    /// override of.
+    pub fn member_callables(&self) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
+        self.comparable_compare_to
+            .iter()
+            .chain(
+                self.unsigned_widenings
+                    .iter()
+                    .map(|widening| &widening.function),
+            )
+            .map(|function| function.function)
+    }
+
+    /// The member properties among the selections.
+    pub fn member_properties(&self) -> impl Iterator<Item = crate::fir::ExternalPropertyId> + '_ {
+        self.collection_size
+            .iter()
+            .chain(&self.char_sequence_length)
+            .chain(self.unsigned_array_sizes.iter().map(|(_, size)| size))
+            .chain(
+                self.range_bounds
+                    .iter()
+                    .flat_map(|(_, bounds)| [&bounds.first, &bounds.last]),
+            )
+            .map(|property| property.property)
+    }
+
     /// The selected bound members of the range class `class`.
     pub fn range_bounds(&self, class: crate::types::TypeName) -> Option<IrRangeBounds> {
         self.range_bounds

@@ -22,6 +22,7 @@ pub mod classifier_facts;
 pub mod compilation_target;
 pub mod conformance;
 pub(crate) mod numeric_class;
+pub use krusty_core::canonical;
 pub(crate) use krusty_core::context_parameters;
 pub mod contracts;
 mod declaration_validation;

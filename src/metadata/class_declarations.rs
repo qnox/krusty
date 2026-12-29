@@ -1774,14 +1774,6 @@ fn declared_supertypes(
 ) {
     let superclass = c.superclass;
     let any = crate::types::wk::any();
-    let class_spellings = ir
-        .class_declared_spellings
-        .get(&c.fq_name_id())
-        .cloned()
-        .unwrap_or_default();
-    // A superclass that names a `typealias` of `kotlin/Any` still occupies the superclass slot:
-    // the spelling is the only evidence source declared it.
-    let declares_superclass = superclass != any || !class_spellings.superclass.is_none();
     let mut supertypes = ir
         .class_signature(&c.fq_name())
         .filter(|signature| !signature.supers.is_empty())
@@ -1791,7 +1783,9 @@ fn declared_supertypes(
     // `kotlin/Any` when none was declared. The record lists only the supertypes source DECLARED,
     // so drop that implicit `Any`; leaving it in shows every consumer a supertype the declaration
     // never wrote. Both shapes then agree: a superclass slot exists exactly when one was declared.
-    if !declares_superclass
+    let superclass_position = ir.class_superclass_positions.get(&c.fq_name_id());
+    let has_declared_superclass = superclass != any || superclass_position.is_some();
+    if superclass == any
         && supertypes
             .first()
             .is_some_and(|first| matches!(first.kind(), TyKind::Obj(n, _) if n == any))
@@ -1799,18 +1793,25 @@ fn declared_supertypes(
         supertypes.remove(0);
     }
     if supertypes.is_empty() {
-        if declares_superclass {
+        if superclass != any {
             supertypes.push(Ty::obj_name(superclass));
         }
         supertypes.extend(c.interfaces.iter_ids().map(Ty::obj_name));
     }
+    // A written `kotlin/Any` is listed like any other declared superclass.
+    if superclass == any && superclass_position.is_some() {
+        supertypes.insert(0, Ty::obj_name(any));
+    }
     // The header's spellings have to follow the same shape, or every abbreviation lands on the
     // neighbouring supertype.
-    let has_declared_superclass = declares_superclass;
+    let class_spellings = ir
+        .class_declared_spellings
+        .get(&c.fq_name_id())
+        .cloned()
+        .unwrap_or_default();
     let mut supertype_spellings = class_spellings.supertype_spellings(has_declared_superclass);
     // Both lists lead with the superclass; the record lists it where the source wrote it.
-    let superclass_position = ir.class_superclass_positions.get(&c.fq_name_id());
-    if let Some(position) = superclass_position.filter(|_| has_declared_superclass) {
+    if let Some(position) = superclass_position {
         let position = *position as usize;
         // An interface without a spelling has no entry yet; it must not shift the superclass's.
         if supertype_spellings.len() <= position {

@@ -300,15 +300,7 @@ impl JvmLibraries {
                 ..FunctionInfo::plain(FnKind::Extension, Some(receiver), callable)
             });
             self.publish_function_deprecation(overloads.last_mut(), mf.deprecation());
-            let common = &self.common_expectations;
-            normalize_tail(
-                &self.cp,
-                common,
-                namespace,
-                name,
-                compiler_stdlib,
-                overloads,
-            );
+            normalize_tail(&self.cp, namespace, name, compiler_stdlib, overloads);
         }
     }
 

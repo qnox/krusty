@@ -108,6 +108,14 @@ fn superclass_slot(
 }
 
 impl ResolvedClassifierHeader {
+    /// Whether the source names the superclass, rather than the declaration kind implying it.
+    pub fn writes_superclass(&self) -> bool {
+        self.superclass.is_some()
+            && self.checked_parents.as_ref().is_some_and(|parents| {
+                parents.explicit_superclass.is_some() || parents.listed_superclass.is_some()
+            })
+    }
+
     /// The interfaces the declaration lists before its superclass.
     pub fn interfaces_written_before_superclass(&self) -> &[ResolvedTy] {
         &self.interfaces[..self.interfaces_before_superclass as usize]

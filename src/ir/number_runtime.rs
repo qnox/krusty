@@ -26,6 +26,13 @@ pub struct NumberConversion {
 }
 
 impl IrNumberRuntime {
+    /// Every selected conversion.
+    pub fn member_callables(&self) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
+        self.conversions
+            .iter()
+            .map(|conversion| conversion.function.function)
+    }
+
     /// The selected `Number` member that converts to the numeric `target`.
     pub fn conversion(&self, target: Ty) -> Option<&IrRuntimeFunction> {
         self.conversions
