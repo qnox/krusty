@@ -42,12 +42,25 @@ enum Outcome {
     Rejected,
     /// `box()`'s answer.
     Answer(String),
+    /// `box()`'s answer on the JVM, and its answer on every other platform.
+    JvmOrElse(&'static str, &'static str),
     /// The program dies of a signal instead of answering.
     Signal(i32),
     /// The Kotlin/Wasm program traps instead of answering.
     Trap,
     /// The Kotlin/Wasm program ends with an uncaught Kotlin exception instead of answering.
     Uncaught,
+}
+
+impl Outcome {
+    /// The outcome on `platform`.
+    fn on(&self, platform: KotlincPlatform) -> Outcome {
+        match (self, platform) {
+            (Outcome::JvmOrElse(jvm, _), KotlincPlatform::Jvm) => Outcome::Answer((*jvm).into()),
+            (Outcome::JvmOrElse(_, other), _) => Outcome::Answer((*other).into()),
+            _ => self.clone(),
+        }
+    }
 }
 
 /// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
@@ -383,7 +396,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: include_str!("kotlinc_defects/aliasSamConstructorSkipsInferredBound.kt"),
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("failed to link".to_string()),
+            with_defect: Outcome::JvmOrElse("failed to link", "accepted"),
             fixed: Outcome::Rejected,
             wasm: None,
             otherwise: &[],
@@ -1332,7 +1345,7 @@ fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
             if let Some(outcome) = kotlinc_outcome(platform, &defect) {
                 assert_eq!(
                     outcome,
-                    reference,
+                    reference.on(platform),
                     "{quirk:?} on {platform:?} kotlinc {}",
                     environment_release()
                 );
@@ -1346,7 +1359,7 @@ fn krusty_reproduces_each_defect_by_default() {
     for (quirk, defect, reference) in defects() {
         for &platform in quirk.platforms() {
             if let Some(outcome) = krusty_outcome(platform, &defect, &[]) {
-                assert_eq!(outcome, reference, "{quirk:?} on {platform:?}");
+                assert_eq!(outcome, reference.on(platform), "{quirk:?} on {platform:?}");
             }
         }
     }
@@ -1403,7 +1416,11 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
                 }
             }
             if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
-                assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
+                assert_eq!(
+                    outcome,
+                    reference.on(platform),
+                    "{quirk:?} on {platform:?} {other}"
+                );
             }
         }
     }
