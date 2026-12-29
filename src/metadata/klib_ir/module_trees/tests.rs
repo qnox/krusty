@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::super::tree_decoding::class_scan::DeclaredClass;
 use super::*;
 use crate::klib::KlibArchive;
 
@@ -133,4 +134,96 @@ fn a_function_of_the_fixture_without_defaults_is_answered_from_the_structure() {
         0,
         "the answer comes from the structure"
     );
+}
+
+/// The class scan follows the decoder's fields on its own, so it is held to the full decode of
+/// every declaration of both components of a real stdlib.
+#[test]
+fn the_class_scan_finds_the_classes_every_decoded_tree_declares() {
+    let Some(path) =
+        crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::Native)
+    else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native stdlib KLIB is provisioned"
+        );
+        return;
+    };
+    let archive = KlibArchive::open(&path).expect("the Native stdlib opens");
+    let components = [
+        ("ordinary", open_declaration_trees(&archive)),
+        (
+            "prepared inline",
+            open_inlinable_declaration_trees_where(&archive, |_| true),
+        ),
+    ];
+    for (component, module) in components {
+        let module = module.expect("the component indexes");
+        let source = module.source.as_ref().expect("an opened module has tables");
+        let mut found = 0;
+        for (index, slot) in module.slots.iter().enumerate() {
+            let bytes = source
+                .declaration(slot.file, slot.declaration)
+                .expect("the declaration was indexed from these tables");
+            let mut scanned = source
+                .with_file(slot.file, |tables| declared_classes(tables, bytes))
+                .expect("the declaration scans");
+            let tree = module.tree(index).expect("the declaration decodes");
+            let mut decoded: Vec<_> = tree
+                .arena
+                .classes
+                .iter()
+                .map(|class| DeclaredClass {
+                    symbol: class.base.symbol.clone(),
+                    public_supertypes: class
+                        .supertypes
+                        .iter()
+                        .filter_map(|&ty| tree.arena.public_class(ty))
+                        .cloned()
+                        .collect(),
+                })
+                .collect();
+            scanned.sort_by_key(|class| format!("{class:?}"));
+            decoded.sort_by_key(|class| format!("{class:?}"));
+            assert_eq!(scanned, decoded, "{component} tree {index}");
+            found += decoded.len();
+        }
+        assert!(found > 0, "the {component} component declares classes");
+    }
+}
+
+/// Every body can declare a class, so the answer covers the ones nothing has decoded, and reading
+/// it keeps no tree.
+#[test]
+fn the_local_class_supertypes_of_a_component_are_read_without_building_a_tree() {
+    let Some(path) =
+        crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::Native)
+    else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native stdlib KLIB is provisioned"
+        );
+        return;
+    };
+    let archive = KlibArchive::open(&path).expect("the Native stdlib opens");
+    let lazy = open_inlinable_declaration_trees_where(&archive, |_| true).expect("indexes");
+    let mut scanned = lazy.local_class_supertypes().to_vec();
+    assert_eq!(lazy.decoded_tree_count(), 0);
+
+    let eager = read_inlinable_declaration_trees(&archive).expect("decodes");
+    let mut decoded: Vec<_> = eager
+        .local_classes()
+        .flat_map(|(arena, class)| {
+            class
+                .supertypes
+                .iter()
+                .filter_map(|&ty| arena.public_class(ty))
+                .cloned()
+        })
+        .collect();
+    scanned.sort_by_key(|class| format!("{class:?}"));
+    decoded.sort_by_key(|class| format!("{class:?}"));
+    assert!(!decoded.is_empty(), "the component extends public classes");
+    assert_eq!(scanned, decoded);
+    assert!(lazy.decode_failure().is_none());
 }

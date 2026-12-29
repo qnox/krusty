@@ -61,7 +61,13 @@ impl Checker<'_> {
                 candidate.signature.ret,
                 Some(site.extension_receiver),
             );
-            self.record_local_function_reference(expression, &candidate, expected_function, true);
+            self.record_local_function_reference(
+                scope,
+                expression,
+                &candidate,
+                expected_function,
+                true,
+            );
             return Some(expected_function.map_or_else(
                 || {
                     if candidate.signature.is_suspend() {

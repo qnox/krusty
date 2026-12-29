@@ -496,6 +496,12 @@ pub(super) fn declarations(
                     .into_iter()
                     .map(|constructor| (constructor, None)),
             );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
+            );
             read_values(
                 platform,
                 bodies,
@@ -1252,9 +1258,14 @@ fn next_pending(
         let (released, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.inherited_defaults)
             .into_iter()
             .partition(|(default, _)| {
-                default.implemented.iter().any(|callee| {
-                    visited.contains(callee) || state.dispatched_calls.contains(callee)
-                })
+                // A call of the default's own declaration reaches it as well: `implemented` lists
+                // the declarations it overrides, and an instance whose class inherits it answers
+                // a call named by the declaring interface from its record.
+                std::iter::once(&default.body)
+                    .chain(&default.implemented)
+                    .any(|callee| {
+                        visited.contains(callee) || state.dispatched_calls.contains(callee)
+                    })
             });
         state.inherited_defaults = waiting;
         if released.is_empty() {
@@ -2148,6 +2159,39 @@ fn walk_value_class_overrides(
         }
     }
     Ok(())
+}
+
+/// Whether a body reachable from `roots` makes a call the target rewrites into a construction of
+/// the constructors it adds. The rewrite introduces them after the body's serialized edges were
+/// read, so the unit roots them like any other constructor, which lays out their superclasses
+/// beside them.
+pub(super) fn reads_rewritten_call(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    roots: &[KlibBodyCallable<'_>],
+    rewrites: &dyn Fn(&ExternalCallableRealization) -> bool,
+) -> bool {
+    let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
+    let mut pending: Vec<KlibDependencyCallable> =
+        roots.iter().map(|root| root.identity().clone()).collect();
+    while let Some(identity) = pending.pop() {
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        let Ok(body) = crate::klib_lowering::emitted_body(bodies, &identity) else {
+            continue;
+        };
+        for callee in &body.callables {
+            if platform
+                .external_callable_by_dependency(callee)
+                .is_some_and(|(_, realization)| rewrites(&realization))
+            {
+                return true;
+            }
+        }
+        pending.extend(body.callables.iter().cloned());
+    }
+    false
 }
 
 /// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and

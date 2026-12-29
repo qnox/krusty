@@ -20,6 +20,8 @@ cd "$(dirname "$0")"
 source "$(dirname "$0")/scripts/test-deadline.sh"
 source "$(dirname "$0")/scripts/libtest-shards.sh"
 source "$(dirname "$0")/scripts/target-hygiene.sh"
+source "$(dirname "$0")/scripts/require-jdk.sh"
+source "$(dirname "$0")/scripts/rustc-memory-budget.sh"
 
 # `gate` is a Cargo profile, not a target dir; and cargo never prunes `target/` itself. Refuse the
 # `--target-dir target/gate` mistake and drop orphan codegen objects before the first build.
@@ -27,6 +29,9 @@ target_root="${CARGO_TARGET_DIR:-$PWD/target}"
 [[ "$target_root" = /* ]] || target_root="$PWD/$target_root"
 target_hygiene_reject_profile_dir "$target_root"
 target_hygiene_prune "$target_root"
+
+# One rustc here peaks at 13 GiB; no other compile may start beside one that leaves no room.
+budget_rustc_memory
 
 # Frontend/corpus diagnosis is part of the test workflow, not a separate release-build path. Keep it
 # behind this harness so it receives the same provisioned Kotlin version and global deadline as the
@@ -193,38 +198,9 @@ if [ "$#" -ne 0 ] || [ "$profile_overridden" -ne 0 ]; then
   exit 0
 fi
 
-# Hundreds of e2e tests resolve `java.*` against the JDK's `lib/modules` jimage. Without it they all
-# fail identically, minutes into the run, with a bare `.expect` panic and no hint of the cause — which
-# reads exactly like a mass regression. Stop before building instead. `just test` and the lefthook
-# pre-push gate both land here, so a shell without JAVA_HOME is caught before it can waste a full run.
-if [ -n "${KRUSTY_SURVEY_JDK_MODULES:-}" ]; then
-  if [ ! -f "${KRUSTY_SURVEY_JDK_MODULES}" ]; then
-    echo "run-tests.sh: KRUSTY_SURVEY_JDK_MODULES is set but is not a file:" >&2
-    echo "  ${KRUSTY_SURVEY_JDK_MODULES}" >&2
-    echo "It must point at a JDK's lib/modules jimage. Unset it to fall back to JAVA_HOME." >&2
-    exit 2
-  fi
-else
-  # Matches the precedence in `krusty::toolchain::jdk_modules`.
-  jdk_home="${JAVA_HOME:-${KRUSTY_REF_JAVA_HOME:-}}"
-  if [ -z "${jdk_home}" ]; then
-    echo "run-tests.sh: JAVA_HOME is not set, so the JVM-backed tests cannot run." >&2
-    echo "There is no fallback to /usr/libexec/java_home — the variable must be set explicitly." >&2
-    if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/libexec/java_home ]; then
-      echo "Try: JAVA_HOME=\"\$(/usr/libexec/java_home -v 21)\" $0" >&2
-    else
-      echo "Set it to a JDK 21+ home and re-run." >&2
-    fi
-    exit 2
-  fi
-  if [ ! -f "${jdk_home}/lib/modules" ]; then
-    echo "run-tests.sh: no lib/modules jimage under JAVA_HOME:" >&2
-    echo "  ${jdk_home}" >&2
-    echo "That path is not a JDK home. A package-manager prefix is the usual mistake — the real home" >&2
-    echo "is often a subdirectory (e.g. .../openjdk@21/libexec/openjdk.jdk/Contents/Home)." >&2
-    exit 2
-  fi
-fi
+# Stop before building when there is no JDK to run on. `just test` and the lefthook pre-push gate
+# both land here, so a shell without JAVA_HOME is caught before it can waste a full run.
+require_jdk run-tests.sh || exit 2
 
 logdir="$(mktemp -d)"
 cleanup() { rm -rf "$logdir"; }
