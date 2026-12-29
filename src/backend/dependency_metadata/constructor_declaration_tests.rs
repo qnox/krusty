@@ -11,6 +11,7 @@ fn declaration() -> KlibDependencyCallable {
     }];
     let constructor = KotlinConstructor {
         deprecated_hidden: false,
+        annotation_applications: Vec::new(),
         is_primary: true,
         params: Vec::new(),
         param_names: Vec::new(),

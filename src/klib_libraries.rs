@@ -18,6 +18,7 @@ mod collection_roles;
 mod compiled_entries;
 mod declaration_bodies;
 mod declaration_signatures;
+mod deprecation;
 mod direct_c_calls;
 mod external_identities;
 mod inventory;

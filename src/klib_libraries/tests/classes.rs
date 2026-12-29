@@ -959,6 +959,7 @@ fn in_memory_class(constructor_params: usize) -> KotlinClass {
         type_aliases: Vec::new(),
         constructors: vec![KotlinConstructor {
             deprecated_hidden: false,
+            annotation_applications: Vec::new(),
             is_primary: true,
             params: vec![class("kotlin/Int", false); constructor_params],
             param_names: vec!["value".to_owned()],
@@ -1270,6 +1271,7 @@ fn a_private_constructor_is_found_only_by_its_exact_identity() {
     open.constructors[0].visibility = Visibility::Private;
     open.constructors.push(KotlinConstructor {
         deprecated_hidden: false,
+        annotation_applications: Vec::new(),
         is_primary: false,
         params: Vec::new(),
         param_names: Vec::new(),

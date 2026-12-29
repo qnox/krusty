@@ -1881,7 +1881,7 @@ fn semantic_property(
         param_defaults: Vec::new(),
         vararg: None,
         annotations: annotations.clone(),
-        annotation_applications,
+        annotation_applications: annotation_applications.clone(),
         contract: None,
     };
     let has_context_parameters = !context_params.is_empty();
@@ -1907,6 +1907,7 @@ fn semantic_property(
         context_kinds,
         constant,
         annotations,
+        annotation_applications,
         since_kotlin,
         hidden_since,
         return_value_status: member.return_value_status,
@@ -2057,6 +2058,7 @@ fn semantic_constructor(
     }
     Ok(metadata::KotlinConstructor {
         deprecated_hidden: metadata::declares_hidden_deprecation(&annotation_applications),
+        annotation_applications,
         // Constructor flag bit 4 is `isSecondary`.
         is_primary: flags & (1 << 4) == 0,
         params,

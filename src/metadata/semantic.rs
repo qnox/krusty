@@ -341,6 +341,8 @@ pub struct KotlinProperty {
     pub constant: Option<crate::libraries::LibConst>,
     /// Qualified identities of annotations declared on this property.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations with declaration arguments retained for provider normalization.
+    pub annotation_applications: Vec<AnnotationApplication>,
     /// `@SinceKotlin` version. A property newer than the compilation's API level is not a candidate,
     /// the same gate a function uses.
     pub since_kotlin: Option<crate::language_version::LanguageVersion>,
@@ -357,6 +359,8 @@ pub struct KotlinProperty {
 pub struct KotlinConstructor {
     /// See [`declares_hidden_deprecation`].
     pub deprecated_hidden: bool,
+    /// The constructor's annotations, for provider normalization.
+    pub annotation_applications: Vec<AnnotationApplication>,
     /// The class's primary constructor rather than a secondary one.
     pub is_primary: bool,
     pub params: Vec<KotlinType>,
@@ -438,6 +442,25 @@ pub fn declares_hidden_deprecation(applications: &[AnnotationApplication]) -> bo
                     && matches!(value, AnnotationArgument::Enum { entry, .. } if entry == "HIDDEN")
             })
     })
+}
+
+/// The `@Deprecated` (and `@DeprecatedSinceKotlin`) a declaration's `applications` state, before an
+/// API version selects the level.
+pub fn declared_deprecation(
+    applications: &[AnnotationApplication],
+) -> Option<crate::types::DeclaredDeprecation> {
+    let resolved = applications
+        .iter()
+        .map(|application| {
+            let mut resolved = application.to_resolved();
+            if let Some(AnnotationArgument::Enum { entry, .. }) = application.argument("level") {
+                resolved.facts.deprecated_error = entry == "ERROR";
+                resolved.facts.deprecated_hidden = entry == "HIDDEN";
+            }
+            resolved
+        })
+        .collect::<Vec<_>>();
+    crate::types::DeclaredDeprecation::of_annotations(&resolved)
 }
 
 /// A recorded annotation argument. Strings, enum entries and arrays keep the shapes declaration

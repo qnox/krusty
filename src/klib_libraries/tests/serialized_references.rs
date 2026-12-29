@@ -240,6 +240,7 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
         .constructors
         .push(crate::metadata::semantic::KotlinConstructor {
             deprecated_hidden: false,
+            annotation_applications: Vec::new(),
             is_primary: true,
             params: Vec::new(),
             param_names: Vec::new(),

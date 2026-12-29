@@ -43,6 +43,10 @@ pub(super) struct LoadedClassifier {
     pub(super) compiler_builtin_owner: bool,
     /// The class's shape without its callables.
     pub(super) shape: LibraryType,
+    /// What the class's annotations say of its deprecation, and whether it is a companion object:
+    /// both for the provider to publish the deprecation under an API version.
+    pub(super) deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
+    pub(super) is_companion: bool,
     /// Exact declaring KLIB module identity, when this classifier came from an archive.
     pub(super) module: Option<String>,
     pub(super) modality: KotlinModality,
@@ -394,6 +398,9 @@ pub(super) fn load_package_classes(
                 native_interop_library,
                 compiler_builtin_owner,
                 shape,
+                deprecation: crate::metadata::semantic::declared_deprecation(&class.annotations)
+                    .map(Box::new),
+                is_companion: crate::metadata::semantic::class_is_companion(class.metadata_flags),
                 hidden,
                 module: module.map(str::to_owned),
                 modality: class.modality,

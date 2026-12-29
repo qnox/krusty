@@ -7,6 +7,7 @@
 use super::annotation_construction_defaults;
 use super::builtin_realizations;
 use super::classifier_signatures::{LoadedClassifier, LoadedConstructor};
+use super::deprecation;
 use super::external_identities::ExternalIdentities;
 use super::inventory::PackageInventory;
 use super::lookup::{published_function, published_property};
@@ -108,6 +109,7 @@ pub(super) fn classifier_record(
     }
 
     crate::libraries::add_core_builtin_declarations(&mut shape, identity);
+    deprecation::publish_classifier(identities, identity, loaded, &mut shape);
 
     for function in &loaded.associated_functions {
         let published = published_function(
@@ -144,6 +146,13 @@ pub(super) fn published_constructor(
         &constructor.parameters,
     );
     member.set_deprecated_hidden(constructor.declaration.deprecated_hidden);
+    deprecation::publish_constructor(
+        identities,
+        identity,
+        classifier,
+        &constructor.declaration,
+        &mut member,
+    );
     member.default_values = annotation_construction_defaults::published_defaults(
         inventory,
         identities,

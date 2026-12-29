@@ -23,6 +23,7 @@ mod compiler_intrinsic;
 mod core_builtins;
 mod core_identities;
 mod declaration_header;
+pub(crate) mod declaration_rendering;
 mod declared_callable_table;
 mod declared_members;
 mod declared_result_alias;
