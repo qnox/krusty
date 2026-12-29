@@ -57,6 +57,39 @@ impl<'a> PostponedRefinementSite<'a, '_> {
 }
 
 impl Checker<'_> {
+    /// Check a lambda that has no function type from its context once more against the result
+    /// its returned values solved, when one of those values is an unconstrained producer
+    /// (`if (c) return@x empty(); empty<String>()`). Nothing else tells the producer its
+    /// variable: kotlinc relates every returned value to the one result variable.
+    pub(super) fn recheck_standalone_lambda_with_open_results(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        checked: Ty,
+        label: Option<&str>,
+    ) -> Ty {
+        let Expr::Lambda { body, .. } = self.file.expr(lambda) else {
+            return checked;
+        };
+        let TyKind::Fun(signature) = checked.kind() else {
+            return checked;
+        };
+        if signature.ret == Ty::Error || signature.ret.mentions_pending() {
+            return checked;
+        }
+        let mut values = Vec::new();
+        self.lambda_return_values(lambda, *body, &mut values);
+        if values.len() < 2
+            || !values
+                .iter()
+                .any(|&value| self.unbound_call_result_signature(value).is_some())
+            || self.lambda_result_completes_unconstrained_producer(&[lambda], signature.ret)
+        {
+            return checked;
+        }
+        self.check_lambda_with_function_type_labeled(scope, lambda, signature, false, label)
+    }
+
     /// Check once more, against its solved function type, each lambda argument whose value is an
     /// unconstrained producer, so that producer's variable takes the lambda's solved result.
     pub(super) fn recheck_lambdas_with_open_results(
