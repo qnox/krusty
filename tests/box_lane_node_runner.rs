@@ -23,6 +23,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
+use super::program_deadline::{Expired, ProgramClock, ProgramDeadline};
+
 /// How many programs one process serves before a fresh one replaces it.
 const RECYCLE_AFTER: usize = 200;
 
@@ -161,8 +163,8 @@ pub struct NodeRun {
 pub enum NodeRunError {
     /// The process could not be started or spoke out of protocol.
     Harness(String),
-    /// The program did not answer within the deadline; the process was killed.
-    Deadline,
+    /// The program did not answer within its deadline; the process was killed.
+    Deadline(Expired),
 }
 
 struct Server {
@@ -251,7 +253,7 @@ fn start() -> Result<Server, String> {
 }
 
 /// Run the loader at `program` on this thread's resident Node process.
-pub fn run(program: &Path, deadline: Duration) -> Result<NodeRun, NodeRunError> {
+pub fn run(program: &Path, deadline: ProgramDeadline) -> Result<NodeRun, NodeRunError> {
     SERVER.with(|slot| {
         let mut slot = slot.borrow_mut();
         let server = match slot.take() {
@@ -265,13 +267,20 @@ pub fn run(program: &Path, deadline: Duration) -> Result<NodeRun, NodeRunError> 
                 "writing to the resident node: {error}"
             )));
         }
-        let answer = match server.answers.recv_timeout(deadline) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => return Err(NodeRunError::Deadline),
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(NodeRunError::Harness(
-                    "the resident node ended without answering".to_string(),
-                ))
+        let clock = ProgramClock::start(server.child.id(), deadline);
+        let answer = loop {
+            match server.answers.recv_timeout(Duration::from_millis(20)) {
+                Ok(answer) => break answer,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(expired) = clock.expired() {
+                        return Err(NodeRunError::Deadline(expired));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(NodeRunError::Harness(
+                        "the resident node ended without answering".to_string(),
+                    ))
+                }
             }
         };
         let run = answer.map_err(NodeRunError::Harness)?;
@@ -286,6 +295,7 @@ pub fn run(program: &Path, deadline: Duration) -> Result<NodeRun, NodeRunError> 
 
 #[cfg(test)]
 mod tests {
+    use super::super::program_deadline::{Expired, ProgramDeadline};
     use super::{run, NodeRunError};
     use std::path::PathBuf;
     use std::process::Command;
@@ -308,9 +318,14 @@ mod tests {
         path
     }
 
+    const DEADLINE: ProgramDeadline = ProgramDeadline {
+        cpu: Duration::from_secs(10),
+        wall: Duration::from_secs(60),
+    };
+
     fn answer(name: &str, source: &str) -> (i32, String, String) {
         let path = program(name, source);
-        let outcome = run(&path, Duration::from_secs(10));
+        let outcome = run(&path, DEADLINE);
         let _ = std::fs::remove_file(&path);
         let Ok(run) = outcome else {
             panic!("the resident node did not answer {name}");
@@ -452,18 +467,70 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn a_program_that_never_ends_hits_the_deadline() {
+    fn a_program_that_uses_up_its_cpu_time_hits_the_deadline() {
         if !node_present() {
             return;
         }
         let path = program("spins", "for (;;) {}");
-        let outcome = run(&path, Duration::from_millis(300));
+        let limit = Duration::from_millis(300);
+        let outcome = run(
+            &path,
+            ProgramDeadline {
+                cpu: limit,
+                wall: Duration::from_secs(60),
+            },
+        );
         let _ = std::fs::remove_file(&path);
-        assert!(matches!(outcome, Err(NodeRunError::Deadline)));
+        assert!(matches!(
+            outcome,
+            Err(NodeRunError::Deadline(Expired::Cpu(used))) if used == limit
+        ));
         assert_eq!(
             answer("after-deadline", "console.log('alive')"),
             (0, "alive\n".to_string(), String::new())
         );
+    }
+
+    #[test]
+    fn a_program_waiting_longer_than_its_cpu_limit_is_not_hung() {
+        if !node_present() {
+            return;
+        }
+        let path = program("sleeps", "setTimeout(() => console.log('woke'), 1500);");
+        let outcome = run(
+            &path,
+            ProgramDeadline {
+                cpu: Duration::from_secs(1),
+                wall: Duration::from_secs(60),
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        let Ok(run) = outcome else {
+            panic!("a waiting program was ended");
+        };
+        assert_eq!(run.stdout, b"woke\n");
+    }
+
+    #[test]
+    fn a_program_that_never_wakes_hits_the_wall_limit() {
+        if !node_present() {
+            return;
+        }
+        let path = program("never-wakes", "setTimeout(() => {}, 60_000);");
+        let limit = Duration::from_millis(300);
+        let outcome = run(
+            &path,
+            ProgramDeadline {
+                cpu: Duration::from_secs(10),
+                wall: limit,
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(
+            outcome,
+            Err(NodeRunError::Deadline(Expired::Wall(wall))) if wall == limit
+        ));
     }
 }

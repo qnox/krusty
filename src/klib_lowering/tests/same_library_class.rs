@@ -1468,7 +1468,7 @@ fn lower_fixture(
     let callable = selected.klib_body_callable().unwrap();
     // The checker freezes the selected body graph, the class hierarchy above each class included,
     // before lowering reads it.
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -2484,7 +2484,7 @@ fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() 
         .iter()
         .map(|realization| realization.klib_body_callable().unwrap())
         .collect();
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         callables.iter().copied(),

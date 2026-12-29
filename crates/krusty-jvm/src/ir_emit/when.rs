@@ -3,7 +3,7 @@
 
 use super::*;
 
-mod java_hash_map;
+mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
 #[cfg(test)]
@@ -305,7 +305,20 @@ impl Emitter<'_> {
                     expression: selector_boundary,
                     non_null_local,
                 });
+        // kotlinc declares the temporary the selector's result is stored in before evaluating it,
+        // so the selector's own temporaries sit above it. Its declaration enters it for good.
+        let result_hold = self
+            .safe_call_chains
+            .take_selector_result_hold(expression)
+            .filter(|(index, _)| !self.slots.contains_key(index));
+        if let Some((index, ty)) = result_hold {
+            self.frame
+                .enter(super::frame_map::FrameKey::Value(index), ty);
+        }
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
+        if let Some((index, _)) = result_hold {
+            self.frame.leave(super::frame_map::FrameKey::Value(index));
+        }
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
             && (self.inside_condition || matches!(exit, Some((_, false))))
@@ -322,7 +335,9 @@ impl Emitter<'_> {
         if matches!(exit, Some((_, false))) {
             return;
         }
-        if !selector_diverges {
+        if selector_diverges {
+            code.record_dead_goto(emission.end, null_path);
+        } else {
             code.goto(emission.end);
         }
         self.bind(null_path, code);
@@ -478,6 +493,10 @@ impl Emitter<'_> {
             } else {
                 (is_stmt, result_ty, keeps_value, terminal_target)
             };
+            // The line goes through the inline mapping like every other mark of this expression.
+            plan.switch_line = self
+                .if_type_switch_line(expression)
+                .map(|line| self.mapped_expression_line(expression, line));
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
@@ -553,13 +572,14 @@ impl Emitter<'_> {
                         code.restore_stack(&entry_stack);
                         continue;
                     }
-                    if !self.emit_when_arm(
+                    let diverges = self.emit_when_arm(
                         *body,
                         is_stmt,
                         keeps_value,
                         (result_ty, branch_cast, uncast_smart_casts),
                         code,
-                    ) {
+                    );
+                    if !diverges || index + 1 < branches.len() {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.
                         let nothing_follows = branches[index + 1..]
@@ -570,7 +590,11 @@ impl Emitter<'_> {
                             })
                             && (has_else || exhaustive_result.is_none());
                         let falls_into_end = is_stmt && nothing_follows;
-                        if !falls_into_end {
+                        // kotlinc's `visitWhen` leaves every conditional branch with a `goto`,
+                        // after a diverging one too.
+                        if !falls_into_end && diverges {
+                            code.record_dead_goto(end, next);
+                        } else if !falls_into_end {
                             code.goto(end);
                         }
                     }
@@ -738,8 +762,8 @@ impl Emitter<'_> {
         let null_path = code.new_label();
         // A null test folded to a constant `true` jumps unconditionally, and the left value is dead.
         let always_null = self.emit_when_condition(null_test, null_path, true, code);
-        if !always_null
-            && !self.emit_when_arm(
+        let diverges = always_null
+            || self.emit_when_arm(
                 lhs,
                 emission.is_stmt,
                 emission.discarded_join,
@@ -749,8 +773,10 @@ impl Emitter<'_> {
                     emission.uncast_smart_casts,
                 ),
                 code,
-            )
-        {
+            );
+        if diverges {
+            code.record_dead_goto(emission.end, null_path);
+        } else {
             code.goto(emission.end);
         }
         self.bind(null_path, code);

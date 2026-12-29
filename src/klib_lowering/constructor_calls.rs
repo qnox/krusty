@@ -389,28 +389,40 @@ impl ConstructorDeclaration {
         &self.params
     }
 
-    /// The authenticated `kotlin.Array<T>` constructor taking a size and an element initializer.
-    /// Constructor authentication already checks the selected name and serialized declaration.
-    pub(super) fn is_reference_array_initializer(&self) -> bool {
-        if self.classifier != crate::types::wk::array()
-            || self.enclosing_instance
-            || self.class_parameters.own_count != 1
-            || self.defaults.as_slice() != [false, false]
-        {
-            return false;
+    /// The element of the authenticated array constructor taking a size and an element
+    /// initializer: `kotlin.Array<T>`'s, whose element is its type parameter, or a primitive
+    /// array class's, whose element is the primitive. Constructor authentication already checks
+    /// the selected name and serialized declaration.
+    pub(super) fn array_initializer_element(&self) -> Option<Ty> {
+        if self.enclosing_instance || self.defaults.as_slice() != [false, false] {
+            return None;
         }
-        let ([element], [Ty::Int, initializer]) = (
-            self.class_parameters.formals.as_ref(),
-            self.params.as_slice(),
-        ) else {
-            return false;
+        let [Ty::Int, initializer] = self.params.as_slice() else {
+            return None;
+        };
+        let element = if self.classifier == crate::types::wk::array() {
+            match (
+                self.class_parameters.own_count,
+                self.class_parameters.formals.as_ref(),
+            ) {
+                (1, [element]) => *element,
+                _ => return None,
+            }
+        } else {
+            let element = crate::types::prim_array_element(self.classifier)
+                .filter(|element| !element.is_unsigned())?;
+            if self.class_parameters.own_count != 0 {
+                return None;
+            }
+            element
         };
         matches!(initializer.kind(), TyKind::Fun(function)
             if function.params == [Ty::Int]
-                && function.ret == *element
+                && function.ret == element
                 && function.context_count == 0
                 && !function.has_receiver
                 && !function.suspend)
+        .then_some(element)
     }
 
     /// A constructor this library materializes for a file-local class, with no provider record.
@@ -695,7 +707,7 @@ mod tests {
         array.classifier = crate::types::wk::array();
         array.params = vec![Ty::Int, Ty::fun(vec![Ty::Int], element)];
         array.defaults = ParamFlags::repeat(false, 2);
-        assert!(array.is_reference_array_initializer());
+        assert!(array.array_initializer_element().is_some());
 
         let mut other_owner = array.clone();
         other_owner.classifier = type_name("fixture/Array");
@@ -706,7 +718,26 @@ mod tests {
         let mut defaulted = array;
         defaulted.defaults = ParamFlags::repeat(true, 2);
         for constructor in [other_owner, other_index, other_result, defaulted] {
-            assert!(!constructor.is_reference_array_initializer());
+            assert!(constructor.array_initializer_element().is_none());
+        }
+    }
+
+    #[test]
+    fn a_primitive_array_initialization_stores_its_primitive_element() {
+        let mut ints = declaration(vec![], vec![]);
+        ints.classifier = type_name("kotlin/IntArray");
+        ints.params = vec![Ty::Int, Ty::fun(vec![Ty::Int], Ty::Int)];
+        ints.defaults = ParamFlags::repeat(false, 2);
+        assert_eq!(ints.array_initializer_element(), Some(Ty::Int));
+
+        let mut wrong_element = ints.clone();
+        wrong_element.params[1] = Ty::fun(vec![Ty::Int], Ty::Long);
+        let mut unsigned = ints.clone();
+        unsigned.classifier = type_name("kotlin/UIntArray");
+        let mut other_owner = ints;
+        other_owner.classifier = type_name("fixture/IntArray");
+        for constructor in [wrong_element, unsigned, other_owner] {
+            assert!(constructor.array_initializer_element().is_none());
         }
     }
 

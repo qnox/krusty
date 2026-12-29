@@ -9,15 +9,19 @@
 //! lambda it contains (a local function it declares is included with the body's own types).
 //! Capturing a type parameter also sees its bound.
 //!
+//! A type parameter declared inside the function is not captured, even when the body mentions it
+//! outside the declaration that owns it: inference can carry a local class's parameter into the
+//! type of an enclosing expression.
+//!
 //! A lambda literal's method is signed without generics, so only a local function and an
 //! anonymous function are given the copies.
 
 use super::BodyLowering;
 use crate::fir::{
-    BodyLocalCallableDeclarationId, FirBody, FirExprId, FirExprKind, FirStatementId,
-    FirStatementKind,
+    BodyLocalCallableDeclarationId, DeclarationId, FirBody, FirExprId, FirExprKind, FirStatementId,
+    FirStatementKind, ResolvedModuleIndex,
 };
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{IrGenericSig, IrTypeParameter};
 use crate::types::{Ty, TyKind};
 
@@ -25,22 +29,23 @@ use crate::types::{Ty, TyKind};
 /// first sees them. `published` gives the closure of a local function declared outside `body`.
 pub(super) fn captured_type_parameters(
     body: &FirBody,
+    index: &ResolvedModuleIndex,
     published: &dyn Fn(BodyLocalCallableDeclarationId) -> Option<Box<[Ty]>>,
 ) -> Box<[Ty]> {
-    collect_closure(body, published, &mut HashMap::default()).into_boxed_slice()
+    collect_closure(body, index, published, &mut HashMap::default()).into_boxed_slice()
 }
 
 fn collect_closure(
     body: &FirBody,
+    index: &ResolvedModuleIndex,
     published: &dyn Fn(BodyLocalCallableDeclarationId) -> Option<Box<[Ty]>>,
     declared: &mut HashMap<BodyLocalCallableDeclarationId, Vec<Ty>>,
 ) -> Vec<Ty> {
+    let mut inside = DeclaredInside::default();
+    inside.collect(body);
     let mut closure = Closure {
-        own: body
-            .type_parameters()
-            .iter()
-            .map(|parameter| &*parameter.semantic_name)
-            .collect(),
+        index,
+        inside,
         captured: Vec::new(),
     };
     for ty in body
@@ -65,7 +70,7 @@ fn collect_closure(
             declaration, body, ..
         } = &statement.kind
         {
-            let nested = collect_closure(body, published, declared);
+            let nested = collect_closure(body, index, published, declared);
             declared.insert(*declaration, nested);
         }
     }
@@ -89,7 +94,7 @@ fn collect_closure(
                 included.extend(callee.iter().flat_map(|captured| captured.iter().copied()));
             }
             FirExprKind::Lambda { body, .. } => {
-                included.extend(collect_closure(body, published, declared));
+                included.extend(collect_closure(body, index, published, declared));
             }
             _ => {}
         }
@@ -111,8 +116,67 @@ fn collect_closure(
     closure.captured
 }
 
+/// What a body declares, at any depth, that can own a type parameter.
+#[derive(Default)]
+struct DeclaredInside<'a> {
+    /// The type parameters of the body and of the local functions and lambdas in it.
+    own: HashSet<&'a str>,
+    /// The local classes and anonymous objects in it, whose members and nested classes declare
+    /// theirs under them.
+    classifiers: HashSet<DeclarationId>,
+}
+
+impl<'a> DeclaredInside<'a> {
+    fn collect(&mut self, body: &'a FirBody) {
+        self.own.extend(
+            body.type_parameters()
+                .iter()
+                .map(|parameter| &*parameter.semantic_name),
+        );
+        for raw in 0..body.statement_count() {
+            match body
+                .statement(FirStatementId::from_raw(raw as u32))
+                .map(|statement| &statement.kind)
+            {
+                Some(FirStatementKind::LocalDeclaration { declaration, .. }) => {
+                    self.classifiers.insert(*declaration);
+                }
+                Some(FirStatementKind::LocalFunction { body, .. }) => self.collect(body),
+                _ => {}
+            }
+        }
+        for raw in 0..body.expression_count() {
+            match body
+                .expr(FirExprId::from_raw(raw as u32))
+                .map(|expression| &expression.kind)
+            {
+                Some(FirExprKind::AnonymousObject(object)) => {
+                    self.classifiers.insert(object.declaration);
+                }
+                Some(FirExprKind::Lambda { body, .. }) => self.collect(body),
+                _ => {}
+            }
+        }
+    }
+
+    fn declares(&self, index: &ResolvedModuleIndex, semantic_name: &str) -> bool {
+        if self.own.contains(semantic_name) {
+            return true;
+        }
+        if self.classifiers.is_empty() {
+            return false;
+        }
+        let owner = index
+            .type_parameter_by_semantic_name(semantic_name)
+            .and_then(|parameter| index.type_parameter_owner(parameter));
+        std::iter::successors(owner, |&declaration| index.declaration_owner(declaration))
+            .any(|declaration| self.classifiers.contains(&declaration))
+    }
+}
+
 struct Closure<'a> {
-    own: Vec<&'a str>,
+    index: &'a ResolvedModuleIndex,
+    inside: DeclaredInside<'a>,
     captured: Vec<Ty>,
 }
 
@@ -120,7 +184,7 @@ impl Closure<'_> {
     fn see(&mut self, ty: Ty) {
         match ty.kind() {
             TyKind::TyParam(name, bound) => {
-                if self.own.contains(&name.as_str())
+                if self.inside.declares(self.index, name.as_str())
                     || self
                         .captured
                         .iter()
@@ -162,7 +226,7 @@ impl Closure<'_> {
 impl BodyLowering<'_> {
     /// The closure of a local function or lambda `body` this body declares.
     pub(super) fn local_captured_type_parameters(&self, body: &FirBody) -> Box<[Ty]> {
-        captured_type_parameters(body, &|callee| {
+        captured_type_parameters(body, self.index, &|callee| {
             self.published_local_callables
                 .get(&callee)
                 .map(|realization| realization.captured_type_parameters.clone())
