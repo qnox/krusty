@@ -35,6 +35,7 @@ use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns,
 mod callable_signature;
 mod class_capture_discovery;
 mod file_check;
+mod inlined_lambda_marking;
 use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
 mod diagnostic_function;
@@ -22722,6 +22723,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_type_tys: HashMap::default(),
         unresolved_type_segments: HashMap::default(),
         active_lexical_policies: Vec::new(),
+        written_lambda_policies: HashMap::default(),
         lexical_policy_facts: HashMap::default(),
         command_line_opt_ins: std::cell::OnceCell::new(),
         call_argument_expressions: std::cell::OnceCell::new(),
@@ -24470,6 +24472,9 @@ struct Checker<'a> {
     /// Lexical policies (`@Suppress`, opt-in acceptance) inherited from annotated enclosing
     /// declarations, statements and expressions.
     active_lexical_policies: Vec<LexicalPolicy>,
+    /// The policies the annotations written on a lambda opened while it was checked, for the
+    /// diagnostics decided once its call is selected.
+    written_lambda_policies: HashMap<ExprId, Vec<LexicalPolicy>>,
     /// Each annotation application's policies, keyed by the application's span, resolved once
     /// from its checked application.
     lexical_policy_facts: HashMap<(u32, u32), std::rc::Rc<[LexicalPolicy]>>,
@@ -27348,37 +27353,6 @@ impl<'a> Checker<'a> {
         update(&mut info);
         self.expr_lowers.insert(e, ExprLowering::Lambda(info));
     }
-    /// Commit inline-lambda capture semantics from one already-selected callable. Candidate probing may
-    /// contextually type a lambda, but only selection may decide whether that lambda is spliced or
-    /// boxes its captures (`crossinline`/`noinline`). The checker-owned slot map supplies the exact parameter
-    /// for named/default/trailing-lambda calls, so lowering never reconstructs this decision from syntax.
-    fn mark_selected_inline_lambdas(
-        &mut self,
-        call: ExprId,
-        inline: crate::libraries::InlineKind,
-        call_sig: &CallSig,
-    ) {
-        let Some(slots) = self.resolved_call_arg_slots.get(&call).cloned() else {
-            return;
-        };
-        for (parameter, argument) in slots.into_iter().enumerate() {
-            let Some(argument) = argument else { continue };
-            if !matches!(self.file.expr(argument), Expr::Lambda { .. }) {
-                continue;
-            }
-            let target = if inline.can_inline()
-                && call_sig
-                    .inline_modifiers
-                    .get(parameter)
-                    .is_some_and(|modifier| modifier.runs_in_caller_frame())
-            {
-                LambdaCapture::InlineSplice
-            } else {
-                LambdaCapture::Closure
-            };
-            self.update_lambda_info(argument, |info| info.capture = target);
-        }
-    }
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
@@ -27551,7 +27525,12 @@ impl<'a> Checker<'a> {
         }
         let reopened_return = self.apply_reopened_call_solutions(call, &mut selected_bindings);
         let reopened_bindings = reopened_return.then(|| selected_bindings.clone());
-        self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            call,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         if let Some(signature) = selected.generic_sig.as_ref() {
             let mut actuals = Vec::new();
             let infer_all_arguments = selected_bindings.is_empty();
@@ -33432,7 +33411,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if !enhanced && !receiver_capture::parameter_admits_null(declared) {
-            self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
+            self.narrow_platform_argument(expected, argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
@@ -40711,7 +40690,12 @@ impl<'a> Checker<'a> {
         } else {
             self.clear_selected_generic_call(e);
         }
-        self.mark_selected_inline_lambdas(e, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            e,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         let context_args = shape.context_sources.clone();
         let implicit_context_args = context_args.iter().flatten().cloned().collect::<Vec<_>>();
         self.mark_context_extension_receiver_used(scope, e, &implicit_context_args);
@@ -41583,9 +41567,8 @@ impl<'a> Checker<'a> {
             self.postponed_diagnostics.discard(e);
         }
         let probe_mark = open_input.then_some(self.diags.diags.len());
-        let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
-            scope, e, shape, label, mode,
-        );
+        let checked =
+            self.check_lambda_under_written_annotations(scope, e, shape, label, mode, open_input);
         if let Some(mark) = probe_mark {
             self.postponed_diagnostics
                 .capture_since(e, self.diags, mark);
@@ -41593,7 +41576,7 @@ impl<'a> Checker<'a> {
         checked
     }
 
-    fn check_lambda_with_implicit_receivers_and_return_labeled_now(
+    pub(super) fn check_lambda_with_implicit_receivers_and_return_labeled_now(
         &mut self,
         scope: &CheckerScope<'_>,
         e: ExprId,

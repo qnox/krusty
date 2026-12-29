@@ -226,13 +226,10 @@ compiler/testData/diagnostics/tests/annotations/options/forParam.kt
 compiler/testData/diagnostics/tests/annotations/options/functionExpression.kt
 compiler/testData/diagnostics/tests/annotations/options/functions.kt
 compiler/testData/diagnostics/tests/annotations/options/multiDeclaration.kt
-compiler/testData/diagnostics/tests/annotations/options/prefix.kt
 compiler/testData/diagnostics/tests/annotations/options/setterParam.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/empty.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/expr.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/file.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/funtypeargs.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/incorrect.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/mixedTargeting.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/returntype.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/typeargs.kt
@@ -1405,7 +1402,6 @@ compiler/testData/diagnostics/tests/dataFlowInfoTraversal/Return.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/TryFinally.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/UnaryExpression.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/When.kt
-compiler/testData/diagnostics/tests/dataFlowInfoTraversal/WhenEntryAs.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/WhileCondition.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/smartcasts/SmartcastAmbiguitites.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/smartcasts/SmartcastsForStableIdentifiers.kt
@@ -1619,7 +1615,6 @@ compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenCallableR
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenGetClassLHS.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenObjectVsContextProperty.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenObjectVsStarImported.kt
-compiler/testData/diagnostics/tests/deprecated/kt82555/deprecatedHiddenTypealiasedUsedAsQualifier.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/enumClassWithDeprecatedHiddenCompanionAndValueOfCall.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/hiddenCompanionInClassVsContextProperty.kt
 compiler/testData/diagnostics/tests/deprecated/kt82555/nestedClassesChainWithDeprecatedCompanion.kt
@@ -3767,7 +3762,6 @@ compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/QualifiedExpression
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/ReceiverNullability.kt
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/SenselessNullInWhen.kt
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/augmentedAssignment.kt
-compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/kt1270.kt
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/kt1680.kt
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/kt1778.kt
 compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/kt2109.kt

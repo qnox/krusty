@@ -42,6 +42,7 @@ mod constructor_linking;
 mod declared_parameters;
 mod default_forwarders;
 use declared_parameters::{parameter_defaults, parameter_vararg};
+mod authenticated_singletons;
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
@@ -272,6 +273,9 @@ pub struct DependencyBodyUnit {
     /// Private members of value classes and file-private functions, which only this unit's bodies
     /// call, each with its own formals and their bounds: no provider records them.
     private_members: HashMap<KlibDependencyCallable, OwnFormals>,
+    /// The functions that call a `js(…)` import on behalf of a library function whose whole body
+    /// is that call.
+    js_code_wrappers: HashSet<FunId>,
     /// The static function standing for each dependency member this unit's calls leave arguments
     /// of to their defaults, which fills them and calls the member.
     default_forwarders: HashMap<KlibDependencyCallable, FunId>,
@@ -341,6 +345,7 @@ impl Default for DependencyBodyUnit {
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
             private_members: HashMap::default(),
+            js_code_wrappers: HashSet::default(),
             default_forwarders: HashMap::default(),
             file_private_identities: HashMap::default(),
             member_receivers: HashMap::default(),
@@ -717,36 +722,6 @@ impl DependencyBodyUnit {
             .record_external_builtin_implementations(callees.builtin_implementation_facts())
     }
 
-    /// Singleton receiver of the exact call-edge variant which authenticated this emitted body.
-    pub(crate) fn authenticated_singleton_dispatch(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Option<Ty> {
-        self.authenticated_singleton_dispatches
-            .get(identity)
-            .copied()
-    }
-
-    pub(crate) fn authenticated_singleton_classifier(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Option<TypeName> {
-        self.authenticated_singleton_classifiers
-            .get(identity)
-            .copied()
-    }
-
-    fn record_authenticated_singleton(&mut self, callable: KlibBodyCallable<'_>) {
-        if let Some(singleton) = callable.singleton_dispatch() {
-            self.authenticated_singleton_dispatches
-                .insert(callable.identity().clone(), singleton);
-        }
-        if let Some(classifier) = callable.singleton_classifier() {
-            self.authenticated_singleton_classifiers
-                .insert(callable.identity().clone(), classifier);
-        }
-    }
-
     /// Consume the closed dependency-body unit after its roots and all reachable callees have
     /// lowered successfully, with what each KLIB platform checks recorded on its operations.
     pub fn into_ir(self) -> IrFile {
@@ -883,6 +858,11 @@ impl DependencyBodyUnit {
             callable.identity(),
             sources,
             |linker, ir| {
+                // A root the host realizes as JavaScript is declared as that import and has no
+                // body to lower.
+                if linker.js_external(ir, callable.identity()).is_some() {
+                    return Ok(linker.functions[callable.identity()]);
+                }
                 let (arena, function) = linker
                     .sources
                     .bodies
@@ -979,6 +959,7 @@ impl DependencyBodyUnit {
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
             private_members: &mut self.private_members,
+            js_code_wrappers: &mut self.js_code_wrappers,
             default_forwarders: &mut self.default_forwarders,
             file_private_identities: &mut self.file_private_identities,
             member_receivers: &mut self.member_receivers,
@@ -1035,6 +1016,7 @@ struct Linker<'u, 's> {
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
     private_members: &'u mut HashMap<KlibDependencyCallable, OwnFormals>,
+    js_code_wrappers: &'u mut HashSet<FunId>,
     default_forwarders: &'u mut HashMap<KlibDependencyCallable, FunId>,
     file_private_identities: &'u mut HashMap<FunId, KlibDependencyCallable>,
     member_receivers: &'u mut HashMap<KlibDependencyCallable, Ty>,
@@ -1428,7 +1410,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_local_member(self, callee)
     }
 
-    fn inherited_member(&self, callee: &KlibIrSignature) -> Option<KlibIrSignature> {
+    fn inherited_member(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
         fake_overrides::inherited_member(self, callee)
     }
 

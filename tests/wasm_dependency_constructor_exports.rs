@@ -740,11 +740,35 @@ fn compile_against_official_producer_with(
     target: WasmTarget,
     producer_arguments: &[&str],
 ) -> OfficialConsumer {
+    let modules =
+        krusty::conformance::split_modules(source).expect("the entire shared two-module program");
+    let units = krusty::conformance::module_units(&modules);
+    let lane = WasmLane { target };
+    assert!(focused_wasm_lane_available(
+        &lane,
+        &format!("official{name}")
+    ));
+    let work = crate::common::scratch_dir().expect("official dependency producer directory");
+    assert_eq!(
+        lane.compile_modules_and_run(&work, &format!("product{name}"), &units, source,),
+        Outcome::Pass,
+        "the product producer's program passes"
+    );
+    compile_consumer_against_official_producer(source, target, producer_arguments, work)
+}
+
+/// The consumer of the shared two-module program, compiled against the library the official
+/// producer writes from its module, in the scratch directory `work`.
+fn compile_consumer_against_official_producer(
+    source: &str,
+    target: WasmTarget,
+    producer_arguments: &[&str],
+    work: std::path::PathBuf,
+) -> OfficialConsumer {
     let options = krusty::conformance::WasmCompilerOptions::from_source(source)
         .expect("the original module graph's compilation options");
     let modules =
         krusty::conformance::split_modules(source).expect("the entire shared two-module program");
-    let units = krusty::conformance::module_units(&modules);
     let [producer, consumer] = modules.as_slice() else {
         panic!("producer and consumer modules")
     };
@@ -753,20 +777,10 @@ fn compile_against_official_producer_with(
         panic!("one complete producer")
     };
     let lane = WasmLane { target };
-    assert!(focused_wasm_lane_available(
-        &lane,
-        &format!("official{name}")
-    ));
     let backend = lane
         .backend(source)
         .expect("the module graph's Wasm configuration");
     let compilation_target = backend.compilation_target();
-    let work = crate::common::scratch_dir().expect("official dependency producer directory");
-    assert_eq!(
-        lane.compile_modules_and_run(&work, &format!("product{name}"), &units, source,),
-        Outcome::Pass,
-        "the product producer's program passes"
-    );
     let producer_path = work.join(format!("{producer_stem}.kt"));
     std::fs::write(&producer_path, producer_text).unwrap();
     let reference_arguments = options
@@ -1583,6 +1597,29 @@ fn wasm_library_references_a_suspend_member_another_library_overrides() {
     }
 }
 
+/// A library call of a generic member that a file-private class inherits from a public class.
+#[test]
+fn wasm_library_calls_a_generic_member_inherited_through_a_private_class_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
+    );
+    let stem = "DependencyCallsAGenericMemberInheritedThroughAPrivateClass";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a generic member inherited through a private class on {}",
+            target.name()
+        );
+    }
+}
+
 /// A library body converts a function-typed value to a suspend function type.
 #[test]
 fn wasm_library_dependency_body_converts_a_function_value_to_suspend_runs() {
@@ -1661,4 +1698,148 @@ fn wasm_official_dependency_inline_receiver_is_captured_variable() {
         "DependencyInlineReceiver",
         &["-language-version", "2.2"],
     );
+}
+
+/// A library function whose whole body is `js(…)` and that hands an object of an `external`
+/// interface back to Kotlin, which then calls a method of it. The program is for a JavaScript host
+/// only, so it is not a shared program, and krusty cannot compile the producer from source.
+const JS_RETURNS_EXTERNAL_OBJECT: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsreturn
+
+external interface Counter : JsAny {
+    fun twice(value: Int): Int
+}
+
+internal fun makeCounter(): Counter? = js("({ twice: (value) => value * 2 })")
+
+internal fun missingCounter(): Counter? = js("null")
+
+private fun hiddenCounter(): Counter? = js("({ twice: (value) => value + value + 1 })")
+
+fun probe(): Int = makeCounter()!!.twice(21) + hiddenCounter()!!.twice(1) - 3
+
+fun publicCounter(): Counter? = js("({ twice: (value) => value * 5 })")
+
+fun absent(): Boolean = missingCounter() == null
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsreturn
+
+fun box(): String {
+    if (probe() != 42) return "fail: probe"
+    if (!absent()) return "fail: absent"
+    if (publicCounter() == null) return "fail: direct call"
+    if (publicCounter()!!.twice(2) != 10) return "fail: member call"
+    return "OK"
+}
+"#;
+
+/// A library's top-level property initialized by `js(…)` to an object of a file-private `external`
+/// interface, which a function of the library then calls a method on. The initializer runs in the
+/// library file's initialization, which is a different lowering from a function body's `js(…)`.
+const JS_PROPERTY_INITIALIZER: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsproperty
+
+private external interface Tripler : JsAny {
+    fun twice(value: Int): Int
+}
+
+private val tripler: Tripler? = js("({ twice: (value) => value * 3 })")
+
+fun tripled(): Int = tripler!!.twice(2)
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsproperty
+
+fun box(): String {
+    if (tripled() != 6) return "fail: initializer"
+    return "OK"
+}
+"#;
+
+fn run_js_program_against_official_producer(source: &str, stem: &str) {
+    let target = WasmTarget::Js;
+    let prepared =
+        krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+    let source = prepared.as_str();
+    let work = crate::common::scratch_dir().expect("official dependency producer directory");
+    let consumer = compile_consumer_against_official_producer(source, target, &[], work);
+    assert!(
+        consumer.diags.diags.is_empty(),
+        "{:#?}",
+        consumer.diags.diags
+    );
+    let outcome = consumer.lane.run_artifacts(
+        &consumer.work,
+        stem,
+        "import",
+        source,
+        box_lane::CompiledProgram {
+            artifacts: consumer.artifacts,
+            native_imports: Vec::new(),
+        },
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    std::fs::remove_dir_all(consumer.work).unwrap();
+}
+
+/// A `js(…)` function of an official producer's library returns an object of an `external`
+/// interface, which a function of the library then calls a method on.
+#[test]
+fn wasm_official_dependency_js_function_returns_an_external_object() {
+    run_js_program_against_official_producer(
+        JS_RETURNS_EXTERNAL_OBJECT,
+        "officialJsReturnsExternalObject",
+    );
+}
+
+/// A `js(…)` property initializer of an official producer's library file runs with the file's
+/// initialization, and the object it stores is called through a file-private `external` interface.
+#[test]
+fn wasm_official_dependency_js_property_initializer() {
+    run_js_program_against_official_producer(
+        JS_PROPERTY_INITIALIZER,
+        "officialJsPropertyInitializer",
+    );
+}
+
+/// A library file with a top-level initializer that has an effect, and a `js(…)` function of it
+/// returning an object: kotlinc runs the file's initialization before any top-level function of
+/// the file, a JavaScript-backed one included.
+const JS_INIT_ORDER: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsorder
+
+external interface Counter : JsAny {
+    fun twice(value: Int): Int
+}
+
+var events = ""
+
+val marker: Int = run { events += "init"; 1 }
+
+fun makeCounter(): Counter? = js("({ twice: (value) => value * 2 })")
+
+fun seen(): String = events
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsorder
+
+fun box(): String {
+    makeCounter()
+    return if (seen() == "init") "OK" else "fail: " + seen()
+}
+"#;
+
+#[test]
+fn wasm_official_dependency_js_function_runs_the_file_initializer() {
+    run_js_program_against_official_producer(JS_INIT_ORDER, "officialJsInitOrder");
 }

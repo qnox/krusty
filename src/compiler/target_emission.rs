@@ -117,6 +117,7 @@ impl CheckedModule {
             if let Err(identity) = super::builtin_implementations::record_checked(
                 &mut file.callables,
                 &file.ir,
+                self.state.symbols.number_runtime(),
                 represented,
             ) {
                 diags.set_file(file.raw_source as u32);

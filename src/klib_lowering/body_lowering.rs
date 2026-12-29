@@ -510,8 +510,8 @@ pub(super) trait CallLinker {
     fn inherited_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
-    ) -> Option<crate::metadata::klib_ir::KlibIrSignature> {
-        None
+    ) -> Result<Option<crate::metadata::klib_ir::KlibIrSignature>, KlibBodyDeclineReason> {
+        Ok(None)
     }
 
     /// The function a file-local call invokes: a top-level function private to the lowered
@@ -842,6 +842,30 @@ pub(super) struct StaticField {
     pub(super) ty: Ty,
     /// Whether a body may store to it: the field is not final.
     pub(super) writable: bool,
+}
+
+/// The body of the function that stores `value`, a top-level property's initial value, in the
+/// property's static.
+pub(super) fn static_store_body(ir: &mut IrFile, field: StaticField, value: ExprId) -> ExprId {
+    let store = match field.storage {
+        StaticStorage::Local(index) => ir.add_expr(IrExpr::SetStatic { index, value }),
+        StaticStorage::External { module, file, slot } => ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                entry: crate::ir::DependencySupportEntry::StaticWrite { module, file, slot },
+                params: vec![field.ty],
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: None,
+            args: vec![value],
+        }),
+    };
+    ir.set_logical_type(store, Ty::Unit);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![store],
+        value: None,
+    });
+    ir.callable_scopes.insert(body);
+    body
 }
 
 /// What an accessor call reaches.
