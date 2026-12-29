@@ -222,6 +222,7 @@ impl Checker<'_> {
             // them, so nested constructor arguments reach the same enclosing class.
             let constructing = self
                 .this_unavailable
+                .is_some()
                 .then(|| classes.nth(self.constructor_receiver_frames.len().max(1) - 1))
                 .flatten();
             constructing.or(nearest).or_else(|| {

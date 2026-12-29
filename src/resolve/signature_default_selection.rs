@@ -348,7 +348,7 @@ impl Checker<'_> {
                 lexical_bindings::LexicalValueRole::Parameter(parameter.declaration_span),
             );
         }
-        self.with_this_unavailable(|checker| {
+        self.with_this_unavailable(ConstructorHeader::Primary, |checker| {
             for &argument in &cl.base_args {
                 checker.expr(&header_scope, argument);
             }
