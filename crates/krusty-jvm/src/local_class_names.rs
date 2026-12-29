@@ -4,7 +4,9 @@ use krusty::fx_hash::HashMap;
 
 mod continuations;
 
-pub(crate) use continuations::{continuation_class_name, continuation_ordinal, name_continuation};
+pub(crate) use continuations::{
+    continuation_class_name, continuation_ordinal, continuation_source_name, name_continuation,
+};
 
 use krusty::ir::local_class_names::push_declaration_tail;
 use krusty::ir::{

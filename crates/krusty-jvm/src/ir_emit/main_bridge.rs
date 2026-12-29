@@ -191,9 +191,29 @@ impl SuspendMain {
             .filter(|entry| ir.suspend_funs.contains(&entry.function))?;
         let function = &ir.functions[entry.function as usize];
         let name = &function.name;
-        // The continuation class of `main` holds the first ordinal, whether or not one is written.
-        let continuation =
-            crate::local_class_names::continuation_ordinal(ir, entry.function) as u32;
+        // Every top-level `suspend` declaration of the name holds an ordinal for its continuation
+        // class, whether or not one is written: the entry point, its overloads and the extensions.
+        let source_name = crate::local_class_names::continuation_source_name(ir, entry.function);
+        let continuation = ir
+            .suspend_funs
+            .iter()
+            .copied()
+            .filter(|&other| {
+                other == entry.function
+                    || (ir.facts(other).source_order.is_some()
+                        && !ir.lifted_functions.contains_key(&other)
+                        && !ir.lambda_origins.contains_key(&other)
+                        && !ir.foreign_inline_templates.contains(&other)
+                        && !ir
+                            .classes
+                            .iter()
+                            .any(|class| class.methods.contains(&other))
+                        && crate::local_class_names::continuation_source_name(ir, other)
+                            == source_name)
+            })
+            .map(|function| crate::local_class_names::continuation_ordinal(ir, function) as u32)
+            .max()
+            .expect("the entry point is one of the suspend functions");
         let taken = ir
             .lambda_origins
             .values()

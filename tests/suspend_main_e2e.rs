@@ -38,6 +38,33 @@ private suspend fun main() {
 }
 "#;
 
+/// The other top-level `suspend` declarations of the name hold ordinals before the launcher's,
+/// while a member of a class numbers its own.
+const OVERLOADED: &str = r#"suspend fun helper() {}
+
+suspend fun main() {
+    println("OK")
+}
+
+suspend fun String.main() {
+    helper()
+    helper()
+}
+
+suspend fun main(count: Int) {
+    helper()
+    helper()
+    println(count)
+}
+
+class Holder {
+    suspend fun main() {
+        helper()
+        helper()
+    }
+}
+"#;
+
 /// Compile `source` with krusty and start `class` as the `java` launcher does, through its
 /// `public static main(String[])`, returning what the program printed.
 fn launch(stem: &str, source: &str, class: &str, arguments: &[&str]) -> String {
@@ -113,4 +140,17 @@ fn a_private_suspend_main_is_called_through_an_accessor() {
         &["p/q/Renamed", "p/q/Renamed$main$2"],
     );
     assert_eq!(launch("Hidden", PRIVATE, "p.q.Renamed", &[]), "OK\n");
+}
+
+#[test]
+fn a_launcher_is_numbered_after_the_continuations_of_every_overload() {
+    common::assert_classes_identical_to_kotlinc(
+        "Overloaded",
+        OVERLOADED,
+        &["OverloadedKt", "OverloadedKt$main$4"],
+    );
+    assert_eq!(
+        launch("Overloaded", OVERLOADED, "OverloadedKt", &[]),
+        "OK\n"
+    );
 }
