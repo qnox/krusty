@@ -149,6 +149,8 @@ KT_SUSPEND_FUNCTION_TYPE(22)
    an `is` against `KProperty0` or `KMutableProperty` compares with. */
 #define KT_REFLECT_TYPE(identifier, simple) KT_MARKER_TYPE(identifier, "kotlin.reflect.", simple)
 
+KT_REFLECT_TYPE(kt_type_kannotated_element, "KAnnotatedElement")
+KT_REFLECT_TYPE(kt_type_kdeclaration_container, "KDeclarationContainer")
 KT_REFLECT_TYPE(kt_type_kcallable, "KCallable")
 KT_REFLECT_TYPE(kt_type_ktype, "KType")
 KT_REFLECT_TYPE(kt_type_kclassifier, "KClassifier")
@@ -2079,7 +2081,8 @@ static KRef kt_class_to_string(KRef self);
 static const kt_fn kt_class_vtable[] = {(kt_fn)kt_class_equals, (kt_fn)kt_class_hash_code,
                                         (kt_fn)kt_class_to_string};
 
-static const KType *const kt_kclass_interfaces[] = {&kt_type_kclassifier};
+static const KType *const kt_kclass_interfaces[] = {
+    &kt_type_kclassifier, &kt_type_kannotated_element, &kt_type_kdeclaration_container};
 
 const KType kt_type_kclass = {KT_NAMED("kotlin.reflect.", "KClass"),
                               .instance_size = sizeof(KClass),
@@ -2087,7 +2090,7 @@ const KType kt_type_kclass = {KT_NAMED("kotlin.reflect.", "KClass"),
                               .vtable = kt_class_vtable,
                               .vtable_length = 3,
                               .interfaces = kt_kclass_interfaces,
-                              .interface_count = 1};
+                              .interface_count = sizeof(kt_kclass_interfaces) / sizeof(KType *)};
 
 KRef kt_class_literal(const KType *type) {
     KClass *literal = (KClass *)kt_gc_allocate(&kt_type_kclass, sizeof(KClass));
