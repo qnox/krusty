@@ -12,17 +12,6 @@ use krusty::fx_hash::HashSet;
 use krusty::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
 use krusty::types::Ty;
 
-/// The calls this target realizes itself: `typeOf` as a companion read and `KType.arguments` as a
-/// projection list built from the arrays of the receiver's `typeOf` object.
-pub fn realize_target_calls(
-    ir: &mut IrFile,
-    facts: &TargetCallFacts<'_>,
-) -> Result<(), krusty::backend::CommonIrPreparationError> {
-    super::interop_type_of::realize(ir, facts)
-        .and_then(|()| realize(ir, facts))
-        .map_err(krusty::backend::CommonIrPreparationError::Invariant)
-}
-
 /// Replace each read of `KType.arguments` by the construction of the stdlib's projection list.
 pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), String> {
     if facts.ktype_arguments_targets.is_empty() {
@@ -152,4 +141,20 @@ fn part(
     // The rewrite does not visit the reads it makes.
     seen.insert(array);
     array
+}
+
+/// The constructor a rewrite of a `KType.arguments` read builds, which a library unit holding
+/// such a read is closed over with its superclasses.
+pub(super) const ADDED_CONSTRUCTORS: krusty::backend::target_calls::TargetAddedConstructors =
+    krusty::backend::target_calls::TargetAddedConstructors {
+        rewrites: krusty::backend::target_calls::is_ktype_arguments_getter,
+        constructors: projection_list_constructors,
+    };
+
+fn projection_list_constructors(
+    projection_list: Option<&krusty::ir::IrRuntimeConstruction>,
+) -> Vec<krusty::fir::ExternalCallableId> {
+    projection_list
+        .map(|construction| vec![construction.constructor])
+        .unwrap_or_default()
 }

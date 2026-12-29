@@ -90,6 +90,11 @@ impl Emitter<'_> {
             self.emit_value(value, code);
             self.erased_results.remove(&value);
             self.value_ty(value)
+        } else if let Some(boxed) = self
+            .smart_cast_box_read(value)
+            .filter(|_| ir_ty_to_jvm(&jt).is_reference())
+        {
+            self.emit_consumed_operand(boxed, code)
         } else {
             self.emit_consumed_operand(value, code)
         };
@@ -183,6 +188,14 @@ impl Emitter<'_> {
         // still occupies the declaration's erased bound. Let this consumer choose whether that
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
+        if let Some(boxed) = self
+            .smart_cast_box_read(expression)
+            .filter(|_| ir_ty_to_jvm(&expected).is_reference())
+        {
+            let source = self.emit_consumed_operand(boxed, code);
+            self.coerce_reference_on_stack(source, expected, code);
+            return;
+        }
         let mut distributed = false;
         let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
@@ -735,21 +748,36 @@ impl Emitter<'_> {
         if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
             return Some(boxed);
         }
-        if let Some((invoke, ret)) = self.erased_invocation_box(expression) {
-            if self.transformed_result(invoke).is_none()
-                && !matches!(ret, Ty::Unit | Ty::Nothing)
-                && (ir_ty_to_jvm(&ret).is_jvm_scalar()
-                    || (self.is_value_class_ty(&ret) && jvm_is_erased_top(slot_jvm)))
-            {
-                self.erased_results.insert(invoke);
-                self.emit_value(invoke, code);
-                self.erased_results.remove(&invoke);
-                return Some(Ty::obj("java/lang/Object"));
-            }
+        if let Some(erased) = self.emit_erased_invocation_box(expression, slot, code) {
+            return Some(erased);
         }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);
         Some(erased)
+    }
+
+    /// The function-value half of [`Self::emit_erased_scalar_box`]: an invocation whose checked
+    /// result is a scalar still hands a reference `slot` the box `FunctionN.invoke` returned.
+    pub(super) fn emit_erased_invocation_box(
+        &mut self,
+        expression: krusty::ir::ExprId,
+        slot: Ty,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let slot = ir_ty_to_jvm(&slot);
+        let (invoke, ret) = self.erased_invocation_box(expression)?;
+        if !slot.is_reference()
+            || self.transformed_result(invoke).is_some()
+            || matches!(ret, Ty::Unit | Ty::Nothing)
+            || !(ir_ty_to_jvm(&ret).is_jvm_scalar()
+                || (self.is_value_class_ty(&ret) && jvm_is_erased_top(slot)))
+        {
+            return None;
+        }
+        self.erased_results.insert(invoke);
+        self.emit_value(invoke, code);
+        self.erased_results.remove(&invoke);
+        Some(Ty::obj("java/lang/Object"))
     }
 
     fn erased_invocation_box(
@@ -1204,6 +1232,44 @@ impl Emitter<'_> {
             .and_then(|parameters| parameters.get(parameter_index))
             .copied();
         self.adapt_physical_operand(source, semantic, destination_semantic, physical, code);
+        self.cast_asserted_array(expression, source, physical, code);
+    }
+
+    /// kotlinc casts an array its implicit not-null cast checked to the erasure of the parameter
+    /// receiving it (`T[]` is `Object[]`), although the verifier accepts the narrower array.
+    /// Every other widening to `Object` elements stays uncast.
+    pub(super) fn cast_asserted_array(
+        &mut self,
+        expression: krusty::ir::ExprId,
+        source: Ty,
+        physical: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        let mut asserted = expression;
+        while let krusty::ir::IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(asserted)
+        {
+            asserted = *arg;
+        }
+        let implicit = matches!(
+            self.ir.expr(asserted),
+            krusty::ir::IrExpr::NotNullAssert { check, .. } if check.is_implicit()
+        );
+        let (source, physical) = (ir_ty_to_jvm(&source), ir_ty_to_jvm(&physical));
+        if implicit
+            && is_array_widening_to_object_elements(
+                &type_descriptor(source),
+                &type_descriptor(physical),
+            )
+            && !krusty::jvm::names::same_type_descriptor(source, physical)
+        {
+            let class = krusty::jvm::names::instanceof_internal_name(physical);
+            let class = self.cw.class_ref(&class);
+            code.checkcast(class);
+        }
     }
 
     pub(super) fn adapt_physical_constructor_operand_for(

@@ -170,6 +170,9 @@ where
                 BoundNarrowing::Flexible => flexible_binding(binding),
                 _ if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::Keep => binding,
+                // A flexible binding already stands for the non-null face too: `T : Comparable<T>`
+                // bound to `File!` reads `File!`, as kotlinc's substitution of the bound does.
+                BoundNarrowing::NonNull if binding.is_platform_nullable() => binding,
                 BoundNarrowing::NonNull => binding.non_null(),
                 BoundNarrowing::DefinitelyNonNull => binding.non_null().definitely_non_null(),
             })
