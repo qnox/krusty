@@ -4,13 +4,12 @@
 //! declares `get(Object)`. Each is the JVM realization of a Kotlin collection declaration with a
 //! special generic signature (`Collection.contains(element: E)`, `Map.get(key: K)`), whose
 //! parameters Java erases to `Object`. kotlinc's Java scope reads such a method as an override of
-//! that declaration and gives it the declaration's parameter types, substituted through the Java
-//! class's own supertypes (`Deque<E>.contains(element: E)`). The provider applies the same rule
+//! that declaration and gives it the declaration's parameter and result types, substituted through
+//! the Java class's own supertypes (`Deque<E>.contains(element: E)`, `HashMap<K, V>.get(key: K): V?`). The provider applies the same rule
 //! while the method is still a classfile member, so core resolution sees one Kotlin declaration
 //! shape whichever classifier, Java or Kotlin, declared it.
 //!
-//! The override takes the declaration's result nullability too: `TreeMap.get` answers `V?`, as
-//! `Map.get` does, unless Java annotates the method's result.
+//! An override takes the declaration's result nullability unless Java annotates the method's result.
 
 use super::java_nullability::java_type_nullability;
 use super::{parse_class_gsig, JvmLibraries};
@@ -34,12 +33,14 @@ pub(super) struct JavaMethod<'a> {
 pub(super) struct TypeSafeOverride {
     /// The declaration's parameter types as the class applies them.
     pub(super) params: Vec<Ty>,
+    /// The declaration's result type as the class applies it, when the declaration makes it
+    /// nullable (`Map<K, V>.get` is `V?`). A non-null declared result (`getOrDefault` is `V`)
+    /// leaves the Java result flexible, which is why kotlinc still checks it.
+    pub(super) ret: Option<Ty>,
     /// The class also declares the method `params` spell out, which then stands for the override
     /// on its own: kotlinc hides the erased `contains(Object)` of `Collection<String>` beside an
     /// explicit `contains(String)`, so a call sees one candidate.
     pub(super) hidden: bool,
-    /// The declaration's result is nullable and Java states nothing about the method's.
-    pub(super) nullable_result: bool,
 }
 
 fn is_shadowed_by_explicit_declaration(
@@ -99,24 +100,19 @@ impl JvmLibraries {
         if declaration.hidden {
             return true;
         }
-        if declaration.nullable_result {
-            let nullable = |ty| java_type_nullability(ty, Some(JavaNullability::Nullable));
-            member.ret = nullable(member.ret);
-            if let Some(signature) = member.generic_sig.as_mut() {
-                signature.ret = nullable(signature.ret);
-            }
+        let generic_sig = member.generic_sig.get_or_insert_with(|| GenericSig {
+            formals: Vec::new(),
+            formal_bounds: Vec::new(),
+            receiver: None,
+            params: Vec::new(),
+            ret: member.ret,
+            return_policy: Default::default(),
+        });
+        generic_sig.params = declaration.params;
+        if let Some(ret) = declaration.ret {
+            generic_sig.ret = ret;
+            member.set_ret_nullable(true);
         }
-        member
-            .generic_sig
-            .get_or_insert_with(|| GenericSig {
-                formals: Vec::new(),
-                formal_bounds: Vec::new(),
-                receiver: None,
-                params: Vec::new(),
-                ret: member.ret,
-                return_policy: Default::default(),
-            })
-            .params = declaration.params;
         false
     }
 
@@ -220,10 +216,13 @@ impl JvmLibraries {
             })
             .collect::<Vec<_>>();
         let hidden = is_shadowed_by_explicit_declaration(class, &method, &params);
+        // An annotation on the Java method's own result states its nullability instead.
+        let ret = Some(ty_subst(result, &bindings))
+            .filter(|ret| ret.is_nullable() && method.return_nullability.is_none());
         Some(TypeSafeOverride {
             params,
+            ret,
             hidden,
-            nullable_result: result.is_nullable() && method.return_nullability.is_none(),
         })
     }
 
@@ -294,8 +293,11 @@ impl JvmLibraries {
                     )
                     .is_some()
             }) {
-                let signature = declaration.generic_sig;
-                return Some((current, signature.params, signature.ret));
+                return Some((
+                    current,
+                    declaration.generic_sig.params,
+                    declaration.generic_sig.ret,
+                ));
             }
             pending.extend(self.cp.builtin_supertypes_name(current).iter_ids());
         }

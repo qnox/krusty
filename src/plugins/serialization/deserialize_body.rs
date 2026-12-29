@@ -108,10 +108,12 @@ impl ElementDecode<'_> {
             cdk,
             vec![dk, idxc, inst, prev],
         );
+        // A primitive local takes the decoded box's value, not the box.
+        let local_ty = decode_local_ty(ir, ty);
         ir.add_expr(IrExpr::type_op(
-            IrTypeOp::Cast,
+            IrTypeOp::smart_cast(local_ty),
             raw,
-            decode_local_ty(ir, ty),
+            local_ty,
         ))
     }
 
