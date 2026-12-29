@@ -191,11 +191,11 @@ impl FileLowering<'_> {
 impl BodyLowering<'_, '_, '_> {
     /// Where the construction `id` puts its object.
     pub(super) fn placement(&self, id: ExprId) -> Placement {
-        if let Some(&local) = self.frame_objects.get(&id) {
+        if let Some(&local) = self.frame.objects.get(&id) {
             Placement::Frame { local }
         } else if let Some(offset) = self.embedded_machine_object(id) {
             Placement::Machine { offset }
-        } else if self.stack_objects.contains(&id) {
+        } else if self.frame.stacked.contains(&id) {
             Placement::Stack
         } else {
             Placement::Heap
