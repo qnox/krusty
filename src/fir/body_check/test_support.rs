@@ -5,6 +5,7 @@ use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::source::SourceInput;
 
 use super::*;
+use crate::fir::LocalDelegatedPropertyId;
 
 struct SingletonExtensionSource {
     callable: crate::libraries::FunctionInfo,
@@ -39,7 +40,7 @@ impl crate::symbol_source::SymbolSource for SingletonExtensionSource {
 
 impl SemanticPlatform for SingletonExtensionSource {}
 
-pub(super) fn singleton_extension_source() -> Box<dyn SemanticPlatform> {
+pub(crate) fn singleton_extension_source() -> Box<dyn SemanticPlatform> {
     let singleton = Ty::obj("Token");
     let mut callable = crate::libraries::LibraryCallable::library(
         "dependency/ExtensionsKt",
@@ -59,7 +60,7 @@ pub(super) fn singleton_extension_source() -> Box<dyn SemanticPlatform> {
     })
 }
 
-pub(super) fn root_external_function_source() -> Box<dyn SemanticPlatform> {
+pub(crate) fn root_external_function_source() -> Box<dyn SemanticPlatform> {
     let mut callable =
         crate::libraries::LibraryCallable::library("", "read", vec![Ty::Int], Ty::Int, Ty::Int, "");
     callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(703));
@@ -73,18 +74,18 @@ pub(super) fn root_external_function_source() -> Box<dyn SemanticPlatform> {
 }
 
 /// A complete live source checked with production Pass-2 facts before a focused FIR test mutates it.
-pub(super) struct PreparedFirSource {
-    pub(super) file: crate::ast::File,
-    pub(super) info: crate::resolve::TypeInfo,
-    pub(super) index: ResolvedModuleIndex,
-    pub(super) active: ActiveSourceDeclarations,
-    pub(super) source: SourceFileId,
-    pub(super) ordinary: Vec<crate::fir::BodyWorkItem>,
-    pub(super) inline_bodies: crate::fir::InlineBodyStore,
-    pub(super) sources: crate::fir::SourceMap,
+pub(crate) struct PreparedFirSource {
+    pub(crate) file: crate::ast::File,
+    pub(crate) info: crate::resolve::TypeInfo,
+    pub(crate) index: ResolvedModuleIndex,
+    pub(crate) active: ActiveSourceDeclarations,
+    pub(crate) source: SourceFileId,
+    pub(crate) ordinary: Vec<crate::fir::BodyWorkItem>,
+    pub(crate) inline_bodies: crate::fir::InlineBodyStore,
+    pub(crate) sources: crate::fir::SourceMap,
 }
 
-pub(super) fn prepare_fir_source(
+pub(crate) fn prepare_fir_source(
     inputs: &[SourceInput<'_>],
     source_index: usize,
     platform: Box<dyn SemanticPlatform>,
@@ -208,7 +209,7 @@ pub(super) fn prepare_fir_source(
 }
 
 impl PreparedFirSource {
-    pub(super) fn check_all_bodies(
+    pub(crate) fn check_all_bodies(
         &mut self,
         sink: &mut impl CheckedBodySink,
     ) -> Result<(), CheckedBodyDriverFailure> {
@@ -233,14 +234,14 @@ impl PreparedFirSource {
     }
 }
 
-pub(super) fn checked_function_body(
+pub(crate) fn checked_function_body(
     source: &str,
     function_name: &str,
 ) -> (FirBody, ResolvedModuleIndex) {
     checked_function_body_with_platform(source, function_name, Box::new(EmptySymbolSource))
 }
 
-pub(super) fn checked_source_set_function_body(
+pub(crate) fn checked_source_set_function_body(
     sources: &[&str],
     source_index: usize,
     function_name: &str,
@@ -260,7 +261,7 @@ pub(super) fn checked_source_set_function_body(
     .expect("body must build checked FIR")
 }
 
-pub(super) fn checked_function_body_with_platform(
+pub(crate) fn checked_function_body_with_platform(
     source: &str,
     function_name: &str,
     platform: Box<dyn SemanticPlatform>,
@@ -273,7 +274,7 @@ pub(super) fn checked_function_body_with_platform(
     )
 }
 
-pub(super) fn checked_function_body_with_features(
+pub(crate) fn checked_function_body_with_features(
     source: &str,
     function_name: &str,
     features: &LangFeatures,
@@ -286,7 +287,7 @@ pub(super) fn checked_function_body_with_features(
     )
 }
 
-pub(super) fn checked_function_body_with_platform_and_features(
+pub(crate) fn checked_function_body_with_platform_and_features(
     source: &str,
     function_name: &str,
     platform: Box<dyn SemanticPlatform>,
@@ -295,7 +296,7 @@ pub(super) fn checked_function_body_with_platform_and_features(
     checked_function_body_rewriting(source, function_name, platform, features, |_, _| {})
 }
 
-pub(super) fn checked_function_body_rewriting(
+pub(crate) fn checked_function_body_rewriting(
     source: &str,
     function_name: &str,
     platform: Box<dyn SemanticPlatform>,
@@ -306,7 +307,7 @@ pub(super) fn checked_function_body_rewriting(
         .expect("body must build checked FIR")
 }
 
-pub(super) fn try_checked_function_body_rewriting(
+pub(crate) fn try_checked_function_body_rewriting(
     source: &str,
     function_name: &str,
     platform: Box<dyn SemanticPlatform>,
@@ -324,7 +325,7 @@ pub(super) fn try_checked_function_body_rewriting(
     )
 }
 
-pub(super) fn try_checked_source_set_function_body_rewriting(
+pub(crate) fn try_checked_source_set_function_body_rewriting(
     inputs: &[SourceInput<'_>],
     source_index: usize,
     function_name: &str,
@@ -453,7 +454,7 @@ pub(super) fn try_checked_source_set_function_body_rewriting(
     Ok((body, prepared.index))
 }
 
-pub(super) fn root_expression(body: &FirBody) -> FirExprId {
+pub(crate) fn root_expression(body: &FirBody) -> FirExprId {
     let FirStatementKind::Expression(root) = body
         .statement(body.roots()[0])
         .expect("root statement")
@@ -464,7 +465,7 @@ pub(super) fn root_expression(body: &FirBody) -> FirExprId {
     root
 }
 
-pub(super) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
+pub(crate) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
     Box::new(
         crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
@@ -475,7 +476,7 @@ pub(super) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
     )
 }
 
-pub(super) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
+pub(crate) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
     let mut classpath = crate::toolchain::classpath_jars_for("// WITH_STDLIB\n// WITH_REFLECT");
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         classpath.push(jdk);
@@ -486,4 +487,56 @@ pub(super) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
         ))
         .expect("JVM provider initialization"),
     )
+}
+
+pub(crate) fn production_analysis(
+    source: &str,
+    diagnostics: &mut crate::diag::DiagSink,
+) -> crate::frontend::SourceSetAnalysis {
+    let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("DelegateFir")];
+    let stems = ["DelegateFir".to_string()];
+    let mut paths = Vec::new();
+    if let Some(stdlib) = crate::jvm::kotlin_stdlib_jar() {
+        paths.push(stdlib);
+    }
+    if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
+        paths.push(jdk);
+    }
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
+    crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
+                .expect("JVM provider initialization"),
+        )),
+        &crate::features::Session::default(),
+        |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
+        diagnostics,
+    )
+}
+
+pub(crate) const DELEGATE: &str = "class Delegate(val value: String) {\n\
+                            operator fun getValue(owner: Any?, property: Any?): String = value\n\
+                        }\n";
+
+pub(crate) fn expressions(body: &FirBody) -> impl Iterator<Item = &FirExpr> {
+    (0..body.expression_count()).filter_map(|raw| {
+        body.expr(FirExprId::from_raw(
+            u32::try_from(raw).expect("too many FIR expressions"),
+        ))
+    })
+}
+
+pub(crate) fn local_delegate_access_plans(body: &FirBody) -> Vec<LocalDelegatedPropertyId> {
+    let mut accesses = Vec::new();
+    for expression in expressions(body) {
+        match &expression.kind {
+            FirExprKind::LocalDelegateAccess { plan, .. } => accesses.push(*plan),
+            FirExprKind::Lambda { body, .. } => {
+                accesses.extend(local_delegate_access_plans(body));
+            }
+            _ => {}
+        }
+    }
+    accesses
 }
