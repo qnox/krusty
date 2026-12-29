@@ -564,6 +564,65 @@ suspend fun Steps.foreignStatements(o: Steps, q: Quiet) {
     h += 1
     for (i in q) {}
 }
+
+// Membership and loops over a range make two calls or report at the range operator.
+@RestrictsSuspension
+class Spans {
+    suspend operator fun rangeTo(x: Int): Members = Members()
+    suspend operator fun rangeUntil(x: Int): Members = Members()
+}
+
+@RestrictsSuspension
+class Unsuspended {
+    operator fun rangeTo(x: Int): Members = Members()
+}
+
+class Members {
+    suspend operator fun contains(x: Int): Boolean = true
+}
+
+@RestrictsSuspension
+class Ranges {
+    suspend operator fun rangeTo(x: Int): IntRange = 0..x
+    operator fun rangeUntil(x: Int): Lazy = Lazy()
+}
+
+class Lazy {
+    suspend operator fun iterator(): Iterator<Int> = TODO()
+}
+
+suspend fun Spans.own() {
+    val a = 1 in this..2
+    val b = 1 !in this..<2
+}
+
+suspend fun Spans.foreign(o: Spans) {
+    val a = 1 in o..2
+    val b = 1 !in o..<2
+}
+
+suspend fun Unsuspended.ownQ() {
+    val a = 1 in this..2
+}
+
+suspend fun unrestrictedRange(q: Unsuspended) {
+    val a = 1 in q..2
+}
+
+suspend fun Ranges.loops(r: Ranges) {
+    for (i in r..2) {}
+    for (i in this..2) {}
+    for (i in r..<2) {}
+    for (i in this..<2) {}
+}
+
+suspend fun Ranges.tests(r: Ranges) {
+    val a = 1 in r..2
+    when (1) {
+        in r..2 -> {}
+        else -> {}
+    }
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -572,5 +631,5 @@ suspend fun Steps.foreignStatements(o: Steps, q: Quiet) {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 46);
+    assert_eq!(krusty_errors.len(), 58);
 }

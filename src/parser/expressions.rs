@@ -391,6 +391,7 @@ impl Parser<'_> {
                                 Span::new(lspan.lo, end.hi),
                             );
                             self.file.operator_token_spans.insert(lhs.0, range_token);
+                            self.file.membership_token_spans.insert(lhs.0, membership);
                         }
                         None => {
                             // `value in container` → `container.contains(value)`.
@@ -1814,6 +1815,7 @@ impl Parser<'_> {
                 self.bump(); // '!'
             }
             let membership = Span::new(start.lo, self.tok().span.hi);
+            let token = membership;
             self.bump(); // 'in'
             self.skip_semicolons();
             let rstart = self.parse_bp(9);
@@ -1848,6 +1850,7 @@ impl Parser<'_> {
                     self.file
                         .operator_token_spans
                         .insert(membership.0, range_token);
+                    self.file.membership_token_spans.insert(membership.0, token);
                     membership
                 }
                 None => {

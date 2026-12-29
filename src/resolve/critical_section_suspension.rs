@@ -52,9 +52,9 @@ struct PendingSuspensionPoint {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SuspensionSite {
     Expression(ExprId),
-    /// A call a statement form makes, at the span that reports it: `a[i] = v`, `a *= v`, `a++`
-    /// or a loop's iteration.
-    Statement(Span),
+    /// A call a form makes without an expression of its own, at the span that reports it:
+    /// `a[i] = v`, `a *= v`, `a++`, a loop's iteration or a range membership test.
+    Desugared(Span),
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +104,13 @@ impl Checker<'_> {
         if self.discover_anonymous_captures {
             return;
         }
+        if matches!(self.file.expr(expression), Expr::InRange { .. }) {
+            for (span, restricted) in self.restricted_membership_uses(scope, expression) {
+                let outer = self.expectation_frames.len().saturating_sub(1);
+                self.record_pending(SuspensionSite::Desugared(span), outer, restricted);
+            }
+            return;
+        }
         let Some(restricted) = self.restricted_use(scope, expression) else {
             return;
         };
@@ -131,7 +138,7 @@ impl Checker<'_> {
         }
         for (span, restricted) in self.restricted_statement_uses(scope, statement) {
             let outer = self.expectation_frames.len();
-            self.record_pending(SuspensionSite::Statement(span), outer, restricted);
+            self.record_pending(SuspensionSite::Desugared(span), outer, restricted);
         }
     }
 
@@ -325,7 +332,7 @@ impl Checker<'_> {
 
     fn report_suspension_point(&mut self, site: SuspensionSite, rule: DiagnosticName) {
         let span = match site {
-            SuspensionSite::Statement(span) => span,
+            SuspensionSite::Desugared(span) => span,
             SuspensionSite::Expression(call) => match self.suspension_call_span(call) {
                 Some(span) => span,
                 None => return,
@@ -336,7 +343,7 @@ impl Checker<'_> {
                 .resolved_calls
                 .get(match &site {
                     SuspensionSite::Expression(call) => call,
-                    SuspensionSite::Statement(_) => return,
+                    SuspensionSite::Desugared(_) => return,
                 })
                 .and_then(|resolved| self.declared_callable_name(resolved))
             else {
@@ -363,7 +370,6 @@ impl Checker<'_> {
             Expr::Binary { operator_span, .. } => *operator_span,
             Expr::Unary { .. }
             | Expr::RangeTo { .. }
-            | Expr::InRange { .. }
             | Expr::Index { .. }
             | Expr::IncDec { prefix: true, .. } => self.span(call),
             // A postfix `++` or `--` closes its expression.

@@ -1780,6 +1780,8 @@ pub struct File {
     /// range value or membership test, and the `in`/`!in` a `contains` call (and its negation)
     /// stands for, which marks that call as kotlinc's `IN`/`NOT_IN` origin. Kept sparse.
     pub operator_token_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The `in`/`!in` of each range membership test, whose operator span above is the range's.
+    pub membership_token_spans: crate::fx_hash::HashMap<u32, Span>,
     /// The assignment tokens kotlinc's binary-expression diagnostic positioning searches.
     pub binary_reference_tokens: BinaryReferenceTokens,
     /// Callable references whose classifier receiver was written nullable (`A?::member`). The
@@ -2063,6 +2065,7 @@ impl File {
         self.empty_call_open_paren_spans = Default::default();
         self.exact_member_name_spans = Default::default();
         self.operator_token_spans = Default::default();
+        self.membership_token_spans = Default::default();
         self.binary_reference_tokens = Default::default();
         self.nullable_callable_ref_receivers = Default::default();
         self.class_literal_references = Default::default();
