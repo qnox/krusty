@@ -392,6 +392,7 @@ mod tests {
         // Byte 31 is the `1` on line 2 (line 2 starts at byte 20: 4 spaces of indent then
         // `return `, so `1` sits at column 12).
         let diagnostic = Diagnostic {
+            subject: None,
             span: Span::new(31, 32),
             editor_span: None,
             severity: Severity::Error,

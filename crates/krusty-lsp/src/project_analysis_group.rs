@@ -141,6 +141,7 @@ pub(super) fn project_source_size_limit_message() -> String {
 
 fn project_source_error_analysis(message: &str) -> DocumentAnalysis {
     DocumentAnalysis::with_diagnostics(vec![krusty::diag::Diagnostic {
+        subject: None,
         span: krusty::diag::Span::new(0, 0),
         editor_span: None,
         identity: None,

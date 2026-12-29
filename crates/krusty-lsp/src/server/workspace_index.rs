@@ -276,6 +276,7 @@ mod tests {
             references: crate::DefinitionIndex::default(),
             uri: uri.to_string(),
             diagnostics: vec![Diagnostic {
+                subject: None,
                 span: Span::new(0, 1),
                 editor_span: None,
                 identity: None,
@@ -360,6 +361,7 @@ mod tests {
 
     fn diagnostic(message: String, at: u32) -> Diagnostic {
         Diagnostic {
+            subject: None,
             span: Span::new(at, at + 1),
             editor_span: None,
             identity: None,

@@ -12,6 +12,7 @@ fn close_reopen_with_reused_version_discards_in_flight_batch() {
 
     let with_diagnostic = || DocumentAnalysis {
         diagnostics: vec![Diagnostic {
+            subject: None,
             span: krusty::diag::Span::new(0, 0),
             editor_span: None,
             identity: None,

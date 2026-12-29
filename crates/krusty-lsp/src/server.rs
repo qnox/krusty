@@ -4746,6 +4746,7 @@ mod tests {
                 .map(|source| {
                     let diagnostics = if source.contains("bad") {
                         vec![Diagnostic {
+                            subject: None,
                             span: Span::new(0, source.len() as u32),
                             editor_span: None,
                             identity: None,
@@ -4840,6 +4841,7 @@ mod tests {
                 .map(|source| {
                     let diagnostics = if *source == "😀\nbad" {
                         vec![Diagnostic {
+                            subject: None,
                             span: Span::new(5, 8),
                             editor_span: None,
                             identity: None,

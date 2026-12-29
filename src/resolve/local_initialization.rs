@@ -816,6 +816,7 @@ fn child_expressions(file: &crate::ast::File, expression: ExprId) -> Vec<ExprId>
 
 fn named(name: crate::diag::DiagnosticName, message: &str) -> crate::diag::NamedMessage {
     crate::diag::NamedMessage {
+        subject: None,
         name,
         message: message.to_string(),
     }

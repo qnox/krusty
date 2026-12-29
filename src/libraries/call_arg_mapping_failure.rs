@@ -50,12 +50,12 @@ impl CallArgMappingError {
     /// parameter names are unavailable, which has no declaration to render.
     pub(crate) fn finding(&self, callee: Option<&str>) -> crate::diag::Finding {
         match self {
-            Self::NoParameterNamed { name, .. } => crate::diag::NamedMessage {
+            Self::NoParameterNamed { name, .. } => crate::diag::NamedMessage { subject: None,
                 name: crate::diag::names::NAMED_PARAMETER_NOT_FOUND,
                 message: format!("No parameter with name '{name}' found."),
             }
             .into(),
-            Self::AlreadyPassed { .. } => crate::diag::NamedMessage {
+            Self::AlreadyPassed { .. } => crate::diag::NamedMessage { subject: None,
                 name: crate::diag::names::ARGUMENT_PASSED_TWICE,
                 message: "Argument already passed for this parameter.".to_owned(),
             }

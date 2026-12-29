@@ -258,6 +258,7 @@ pub(crate) enum InapplicableJvmField {
 /// `CONTRACT_NOT_ALLOWED`: `reason` says where a contract is not allowed.
 pub(crate) fn contract_not_allowed(reason: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::CONTRACT_NOT_ALLOWED,
         message: reason.to_string(),
     }
@@ -266,6 +267,7 @@ pub(crate) fn contract_not_allowed(reason: &str) -> NamedMessage {
 /// `ERROR_IN_CONTRACT_DESCRIPTION` for one finding of the description.
 pub(crate) fn error_in_contract_description(finding: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::ERROR_IN_CONTRACT_DESCRIPTION,
         message: format!("error in contract description: {finding}"),
     }
@@ -274,6 +276,7 @@ pub(crate) fn error_in_contract_description(finding: &str) -> NamedMessage {
 /// `NO_CONTEXT_ARGUMENT` for the context parameter written `parameter`.
 pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::NO_CONTEXT_ARGUMENT,
         message: format!("No context argument for '{parameter}' found."),
     }
@@ -282,6 +285,7 @@ pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
 /// `NOT_YET_SUPPORTED_IN_INLINE` for a function declared inside an `inline` body.
 pub(crate) fn local_function_in_inline() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::NOT_YET_SUPPORTED_IN_INLINE,
         message: "Local functions are not yet supported in inline functions.".to_owned(),
     }
@@ -319,6 +323,7 @@ pub(crate) fn inapplicable_jvm_field(
         }
     };
     NamedMessage {
+        subject: None,
         name: names::INAPPLICABLE_JVM_FIELD,
         message: message.to_string(),
     }
@@ -338,6 +343,7 @@ pub fn unresolved_reference_wrong_receiver(
         let _ = write!(message, " Actual receiver type is '{actual_receiver}'.");
     }
     NamedMessage {
+        subject: None,
         name: names::UNRESOLVED_REFERENCE_WRONG_RECEIVER,
         message,
     }
@@ -347,6 +353,7 @@ pub fn unresolved_reference_wrong_receiver(
 /// arguments or type arguments.
 pub fn inapplicable_candidate(candidate: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::INAPPLICABLE_CANDIDATE,
         message: format!("Inapplicable candidate(s): {candidate}"),
     }
@@ -370,6 +377,7 @@ pub fn upper_bound_violated(
     actual: &str,
 ) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: match site {
             BoundViolationSite::Application => names::UPPER_BOUND_VIOLATED,
             BoundViolationSite::TypealiasExpansion => {
@@ -394,6 +402,7 @@ pub fn upper_bound_violated(
 /// `FUNCTION_EXPECTED`: a zero-argument function used where a value is required.
 pub fn function_invocation_expected(name: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::FUNCTION_EXPECTED,
         message: format!("Function invocation '{name}()' expected."),
     }
@@ -402,17 +411,10 @@ pub fn function_invocation_expected(name: &str) -> NamedMessage {
 /// `UNRESOLVED_REFERENCE` for a name kotlinc resolves without a receiver type to report.
 pub fn unresolved_reference(name: &str) -> NamedMessage {
     NamedMessage {
+        subject: Some(name.to_string()),
         name: names::UNRESOLVED_REFERENCE,
         message: format!("Unresolved reference '{name}'."),
     }
-}
-
-/// The name an `UNRESOLVED_REFERENCE` message reports, the inverse of [`unresolved_reference`] and
-/// [`unresolved_reference_on`], which format it. kotlinc's rendering of the error type such a
-/// reference leaves behind (`??? (Unresolved name: x)`) names it.
-pub(crate) fn unresolved_reference_subject(message: &str) -> Option<&str> {
-    let rest = message.strip_prefix("Unresolved reference '")?;
-    rest.split_once('\'').map(|(name, _)| name)
 }
 
 /// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
@@ -421,6 +423,7 @@ pub(crate) fn unresolved_reference_subject(message: &str) -> Option<&str> {
 pub(crate) fn unresolved_type_reference(segment: &str) -> NamedMessage {
     if segment == "_" {
         return NamedMessage {
+            subject: None,
             name: names::PLACEHOLDER_PROJECTION_IN_TYPEREF,
             message: "Type argument inference is not supported in type references.".to_string(),
         };
@@ -431,6 +434,7 @@ pub(crate) fn unresolved_type_reference(segment: &str) -> NamedMessage {
 /// `ARGUMENT_TYPE_MISMATCH`: an argument of type `actual` passed where `expected` is declared.
 pub fn argument_type_mismatch(actual: &str, expected: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::ARGUMENT_TYPE_MISMATCH,
         message: format!(
             "Argument type mismatch: actual type is '{actual}', but '{expected}' was expected."
@@ -441,6 +445,7 @@ pub fn argument_type_mismatch(actual: &str, expected: &str) -> NamedMessage {
 /// `CANNOT_INFER_PARAMETER_TYPE`: a call's type parameter that inference left without a type.
 pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::CANNOT_INFER_PARAMETER_TYPE,
         message: format!(
             "Cannot infer type for type parameter '{type_parameter}'. Specify it explicitly."
@@ -451,7 +456,7 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
 /// `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`: an `@OnlyInputTypes` type parameter solved to a type
 /// no input of the call has.
 pub fn type_inference_only_input_types(type_parameter: &str) -> NamedMessage {
-    NamedMessage {
+    NamedMessage { subject: None,
         name: names::TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR,
         message: format!(
             "Type inference failed. The value of the type parameter '{type_parameter}' must be mentioned in input types (argument types, receiver type, or expected type). Try to specify it explicitly."
@@ -462,6 +467,7 @@ pub fn type_inference_only_input_types(type_parameter: &str) -> NamedMessage {
 /// `ABSTRACT_SUPER_CALL`: `super.f()` where every `f` on that supertype is abstract.
 pub fn abstract_super_call() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::ABSTRACT_SUPER_CALL,
         message: "Abstract member cannot be accessed directly.".to_string(),
     }
@@ -470,7 +476,7 @@ pub fn abstract_super_call() -> NamedMessage {
 /// `DSL_SCOPE_VIOLATION`: a call or read that binds an implicit receiver a nearer receiver of the
 /// same `@DslMarker` shadows. `symbol` is the rendered declaration it selected.
 pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
-    NamedMessage {
+    NamedMessage { subject: None,
         name: names::DSL_SCOPE_VIOLATION,
         message: format!(
             "'{symbol}' cannot be called in this context with an implicit receiver. Use an explicit receiver if necessary."
@@ -482,6 +488,7 @@ pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
 /// constructor header before the supertype constructor has run.
 pub(crate) fn instance_access_before_super_call() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::INSTANCE_ACCESS_BEFORE_SUPER_CALL,
         message: "Cannot access '<this>' before the instance has been initialized.".to_string(),
     }
@@ -491,6 +498,7 @@ pub(crate) fn instance_access_before_super_call() -> NamedMessage {
 /// that is not inlined into the function around it.
 pub(crate) fn return_not_allowed() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::RETURN_NOT_ALLOWED,
         message: "'return' is prohibited here.".to_string(),
     }
@@ -500,6 +508,7 @@ pub(crate) fn return_not_allowed() -> NamedMessage {
 /// receiver.
 pub(crate) fn unresolved_label() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::UNRESOLVED_LABEL,
         message: "Unresolved label.".to_string(),
     }
@@ -514,6 +523,7 @@ pub(crate) fn no_type_arguments_on_rhs(count: usize, starred: &str) -> NamedMess
         format!("{count} type arguments")
     };
     NamedMessage {
+        subject: None,
         name: names::NO_TYPE_ARGUMENTS_ON_RHS,
         message: format!(
             "{expected} expected. Use '{starred}' if you do not intend to pass type arguments."
@@ -525,6 +535,7 @@ pub(crate) fn no_type_arguments_on_rhs(count: usize, starred: &str) -> NamedMess
 /// of the built-in `suspend` call it is passed to.
 pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::RETURN_FOR_BUILT_IN_SUSPEND,
         message: "Using implicit label for this lambda is prohibited.".to_string(),
     }
@@ -533,6 +544,7 @@ pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
 /// `UNDERSCORE_IS_RESERVED`: a declaration named with underscores only and without back-ticks.
 pub(crate) fn underscore_is_reserved() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::UNDERSCORE_IS_RESERVED,
         message: "Names _, __, ___, ... are reserved in Kotlin.".to_string(),
     }
@@ -541,6 +553,7 @@ pub(crate) fn underscore_is_reserved() -> NamedMessage {
 /// `UNDERSCORE_USAGE_WITHOUT_BACKTICKS`: a use of an underscore-only name written without back-ticks.
 pub(crate) fn underscore_usage_without_backticks() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::UNDERSCORE_USAGE_WITHOUT_BACKTICKS,
         message: "Names _, __, ___, ... can only be used in back-ticks (`_`, `__`, `___`, ...)."
             .to_string(),
@@ -551,6 +564,7 @@ pub(crate) fn underscore_usage_without_backticks() -> NamedMessage {
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::CANNOT_CHECK_FOR_ERASED,
         message: format!("Cannot check for instance of erased type '{rendered}'."),
     }
@@ -559,6 +573,7 @@ pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
 /// `NO_VALUE_FOR_PARAMETER`: a call that passes no argument to a parameter without a default.
 pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::NO_VALUE_FOR_PARAMETER,
         message: format!("No value passed for parameter '{parameter}'."),
     }
@@ -567,6 +582,7 @@ pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
 /// `TOO_MANY_ARGUMENTS`: a call with more arguments than the callee `declaration` declares.
 pub fn too_many_arguments(declaration: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::TOO_MANY_ARGUMENTS,
         message: format!("Too many arguments for '{declaration}'."),
     }
@@ -576,6 +592,7 @@ pub fn too_many_arguments(declaration: &str) -> NamedMessage {
 /// can reach its end.
 pub(crate) fn no_return_in_function_with_block_body() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY,
         message: "Missing return statement.".to_string(),
     }
@@ -603,6 +620,7 @@ pub(crate) fn no_else_in_when(missing: Option<Vec<String>>) -> NamedMessage {
         }
     };
     NamedMessage {
+        subject: None,
         name: names::NO_ELSE_IN_WHEN,
         message,
     }
@@ -611,6 +629,7 @@ pub(crate) fn no_else_in_when(missing: Option<Vec<String>>) -> NamedMessage {
 /// `UNINITIALIZED_VARIABLE`: a read of a local that no path has definitely assigned yet.
 pub fn uninitialized_variable(name: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::UNINITIALIZED_VARIABLE,
         message: format!("Variable '{name}' must be initialized."),
     }
@@ -627,6 +646,7 @@ pub fn overload_resolution_ambiguity<S: AsRef<str>>(
         message.push_str(candidate.as_ref());
     }
     NamedMessage {
+        subject: None,
         name: names::OVERLOAD_RESOLUTION_AMBIGUITY,
         message,
     }
@@ -646,6 +666,7 @@ pub fn conflicting_overloads<S: AsRef<str>>(
         message.push_str(declaration.as_ref());
     }
     NamedMessage {
+        subject: None,
         name: names::CONFLICTING_OVERLOADS,
         message,
     }
@@ -677,6 +698,7 @@ pub fn unsafe_call(reference: ReferenceProfile, receiver: &str) -> NamedMessage 
         )
     };
     NamedMessage {
+        subject: None,
         name: names::UNSAFE_CALL,
         message,
     }
@@ -702,6 +724,7 @@ pub fn unresolved_reference_on(name: &str, receiver: Option<&str>) -> NamedMessa
         _ => return unresolved_reference(name),
     };
     NamedMessage {
+        subject: Some(name.to_string()),
         name: names::UNRESOLVED_REFERENCE,
         message,
     }
@@ -721,6 +744,7 @@ pub fn unresolved_operator_reference_on(
         _ => format!("Unresolved reference '{name}' for operator '{operator}'."),
     };
     NamedMessage {
+        subject: Some(name.to_string()),
         name: names::UNRESOLVED_REFERENCE,
         message,
     }
@@ -731,6 +755,7 @@ pub fn unresolved_operator_reference_on(
 /// `val name: Type` signature.
 pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY,
         message: format!(
             "this variable access is resolved to Java field, but it is clashed with Kotlin \
@@ -748,6 +773,7 @@ pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members 
 /// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
 pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::FORBIDDEN_IDENTITY_EQUALS,
         message: format!(
             "identity equality for arguments of types '{left}' and '{right}' is prohibited."
@@ -758,6 +784,7 @@ pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
 /// A collection literal no factory can build (`UNRESOLVED_COLLECTION_LITERAL`); `detail` says why.
 pub fn unresolved_collection_literal(detail: impl Into<String>) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::UNRESOLVED_COLLECTION_LITERAL,
         message: detail.into(),
     }

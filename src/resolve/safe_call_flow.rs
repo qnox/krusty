@@ -309,6 +309,7 @@ impl Checker<'_> {
             self.diags.report_error(
                 span,
                 crate::diag::NamedMessage {
+                    subject: None,
                     name: crate::diag::names::SMARTCAST_IMPOSSIBLE,
                     message,
                 },

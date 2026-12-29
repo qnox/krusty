@@ -280,6 +280,7 @@ fn with_ide_inspections(
     for diagnostic in diagnostics {
         if diagnostic.kind == DiagnosticKind::IncompatibleEquality {
             result.push(Diagnostic {
+                subject: None,
                 span: diagnostic.span,
                 editor_span: None,
                 identity: None,
@@ -355,6 +356,7 @@ fn add_unused_extension_receiver_inspection(
         return;
     }
     diagnostics.push(Diagnostic {
+        subject: None,
         span: receiver.span,
         editor_span: None,
         identity: None,
@@ -387,6 +389,7 @@ fn add_unused_extension_property_inspection(
         return;
     }
     diagnostics.push(Diagnostic {
+        subject: None,
         span: receiver.span,
         editor_span: None,
         identity: None,

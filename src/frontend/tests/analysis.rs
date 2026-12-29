@@ -1995,6 +1995,7 @@ fn frontend_keeps_nullability_distinct_overloads_after_actualization() {
 fn preexisting_warning_does_not_mark_a_source_as_unparseable() {
     let mut diags = DiagSink::new();
     diags.diags.push(Diagnostic {
+        subject: None,
         span: Span::new(0, 0),
         editor_span: None,
         severity: Severity::Warning,

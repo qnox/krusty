@@ -216,7 +216,7 @@ impl Checker<'_> {
                         self.diagnostic_type_name(component_receiver, &[component_receiver]);
                     self.diags.report_error(
                         span,
-                        crate::diag::NamedMessage {
+                        crate::diag::NamedMessage { subject: None,
                             name: crate::diag::names::COMPONENT_FUNCTION_MISSING,
                             message: format!(
                                 "Destructuring of type '{rendered}' requires operator function '{comp}()'."

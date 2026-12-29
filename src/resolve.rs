@@ -12776,13 +12776,25 @@ impl<'a> Checker<'a> {
                         return Ty::Error;
                     }
                 }
-                let (message, name, identity, diagnostic_span) = if had_rejected_callable {
-                    (INAPPLICABLE_OVERLOAD_PREFIX.to_string(), None, None, span)
+                let (message, name, identity, diagnostic_span, subject) = if had_rejected_callable {
+                    (
+                        INAPPLICABLE_OVERLOAD_PREFIX.to_string(),
+                        None,
+                        None,
+                        span,
+                        None,
+                    )
                 } else if let Some((internal, denial)) = self.inaccessible_classifier(scope, &fname)
                 {
                     let reference = self.call_callee_name_span(call);
                     if self.suppresses_diagnostic(denial.suppression_name()) {
-                        (INAPPLICABLE_OVERLOAD_PREFIX.to_string(), None, None, span)
+                        (
+                            INAPPLICABLE_OVERLOAD_PREFIX.to_string(),
+                            None,
+                            None,
+                            span,
+                            None,
+                        )
                     } else {
                         (
                             inaccessible_classifier_message(&fname, &denial),
@@ -12792,6 +12804,7 @@ impl<'a> Checker<'a> {
                                 classifier: internal,
                             }),
                             reference,
+                            None,
                         )
                     }
                 } else if let Some((signature, missing_receiver, missing_context)) =
@@ -12810,10 +12823,16 @@ impl<'a> Checker<'a> {
                     // all is UNRESOLVED_REFERENCE, the same diagnostic a bare unresolved name gets.
                     let report = unresolved_reference(&fname);
                     let span = self.call_callee_name_span(call);
-                    (report.message, Some(report.name), None, span)
+                    (
+                        report.message,
+                        Some(report.name),
+                        None,
+                        span,
+                        report.subject,
+                    )
                 };
                 self.diags
-                    .error_with(diagnostic_span, name, identity, message);
+                    .error_with_subject(diagnostic_span, name, identity, subject, message);
                 Ty::Error
             }
             _ => self.check_arbitrary_callee(scope, call, callee, args, span, expected),

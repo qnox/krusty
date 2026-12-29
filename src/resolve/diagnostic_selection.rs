@@ -504,6 +504,7 @@ impl Checker<'_> {
             let _ = write!(message, "\n\n{display}:\n  {}", reason.message);
         }
         Some(crate::diag::NamedMessage {
+            subject: None,
             name: crate::diag::names::NONE_APPLICABLE,
             message,
         })

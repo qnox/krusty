@@ -31,6 +31,7 @@ pub(super) fn finish_analysis(
             (0..document_count)
                 .map(|_| {
                     DocumentAnalysis::with_diagnostics(vec![krusty::diag::Diagnostic {
+                        subject: None,
                         span: krusty::diag::Span::new(0, 0),
                         editor_span: None,
                         identity: None,

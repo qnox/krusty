@@ -409,6 +409,7 @@ impl AnalysisResponse {
                 .diagnostics
                 .into_iter()
                 .map(|diagnostic| Diagnostic {
+                    subject: None,
                     span: Span::new(diagnostic.lo, diagnostic.hi),
                     editor_span: None,
                     identity: None,
@@ -1599,6 +1600,7 @@ mod tests {
     #[test]
     fn kotlinc_diagnostic_name_survives_the_worker_wire_boundary() {
         let diagnostic = |name: krusty::diag::DiagnosticName, msg: &str| Diagnostic {
+            subject: None,
             span: Span::new(1, 2),
             editor_span: None,
             severity: Severity::Warning,

@@ -449,6 +449,7 @@ mod tests {
                 references: crate::DefinitionIndex::default(),
                 uri: format!("file:///w/F{index:03}.kt"),
                 diagnostics: vec![Diagnostic {
+                    subject: None,
                     span: krusty::diag::Span::new(0, 1),
                     editor_span: None,
                     identity: None,
@@ -561,6 +562,7 @@ mod tests {
         service.open_document_for_test("file:///a.kt", "bad", 1);
         let diagnostics = (0..400)
             .map(|index| Diagnostic {
+                subject: None,
                 span: krusty::diag::Span::new(0, 1),
                 editor_span: None,
                 identity: None,

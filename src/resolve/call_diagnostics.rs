@@ -173,7 +173,14 @@ impl Checker<'_> {
                 );
             }
         };
-        Some(crate::diag::NamedMessage { name, message }.into())
+        Some(
+            crate::diag::NamedMessage {
+                subject: None,
+                name,
+                message,
+            }
+            .into(),
+        )
     }
 
     /// kotlinc's `ARGUMENT_TYPE_MISMATCH` for an argument of type `actual` to a parameter of type
@@ -1363,6 +1370,7 @@ impl Checker<'_> {
 /// kotlinc's `NULL_FOR_NONNULL_TYPE`: the null literal where a non-null `expected` value goes.
 fn null_for_nonnull_type(expected: &str) -> crate::diag::NamedMessage {
     crate::diag::NamedMessage {
+        subject: None,
         name: crate::diag::names::NULL_FOR_NONNULL_TYPE,
         message: format!("Null cannot be a value of a non-null type '{expected}'."),
     }

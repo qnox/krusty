@@ -303,10 +303,7 @@ impl Checker<'_> {
                     .filter(|diagnostic| {
                         diagnostic.name == Some(crate::diag::names::UNRESOLVED_REFERENCE)
                     })
-                    .find_map(|diagnostic| {
-                        crate::diagnostic_wording::unresolved_reference_subject(&diagnostic.msg)
-                            .map(str::to_string)
-                    })
+                    .find_map(|diagnostic| diagnostic.subject.clone())
             })
             .flatten();
         self.declaration_conflicts.record(

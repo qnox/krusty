@@ -150,6 +150,7 @@ mod tests {
 
     fn diagnostic(message: &str) -> DocumentAnalysis {
         DocumentAnalysis::with_diagnostics(vec![Diagnostic {
+            subject: None,
             span: krusty::diag::Span::new(0, 0),
             editor_span: None,
             identity: None,

@@ -150,6 +150,7 @@ pub(super) fn symbolic(
                     crate::diag::Finding {
                         name: kind.array_name(),
                         message,
+                        subject: None,
                     },
                 );
             },
