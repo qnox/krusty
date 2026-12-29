@@ -1283,6 +1283,7 @@ impl JvmBackend {
         if let Some(omitted) = omitted_null_assertions {
             crate::implicit_null_assertions::omit(&mut ir, omitted);
         }
+        crate::barrier_argument_checks::omit(&mut ir, &dependency_callables);
         // Suspend lowering can move a catch onto a fresh `try`. Rebuild the marker plan from the
         // declaration parameters so emission names the handler that is actually written.
         crate::reified_operations::record_catch_markers(&mut ir, &pass_facts.lambda_methods);

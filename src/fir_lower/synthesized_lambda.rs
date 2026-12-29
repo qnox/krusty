@@ -30,6 +30,8 @@ pub(crate) struct SynthesizedLambdaDeclaration {
     pub enclosing_name: String,
     /// How many plugin lambdas enclose this one.
     pub parent_lambdas: usize,
+    /// How the enclosing declaration's own class is named, when it is a source lambda.
+    pub enclosing_lambda: Option<IrLocalClassNameProvenance>,
     pub source: IrModuleSource,
 }
 
@@ -46,6 +48,7 @@ pub(crate) fn declare_synthesized_lambda(
         lexical_owner,
         enclosing_name,
         parent_lambdas,
+        enclosing_lambda,
         source,
     } = declaration;
     let param_count = params.len();
@@ -73,20 +76,32 @@ pub(crate) fn declare_synthesized_lambda(
             form: IrLambdaForm::Literal,
             explicit_suspend: false,
             restricted_receiver: false,
+            result_spelling: Default::default(),
         },
     );
-    let segments = vec![enclosing_name.clone()];
+    // A lambda written in a lambda is numbered within that lambda's class.
+    let (lexical_owner, segments, parents) = match enclosing_lambda {
+        Some(enclosing) => {
+            let mut segments = enclosing.segments.into_vec();
+            segments.extend(enclosing.ordinal.map(|ordinal| ordinal.to_string()));
+            let mut parents = enclosing.parents.into_vec();
+            parents.push(EnclosingDeclaration::Lambda);
+            (enclosing.lexical_owner, segments, parents)
+        }
+        None => {
+            let mut parents = vec![EnclosingDeclaration::Function(enclosing_name.clone())];
+            parents.extend(std::iter::repeat_n(
+                EnclosingDeclaration::Lambda,
+                parent_lambdas,
+            ));
+            (lexical_owner, vec![enclosing_name], parents)
+        }
+    };
     let ordinal = ir.next_local_class_name_ordinal(
         IrLocalClassNameRoot::Source(source),
         lexical_owner,
         &segments,
     );
-    let mut parents = Vec::with_capacity(1 + parent_lambdas);
-    parents.push(EnclosingDeclaration::Function(enclosing_name));
-    parents.extend(std::iter::repeat_n(
-        EnclosingDeclaration::Lambda,
-        parent_lambdas,
-    ));
     let provenance = IrLocalClassNameProvenance {
         source: IrLocalClassNameRoot::Source(source),
         lexical_owner,

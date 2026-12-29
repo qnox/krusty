@@ -1,29 +1,45 @@
-//! The marks of a lambda's parameters. A lambda's body is checked while the call taking it is
-//! still being selected, so what a parameter takes from the call's type arguments is read back once
-//! the call is committed: a read records which declared parameter it reads, and the marks are
+//! The marks of a lambda's receiver and parameters. A lambda's body is checked while the call taking it is
+//! still being selected, so what an input takes from the call's type arguments is read back once
+//! the call is committed: a read records which declared input it reads, and the marks are
 //! computed from the selected declaration when asked for.
 
 use std::cell::OnceCell;
 
 use super::super::lexical_bindings::{LexicalValueDeclaration, LexicalValueRole};
 use super::super::selected_result_publication::DispatchBinding;
-use super::super::{Checker, Local, ResolvedCall};
+use super::super::{Checker, ImplicitReceiver, Local, ResolvedCall};
 use crate::ast::{Expr, ExprId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::libraries::TypeEnhancement;
+use crate::resolve::receiver_capture_identity::{LambdaReceiverSlot, ReceiverDeclarationRole};
 use crate::types::{Ty, TyKind};
 
-/// A read of a parameter of a lambda, by the lambda's source span and the parameter's slot.
+/// What a lambda takes: its receiver, or the parameter in a slot.
+#[derive(Clone, Copy)]
+enum LambdaInputPosition {
+    Receiver,
+    Parameter(u32),
+}
+
+/// An input of a lambda, by the lambda's source span.
 #[derive(Clone, Copy)]
 struct LambdaInput {
     lambda: Span,
-    slot: u32,
+    position: LambdaInputPosition,
+}
+
+/// A member selected on a lambda's receiver without writing it.
+#[derive(Clone, Copy)]
+struct ImplicitReceiverUse {
+    input: LambdaInput,
+    ty: Ty,
 }
 
 #[derive(Default)]
 pub(super) struct EnhancedLambdaInputs {
     reads: HashMap<ExprId, LambdaInput>,
+    receiver_uses: HashMap<ExprId, ImplicitReceiverUse>,
     /// Each lambda written as a call argument, with its call, by the lambda's span.
     arguments: OnceCell<HashMap<Span, (ExprId, ExprId)>>,
 }
@@ -41,7 +57,7 @@ impl Checker<'_> {
         let input = declaration.and_then(|declaration| match declaration.role() {
             LexicalValueRole::LambdaParameter { expression, slot } => Some(LambdaInput {
                 lambda: expression,
-                slot,
+                position: LambdaInputPosition::Parameter(slot),
             }),
             _ => None,
         });
@@ -55,13 +71,75 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `read` reads a lambda parameter, whose marks are known only once the lambda's call
+    /// Record that `expression` reads `receiver` as `this`, or selects a member on it without
+    /// writing it. Only a lambda receiver is recorded, and one of a flexible type only where data
+    /// flow has not proven it present. Its own type need not be flexible: `Box(javaValue())`
+    /// carries the mark on a type argument.
+    pub(in crate::resolve) fn record_lambda_receiver_use(
+        &mut self,
+        expression: ExprId,
+        receiver: &ImplicitReceiver,
+    ) {
+        let input = match receiver.receiver_role {
+            Some(ReceiverDeclarationRole::Lambda {
+                expression: lambda,
+                slot: LambdaReceiverSlot::Extension,
+            }) if !(receiver.ty.is_platform_nullable() && receiver.proven_present) => {
+                Some(LambdaInput {
+                    lambda,
+                    position: LambdaInputPosition::Receiver,
+                })
+            }
+            _ => None,
+        };
+        let written = matches!(
+            self.file.expr(expression),
+            Expr::Name(name) if name == "this" || name.starts_with("this@")
+        );
+        let inputs = &mut self.enhanced_locals.lambda_inputs;
+        inputs.reads.remove(&expression);
+        inputs.receiver_uses.remove(&expression);
+        match input {
+            Some(input) if written => {
+                inputs.reads.insert(expression, input);
+            }
+            Some(input) => {
+                let ty = receiver.ty;
+                inputs
+                    .receiver_uses
+                    .insert(expression, ImplicitReceiverUse { input, ty });
+            }
+            None => {}
+        }
+    }
+
+    /// The expressions selecting a member on an implicit receiver that may be `null` according to
+    /// Java, with the receiver's type, in source order of the arena.
+    pub(in crate::resolve) fn java_nullable_receiver_uses(&self) -> Vec<(ExprId, Ty)> {
+        let mut uses = self
+            .enhanced_locals
+            .lambda_inputs
+            .receiver_uses
+            .iter()
+            .filter(|(_, used)| {
+                used.ty.is_platform_nullable()
+                    && self
+                        .committed_input_marks(used.input)
+                        .is_some_and(|marks| marks.warns_on_use())
+            })
+            .map(|(&expression, used)| (expression, used.ty))
+            .collect::<Vec<_>>();
+        uses.sort_unstable_by_key(|(expression, _)| expression.0);
+        uses
+    }
+
+    /// Whether `read` reads a lambda parameter or receiver, whose marks are known only once the lambda's call
     /// is committed.
     pub(in crate::resolve) fn reads_lambda_input(&self, read: ExprId) -> bool {
         self.enhanced_locals.lambda_inputs.reads.contains_key(&read)
     }
 
-    /// The marks of the lambda parameter `read` reads, `None` when it reads none.
+    /// The marks of the lambda input `read` reads, `None` when it reads none.
     pub(in crate::resolve) fn lambda_input_enhancement(
         &self,
         read: ExprId,
@@ -92,22 +170,40 @@ impl Checker<'_> {
         let TyKind::Fun(function) = parameters.get(parameter)?.non_null().kind() else {
             return None;
         };
-        let position =
-            function.context_count + usize::from(function.has_receiver) + input.slot as usize;
+        let position = match input.position {
+            LambdaInputPosition::Receiver if function.has_receiver => function.context_count,
+            LambdaInputPosition::Receiver => return None,
+            LambdaInputPosition::Parameter(slot) => {
+                function.context_count + usize::from(function.has_receiver) + slot as usize
+            }
+        };
         let declared = *function.params.get(position)?;
-        let receiver = self
-            .checked_call_receiver(call)
-            .map(|receiver| (self.expr_types[receiver.0 as usize], receiver));
+        // A receiver that is not written is the outer lambda's, recorded as this call's use.
+        let receiver = match self.checked_call_receiver(call) {
+            Some(receiver) => Some((
+                self.expr_types[receiver.0 as usize],
+                self.value_enhancement(receiver),
+            )),
+            None => self
+                .enhanced_locals
+                .lambda_inputs
+                .receiver_uses
+                .get(&call)
+                .map(|used| {
+                    let marks = self.committed_input_marks(used.input).unwrap_or_default();
+                    (used.ty, marks)
+                }),
+        };
         let mut bindings = HashMap::default();
-        if let (Some(DispatchBinding::Explicit(owner)), Some((receiver_ty, receiver))) =
-            (target.dispatch, receiver)
+        if let (
+            Some(DispatchBinding::Explicit(owner) | DispatchBinding::Implicit { owner, .. }),
+            Some((receiver_ty, marks)),
+        ) = (target.dispatch, &receiver)
         {
-            let marks = self.value_enhancement(receiver);
-            self.bind_class_parameters(owner, receiver_ty, &marks, &mut bindings);
+            self.bind_class_parameters(owner, *receiver_ty, marks, &mut bindings);
         }
         let explicit = self.has_checked_explicit_type_arguments(call);
         if let Some(signature) = target.signature.filter(|_| !explicit) {
-            let receiver = receiver.filter(|_| target.receiver_parameter);
             let values = arguments
                 .argument_bindings
                 .iter()
@@ -121,16 +217,11 @@ impl Checker<'_> {
                     Some((declared, binding.argument))
                 })
                 .collect::<Vec<_>>();
-            bindings.extend(
-                self.operand_parameter_marks(
-                    &signature.formals,
-                    signature
-                        .receiver
-                        .zip(receiver)
-                        .map(|(declared, (_, value))| (declared, value)),
-                    &values,
-                ),
-            );
+            let receiver = receiver
+                .filter(|_| target.receiver_parameter)
+                .zip(signature.receiver)
+                .map(|((actual, marks), declared)| (declared, actual, marks));
+            bindings.extend(self.operand_parameter_marks(&signature.formals, receiver, &values));
         }
         Some(TypeEnhancement::NONE.substitute(declared, &|name| bindings.get(name).cloned()))
     }

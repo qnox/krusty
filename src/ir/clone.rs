@@ -687,6 +687,35 @@ pub(crate) fn remap_direct_children(
                     .for_each(|value| *value = map(*value));
                 *value = map(*value);
             }
+            IrCheckedOperation::StaticCStructEntry {
+                function,
+                reads,
+                returned,
+                ..
+            } => {
+                *function = map(*function);
+                for receive in reads.iter_mut().flatten() {
+                    receive.read = map(receive.read);
+                }
+                if let Some(returned) = returned {
+                    returned.write = map(returned.write);
+                }
+            }
+            IrCheckedOperation::ForeignStructCall {
+                arguments,
+                argument_writes,
+                result_read,
+                ..
+            } => {
+                arguments.iter_mut().for_each(|value| *value = map(*value));
+                argument_writes
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|value| *value = map(*value));
+                result_read
+                    .iter_mut()
+                    .for_each(|value| *value = map(*value));
+            }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
                 arguments,

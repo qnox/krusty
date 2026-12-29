@@ -5,7 +5,7 @@ use super::{Ty, TypeName, WrittenAnnotation};
 /// One frontend-checked annotation argument. Every classifier identity is resolved before this
 /// crosses into common lowering; backends only choose the physical encoding of the recorded value.
 /// Its `Debug` form distinguishes every floating value, NaN payloads included.
-#[derive(Clone, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, PartialEq)]
 pub enum AnnotationValue {
     Int(i32),
     /// A `byte`/`short` element. The JVM writes these with their own element tags (`B`, `S`), so a
