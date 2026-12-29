@@ -439,7 +439,13 @@ fn a_constant_read_builds_the_enum_and_reads_its_slot() {
     let [(stmts, value)] = &reads[..] else {
         panic!("one constant read: {reads:?}");
     };
-    assert!(calls_initializer(&ir, stmts[0], initializer));
+    // The call is made only while the enum is not built.
+    let IrExpr::When { branches, .. } = ir.expr(stmts[0]) else {
+        panic!("the read tests the enum's flag first");
+    };
+    assert!(
+        matches!(&branches[..], [(Some(_), build)] if calls_initializer(&ir, *build, initializer))
+    );
     let (build, ..) = initializer_parts(&ir, initializer);
     let dark = constructed(&ir, &build)
         .iter()
