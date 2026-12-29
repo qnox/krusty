@@ -605,13 +605,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
             .ok_or("an expression without a source position")
     }
 
-    /// Where `token` is written between `lhs` and `rhs`.
     /// Whether `operand` of `expression` is one the lowering added, which has no text of its own.
     fn is_added_operand(&self, operand: ExprId, expression: ExprId) -> bool {
         let span = |expression| self.source.expression_span(self.ir, expression);
         span(operand).is_none_or(|written| Some(written) == span(expression))
     }
 
+    /// Where `token` is written between `lhs` and `rhs`.
     fn operator(&self, lhs: ExprId, rhs: ExprId, token: &str) -> Result<u32, &'static str> {
         self.first_written(lhs, rhs, |span| span.lo, token)
     }
