@@ -31,6 +31,7 @@ mod object_literals;
 mod parameter_defaults;
 mod plugin_round_trip;
 mod primitive_calls;
+mod private_class_constructors;
 mod range_membership_producers;
 mod returnable_blocks;
 mod runtime_export_roots;
@@ -1878,11 +1879,9 @@ pub(super) fn checked_backend_klib_facts(
 // --- The Kotlin/Native stdlib -----------------------------------------------------------------
 
 pub(super) fn distribution_root() -> Option<PathBuf> {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let root = crate::toolchain::environment_kotlin_native_distribution();
     if root.is_none() && std::env::var_os("KRUSTY_REQUIRE_KLIB").is_some() {
-        panic!("KRUSTY_REQUIRE_KLIB is set but KRUSTY_KOTLIN_NATIVE is not");
+        panic!("KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native distribution is provisioned");
     }
     root
 }

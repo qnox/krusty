@@ -9,7 +9,6 @@ XXmultiPlatformProject/multiplatformCompilationWithScript.args
 XeagerLambdaAnalysis/executorSubmitDefault.args
 XeagerLambdaAnalysis/executorSubmitEnabled.args
 XeagerLambdaAnalysis/unitConversionWithEla.args
-XjdkRelease/jdkRelease6WithJvmTarget8Jdk11.args
 XjspecifyAnnotation/jspecifyIgnore.args
 XjspecifyAnnotation/jspecifyStrict.args
 XjspecifyAnnotation/jspecifyWarn.args

@@ -83,16 +83,23 @@ impl Checker<'_> {
             if joined.iter().any(|(seen, _)| seen == path) {
                 continue;
             }
+            // The declared type an alternative restates beside its proof is no proof of its own.
+            let declared = StablePathRead::new(self)
+                .declared_ty(scope, path)
+                .map(Ty::non_null);
             let proven = |alternative: &Vec<FlowNarrowing>| {
-                let types = alternative
+                let mut types = alternative
                     .iter()
                     .filter(|(candidate, _)| candidate == path)
                     .map(|&(_, ty)| ty)
                     .collect::<Vec<_>>();
+                if types.len() > 1 {
+                    types.retain(|&ty| Some(ty) != declared);
+                }
                 match types.as_slice() {
                     [] => None,
                     [ty] => Some(*ty),
-                    _ => Some(Ty::intersection(&types)),
+                    _ => Some(self.intersection_of(&types)),
                 }
             };
             let Some(mut ty) = proven(first) else {
@@ -279,6 +286,108 @@ impl Checker<'_> {
         // `equals` is never selected, so it narrows nothing.
         if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs, false) {
             out.push(narrowing);
+        }
+    }
+
+    /// What an equality or identity comparison proves in the branch where it holds (`for_else` =
+    /// the FALSE branch).
+    pub(super) fn comparison_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        op: BinOp,
+        (lhs, rhs): (ExprId, ExprId),
+        for_else: bool,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+    ) {
+        if !matches!(op, BinOp::Ne | BinOp::Eq | BinOp::RefNe | BinOp::RefEq) {
+            return;
+        }
+        // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
+        // branch proves the operand null and narrows it to `Nothing?`.
+        let operand = match (self.file.expr(lhs), self.file.expr(rhs)) {
+            (_, Expr::NullLit) => Some(lhs),
+            (Expr::NullLit, _) => Some(rhs),
+            _ => None,
+        };
+        let negated = matches!(op, BinOp::Ne | BinOp::RefNe);
+        if let Some(operand) = operand {
+            if negated != for_else {
+                self.null_check_narrowings(scope, operand, out, declined);
+            } else {
+                self.null_branch_narrowings(scope, operand, out, declined);
+            }
+        } else if negated == for_else {
+            self.equality_holds_narrowings(scope, lhs, rhs, out, declined);
+            if matches!(op, BinOp::RefEq | BinOp::RefNe) {
+                self.identity_narrowings(scope, lhs, rhs, out, declined);
+            }
+        }
+    }
+
+    /// `first` and `second` apply one classifier to arguments that make neither a subtype of the
+    /// other.
+    fn parameterizes_apart(&self, first: Ty, second: Ty) -> bool {
+        let (first, second) = (first.non_null(), second.non_null());
+        first
+            .obj_internal()
+            .is_some_and(|classifier| second.obj_internal() == Some(classifier))
+            && !self.receiver_is_assignable(first, second)
+            && !self.receiver_is_assignable(second, first)
+    }
+
+    /// `lhs === rhs` also makes both operands one value, so an operand has the other operand's
+    /// type too. Two operands that may both be null prove nothing this way. An operand that can't
+    /// smart-cast records the proof, so the use that needed it reports why.
+    fn identity_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        lhs: ExprId,
+        rhs: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+    ) {
+        let read = |expression: ExprId| {
+            self.expr_types
+                .get(expression.0 as usize)
+                .copied()
+                .filter(|ty| !ty.mentions_error())
+        };
+        let (Some(lhs_ty), Some(rhs_ty)) = (read(lhs), read(rhs)) else {
+            return;
+        };
+        let may_be_null = |ty: Ty| ty.admits_null() || ty.upper_bound_admits_null();
+        if may_be_null(lhs_ty) && may_be_null(rhs_ty) {
+            return;
+        }
+        for (operand, own_ty, other_ty) in [(lhs, lhs_ty, rhs_ty), (rhs, rhs_ty, lhs_ty)] {
+            if matches!(other_ty.non_null(), Ty::Nothing | Ty::Null) {
+                continue;
+            }
+            let Some(path) = self.expr_access_path(operand) else {
+                continue;
+            };
+            // A supertype of what the operand already reads as adds nothing to it.
+            let proven = other_ty.non_null();
+            if self.receiver_is_assignable(own_ty, proven) {
+                continue;
+            }
+            let site = self.span(operand);
+            if self.is_proof_stable_or_decline(scope, &path, proven, declined, site) {
+                out.push((path.clone(), proven));
+                // Another, unrelated parameterization of the operand's own classifier comes after
+                // it, as kotlinc orders the intersection: inference takes the operand's own type
+                // arguments, and the proof stays a constituent for the uses that need it. The
+                // last proof applied is the one a read sees.
+                if self.parameterizes_apart(own_ty, proven) {
+                    out.push((path, own_ty.non_null()));
+                }
+            } else if self.unstable_property_read_ty(scope, &path, site).is_some() {
+                declined.push(DeclinedFlowNarrowing::Property {
+                    path,
+                    target: proven,
+                });
+            }
         }
     }
 }

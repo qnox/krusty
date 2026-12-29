@@ -77,31 +77,54 @@ impl Checker<'_> {
         e: ExprId,
         position: PlatformNarrowing,
     ) {
+        if self.guard_platform_value(expected, e, position) {
+            self.note_java_nullable_result(e, expected);
+        }
+    }
+
+    /// Record the guard [`Self::narrow_platform_value`] asks for, without reporting the value: a
+    /// receiver is reported as the receiver it is. Returns whether `expected` rejects `null`.
+    pub(super) fn guard_platform_value(
+        &mut self,
+        expected: Ty,
+        e: ExprId,
+        position: PlatformNarrowing,
+    ) -> bool {
         if !self.expr_types[e.0 as usize].is_platform_nullable() && !self.has_enhanced_result(e) {
-            return;
+            return false;
         }
         // A read of a compile-time constant is replaced by its value, which is never `null`, so
         // there is nothing to guard.
-        if self.resolved_constants.contains_key(&e) {
-            return;
+        if self.resolved_constants.contains_key(&e) || !expected_type_rejects_null(expected) {
+            return false;
         }
-        if expected_type_rejects_null(expected) {
-            let own = self.expr_types[e.0 as usize].non_null();
-            let widens_to_expected = own.is_reference()
-                && own != expected.non_null()
-                && crate::symbol_resolver::resolution_subtype(
-                    &self.fed_source(),
-                    own,
-                    expected.non_null(),
-                );
-            self.platform_narrowings.insert(
-                e,
-                PlatformNarrowingSite {
-                    position,
-                    widens_to_expected,
-                },
+        let own = self.expr_types[e.0 as usize].non_null();
+        let widens_to_expected = own.is_reference()
+            && own != expected.non_null()
+            && crate::symbol_resolver::resolution_subtype(
+                &self.fed_source(),
+                own,
+                expected.non_null(),
             );
-        }
+        self.platform_narrowings.insert(
+            e,
+            PlatformNarrowingSite {
+                position,
+                widens_to_expected,
+            },
+        );
+        true
+    }
+
+    /// A value argument of a parameter whose declaration rejects `null`. The call may bind a type
+    /// parameter to a platform type (`T : Any` bound to `String!`), but the declaration still takes
+    /// a checked value, so the check is against the non-null face of the bound parameter.
+    pub(super) fn narrow_platform_argument(&mut self, expected: Ty, argument: ExprId) {
+        self.narrow_platform_value(
+            expected.platform_lower_bound(),
+            argument,
+            PlatformNarrowing::Argument,
+        );
     }
 
     /// The value of a `return` in expression position (`x ?: return java()`) leaving the
@@ -135,7 +158,7 @@ impl Checker<'_> {
             && !matches!(declared.kind(), TyKind::TyParam(..))
             && !declared.upper_bound_admits_null()
         {
-            self.narrow_platform_value(applied, receiver, PlatformNarrowing::Argument);
+            self.guard_platform_value(applied, receiver, PlatformNarrowing::Argument);
         }
     }
 

@@ -1413,7 +1413,11 @@ impl<'u, 's> Linker<'u, 's> {
                 implementation_parameter_identities: parameter_identities.clone(),
                 overridden_parameter_identities: signature.identities,
                 implementation_result: result,
-                suspend: false,
+                // The overridden member's carriers end with its continuation, which the edge's
+                // own parameters leave out; an override of a suspend member is a suspend member.
+                suspend: overridden_declaration
+                    .declaration_modifiers()
+                    .is_some_and(|modifiers| modifiers.is_suspend()),
                 has_kotlin_superclass_override: false,
                 depth: 0,
             });
@@ -1621,7 +1625,7 @@ impl<'u, 's> Linker<'u, 's> {
                         .clone(),
                     overridden_parameter_identities: declaration_signature.identities,
                     implementation_result: result,
-                    suspend: false,
+                    suspend: ir.suspend_funs.contains(&declared),
                     has_kotlin_superclass_override: false,
                     depth: 0,
                 });
