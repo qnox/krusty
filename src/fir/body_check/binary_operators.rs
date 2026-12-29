@@ -144,6 +144,18 @@ impl BodyFirChecker<'_> {
                 .flatten()
         });
         let [lhs_ty, rhs_ty] = [enhanced[0].unwrap_or(lhs_ty), enhanced[1].unwrap_or(rhs_ty)];
+        // A nullable equality over floating-bounded type parameters is IEEE 754 equality of the
+        // bounds, as it is over the floating types themselves.
+        let nullable = lhs_ty.is_nullable() || rhs_ty.is_nullable();
+        let [lhs_ty, rhs_ty] = [lhs_ty, rhs_ty].map(|ty| {
+            let read = ty.through_nullable_scalar_bound();
+            let floating = matches!(read.non_null(), Ty::Float | Ty::Double);
+            if nullable && floating {
+                read
+            } else {
+                ty
+            }
+        });
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"
