@@ -211,7 +211,10 @@ impl Emitter<'_> {
                 self.close_provider_invocation_frame(invocation, code);
             }
             // A discarded copied function's return stays ahead of the pop of its result.
-            if discard_after_frame.is_some() && self.opens_same_module_function_frame(block) {
+            if discard_after_frame.is_some()
+                && value.is_some_and(|value| self.suspension_returned_as_unit(value).is_some())
+                && self.opens_same_module_function_frame(block)
+            {
                 self.return_from_copied_function(value, code);
             }
             if !close_lambda_before_locals && discard_after_close.is_none() {
@@ -1090,12 +1093,26 @@ impl Emitter<'_> {
                 return None;
             };
             if let Some(&last) = stmts.last() {
-                return (matches!(self.ir.expr(*inner), IrExpr::UnitInstance)
-                    && self.ir.is_unintercepted_suspension(last))
-                .then_some(value);
+                return (self.is_unit_value(*inner) && self.ir.is_unintercepted_suspension(last))
+                    .then_some(value);
             }
             value = *inner;
         }
+    }
+
+    /// Whether `value` is `Unit.INSTANCE`, through blocks without statements.
+    fn is_unit_value(&self, mut value: u32) -> bool {
+        while let IrExpr::Block {
+            stmts,
+            value: Some(inner),
+        } = self.ir.expr(value)
+        {
+            if !stmts.is_empty() {
+                return false;
+            }
+            value = *inner;
+        }
+        matches!(self.ir.expr(value), IrExpr::UnitInstance)
     }
 
     fn closes_copied_function_frame(&self, block: u32) -> bool {
