@@ -43,13 +43,17 @@ public class Source<E> {
 import nm.Source
 
 class Reader(private val source: Source<String>) {
+    var passedTheAssignment = false
+
     fun classTypeVariable(): Int {
         val value: String = source.get()
+        passedTheAssignment = true
         return value.length
     }
 
     fun methodTypeVariable(): Int {
         val value: String = source.convert(String::class.java)
+        passedTheAssignment = true
         return value.length
     }
 }
@@ -68,6 +72,8 @@ fun box(): String {
     if (present.methodTypeVariable() != 3) return "method"
     val absent = Reader(Source.withoutElement())
     if (!assertsNull { absent.classTypeVariable() }) return "class null"
+    if (absent.passedTheAssignment) return "class null reached the val"
     if (!assertsNull { absent.methodTypeVariable() }) return "method null"
+    if (absent.passedTheAssignment) return "method null reached the val"
     return "OK"
 }
