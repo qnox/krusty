@@ -2082,8 +2082,8 @@ impl SelectedResultPublicationSemantics for TestSignatureSemantics {
     fn call_result_abbreviations(
         &self,
         origin: OriginId,
-        _published: Option<ResolvedTy>,
         _written: &[Option<ResolvedTypeAbbreviation>],
+        _site: &CallResultSite,
     ) -> Option<ResolvedTypeAbbreviations> {
         self.call_abbreviation
             .as_ref()

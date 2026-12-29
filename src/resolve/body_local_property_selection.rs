@@ -629,9 +629,6 @@ impl Checker<'_> {
         if local.context_params.is_empty() {
             return Ok(None);
         }
-        let context_args = self
-            .select_context_arguments(scope, &local.context_params)
-            .ok_or(PropertyReadAmbiguity::MissingContext)?;
         let mut property = self
             .resolver()
             .select_member_property_applicable_where(receiver.non_null(), name, |property| {
@@ -640,6 +637,14 @@ impl Checker<'_> {
             })
             .and_then(|selected| selected.property)
             .ok_or(PropertyReadAmbiguity::UnpublishedLocalProperty)?;
+        let context_args = self
+            .select_context_arguments_with_types(scope, &local.context_params)
+            .map_err(|missing| {
+                PropertyReadAmbiguity::MissingContext(missing, property.context_param_names.clone())
+            })?
+            .into_iter()
+            .map(|(argument, _)| argument)
+            .collect::<Vec<_>>();
         property.ty = local.ty;
         property.context_count = local.context_params.len();
         apply_checked_accessor_shape(

@@ -1,8 +1,9 @@
 //! Declaration-owned result recovery from an evaluated compact signature graph.
 
 use super::{
-    call_abbreviations, not_null_operator_result, result_abbreviation, DiagnosticId, HashMap,
-    ResolvedTy, ResolvedTypeAbbreviations, SigExpr, SigExprId, SignatureGraph, SignatureSemantics,
+    call_abbreviations, not_null_operator_result, result_abbreviation, AbbreviatedOperand,
+    CallResultSite, DiagnosticId, HashMap, ResolvedTy, ResolvedTypeAbbreviations, SigExpr,
+    SigExprId, SignatureGraph, SignatureSemantics,
 };
 
 /// Recover the declaration-owned type of a mutable local without changing ordinary flow
@@ -50,29 +51,44 @@ fn recover<S: SignatureSemantics>(
                 .scope(selection.scope)
                 .expect("a publication call retains its signature scope");
             let mut published_arguments = Vec::new();
+            let mut operands = Vec::new();
             for argument in graph.call_arguments(arguments) {
                 let Some(&ordinary) = memo.get(&argument.value) else {
                     return Ok(None);
                 };
-                let Some((published, _, _)) = recover(semantics, argument.value, graph, memo)?
+                let Some((published, _, abbreviations)) =
+                    recover(semantics, argument.value, graph, memo)?
                 else {
                     return Ok(None);
                 };
                 published_arguments.push((ordinary, published));
+                operands.push(Some(AbbreviatedOperand {
+                    ty: published,
+                    abbreviations,
+                    lambda_result: false,
+                }));
             }
             // A syntactically qualified call remains a `SigExpr::Call` until scope-tower binding.
             // When its root won as a value, ordinary evaluation already evaluated this exact
             // receiver and selected a member call. Reuse that memoized decision here; an absent
             // memo entry means the root won as a namespace, so there is no receiver to publish.
+            let mut receiver_operand = None;
             let published_receiver = match qualified
                 .and_then(|coordinate| graph.qualified_call_coordinate(coordinate))
                 .map(|coordinate| coordinate.receiver)
             {
                 Some(receiver) if memo.contains_key(&receiver) => {
                     let ordinary = memo[&receiver];
-                    let Some((published, _, _)) = recover(semantics, receiver, graph, memo)? else {
+                    let Some((published, _, abbreviations)) =
+                        recover(semantics, receiver, graph, memo)?
+                    else {
                         return Ok(None);
                     };
+                    receiver_operand = Some(AbbreviatedOperand {
+                        ty: published,
+                        abbreviations,
+                        lambda_result: false,
+                    });
                     Some((ordinary, published))
                 }
                 Some(_) | None => None,
@@ -98,7 +114,12 @@ fn recover<S: SignatureSemantics>(
                     graph,
                     selection.origin,
                     selection.type_arguments,
-                    Some(published),
+                    &CallResultSite {
+                        published: Some(published),
+                        result: Some(published),
+                        receiver: receiver_operand,
+                        arguments: operands,
+                    },
                 ),
             )))
         }
@@ -117,20 +138,28 @@ fn recover<S: SignatureSemantics>(
             let Some(&ordinary_receiver) = memo.get(&receiver) else {
                 return Ok(None);
             };
-            let Some((published_receiver, _, _)) = recover(semantics, receiver, graph, memo)?
+            let Some((published_receiver, _, receiver_abbreviations)) =
+                recover(semantics, receiver, graph, memo)?
             else {
                 return Ok(None);
             };
             let mut published_arguments = Vec::new();
+            let mut operands = Vec::new();
             for argument in graph.call_arguments(arguments) {
                 let Some(&ordinary) = memo.get(&argument.value) else {
                     return Ok(None);
                 };
-                let Some((published, _, _)) = recover(semantics, argument.value, graph, memo)?
+                let Some((published, _, abbreviations)) =
+                    recover(semantics, argument.value, graph, memo)?
                 else {
                     return Ok(None);
                 };
                 published_arguments.push((ordinary, published));
+                operands.push(Some(AbbreviatedOperand {
+                    ty: published,
+                    abbreviations,
+                    lambda_result: false,
+                }));
             }
             let Some(published) = semantics.call_result_publication(
                 scope,
@@ -148,7 +177,22 @@ fn recover<S: SignatureSemantics>(
             Ok(Some((
                 published,
                 published != current,
-                result_abbreviation(semantics, graph, expression, memo),
+                call_abbreviations(
+                    semantics,
+                    graph,
+                    origin,
+                    selection.type_arguments,
+                    &CallResultSite {
+                        published: None,
+                        result: Some(published),
+                        receiver: Some(AbbreviatedOperand {
+                            ty: published_receiver,
+                            abbreviations: receiver_abbreviations,
+                            lambda_result: false,
+                        }),
+                        arguments: operands,
+                    },
+                ),
             )))
         }
         Some(SigExpr::Member {
@@ -165,7 +209,8 @@ fn recover<S: SignatureSemantics>(
             let Some(&ordinary_receiver) = memo.get(&receiver) else {
                 return Ok(None);
             };
-            let Some((published_receiver, _, _)) = recover(semantics, receiver, graph, memo)?
+            let Some((published_receiver, _, receiver_abbreviations)) =
+                recover(semantics, receiver, graph, memo)?
             else {
                 return Ok(None);
             };
@@ -185,7 +230,20 @@ fn recover<S: SignatureSemantics>(
             Ok(Some((
                 published,
                 published != current,
-                result_abbreviation(semantics, graph, expression, memo),
+                semantics.call_result_abbreviations(
+                    origin,
+                    &[],
+                    &CallResultSite {
+                        published: None,
+                        result: Some(published),
+                        receiver: Some(AbbreviatedOperand {
+                            ty: published_receiver,
+                            abbreviations: receiver_abbreviations,
+                            lambda_result: false,
+                        }),
+                        arguments: Vec::new(),
+                    },
+                ),
             )))
         }
         Some(SigExpr::MutableLocalFlow { declared, .. }) => {

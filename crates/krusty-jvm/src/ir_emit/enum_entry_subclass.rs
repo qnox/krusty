@@ -46,7 +46,7 @@ pub(super) fn emit_enum_entry_subclass(
             )
             .filter(|_| !field.is_property_delegate());
         let field_ann = field_visibility::publishes_field_nullability(c, field_index)
-            .then(|| declared_field_annotation(c, field_index))
+            .then(|| declared_field_annotation(ir, c, field_index))
             .flatten();
         cw.add_field_late_sig(
             acc,
