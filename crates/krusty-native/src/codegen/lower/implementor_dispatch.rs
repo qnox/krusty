@@ -315,7 +315,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             DependencyInterfaceMember::Function(signature) => (signature, None),
             DependencyInterfaceMember::Getter(signature) => (signature, Some(signature.name)),
         };
-        let (number, declared_member_params) =
+        let (number, declared_member_params, declared_ret) =
             self.interface_stub_number(identity, &signature, params)?;
         let receiver_type = self.checked_type(receiver);
         let runtime = self.runtime_implementations(signature, receiver_type, property)?;
@@ -343,7 +343,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .zip(&declared_member_params)
             .map(|(&value, &param)| (value, Some(parameter_slot(param))))
             .collect();
-        let declared_ret = signature.ret;
         let produced = self.dispatch_runtime_implementations(
             &runtime,
             object,
@@ -429,7 +428,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         identity: Vec<u8>,
         signature: &super::super::super::intrinsics::FunctionSignature<'_>,
         params: &[Ty],
-    ) -> Result<(u32, Vec<Ty>), Unsupported> {
+    ) -> Result<(u32, Vec<Ty>, Ty), Unsupported> {
+        // A member found through the interface slot it overrides is called in the interface
+        // declaration's frame, not in the overrider's.
+        let frame = self.file.callables.overridden_interface_frame(&identity);
+        let declared_ret = frame.map_or(signature.ret, |frame| frame.result);
+        let overridden_params = frame.map(|frame| frame.params.to_vec());
         let mut declared_member_params = signature.params.to_vec();
         if let Some(receiver) = signature.receiver {
             if signature.context_count > declared_member_params.len() {
@@ -439,6 +443,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 ));
             }
             declared_member_params.insert(signature.context_count, receiver);
+        }
+        if let Some(params) = overridden_params {
+            declared_member_params = params;
         }
         if declared_member_params.len() != params.len() {
             return Err(declined!(
@@ -454,6 +461,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok((
             self.file.dependency_interface_number(identity),
             declared_member_params,
+            declared_ret,
         ))
     }
 
@@ -815,7 +823,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             call,
             bridge,
             runtime_arm,
-            stub.map(|(number, params)| (number, params, signature.ret)),
+            stub,
         ))
     }
 
