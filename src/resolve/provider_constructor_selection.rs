@@ -810,16 +810,14 @@ impl Checker<'_> {
                 // A Java constructor declares its parameters with flexible occurrences of the
                 // class variables, so a variable an argument solved is flexible in the
                 // constructed type: `Box(value)` is a `Box<String!>`. A written type argument
-                // is taken as written.
+                // is taken as written. A JDK constructor the builtins declare in Kotlin
+                // (`AtomicReference<T>(value: T)`) has no flexible occurrence.
                 let result_arguments = if classifier.is_kotlin {
                     result_arguments
                 } else {
                     let solved_by_argument = |formal: &String| {
                         actuals.iter().any(|&(_, parameter, _, _)| {
-                            ty_mentions_param(
-                                signature.params[parameter],
-                                std::slice::from_ref(formal),
-                            )
+                            mentions_flexibly(signature.params[parameter], formal)
                         })
                     };
                     result_arguments
@@ -1081,6 +1079,22 @@ impl Checker<'_> {
             self.record_library_constructor_type_arguments(call, internal, classifier, bindings);
         }
         Ok(LibraryConstructorSelection::Selected)
+    }
+}
+
+/// Whether `ty` has a flexible occurrence of the type parameter `formal`.
+fn mentions_flexibly(ty: Ty, formal: &String) -> bool {
+    match ty.kind() {
+        crate::types::TyKind::PlatformNullable(inner) => {
+            ty_mentions_param(inner, std::slice::from_ref(formal))
+        }
+        crate::types::TyKind::Obj(_, arguments) => arguments
+            .iter()
+            .any(|&argument| mentions_flexibly(argument, formal)),
+        crate::types::TyKind::Nullable(inner)
+        | crate::types::TyKind::InProjection(inner)
+        | crate::types::TyKind::OutProjection(inner) => mentions_flexibly(inner, formal),
+        _ => false,
     }
 }
 
