@@ -71,6 +71,15 @@ impl BodyLowering<'_> {
         // wrappers: no `Number` read applies to it.
         let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
         let suspends = self.ir.suspend_calls.contains_key(&producer);
+        // A declaration naming no type parameter has nothing to substitute: its result reaching
+        // the call site as a narrower class is the flow-proven smart cast of a stable read.
+        if declared.is_some_and(|declared| narrows_plain_declaration(declared, result)) {
+            let cast = self.ir.add_expr(
+                IrExpr::type_op(IrTypeOp::smart_cast(result), call, result).with_flow_proven(true),
+            );
+            self.plain_declaration_reads.insert(cast);
+            return cast;
+        }
         let coercion = self.ir.add_expr(
             IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result)
                 .with_leaves_number_read(suspends),
@@ -83,9 +92,11 @@ impl BodyLowering<'_> {
     /// smart cast gave it, when the checker planned the cast against the `declared` type.
     pub(super) fn declared_cast_operand(&self, lowered: ExprId, declared: Option<Ty>) -> ExprId {
         match self.ir.expr(lowered) {
-            IrExpr::TypeOp { arg, .. }
-                if declared.is_some()
-                    && self.ir.declaration_result_coercions.contains(&lowered) =>
+            IrExpr::TypeOp {
+                arg, flow_proven, ..
+            } if declared.is_some()
+                && (self.ir.declaration_result_coercions.contains(&lowered)
+                    || (*flow_proven && self.plain_declaration_reads.contains(&lowered))) =>
             {
                 *arg
             }
@@ -151,4 +162,18 @@ fn narrows_stored_capture(stored: Ty, narrowed: Ty) -> bool {
         && !narrowed.is_nullable()
         && matches!(stored.non_null().kind(), TyKind::Obj(..))
         && matches!(narrowed.kind(), TyKind::Obj(..))
+}
+
+/// Whether `result` is a class narrower than `declared`, a declaration result that mentions no
+/// type parameter and is not platform. A nullable declaration narrowed to a class is the same
+/// flow-proven read: the declared type is the one kotlinc stores.
+fn narrows_plain_declaration(declared: Ty, result: Ty) -> bool {
+    let declared_class = declared.non_null();
+    declared != result
+        && declared_class != result
+        && !declared.mentions_ty_param()
+        && !matches!(declared.kind(), TyKind::PlatformNullable(_))
+        && !result.is_nullable()
+        && matches!(declared_class.kind(), TyKind::Obj(..))
+        && matches!(result.kind(), TyKind::Obj(..))
 }
