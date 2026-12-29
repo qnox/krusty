@@ -939,18 +939,24 @@ impl Emitter<'_> {
         // A `Unit` labeled return (`return@let`, `return@outer`) breaks to the loop exit of the
         // frame the return names. That exit is already `end`. Only the frame's synthetic trailing
         // break falls through its closing brace instead of taking the exit.
-        let target = if brk {
+        let brace_fallthrough = if brk {
             label
                 .as_deref()
                 .and_then(|frame| self.unit_return_fallthrough(transfer, frame))
-                .unwrap_or(open.end)
+        } else {
+            None
+        };
+        let target = if brk {
+            brace_fallthrough.unwrap_or(open.end)
         } else {
             open.cont
         };
         self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
         let transfer_line = inline_return.then(|| code.current_line()).flatten();
         let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
-        if cleanup.survives {
+        // The synthetic trailing break enters the closing brace that is bound right after it:
+        // kotlinc writes no jump there, the lambda's empty tail just falls into its return.
+        if cleanup.survives && brace_fallthrough.is_none() {
             self.finish_loop_transfer(
                 label,
                 target,
