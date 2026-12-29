@@ -7,6 +7,9 @@ value class I(val i: Int)
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class N(val s: String?)
 class Holder<T>(val value: T)
+// A slot bounded by a value class holds the value inside it, not the value class.
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Wrapped<T : V>(val value: T)
 
 fun ref(list: List<V>) { list[0]!! }
 fun int(list: List<I>) { list[0]!! }
@@ -18,6 +21,7 @@ fun array(array: Array<N>) { array[0]!! }
 fun usedArray(array: Array<V?>): V = array[0]!!
 fun property(holder: Holder<N>) { holder.value!! }
 fun usedProperty(holder: Holder<N>): N = holder.value!!
+fun wrapped(holder: Wrapped<V>): String = holder.value!!.s
 
 fun box(): String {
     ref(listOf(V("a")))
@@ -31,6 +35,8 @@ fun box(): String {
 
     property(Holder(N(null)))
     if (usedProperty(Holder(N(null))).s != null) return "fail property"
+
+    if (wrapped(Wrapped(V("O"))) != "O") return "fail wrapped"
 
     val got = used(listOf(V("O"))).s + usedInt(listOf(I(1)))
     return if (got == "O1") "OK" else got

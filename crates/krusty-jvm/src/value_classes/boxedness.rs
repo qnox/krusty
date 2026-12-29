@@ -3,7 +3,7 @@
 //! This operation consumes stable semantic and representation facts recorded on the IR. It does
 //! not resolve declarations or recover value-class identity from source spelling.
 
-use super::{repr_of_ty, target, Repr, ReprCtx, Target};
+use super::{repr_of_ty, target, Repr, ReprCtx, Target, Under};
 use krusty::ir::{Callee, ExprId, IrExpr, ValueClassAdapter};
 use krusty::types::{Ty, TypeName};
 
@@ -191,11 +191,14 @@ impl ReprCtx<'_> {
 }
 
 /// Whether `expression` reads a reference slot whose erased type holds a value class as its box,
-/// whatever its carrier: a generic property (`val boxed: T?`) or a reference-array element.
-pub(super) fn is_erased_reference_slot_read(expression: &IrExpr) -> bool {
+/// whatever its carrier: a generic property (`val boxed: T?`) or a reference-array element. A
+/// property of a type parameter bounded by a value class erases to that class, so it holds the
+/// carrier instead.
+pub(super) fn is_erased_reference_slot_read(expression: &IrExpr, under: &Under) -> bool {
     matches!(
         expression,
         IrExpr::PropertyRead { ty, .. } if ty.non_null().is_ty_param()
+            && super::member_names::value_class_bound_occurrence(*ty, under) == *ty
     ) || is_reference_array_element_read(expression)
 }
 

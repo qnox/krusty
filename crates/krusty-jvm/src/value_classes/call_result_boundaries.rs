@@ -96,7 +96,10 @@ fn check_before_reading(ir: &mut IrFile, underlying: &Under) {
             };
             (value_class(type_operand, underlying)
                 && (is_generic_call_result(ir, operand, arg, underlying)
-                    || super::boxedness::is_erased_reference_slot_read(&ir.exprs[arg as usize])))
+                    || super::boxedness::is_erased_reference_slot_read(
+                        &ir.exprs[arg as usize],
+                        underlying,
+                    )))
             .then_some((assertion, operand, arg))
         })
         .collect::<Vec<_>>();
