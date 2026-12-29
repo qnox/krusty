@@ -39,6 +39,16 @@ impl super::IrFile {
                         IrCheckedOperation::ForeignStructCall {
                             slot, result_slot, ..
                         } => Some(result_slot.map_or(*slot, |result| result.max(*slot))),
+                        IrCheckedOperation::StaticCStructEntry {
+                            reads, returned, ..
+                        } => reads
+                            .iter()
+                            .flatten()
+                            .map(|receive| receive.local)
+                            .chain(returned.iter().flat_map(|returned| {
+                                [returned.object_local, returned.pointer_local]
+                            }))
+                            .max(),
                         _ => None,
                     },
                     IrExpr::Try { catches, .. } => catches.iter().map(|catch| catch.var).max(),
