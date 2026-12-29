@@ -62,17 +62,22 @@ test_binary_slowest() {
 # prints by default. The passing tests keep their lines for test_binary_slowest.
 test_binary_report() {
   local name="$1" log="$2" status="$3" seconds="$4" ended text
-  local filter="$quiet_test_binary_dir/libtest-events.jq"
+  local filter="$quiet_test_binary_dir/libtest-events.jq" report="$KRUSTY_TEST_REPORTS/$name" copy=2
   ended="the test process ended with status $status while this test was running"
   [ "$status" -ne 124 ] || ended="still running when the run timed out after ${seconds}s"
   mkdir -p "$KRUSTY_TEST_REPORTS"
+  # Two binaries of one name (a library's and a program's unit tests) are two phases of one name.
+  while [ -e "$report.xml" ]; do
+    report="$KRUSTY_TEST_REPORTS/$name-$copy"
+    copy=$((copy + 1))
+  done
   if ! command -v cargo2junit >/dev/null 2>&1; then
     echo "${phase_log_prefix}: no JUnit report of ${name}: cargo2junit is not installed" >&2
   elif grep -q '^{' "$log"; then
     # cargo2junit exits 1 when a test failed, after it wrote the report. Its default cut of an output
     # over 64 KiB drops rows and dies inside a multi-byte character, so no output reaches the limit.
     jq -Rrn --arg mode events --arg ended "$ended" -f "$filter" "$log" \
-      | TEST_SUITE_NAME_PREFIX="$name" TEST_STDOUT_STDERR_MAX_LEN=1000000000 cargo2junit >"$KRUSTY_TEST_REPORTS/$name.xml" 2>/dev/null || true
+      | TEST_SUITE_NAME_PREFIX="$name" TEST_STDOUT_STDERR_MAX_LEN=1000000000 cargo2junit >"$report.xml" 2>/dev/null || true
   fi
   text="$(mktemp)"
   if jq -Rrn --arg mode log --arg ended "$ended" -f "$filter" "$log" >"$text"; then
@@ -96,7 +101,11 @@ run_test_binary() {
     timing=(-Z unstable-options --report-time)
     bootstrap=(env RUSTC_BOOTSTRAP=1)
   fi
-  [ -z "${KRUSTY_TEST_REPORTS:-}" ] || timing+=(--format json)
+  if [ -n "${KRUSTY_TEST_REPORTS:-}" ]; then
+    timing+=(--format json)
+    # A test that runs these scripts itself must not write into this run's reports.
+    bootstrap=(env -u KRUSTY_TEST_REPORTS RUSTC_BOOTSTRAP=1)
+  fi
   log="$(mktemp)"
   phase_begin "$name"
   run_with_deadline "$seconds" ${bootstrap[@]+"${bootstrap[@]}"} "$@" ${timing[@]+"${timing[@]}"} >"$log" 2>&1 &
@@ -127,4 +136,23 @@ run_test_binary() {
   fi
   rm -f "$log"
   return "$status"
+}
+
+# Run a focused libtest binary directly, its output passing straight through, or as run_test_binary
+# when KRUSTY_TEST_REPORTS asks for a report. libtest leaves an uncaptured test's output out of its
+# events, so a reported run drops --nocapture; a failed test's output is replayed either way.
+#
+#   run_focused_test_binary <phase name> <timeout seconds> <binary> [libtest arguments...]
+run_focused_test_binary() {
+  local name="$1" seconds="$2" arg
+  shift 2
+  if [ -z "${KRUSTY_TEST_REPORTS:-}" ]; then
+    run_with_deadline "$seconds" "$@"
+    return
+  fi
+  local -a captured=()
+  for arg in "$@"; do
+    [ "$arg" = --nocapture ] || captured+=("$arg")
+  done
+  run_test_binary "$name" "$seconds" "${captured[@]}"
 }

@@ -3,6 +3,7 @@
 # its phase and progress lines, a failing run replays everything but the passing-test lines, and a
 # run past its deadline reports the timeout and returns 124.
 set -euo pipefail
+unset KRUSTY_TEST_REPORTS
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 fixture=$(mktemp -d)
@@ -194,6 +195,12 @@ grep -q -x 'test a::three was still running' "$fixture/json-slow.err" \
     || fail "a timed-out run does not name its running test:"$'\n'"$(cat "$fixture/json-slow.err")"
 grep -q -x 'probe: TIMEOUT after 2s' "$fixture/json-slow.err" \
     || fail "a timed-out JSON run did not report its timeout"
+
+# A second phase of the same name keeps the first one's report.
+cp "$fixture/reports/json.xml" "$fixture/first.xml"
+PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json 101 10 "$fixture/json"
+cmp "$fixture/first.xml" "$fixture/reports/json.xml" && cmp "$fixture/first.xml" "$fixture/reports/json-2.xml" \
+    || fail "a second phase of one name did not get a report of its own"
 
 # Without the converter the run and its log are the same, and the missing report is named.
 rm "$fixture/reports/json.xml"

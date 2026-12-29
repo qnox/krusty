@@ -13,10 +13,12 @@ def seconds: if .exec_time then " <\(.exec_time * 1000 | round / 1000)s>" else "
   | {line: $line, event: .}] as $lines
 | [$lines[].event | select(. != null)] as $events
 | [$events[] | select(.type == "test")] as $tests
-| ($events | any(.type == "suite" and (.event == "ok" or .event == "failed"))) as $complete
+| (([$events[] | select(.type == "suite" and .event == "started")] | length)
+   == ([$events[] | select(.type == "suite" and .event != "started")] | length)) as $complete
 | (if $complete then []
-   else ([$tests[] | select(.event == "started") | .name]
-         - [$tests[] | select(.event == "ok" or .event == "failed" or .event == "ignored") | .name])
+   else (reduce ($tests[] | select(.event == "ok" or .event == "failed" or .event == "ignored")) as $test
+           ({}; .[$test.name] = true)) as $finished
+     | [$tests[] | select(.event == "started" and ($finished[.name] | not)) | .name]
    end) as $unfinished
 | if $mode == "events" then
     ($events[] | tojson),
