@@ -238,50 +238,31 @@ impl ConstructorArgumentUses<'_> {
         super::context_capture::lambda_binds_implicit_it(file, expression, signature)
     }
 
-    fn retains_closure(self, file: &File, declaration: DeclId, expression: ExprId) -> bool {
-        match self {
-            Self::Candidates => matches!(file.expr(expression), Expr::Lambda { .. }),
-            Self::Checked {
-                expressions,
-                types,
-                delegations,
-            } => {
-                matches!(expressions.get(&expression), Some(ExprLowering::Lambda(_)))
-                    && types
-                        .get(expression.0 as usize)
-                        .is_some_and(|ty| *ty != Ty::Error && !ty.mentions_error())
-                    && selected_vararg_super_argument(file, declaration, expression, delegations)
-            }
-        }
+    /// Whether the construction site packs this argument into the superclass vararg array.
+    fn packs_argument(self, file: &File, declaration: DeclId, argument: ExprId) -> bool {
+        let Self::Checked { delegations, .. } = self else {
+            return false;
+        };
+        is_packed_super_argument(file, declaration, argument, delegations)
     }
 }
 
-/// The existing forward record represents one whole superclass parameter. A vararg groups
-/// multiple source contributions, so its closure still needs constructor-prefix capture transport
-/// until that packed array can be forwarded as one value.
-fn selected_vararg_super_argument(
+fn is_packed_super_argument(
     file: &File,
     declaration: DeclId,
-    expression: ExprId,
+    argument: ExprId,
     delegations: &HashMap<DeclId, ResolvedCtorDelegation>,
 ) -> bool {
-    let Some(selected) = delegations.get(&declaration) else {
+    let (Some(selected), Decl::Class(class)) =
+        (delegations.get(&declaration), file.decl(declaration))
+    else {
         return false;
     };
-    let Some(vararg) = selected.vararg else {
-        return false;
-    };
-    let Decl::Class(class) = file.decl(declaration) else {
-        return false;
-    };
-    class.base_args.len() == selected.argument_slots.len()
-        && class
-            .base_args
-            .iter()
-            .zip(&selected.argument_slots)
-            .any(|(argument, slot)| {
-                *slot == vararg && peel_super_type_operators(file, *argument) == expression
-            })
+    class
+        .base_args
+        .iter()
+        .position(|candidate| *candidate == argument)
+        .is_some_and(|index| selected.packs_argument(index))
 }
 
 pub(super) fn anonymous_body_expressions(
@@ -322,18 +303,24 @@ pub(super) fn anonymous_body_expressions(
 }
 
 /// The subexpression of an anonymous super-constructor argument that the anonymous constructor
-/// itself still evaluates. A bare name or retained closure stays. Other expressions are forwarded
-/// from the construction site, so their dependencies are not uses of the anonymous class.
+/// itself still evaluates. A bare name stays, unless it is packed into a vararg array. Other
+/// expressions are forwarded from the construction site, so their dependencies are not uses of the
+/// anonymous class. Before selection, a lambda is a candidate too.
 pub(super) fn anonymous_super_argument_constructor_use(
     file: &File,
     declaration: DeclId,
     expression: ExprId,
     constructor_uses: ConstructorArgumentUses<'_>,
 ) -> Option<ExprId> {
+    if constructor_uses.packs_argument(file, declaration, expression) {
+        return None;
+    }
     let expression = peel_super_type_operators(file, expression);
     match file.expr(expression) {
         Expr::Name(_) => Some(expression),
-        _ if constructor_uses.retains_closure(file, declaration, expression) => Some(expression),
+        Expr::Lambda { .. } if matches!(constructor_uses, ConstructorArgumentUses::Candidates) => {
+            Some(expression)
+        }
         _ => None,
     }
 }
@@ -873,7 +860,6 @@ impl Checker<'_> {
                     }
                     AnonymousSuperDisposition::StayImplicitReceiver(_) => needs_outer = true,
                     AnonymousSuperDisposition::StayLexical
-                    | AnonymousSuperDisposition::StayClosure
                     | AnonymousSuperDisposition::StayConstant
                     | AnonymousSuperDisposition::Unresolved => {}
                 }
@@ -1023,17 +1009,13 @@ impl Checker<'_> {
         if ty == Ty::Error || ty.mentions_error() {
             return AnonymousSuperDisposition::Unresolved;
         }
-        // An anonymous-super argument is evaluated at its construction site, including closure
-        // creation. The current forward record transports a whole selected parameter; vararg
-        // contributions retain their existing constructor path until their array is packed there.
-        if (ConstructorArgumentUses::Checked {
-            expressions: &self.expr_lowers,
-            types: &self.expr_types,
-            delegations: &self.resolved_primary_ctor_delegations,
-        })
-        .retains_closure(self.file, declaration, core)
-        {
-            return AnonymousSuperDisposition::StayClosure;
+        if is_packed_super_argument(
+            self.file,
+            declaration,
+            argument,
+            &self.resolved_primary_ctor_delegations,
+        ) {
+            return AnonymousSuperDisposition::Forward;
         }
         if super::constant_evaluation::is_checked_ir_constant(
             self.checked_constant_context(),
@@ -1107,7 +1089,6 @@ impl Checker<'_> {
                     );
                 }
                 AnonymousSuperDisposition::StayLexical
-                | AnonymousSuperDisposition::StayClosure
                 | AnonymousSuperDisposition::StayConstant => {}
                 AnonymousSuperDisposition::Unresolved => {
                     self.report_unresolved_anonymous_super_argument(*argument);
@@ -1159,7 +1140,6 @@ impl Checker<'_> {
 enum AnonymousSuperDisposition {
     StayLexical,
     StayImplicitReceiver((usize, usize)),
-    StayClosure,
     StayConstant,
     Forward,
     Unresolved,
