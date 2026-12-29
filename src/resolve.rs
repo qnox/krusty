@@ -22786,7 +22786,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         postponed_call_constraints: Vec::new(),
         postponed_argument_depth: 0,
         omit_unshaped_any_receiver_type: 0,
-        expected_declared: false,
+        expected_provenance: Default::default(),
         expectation_frames: Vec::new(),
         unreachable_statement_depth: 0,
         annotation_argument_depth: 0,
@@ -24720,9 +24720,9 @@ struct Checker<'a> {
     /// input type. Such an input is checked as `Any` only to expose body errors; kotlinc does not
     /// print that recovery placeholder as an explicit receiver type.
     omit_unshaped_any_receiver_type: usize,
-    /// Whether [`Self::expected`] comes from a declaration, assignment or return (see
-    /// [`Self::expr_declared`]). Consumed with it.
-    expected_declared: bool,
+    /// Where [`Self::expected`] comes from: a declaration, assignment or return (see
+    /// [`Self::expr_declared`]) or a lower bound. Consumed with it.
+    expected_provenance: conditional_branch::ExpectationProvenance,
     /// The expressions being checked, innermost last, each with its expectation's provenance.
     expectation_frames: Vec<conditional_branch::ExpectationFrame>,
     /// Nonzero while checking a statement that cannot execute because an earlier statement in the
@@ -34398,7 +34398,7 @@ impl<'a> Checker<'a> {
             self.expr_stack.push(e);
         }
         let expected = self.expected.take();
-        let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
+        let provenance = std::mem::take(&mut self.expected_provenance).when(expected.is_some());
         // Guard against a stack overflow on a pathologically deep expression: past the limit the
         // expression types as `Error` (the file is skipped, never crashed).
         self.expr_depth += 1;
@@ -34416,12 +34416,12 @@ impl<'a> Checker<'a> {
         // is a stack-pointer read; `stacker` chains further segments only when the current one
         // runs low (see [`crate::wide_stack`]).
         self.expectation_frames
-            .push(conditional_branch::ExpectationFrame::new(e, declared));
+            .push(conditional_branch::ExpectationFrame::new(e, provenance));
         let policy_depth = self.push_expression_policies(scope, e);
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
-        let t = self.completed_call_result(e, t, expected, declared);
+        let t = self.completed_call_result(e, t, expected, provenance.declared);
         self.mark_own_entry_receiver_used(scope, e);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
@@ -34463,7 +34463,7 @@ impl<'a> Checker<'a> {
                 return expected;
             }
         }
-        self.expected_declared |= self.block_forwards_declared_expectation();
+        self.forward_expectation_provenance();
         self.expected = Some(expected);
         self.expr(scope, e)
     }
@@ -35818,8 +35818,7 @@ impl<'a> Checker<'a> {
             // result of a nested `if`/`when` branch or block. Delegate to the shared typed-lambda
             // check (the same path a HOF/typed-initializer argument takes).
             // A written function classifier (`Function1<Any?, *>`) is the same function shape.
-            let expected = expected.map(|ty| self.declared_function_semantic_type(ty));
-            if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
+            if let Some(signature) = self.lambda_literal_function_type(e, &params, expected) {
                 return self.check_lambda_with_function_type_labeled(
                     scope,
                     e,
@@ -41143,13 +41142,7 @@ impl<'a> Checker<'a> {
                 signature,
                 specialized_params,
                 has_receiver,
-                // A result that mentions only the enclosing declarations' own type parameters is
-                // as fixed as a concrete one; only a callee's open formal leaves it to inference.
-                result_constraint: if Self::type_is_lexically_fixed(scope, signature.ret) {
-                    LambdaResultConstraint::Fixed(signature.ret)
-                } else {
-                    LambdaResultConstraint::Open
-                },
+                result_constraint: self.function_result_constraint(scope, signature.ret),
             },
             label,
         )
@@ -41197,7 +41190,7 @@ impl<'a> Checker<'a> {
             label,
             LambdaCheckMode {
                 suspend: signature.suspend,
-                coerce_return_to_unit: signature.ret == Ty::Unit,
+                coerce_return_to_unit: result_constraint.coerces_to_unit(signature.ret),
                 result_constraint,
             },
         )
