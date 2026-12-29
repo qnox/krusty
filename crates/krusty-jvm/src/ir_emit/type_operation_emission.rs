@@ -151,8 +151,12 @@ impl Emitter<'_> {
         let distributed_to = (op == IrTypeOp::ImplicitCoercion || flow_cast)
             .then(|| {
                 let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
-                self.conditional_distributing_to(arg, target)
-                    .map(|conditional| (conditional, target))
+                if flow_cast {
+                    self.flow_cast_distributing_to(arg, target)
+                } else {
+                    self.conditional_distributing_to(arg, target)
+                }
+                .map(|conditional| (conditional, target))
             })
             .flatten();
         if let Some((conditional, target)) = distributed_to {

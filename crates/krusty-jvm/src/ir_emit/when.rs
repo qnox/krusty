@@ -104,6 +104,25 @@ impl Emitter<'_> {
     /// where kotlinc places it, instead of once after the join: `expression` itself, or the value
     /// of the blocks that scope its temporaries (an elvis's checked receiver).
     pub(super) fn conditional_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        self.distribution_candidate(expression, target, false)
+    }
+
+    /// [`Self::conditional_distributing_to`] for a conversion the flow proved at the conditional
+    /// itself (`val n: Number = if (c) 1 else 2L`), which kotlinc completes at the declared type:
+    /// a scalar join boxes in each branch, into the wrapper (`Int?`) or a supertype of it
+    /// (`Number`, `Comparable<Int>`), never into `Any`, which leaves the one box after the join.
+    /// A conversion that only consumes the conditional's joined value (a call argument) boxes it
+    /// once after the join.
+    pub(super) fn flow_cast_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        self.distribution_candidate(expression, target, true)
+    }
+
+    fn distribution_candidate(
+        &self,
+        expression: u32,
+        target: Ty,
+        scalar_joins: bool,
+    ) -> Option<u32> {
         let mut conditional = expression;
         while let IrExpr::Block {
             value: Some(value), ..
@@ -122,10 +141,8 @@ impl Emitter<'_> {
             && !self.erased_results.contains(&conditional)
             && target.is_reference()
             && (self.when_value_ty(conditional).is_reference()
-                // A scalar join boxes in each branch where kotlinc boxes there: into the
-                // wrapper (`Int?`) or a supertype of it (`Number`, `Comparable<Int>`), never
-                // into `Any`, which leaves the one box after the join.
-                || (self.when_value_ty(conditional).is_jvm_scalar()
+                || (scalar_joins
+                    && self.when_value_ty(conditional).is_jvm_scalar()
                     && !crate::ir_emit::declaration_types::jvm_is_erased_top(target))))
         .then_some(conditional)
     }
