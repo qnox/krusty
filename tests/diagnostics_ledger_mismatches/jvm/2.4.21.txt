@@ -2164,7 +2164,6 @@ compiler/testData/diagnostics/tests/generics/varProjection/setterProjectedOutAss
 compiler/testData/diagnostics/tests/generics/varProjection/setterProjectedOutNoPlusAssign.kt
 compiler/testData/diagnostics/tests/generics/whereClauseSyntax.kt
 compiler/testData/diagnostics/tests/generics/wrongNumberOfTypeArgumentsDiagnostic.kt
-compiler/testData/diagnostics/tests/headerMode/anonymousObjects.kt
 compiler/testData/diagnostics/tests/headerMode/privateDeclaration.kt
 compiler/testData/diagnostics/tests/headerMode/propertyDeclaration.kt
 compiler/testData/diagnostics/tests/identityComparisonOnJavaValueBasedClassesWarning.kt

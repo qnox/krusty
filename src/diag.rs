@@ -231,8 +231,8 @@ pub struct DiagSink {
     /// Pass-1 retained-fragment preparation uses this while traversing lexical containers whose
     /// ordinary expressions are authoritative only in Pass 2.
     authoritative_ranges: Option<Vec<Span>>,
-    /// The files compiled in kotlinc's header mode, where no checker runs and only the
-    /// diagnostics resolution reports survive (see [`crate::frontend::header_mode`]).
+    /// The files compiled in kotlinc's header mode, which collects no FIR diagnostic: only
+    /// syntax errors survive (see [`crate::frontend::header_mode`]).
     header_mode_files: Vec<u32>,
     /// Diagnostics about the compilation's configuration rather than a source position, such as
     /// an unresolved `-opt-in` marker. Each message is kept once, in first-report order.
@@ -367,11 +367,12 @@ impl DiagSink {
         }
     }
 
-    /// Header mode runs no checker: a diagnostic of the current file survives only when
-    /// resolution reports it. A diagnostic without a name has not been classified, so it stays.
+    /// Header mode collects no FIR diagnostic: a named diagnostic of the current file survives
+    /// only when it is a syntax error. A diagnostic without a name has not been classified, so it
+    /// stays.
     fn hidden_by_header_mode(&self, name: Option<DiagnosticName>) -> bool {
         self.header_mode_files.contains(&self.current_file)
-            && name.is_some_and(|name| !crate::frontend::header_mode::reported_by_resolution(name))
+            && name.is_some_and(|name| !crate::frontend::header_mode::reported_in_header_mode(name))
     }
 
     fn accepts(&self, span: Span) -> bool {
