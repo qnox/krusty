@@ -1612,11 +1612,14 @@ impl Checker<'_> {
         };
         // Only a tie of lambda-return candidates can come back to them, so only such a family
         // pays for the copy.
-        let before_specificity = maximal
+        let before_specificity = if maximal
             .iter()
             .any(|t| call_applicability::refines_by_lambda_return(&t.5.info))
-            .then(|| maximal.clone())
-            .unwrap_or_default();
+        {
+            maximal.clone()
+        } else {
+            Vec::new()
+        };
         if maximal.len() > 1 {
             // The shared shape tie-break: fixed arity, then fewer omitted defaults, and only
             // between equally specific declarations.
