@@ -198,6 +198,14 @@ const FAILURES: &[(i32, &str)] = &[
         33,
         "allocation looked in full chunks again for every chunk filled after them",
     ),
+    (
+        34,
+        "a slot claimed for allocation and not handed out was taken for an object",
+    ),
+    (
+        35,
+        "a thread took a new chunk while the one it leased had room",
+    ),
     (41, "the runtime reported a collection before one had run"),
     (
         42,
@@ -541,6 +549,53 @@ __attribute__((noinline)) static void test_filling_the_heap_searches_each_chunk_
     kt_gc_collect();
 }
 
+/* The address one slot past a new object of the 768-byte class: a slot that class has claimed and
+   not handed out. The object's own address dies with this frame. */
+__attribute__((noinline)) static uintptr_t allocate_and_point_past(size_t live_before) {
+    void *tiny = kt_gc_allocate(&tiny_type, 768);
+    if (kt_gc_live_objects() != live_before + 1) {
+        fail(34);
+    }
+    return (uintptr_t)tiny + 768;
+}
+
+/* 7e. A claimed slot is not an object: it is not counted as live, and a root that happens to point
+   at it keeps nothing. */
+__attribute__((noinline)) static void test_a_claimed_slot_is_not_an_object(void) {
+    clobber_stack();
+    kt_gc_collect();
+    size_t before = kt_gc_live_objects();
+    volatile uintptr_t past = allocate_and_point_past(before);
+    clobber_stack();
+    kt_gc_collect();
+    if (kt_gc_live_objects() != before || past == 0) {
+        fail(34);
+    }
+}
+
+/* 7f. A thread fills the chunk it leases before it takes another, though the class's cursor has
+   moved on to another thread's chunk. Two thread records stand in for two threads, taking turns
+   every bitmap word of 16-byte slots. */
+__attribute__((noinline)) static void test_a_lease_is_filled_before_another_is_taken(void) {
+    static KThread first, second;
+    kt_gc_collect();
+    size_t before = kt_gc_heap_bytes();
+    KThread *own = kt_running;
+    kt_multi = true;
+    for (uint32_t i = 0; i < 6400; i++) {
+        kt_running = (i / 64) % 2 == 0 ? &first : &second;
+        kt_gc_allocate(&tiny_type, 16);
+    }
+    kt_multi = false;
+    kt_running = own;
+    /* Returns every chunk's lease. */
+    kt_gc_collect();
+    /* Both threads' objects fit in two chunks. */
+    if (kt_gc_heap_bytes() - before > 4u * 64u * 1024u) {
+        fail(35);
+    }
+}
+
 __attribute__((noinline)) static Big *allocate_big(void) {
     Big *big = (Big *)kt_gc_allocate(&big_type, sizeof(Big));
     for (uint32_t i = 0; i < 512; i++) {
@@ -842,6 +897,10 @@ void kt_program_entry(void) {
     test_swept_slots_are_reused();
     clobber_stack();
     test_a_collection_rewinds_allocation();
+    clobber_stack();
+    test_a_claimed_slot_is_not_an_object();
+    clobber_stack();
+    test_a_lease_is_filled_before_another_is_taken();
     test_reused_slots_keep_their_own_index();
     clobber_stack();
     test_large_objects();

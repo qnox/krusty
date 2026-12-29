@@ -29,12 +29,15 @@ typedef struct KChunk {
        need `2^32` itself. */
     uint64_t slot_magic;
     uint32_t object_count;
-    /* The first word of `allocated` that may still hold a free slot. Only a sweep frees a slot, so
-       every word before this one is full until the next sweep resets it to zero. */
+    /* The first word of `allocated` not yet claimed. Only a sweep frees a slot, so every word
+       before this one has no free slot left to claim until the next sweep resets it to zero. */
     uint32_t scan_word;
-    /* The slots of `allocated[scan_word]` that were free when the word was reached and are still
-       unclaimed. Allocation takes the lowest, so it needs no search of its own. */
+    /* Allocation claims the free slots of one bitmap word at a time: `allocated` records them all
+       at once, and these are the ones not handed out yet, taken lowest first from `window`, the
+       word's first slot. A collection gives them back before it looks at the bitmaps, so it never
+       takes one for an object. */
     uint64_t free_mask;
+    uint8_t *window;
     uint32_t bitmap_words;
     /* A chunk holding one large object. Unmapped, not kept, once that object dies. */
     bool large;
@@ -52,7 +55,7 @@ static KChunk *kt_all_chunks;
    full, and a new one put there would not be: ahead of it, the next allocation that finds it full
    would walk every older chunk again, each a cache miss, once per chunk of the heap. */
 static KChunk *kt_class_last[KT_CLASS_COUNT];
-/* How many chunks allocations have looked in for a free slot, for tests. */
+/* How many full chunks allocations have looked in and passed over, for tests. */
 static size_t kt_chunks_searched;
 
 /* The chunk owning each page of the heap, so a candidate root resolves with two loads instead of a
@@ -178,7 +181,6 @@ static KChunk *kt_new_chunk(uint32_t object_size, uint32_t object_count, bool la
        exactly that many, so the slack stays unused rather than unaccounted for. */
     chunk->object_count = object_count;
     chunk->bitmap_words = (uint32_t)bitmap_words;
-    chunk->free_mask = ~(uint64_t)0;
     chunk->mapped_bytes = total;
     chunk->large = large;
     chunk->next_in_heap = kt_all_chunks;
@@ -188,14 +190,15 @@ static KChunk *kt_new_chunk(uint32_t object_size, uint32_t object_count, bool la
     return chunk;
 }
 
-/* How many slots of `chunk` hold an allocated object: the set bits of its allocation bitmap. Counted
-   when asked rather than on every allocation, because only a collection and the statistics ask. */
+/* How many slots of `chunk` hold an allocated object: the set bits of its allocation bitmap, less
+   the slots claimed and not yet handed out. Counted when asked rather than on every allocation,
+   because only a collection and the statistics ask. */
 static uint32_t kt_chunk_live(const KChunk *chunk) {
     uint32_t live = 0;
     for (uint32_t word = 0; word < chunk->bitmap_words; word++) {
         live += (uint32_t)__builtin_popcountll(chunk->allocated[word]);
     }
-    return live;
+    return live - (uint32_t)__builtin_popcountll(chunk->free_mask);
 }
 
 static bool kt_bit(const uint64_t *bits, uint32_t index) {
@@ -529,6 +532,16 @@ static void kt_weak_register(KRef impl, KRef referent) {
 
 /* ---- collection ------------------------------------------------------------------------------ */
 
+/* Give back the slots claimed and not handed out: they hold no object. */
+static void kt_return_claims(void) {
+    for (KChunk *chunk = kt_all_chunks; chunk != NULL; chunk = chunk->next_in_heap) {
+        if (chunk->free_mask != 0) {
+            chunk->allocated[chunk->scan_word - 1u] &= ~chunk->free_mask;
+            chunk->free_mask = 0;
+        }
+    }
+}
+
 /* Returns the bytes held by surviving objects. Dead small objects go on their chunk's reuse list;
    a dead large object's chunk is returned to the kernel. */
 static size_t kt_sweep(size_t *survivors_out) {
@@ -550,7 +563,6 @@ static size_t kt_sweep(size_t *survivors_out) {
             survived += (uint32_t)__builtin_popcountll(survivors);
         }
         chunk->scan_word = 0;
-        chunk->free_mask = ~chunk->allocated[0];
         live_bytes += (size_t)survived * chunk->object_size;
         survivors_total += survived;
         if (chunk->large && survived == 0) {
@@ -611,6 +623,7 @@ void kt_gc_collect(void) {
         KT_SYS_FAIL("krusty: a collection started during a collection\n");
     }
     kt_collecting = true;
+    kt_return_claims();
     int64_t started = kt_monotonic_ns();
     size_t objects_before = 0;
     size_t bytes_before_total = 0;
@@ -661,41 +674,58 @@ void kt_gc_collect(void) {
 
 /* ---- allocation ------------------------------------------------------------------------------ */
 
-static void *kt_take_from(KChunk *chunk) {
-    for (;;) {
-        if (chunk->free_mask != 0) {
-            uint64_t slot = chunk->free_mask & -chunk->free_mask;
-            uint32_t index = chunk->scan_word * 64u + (uint32_t)__builtin_ctzll(chunk->free_mask);
-            chunk->free_mask &= chunk->free_mask - 1u;
-            if (index >= chunk->object_count) {
-                /* The padding bits of the last word are never slots. */
-                chunk->free_mask = 0;
-                chunk->scan_word = chunk->bitmap_words;
-                return NULL;
-            }
-            chunk->allocated[chunk->scan_word] |= slot;
-            return chunk->objects + (size_t)index * chunk->object_size;
+/* Claim the free slots of the next bitmap word that has any. The claim is what counts toward the
+   next collection, so handing out a claimed slot does no accounting of its own. */
+static bool kt_claim_word(KChunk *chunk) {
+    while (chunk->scan_word < chunk->bitmap_words) {
+        uint32_t word = chunk->scan_word++;
+        uint64_t slots = ~chunk->allocated[word];
+        /* The padding bits of the last word are never slots. */
+        uint32_t past = chunk->object_count - word * 64u;
+        if (past < 64u) {
+            slots &= ((uint64_t)1 << past) - 1u;
         }
-        if (chunk->scan_word + 1u >= chunk->bitmap_words) {
-            chunk->scan_word = chunk->bitmap_words;
-            return NULL;
+        if (slots != 0) {
+            chunk->allocated[word] |= slots;
+            chunk->free_mask = slots;
+            chunk->window = chunk->objects + (size_t)word * 64u * chunk->object_size;
+            kt_allocated_since_collect += (size_t)__builtin_popcountll(slots) * chunk->object_size;
+            return true;
         }
-        chunk->scan_word++;
-        chunk->free_mask = ~chunk->allocated[chunk->scan_word];
+    }
+    return false;
+}
+
+typedef long long KZeroGranule __attribute__((vector_size(16), aligned(16), may_alias));
+
+/* Clear a slot of `size` bytes, a multiple of 16. Most objects are a granule or two, where two or
+   four stores that may overlap cost less than a loop over the granules. */
+static inline void kt_clear_slot(uint8_t *object, uint32_t size) {
+    KZeroGranule *first = (KZeroGranule *)object;
+    KZeroGranule *end = (KZeroGranule *)(object + size);
+    const KZeroGranule zero = {0, 0};
+    if (size <= 32u) {
+        first[0] = zero;
+        end[-1] = zero;
+    } else if (size <= 64u) {
+        first[0] = zero;
+        first[1] = zero;
+        end[-2] = zero;
+        end[-1] = zero;
+    } else {
+#pragma clang loop vectorize(disable) interleave(disable)
+        for (KZeroGranule *at = first; at < end; at++) {
+            *at = zero;
+        }
     }
 }
 
-/* A taken slot, cleared and stamped with its type. Every slot size is a multiple of 16, so
-   clearing by words covers it exactly. */
-static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *type) {
-    kt_allocated_since_collect += object_size;
-    typedef long long KZeroGranule __attribute__((vector_size(16), aligned(16), may_alias));
-    KZeroGranule *granules = (KZeroGranule *)object;
-    /* Objects are mostly two to four granules, so a plain loop beats an unrolled one with a remainder. */
-#pragma clang loop unroll(disable) vectorize(disable) interleave(disable)
-    for (uint32_t i = 0; i < object_size / 16u; i++) {
-        granules[i] = (KZeroGranule){0, 0};
-    }
+/* A claimed slot of `chunk`, which has one, cleared and stamped with its type. */
+static inline void *kt_take_claimed(KChunk *chunk, const KType *type) {
+    uint32_t size = chunk->object_size;
+    uint8_t *object = chunk->window + (size_t)__builtin_ctzll(chunk->free_mask) * size;
+    chunk->free_mask &= chunk->free_mask - 1u;
+    kt_clear_slot(object, size);
     ((KObjectHeader *)object)->type = type;
     return object;
 }
@@ -736,62 +766,42 @@ static void kt_append_chunk(uint32_t class_index, KChunk *chunk) {
    class's current chunk is full, or the object is large. Kept out of line so the common case
    saves and restores no registers. */
 __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, uint32_t size) {
-    /* Room for the header, which also covers the reuse-list link a swept object holds. */
-    if (size < sizeof(KObjectHeader)) {
-        size = sizeof(KObjectHeader);
-    }
-
     if (kt_allocated_since_collect >= kt_next_collect_at) {
         kt_gc_collect();
     }
 
-    uint8_t *object = NULL;
-    uint32_t object_size;
+    KChunk *chunk;
     uint32_t class_index = kt_class_for(size);
     if (class_index < KT_CLASS_COUNT) {
-        object_size = kt_size_classes[class_index];
-        if (kt_multi) {
-            /* A thread takes a whole chunk, which no other thread takes from until a collection:
-               a chunk another thread leases, full or not, is passed over. The cursor moves on past
-               the chunks passed, as for one thread, and goes back to the head when a lease ends. */
-            KThread *thread = kt_running;
-            for (KChunk *chunk = kt_class_cursor[class_index]; chunk != NULL;
-                 chunk = chunk->next_in_class) {
-                if (chunk->lessee != NULL && chunk->lessee != thread) {
+        uint32_t object_size = kt_size_classes[class_index];
+        /* With several threads, a thread takes a whole chunk, which no other thread takes from
+           until a collection, and claims from it until it is full. The cursor may be past that
+           chunk by then, moved on by another thread, so the lease is asked before it. */
+        chunk = kt_multi ? kt_running->alloc_lease[class_index] : NULL;
+        if (chunk == NULL || (chunk->free_mask == 0 && !kt_claim_word(chunk))) {
+            /* A chunk another thread leases, full or not, is passed over. The cursor moves on past
+               the chunks passed, and goes back to the head when a lease ends. No chunk has a lessee
+               while there is one thread. */
+            for (chunk = kt_class_cursor[class_index]; chunk != NULL; chunk = chunk->next_in_class) {
+                if (chunk->lessee != NULL && chunk->lessee != kt_running) {
                     continue;
                 }
-                kt_chunks_searched++;
-                object = (uint8_t *)kt_take_from(chunk);
-                if (object != NULL) {
-                    kt_class_cursor[class_index] = chunk;
-                    kt_lease(thread, class_index, chunk);
+                if (chunk->free_mask != 0 || kt_claim_word(chunk)) {
                     break;
                 }
+                kt_chunks_searched++;
             }
-            if (object == NULL) {
-                KChunk *chunk = kt_new_chunk(object_size, KT_CHUNK_BYTES / object_size, false);
+            if (chunk == NULL) {
+                chunk = kt_new_chunk(object_size, KT_CHUNK_BYTES / object_size, false);
                 kt_append_chunk(class_index, chunk);
-                kt_lease(thread, class_index, chunk);
-                object = (uint8_t *)kt_take_from(chunk);
+                if (!kt_claim_word(chunk)) {
+                    kt_fail_oom();
+                }
             }
-            if (object == NULL) {
-                kt_fail_oom();
+            kt_class_cursor[class_index] = chunk;
+            if (kt_multi) {
+                kt_lease(kt_running, class_index, chunk);
             }
-            return kt_initialize(object, object_size, type);
-        }
-        for (KChunk *chunk = kt_class_cursor[class_index]; chunk != NULL;
-             chunk = chunk->next_in_class) {
-            kt_chunks_searched++;
-            object = (uint8_t *)kt_take_from(chunk);
-            if (object != NULL) {
-                kt_class_cursor[class_index] = chunk;
-                break;
-            }
-        }
-        if (object == NULL) {
-            KChunk *chunk = kt_new_chunk(object_size, KT_CHUNK_BYTES / object_size, false);
-            kt_append_chunk(class_index, chunk);
-            object = (uint8_t *)kt_take_from(chunk);
         }
     } else {
         /* One chunk per large object, unmapped when it dies. A size within 15 bytes of the 32-bit
@@ -802,31 +812,23 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
         if (size > UINT32_MAX - 15u) {
             kt_fail_oom();
         }
-        object_size = (size + 15u) & ~15u;
-        KChunk *chunk = kt_new_chunk(object_size, 1, true);
-        object = (uint8_t *)kt_take_from(chunk);
+        chunk = kt_new_chunk((size + 15u) & ~15u, 1, true);
+        if (!kt_claim_word(chunk)) {
+            kt_fail_oom();
+        }
     }
-    if (object == NULL) {
-        kt_fail_oom();
-    }
-    return kt_initialize(object, object_size, type);
+    return kt_take_claimed(chunk, type);
 }
 
-/* The common case first: a small object, no collection due, and room in the chunk its class last
-   allocated from. That chunk is where the slow path would start looking too, so taking from it
-   here hands out exactly the slot the slow path would. */
+/* The common case first: a small object and a claimed slot in the chunk its class last allocated
+   from. Nothing here counts or checks: claiming a word did both. */
 void *kt_gc_allocate(const KType *type, uint32_t size) {
-    if (size <= kt_size_classes[KT_CLASS_COUNT - 1] &&
-        kt_allocated_since_collect < kt_next_collect_at) {
-        uint32_t class_index =
-            kt_class_for(size < sizeof(KObjectHeader) ? (uint32_t)sizeof(KObjectHeader) : size);
+    if (size <= kt_size_classes[KT_CLASS_COUNT - 1]) {
+        uint32_t class_index = kt_class_for(size);
         KChunk *chunk = kt_multi ? kt_running->alloc_lease[class_index]
                                  : kt_class_cursor[class_index];
-        if (chunk != NULL) {
-            uint8_t *object = (uint8_t *)kt_take_from(chunk);
-            if (object != NULL) {
-                return kt_initialize(object, chunk->object_size, type);
-            }
+        if (chunk != NULL && chunk->free_mask != 0) {
+            return kt_take_claimed(chunk, type);
         }
     }
     return kt_gc_allocate_slow(type, size);
