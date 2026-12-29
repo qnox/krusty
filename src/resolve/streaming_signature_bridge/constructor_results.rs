@@ -2,50 +2,7 @@
 
 use super::callable_references::AppliedSourceAlias;
 use super::*;
-use crate::resolve::sam_constructors::{FixedSamTarget, SamAliasApplication};
-
-/// Select the language-defined SAM construction for a classifier call. Qualified and unqualified
-/// classifier spellings share this path; the qualifier affects only how the classifier was found,
-/// never whether its abstract method is applicable.
-fn selected_sam_constructor_result(
-    semantics: &ProductionSignatureSemantics<'_>,
-    scope: crate::fir::SignatureScope,
-    internal: crate::types::TypeName,
-    actual: Ty,
-    type_arguments: &[Ty],
-    alias: Option<&AppliedSourceAlias>,
-) -> Option<Ty> {
-    let module =
-        crate::module_symbols::ModuleSymbols::for_file(semantics.table, scope.source.raw());
-    let source = semantics.source_over(&module);
-    // An alias call's arguments are the ones its expansion applies to the interface.
-    let alias = alias.map(|alias| {
-        SamAliasApplication::new(
-            alias.expansion,
-            &crate::types::TyParamName::all(&alias.formals),
-        )
-    });
-    let type_arguments = match &alias {
-        None => type_arguments,
-        Some(alias) if alias.open.is_empty() => alias.application.type_args(),
-        Some(_) => &[],
-    };
-    let classifier = crate::symbol_source::SymbolSource::classifier(&source, internal)?;
-    if !type_arguments.is_empty() && type_arguments.len() != classifier.type_params.len() {
-        return None;
-    }
-    let open_alias = alias.clone().filter(|alias| !alias.open.is_empty());
-    let target = open_alias.as_ref().map_or_else(
-        || Ty::obj_args_name(internal, type_arguments),
-        |alias| alias.application,
-    );
-    let signature = crate::symbol_resolver::semantic_sam_signature(&source, target)?;
-    let fixed = open_alias
-        .map(FixedSamTarget::Alias)
-        .or_else(|| super::super::explicit_sam_application(!type_arguments.is_empty(), target));
-    let signature = signature.for_constructor_application(!type_arguments.is_empty());
-    super::super::select_sam_constructor(&source, signature, fixed, actual).map(|s| s.result)
-}
+use crate::resolve::sam_constructors::{sam_construction_type, SamAliasApplication};
 
 /// One SAM constructor call: its classifier, its operand, and what the call spells around them.
 pub(super) struct SamConstructorCall<'a> {
@@ -59,19 +16,24 @@ pub(super) struct SamConstructorCall<'a> {
 }
 
 impl ProductionSignatureSemantics<'_> {
-    /// The result of a SAM constructor call, or `None` when the operand does not fit.
+    /// The result of a SAM constructor call, or `None` when the operand does not fit. Qualified and
+    /// unqualified classifier spellings share this path.
     pub(super) fn sam_construction_result(
         &self,
         call: SamConstructorCall<'_>,
     ) -> Option<Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId>> {
         let alias = AppliedSourceAlias::selected(call.alias, call.type_arguments);
-        let result = selected_sam_constructor_result(
-            self,
-            call.scope,
+        let module =
+            crate::module_symbols::ModuleSymbols::for_file(self.table, call.scope.source.raw());
+        let result = sam_construction_type(
+            &self.source_over(&module),
             call.internal,
             call.actual,
             call.type_arguments,
-            alias.as_ref(),
+            alias.as_ref().map(|alias| {
+                let formals = crate::types::TyParamName::all(&alias.formals);
+                SamAliasApplication::new(alias.expansion, &formals)
+            }),
         )?;
         Some(self.named_construction_result(
             call.scope,

@@ -611,7 +611,8 @@ use postponed_diagnostics::PostponedDiagnostics;
 use property_read_selection::{PropertyReadAmbiguity, PropertyReadMemberSelection};
 use property_write_selection::PropertyWriteSelection;
 use qualifiers::*;
-use sam_constructors::{explicit_sam_application, select_sam_constructor};
+use sam_constructors::select_sam_constructor;
+use sam_conversion_recording::ConstructedSam;
 pub(crate) use serialization_generated_members::resolve as resolve_serialization_generated_member_statuses;
 use stable_path::StablePathRead;
 #[cfg(any(test, feature = "test-support"))]
@@ -7483,11 +7484,13 @@ impl<'a> Checker<'a> {
                     match self.check_selected_sam_constructor(
                         scope,
                         call,
-                        *internal,
+                        ConstructedSam {
+                            internal: *internal,
+                            alias: None,
+                        },
                         args,
                         call_fn_name.as_deref(),
                         expected,
-                        None,
                     ) {
                         Ok(Some(result)) => return result,
                         Ok(None) => {}
@@ -12449,11 +12452,13 @@ impl<'a> Checker<'a> {
                     match self.check_selected_sam_constructor(
                         scope,
                         call,
-                        internal,
+                        ConstructedSam {
+                            internal,
+                            alias: bare_alias_target,
+                        },
                         args,
                         call_fn_name.as_deref(),
                         expected,
-                        bare_alias_target,
                     ) {
                         Ok(Some(result)) => return result,
                         Ok(None) => {}

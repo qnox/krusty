@@ -160,7 +160,7 @@ fn complete_expected_application(
     actual: Ty,
 ) -> Option<SelectedSamConstructor> {
     let inferred = open_sam_signature(source, &signature)
-        .and_then(|open| infer_application(source, open, actual));
+        .and_then(|open| infer_application(source, open, actual, None));
     let fixed = expected.application.type_args();
     let arguments = expected
         .open
@@ -216,56 +216,21 @@ pub(super) fn select_sam_constructor(
             validate_fixed_application(source, signature.clone(), result, actual).or_else(|| {
                 // The expected instantiation is already substituted, so it cannot bind the
                 // classifier formal from the written parameter. Infer from the open method.
-                infer_application(source, open_sam_signature(source, &signature)?, actual)
+                let open = open_sam_signature(source, &signature)?;
+                infer_application(source, open, actual, None)
             })
         }
         Some(FixedSamTarget::Partial(expected)) => {
             complete_expected_application(source, signature, expected, actual)
         }
-        Some(FixedSamTarget::Alias(alias)) => infer_alias_application(source, alias, actual),
-        None => infer_application(source, signature, actual),
+        Some(FixedSamTarget::Alias(alias)) => {
+            let signature =
+                crate::symbol_resolver::semantic_sam_signature(source, alias.application)?;
+            let signature = signature.for_constructor_application(false);
+            infer_application(source, signature, actual, Some(&alias))
+        }
+        None => infer_application(source, signature, actual, None),
     }
-}
-
-/// Infer the open formals of a `typealias` from the operand. They are the call's inference
-/// variables, wherever the alias places them in the interface's arguments.
-fn infer_alias_application(
-    source: &dyn SymbolSource,
-    alias: SamAliasApplication,
-    actual: Ty,
-) -> Option<SelectedSamConstructor> {
-    let signature = crate::symbol_resolver::semantic_sam_signature(source, alias.application)?
-        .for_constructor_application(false);
-    let callable =
-        crate::symbol_resolver::classifier_callable_signature(source, actual.non_null())?;
-    let TyKind::Fun(function) = callable.kind() else {
-        return None;
-    };
-    let declared = Ty::fun_with_shape(
-        signature.params.clone(),
-        signature.ret,
-        signature.context_count,
-        signature.has_receiver,
-        signature.suspend,
-    );
-    let operand = Ty::fun_with_shape(
-        function.params.clone(),
-        function.ret,
-        signature.context_count,
-        signature.has_receiver,
-        function.suspend,
-    );
-    let mut bindings = GSigBinds::default();
-    unify_ty_from_symbols(source, declared, operand, &mut bindings);
-    for &formal in &alias.open {
-        bindings
-            .entry(formal)
-            .or_insert_with(|| Ty::nullable(Ty::obj("kotlin/Any")));
-    }
-    let result = crate::types::ty_subst_formals(alias.application, &alias.open, &bindings);
-    let applied = crate::symbol_resolver::semantic_sam_signature(source, result)?
-        .for_constructor_application(false);
-    validate_fixed_application(source, applied, result, actual)
 }
 
 /// Validate a SAM operand against an application already fixed by explicit type arguments or an
@@ -459,6 +424,9 @@ fn infer_application(
     source: &dyn SymbolSource,
     mut signature: SamSignature,
     actual: Ty,
+    // A `typealias` call infers the alias formals it leaves open, wherever the alias places them
+    // in the interface's arguments.
+    alias: Option<&SamAliasApplication>,
 ) -> Option<SelectedSamConstructor> {
     // A function type is its own callable signature.
     let callable =
@@ -476,7 +444,15 @@ fn infer_application(
     }
 
     let classifier = source.classifier(signature.internal)?;
-    let formals = classifier.type_params.clone();
+    let (formals, formal_bounds, variances) = match alias {
+        // An alias formal declares no bound and no variance.
+        Some(alias) => (alias.open.clone(), Vec::new(), Vec::new()),
+        None => (
+            crate::types::TyParamName::all(&classifier.type_params),
+            classifier.type_param_bounds.clone(),
+            classifier.type_param_variances.clone(),
+        ),
+    };
     if formals.is_empty() {
         let expected = Ty::fun_with_shape(
             signature.params.clone(),
@@ -527,26 +503,19 @@ fn infer_application(
     );
     unify_ty_from_symbols(source, declared_function, inference_actual, &mut bindings);
     for (index, formal) in formals.iter().enumerate() {
-        bindings
-            .entry(crate::types::TyParamName::new(formal))
-            .or_insert_with(|| {
-                unconstrained_argument(
-                    classifier
-                        .type_param_variances
-                        .get(index)
-                        .copied()
-                        .unwrap_or_default(),
-                    classifier
-                        .type_param_bounds
-                        .get(index)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
-                )
-            });
+        bindings.entry(*formal).or_insert_with(|| {
+            unconstrained_argument(
+                variances.get(index).copied().unwrap_or_default(),
+                formal_bounds
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            )
+        });
     }
     let generic = GenericSig {
-        formals: crate::types::TyParamName::all(&formals),
-        formal_bounds: classifier.type_param_bounds.clone(),
+        formals: formals.clone(),
+        formal_bounds,
         receiver: None,
         params: signature.params.clone(),
         ret: signature.ret,
@@ -565,12 +534,47 @@ fn infer_application(
         .map(|parameter| ty_subst_keep_unbound(*parameter, &bindings))
         .collect();
     signature.ret = ty_subst_keep_unbound(signature.ret, &bindings);
+    if let Some(alias) = alias {
+        let result = crate::types::ty_subst_formals(alias.application, &alias.open, &bindings);
+        return Some(SelectedSamConstructor { result, signature });
+    }
     let arguments = formals
         .iter()
-        .map(|formal| bindings.get(formal.as_str()).copied())
+        .map(|formal| bindings.get(formal).copied())
         .collect::<Option<Vec<_>>>()?;
     Some(SelectedSamConstructor {
         result: Ty::obj_args_name(signature.internal, &arguments),
         signature,
     })
+}
+
+/// The type a SAM constructor call constructs, from its operand and the arguments the call spells:
+/// written ones, or the expansion of the `typealias` it names.
+pub(super) fn sam_construction_type(
+    source: &dyn SymbolSource,
+    internal: crate::types::TypeName,
+    actual: Ty,
+    type_arguments: &[Ty],
+    alias: Option<SamAliasApplication>,
+) -> Option<Ty> {
+    let type_arguments = match &alias {
+        None => type_arguments,
+        Some(alias) if alias.open.is_empty() => alias.application.type_args(),
+        Some(_) => &[],
+    };
+    let classifier = source.classifier(internal)?;
+    if !type_arguments.is_empty() && type_arguments.len() != classifier.type_params.len() {
+        return None;
+    }
+    let open_alias = alias.clone().filter(|alias| !alias.open.is_empty());
+    let target = open_alias.as_ref().map_or_else(
+        || Ty::obj_args_name(internal, type_arguments),
+        |alias| alias.application,
+    );
+    let signature = crate::symbol_resolver::semantic_sam_signature(source, target)?;
+    let fixed = open_alias
+        .map(FixedSamTarget::Alias)
+        .or_else(|| explicit_sam_application(!type_arguments.is_empty(), target));
+    let signature = signature.for_constructor_application(!type_arguments.is_empty());
+    select_sam_constructor(source, signature, fixed, actual).map(|selected| selected.result)
 }

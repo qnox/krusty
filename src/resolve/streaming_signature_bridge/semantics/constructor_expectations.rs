@@ -8,6 +8,7 @@
 
 use super::super::postponed_calls::MappedParameters;
 use super::*;
+use crate::resolve::alias_constructor_application::alias_classifier_arguments;
 
 /// One call on a receiver member level (`outer.Inner(args)`, or a bare `Inner(args)` on an
 /// implicit receiver) whose postponed arguments need expected types.
@@ -97,7 +98,7 @@ impl ProductionSignatureSemantics<'_> {
             .and_then(|selected| {
                 AppliedSourceAlias::selected(selected.alias.as_ref(), type_arguments)
             })
-            .map(|alias| alias.constructor_type_arguments());
+            .map(|alias| alias_classifier_arguments(&alias.formals, alias.expansion));
         let type_arguments = alias.as_deref().unwrap_or(type_arguments);
         let (parameters, slots) = self.with_resolver(scope, |resolver| {
             let source_probes = arguments

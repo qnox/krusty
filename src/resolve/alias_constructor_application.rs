@@ -205,3 +205,17 @@ impl Checker<'_> {
             .or(expected)
     }
 }
+
+/// The type arguments an alias expansion gives its classifier. One that still mentions an alias
+/// formal is left to the call, which `Ty::Error` states as an `_` placeholder does.
+pub(super) fn alias_classifier_arguments(formals: &[String], expansion: Ty) -> Vec<Ty> {
+    let open = crate::types::TyParamName::all(formals);
+    expansion
+        .type_args()
+        .iter()
+        .map(|&argument| match ty_mentions_param(argument, &open) {
+            true => Ty::Error,
+            false => argument,
+        })
+        .collect()
+}

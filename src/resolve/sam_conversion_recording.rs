@@ -47,6 +47,13 @@ fn publishable_sam_lambda(ty: Ty, sam: &SamSignature) -> bool {
         && signature.has_receiver == sam.has_receiver
 }
 
+/// The functional interface a call constructs, as the call spells it.
+pub(super) struct ConstructedSam {
+    pub internal: TypeName,
+    /// The expansion of the `typealias` the call spells, when it spells one.
+    pub alias: Option<Ty>,
+}
+
 impl Checker<'_> {
     /// Check the language-defined single-argument construction of a selected classifier. `Ok(None)`
     /// means the classifier is not a SAM or the operand is inapplicable. `Err(())` means a provider
@@ -56,13 +63,12 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
-        internal: TypeName,
+        constructed: ConstructedSam,
         arguments: &[ExprId],
         label: Option<&str>,
         expected: Option<Ty>,
-        // The expansion of the `typealias` the call spells, when it spells one.
-        alias: Option<Ty>,
     ) -> Result<Option<Ty>, ()> {
+        let ConstructedSam { internal, alias } = constructed;
         let [argument] = arguments else {
             return Ok(None);
         };
@@ -799,9 +805,11 @@ mod tests {
             checker.check_selected_sam_constructor(
                 &super::super::CheckerScope::root(),
                 expression,
-                internal,
+                super::ConstructedSam {
+                    internal,
+                    alias: None,
+                },
                 &[expression],
-                None,
                 None,
                 None,
             ),
