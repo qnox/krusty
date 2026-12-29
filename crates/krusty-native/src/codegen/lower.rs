@@ -73,6 +73,7 @@ mod references;
 mod reified_templates;
 mod representation;
 mod safepoints;
+mod scalar_handover;
 mod scope;
 mod static_c_function;
 mod statics;
@@ -85,6 +86,7 @@ mod worker_execute;
 use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
+mod value_classes;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
@@ -145,7 +147,7 @@ fn trusted() -> MemFlagsData {
 /// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
 /// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
-fn isa_for(
+pub(crate) fn isa_for(
     target: NativeTarget,
     verify: bool,
 ) -> Result<cranelift_codegen::isa::OwnedTargetIsa, Unsupported> {
@@ -159,6 +161,8 @@ fn isa_for(
         ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "true"),
+        // A throwable's stack is found by following frame pointers: there is no unwinder.
+        ("preserve_frame_pointers", "true"),
     ] {
         flags
             .set(name, value)
@@ -240,7 +244,19 @@ pub struct FileInput<'a> {
     /// The classes earlier files of the source module laid out, which a class of this file may
     /// extend.
     pub laid_out: &'a LaidOutClasses,
+    /// The layouts, slots and interface numbers of this file's classes, planned once before any
+    /// unit it selects was lowered.
+    pub class_model: ClassModel,
+    /// What each class a later file extends publishes by declaration identity, from the plan.
+    pub class_slots: HashMap<
+        krusty::ir::ClassId,
+        krusty::backend::class_tables::module_slots::PublishedClassSlots,
+    >,
+    /// The classes of this file another file of the module extends.
+    pub extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
 }
+
+pub(in crate::codegen) use module_abi::planned_class_slots;
 
 pub fn lower_file(
     input: FileInput<'_>,
@@ -276,25 +292,13 @@ pub fn lower_file(
         slot_plan,
         module_facts,
         laid_out,
+        class_model,
+        class_slots,
+        extended,
     } = input;
     if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
         program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
     }
-    let class_model = model::build(
-        ir,
-        value_classes,
-        slot_plan,
-        &mut dependency_interface_numbers.extended,
-        laid_out,
-        callables,
-    )?;
-    let extended = extended_elsewhere(
-        ir,
-        unit_kind,
-        module_facts,
-        classifiers,
-        dependency_signatures,
-    )?;
     let exported = module_abi::exported_classes(&class_model, &extended);
     // Another file calls a default-argument entry by the one symbol its identity names.
     if let Some(declaration) = ir.default_entries.keys().find(|&&declaration| {
@@ -350,6 +354,7 @@ pub fn lower_file(
         module_facts,
         laid_out,
         extended,
+        class_slots,
         exported,
         class_descriptors: Vec::new(),
         value_boxes: Vec::new(),
@@ -515,7 +520,7 @@ pub fn lower_file(
 /// link to find. Of a support unit's classes, the dependency classes the module plan numbers are
 /// the ones a source file extends: through a named class, or through the local class of an inline
 /// template a call expands there.
-fn extended_elsewhere(
+pub(super) fn extended_elsewhere(
     ir: &IrFile,
     unit_kind: krusty::backend::CheckedIrUnitKind,
     module_facts: &krusty::backend::BackendModuleFacts,
@@ -596,6 +601,11 @@ struct FileLowering<'a> {
     value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
     /// The classes of this file another file of the module extends.
     extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
+    /// What each class of `extended` publishes by declaration identity, as the plan numbered it.
+    class_slots: HashMap<
+        krusty::ir::ClassId,
+        krusty::backend::class_tables::module_slots::PublishedClassSlots,
+    >,
     /// The classes of `extended` and their superclasses here, whose table entries another file
     /// links by symbol.
     exported: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
@@ -1037,11 +1047,9 @@ impl<'a> FileLowering<'a> {
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
                     scope: krusty::ir::IrEnclosure::File,
-                    frame_objects: krusty::fx_hash::HashMap::default(),
+                    frame: frame_objects::FrameFacts::default(),
                     unboxed_from: krusty::fx_hash::HashMap::default(),
-                    frame_iterators: krusty::fx_hash::HashSet::default(),
-                    frame_iterator_site: false,
-                    frame_fields: krusty::fx_hash::HashMap::default(),
+                    scalar_reads: scalar_handover::ScalarReads::default(),
                     enum_base: None,
                 };
                 let params = body.builder.block_params(entry).to_vec();
@@ -1157,9 +1165,8 @@ impl<'a> FileLowering<'a> {
                 if let Some(class) = initialized_enum {
                     lowering.root_class_static_storage(class)?;
                 }
-                let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
-                lowering.frame_objects = lowering.frame_constructions(body, &locals);
-                lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
+                lowering.frame = lowering.frame_facts(body);
+                lowering.scalar_reads = lowering.scalar_reads(body);
                 lowering.function_body_under_the_lock(index, initialized_enum, body)
             },
         );
@@ -1271,23 +1278,16 @@ struct BodyLowering<'a, 'b, 'c> {
     /// parameter the scope's own declaration introduces is that declaration's template, which
     /// [`krusty::ir::IrFile::is_reified_template_operation`] identifies for every backend.
     scope: krusty::ir::IrEnclosure,
-    /// The constructions of this body whose object lives in this frame, each with the local it
-    /// initializes; see `frame_objects`.
-    frame_objects: krusty::fx_hash::HashMap<u32, u32>,
+    /// The objects and iterators of this body that live in this frame.
+    frame: frame_objects::FrameFacts,
     /// The scalar each unboxing of this body produced, with the box it read and its type. Boxing
     /// that scalar again, with nothing changed in between, hands back the same box: Kotlin does
     /// not promise a box's identity, and `a[i] = b[j]` over generic containers would otherwise
     /// allocate on every move. The unboxing dominates every use of its scalar, and so does the
     /// box it read, so the reuse is valid wherever the scalar is.
     unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
-    /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
-    frame_iterators: krusty::fx_hash::HashSet<u32>,
-    /// Whether the interface call being lowered is an `iterator()` call of `frame_iterators`: the
-    /// runtime arm of that call builds its iterator in the frame, the arm of a program's own class
-    /// answers through its stub as before.
-    frame_iterator_site: bool,
-    /// The field variables of each local that holds a frame object.
-    frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
+    /// The locals and calls of this body that answer a scalar in place of a reference.
+    scalar_reads: scalar_handover::ScalarReads,
     /// The enum constant whose construction is being lowered, taken by that construction: its
     /// object, and the `kotlin.Enum` storage filled on it before any constructor runs.
     enum_base: Option<enums::EnumBase>,
@@ -1610,6 +1610,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .ir
                         .erased_inline_declaration_type(id)
                         .or_else(|| self.guarded_inline_primitive_boxes.get(&index).copied())
+                        .or_else(|| self.scalar_reads.local(index))
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
@@ -2107,7 +2108,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 callee,
                 dispatch_receiver,
                 args,
-            } => self.call(id, &callee, dispatch_receiver, &args),
+            } => {
+                let callee = self.asked_callee(id, callee);
+                self.call(id, &callee, dispatch_receiver, &args)
+            }
             IrExpr::TypeOp {
                 op,
                 arg,
@@ -2184,7 +2188,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .iter()
                     .map(|ordinal| ordinal + default_prefix_count)
                     .collect();
-                let placement = match self.frame_objects.get(&id) {
+                let placement = match self.frame.objects.get(&id) {
                     Some(&local) => frame_objects::Placement::Frame { local },
                     None => frame_objects::Placement::Heap,
                 };
@@ -2910,62 +2914,7 @@ fn parameter_slot(ty: Ty) -> Ty {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use cranelift_codegen::ir::ArgumentExtension;
-    use cranelift_codegen::settings::OptLevel;
-
-    #[test]
-    fn a_nullable_primitive_is_carried_as_a_reference() {
-        assert_eq!(machine_carrier(Ty::Int), Carrier::Scalar(types::I32, true));
-        assert_eq!(
-            machine_carrier(Ty::nullable(Ty::Int)),
-            Carrier::Ref,
-            "`Int?` must represent `null`, so it boxes exactly as it does on the JVM"
-        );
-        assert_eq!(machine_carrier(Ty::Unit), Carrier::Void);
-        assert_eq!(machine_carrier(Ty::String), Carrier::Ref);
-    }
-
-    #[test]
-    fn narrow_scalars_extend_to_the_c_abi_by_their_kotlin_signedness() {
-        // `Byte` is signed and `Char` is not; passing either to the runtime in a 32-bit register
-        // must extend it the way the C prototype's type does, or `kt_println_char('é')` prints a
-        // negative code point.
-        assert!(
-            machine_carrier(Ty::Byte).abi_param().unwrap().extension == ArgumentExtension::Sext
-        );
-        assert!(
-            machine_carrier(Ty::Char).abi_param().unwrap().extension == ArgumentExtension::Uext
-        );
-        assert!(
-            machine_carrier(Ty::Boolean).abi_param().unwrap().extension == ArgumentExtension::Uext
-        );
-        assert!(machine_carrier(Ty::Int).abi_param().unwrap().extension == ArgumentExtension::None);
-    }
-
-    #[test]
-    fn only_a_verified_build_runs_the_cranelift_verifier() {
-        for &target in NativeTarget::ALL {
-            assert!(
-                !isa_for(target, false).unwrap().flags().enable_verifier(),
-                "{target}"
-            );
-            assert!(
-                isa_for(target, true).unwrap().flags().enable_verifier(),
-                "{target}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_target_compiles_with_the_optimizer() {
-        for &target in NativeTarget::ALL {
-            let isa = isa_for(target, false).unwrap();
-            assert!(isa.flags().opt_level() == OptLevel::Speed, "{target}");
-        }
-    }
-}
+mod tests;
 
 /// The interface member numbers one source module's files take beyond the module's own, shared
 /// by every file of it: what keeps one stub number naming one member module-wide.
