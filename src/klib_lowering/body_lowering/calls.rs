@@ -1416,7 +1416,7 @@ impl BodyLowering<'_> {
             }),
         };
         if let (Some((function, bound)), Some(access)) = (expanded, access) {
-            self.record_inline_type_arguments(call, function, access, &bound)?;
+            self.record_inline_type_arguments(call, function, access, &bound, dispatch_receiver)?;
         }
         if let Some(result) = suspend_result {
             self.ir.suspend_calls.insert(call, result);
@@ -2343,8 +2343,15 @@ impl BodyLowering<'_> {
         function: crate::ir::FunId,
         access: &KlibIrMemberAccess,
         bound_values: &[Ty],
+        receiver: Option<ExprId>,
     ) -> Lowered<()> {
+        let class_arguments = self.inline_class_type_arguments(function, receiver)?;
         let Some(signature) = self.ir.signatures.get(&function) else {
+            if !class_arguments.is_empty() {
+                self.ir
+                    .inline_call_type_arguments
+                    .insert(call, class_arguments);
+            }
             return Ok(());
         };
         if signature.type_params.len() != access.type_arguments.len() {
@@ -2357,7 +2364,7 @@ impl BodyLowering<'_> {
             .iter()
             .map(|formal| (formal.semantic_name.clone(), formal.reified))
             .collect::<Vec<_>>();
-        let mut bound = Vec::with_capacity(formals.len());
+        let mut bound = Vec::with_capacity(formals.len() + class_arguments.len());
         let mut reified = Vec::new();
         for (ordinal, ((name, is_reified), argument)) in
             formals.into_iter().zip(&access.type_arguments).enumerate()
@@ -2380,8 +2387,56 @@ impl BodyLowering<'_> {
         if !reified.is_empty() {
             self.ir.reified_call_subst.insert(call, reified);
         }
+        bound.extend(class_arguments);
         self.ir.inline_call_type_arguments.insert(call, bound);
         Ok(())
+    }
+
+    /// The type arguments the receiver of an inline member call applies to the formals of the
+    /// member's class, under the identities the expanded body's types name them by. A member of
+    /// a generic class called through an outer instance, as an inner class does, is bound to the
+    /// receiver's own application, not to the formals the call site's scope declares.
+    fn inline_class_type_arguments(
+        &self,
+        function: crate::ir::FunId,
+        receiver: Option<ExprId>,
+    ) -> Lowered<Vec<(String, Ty)>> {
+        let (Some(owner), Some(receiver)) = (
+            self.ir.functions[function as usize].dispatch_receiver,
+            receiver,
+        ) else {
+            return Ok(Vec::new());
+        };
+        let Some(class) = self
+            .ir
+            .classes
+            .iter()
+            .find(|class| class.fq_name_id() == owner)
+            .filter(|class| !class.type_params.is_empty())
+        else {
+            return Ok(Vec::new());
+        };
+        let actual = self.lowered_type(receiver);
+        if actual.is_nullable() {
+            return Err(KlibBodyDeclineReason::ImplicitConversion);
+        }
+        let applied = self
+            .applied_supertype(actual, owner)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        if applied.type_args().len() != class.type_params.len() {
+            return Err(mismatch(
+                "an inline member's receiver applies another number of type arguments",
+            ));
+        }
+        Ok(class
+            .type_params
+            .iter()
+            .zip(applied.type_args())
+            .filter(|(formal, argument)| {
+                !matches!(argument.kind(), TyKind::TyParam(name, _) if name.as_str() == formal.as_str())
+            })
+            .map(|(formal, argument)| (formal.clone(), *argument))
+            .collect())
     }
 
     /// Binds each type argument the access leaves unset that no result names to its formal's
