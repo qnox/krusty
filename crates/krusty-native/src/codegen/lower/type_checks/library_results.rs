@@ -4,9 +4,10 @@
 //! out. Common lowering converts the result of a member call to the use-site type by an explicit
 //! coercion, which checks it. Other declarations have none: a call of a library function
 //! (`strings.last()`) and the `next` of a loop answer the substituted type, an inlined library
-//! body (`forEach`, `component2`) keeps the object at its own type parameter, and an array element
-//! and the result of a function value are read at the element and result type. Those are checked
-//! here, where the object is used: a result nothing uses is not checked, and `null` passes, as in
+//! body (`forEach`, `component2`) keeps the object at its own type parameter, or at `Any?` where the
+//! library was compiled with another function inlined there (`compareBy`), and an array element and
+//! the result of a function value are read at the element and result type. Those are checked here,
+//! where the object is used: a result nothing uses is not checked, and `null` passes, as in
 //! kotlinc-native.
 //!
 //! A number read where a scalar is wanted is checked by its unboxing instead.
@@ -74,7 +75,7 @@ impl BodyLowering<'_, '_, '_> {
     /// answers it promises only a type parameter.
     fn library_result_type(&self, expression: u32, target: Ty) -> Option<Ty> {
         let physical = self.physical_type(expression)?;
-        let read = if physical.non_null().is_ty_param() {
+        let read = if physical.non_null().is_ty_param() || physical.is_semantic_top() {
             if self.bound_proves(physical, target) {
                 return None;
             }
