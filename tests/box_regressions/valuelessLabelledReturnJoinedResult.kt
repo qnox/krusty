@@ -23,12 +23,19 @@ fun secondLiteral(s: Boolean) = il { if (s) return@il; snd(text(), 1) }
 fun fromLambda(s: Boolean) = il { if (s) return@il; "x".let { it } }
 fun mapped(s: Boolean) = listOf(1).map { if (s) return@map; it.let { x -> x } }
 
+fun pair(s: Boolean) = il { if (s) return@il; Pair(1, 2) }
+val property = il { if (id(false)) return@il; id(1) }
+
 fun constant(s: Boolean) = il { if (s) return@il; "x" }
 fun typed(s: Boolean) = il { if (s) return@il; id("x") }
 fun written(s: Boolean) = il { if (s) return@il; id<Int>(1) }
 fun fixedReturn(s: Boolean) = il { if (s) return@il; unit(1) }
 fun secondTyped(s: Boolean) = il { if (s) return@il; snd(1, text()) }
 fun bound(s: Boolean) = il { if (s) return@il; val r = id(1); r }
+fun emptied(s: Boolean) = il { if (s) return@il; mutableListOf<Int>() }
+fun rendered(s: Boolean) = il { if (s) return@il; id(1).toString() }
+fun statement(s: Boolean) = il { if (s) return@il; id("x"); }
+fun plain(s: Boolean) = il { if (s) return@il; 5 }
 fun declared(s: Boolean): Unit = il { if (s) return@il; id(1) }
 
 fun box(): String {
@@ -36,6 +43,7 @@ fun box(): String {
         val joined: List<Any?> = listOf(
             nested(s), literal(s), outOfLine(s), constructed(s), elements(s), branches(s),
             literals(s), otherwise(s), nullable(s), secondLiteral(s), fromLambda(s), mapped(s)[0],
+            pair(s), property,
         )
         for (value in joined) if (value != Unit) return "fail joined $value"
         constant(s)
@@ -44,6 +52,10 @@ fun box(): String {
         fixedReturn(s)
         secondTyped(s)
         bound(s)
+        emptied(s)
+        rendered(s)
+        statement(s)
+        plain(s)
         declared(s)
     }
     return "OK"
