@@ -412,8 +412,6 @@ inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
-innerNested/superConstructorCall/objectExtendsClassVararg.kt
-innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
@@ -487,7 +485,6 @@ regressions/contextParameters/contextualPropertyReferences.kt
 regressions/contextParameters/contextualReferenceNullableValueClassContext.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
-regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
 regressions/floatingToString.kt
 regressions/functionClassInvokeProtocol.kt
@@ -570,9 +567,6 @@ strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
 super/kt14243_prop.kt
-super/superConstructor/kt18356_2.kt
-super/superConstructor/objectExtendsInner.kt
-super/superConstructor/objectExtendsLocalInner.kt
 suspendConversion/suspendConversionNullableArgumentStaysNull.kt
 suspendConversion/suspendConversionNullableCCE.kt
 suspendConversion/suspendConversionNullableNpe.kt
