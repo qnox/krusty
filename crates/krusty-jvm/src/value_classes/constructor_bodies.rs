@@ -50,6 +50,8 @@ pub(super) struct ConstructorSlots {
     primary_defaults: Vec<Vec<(ExprId, SlotTypes)>>,
     /// The companion initializer each class's `<clinit>` runs, with the locals it declares.
     companion_initializer: Vec<Option<(ExprId, SlotTypes)>>,
+    /// Per class, each enum entry's arguments' slots. Entries number their locals independently.
+    enum_entries: Vec<Vec<SlotTypes>>,
 }
 
 impl ConstructorSlots {
@@ -91,6 +93,16 @@ impl ConstructorSlots {
                         .collect()
                 })
                 .collect(),
+            enum_entries: classes
+                .clone()
+                .map(|(_, declaration)| {
+                    declaration
+                        .enum_entries
+                        .iter()
+                        .map(|entry| slot_map(ir, under, entry.args.iter().copied(), &[]))
+                        .collect()
+                })
+                .collect(),
             super_args: classes
                 .clone()
                 .map(|(class, declaration)| {
@@ -124,7 +136,7 @@ impl ConstructorSlots {
 
     /// Every constructor delegation's arguments with the parameters they are passed to and the
     /// slot types they run over: each class's superclass call, then each secondary constructor's
-    /// `this(...)` or `super(...)`. The parameters are the selected declaration's, so a generic
+    /// `this(...)` or `super(...)`, then each enum entry's constructor call. The parameters are the selected declaration's, so a generic
     /// target's bare `T` still says the argument crosses as a box.
     pub(super) fn delegations<'a>(
         &'a self,
@@ -152,7 +164,18 @@ impl ConstructorSlots {
                         )),
                         CtorDelegateTarget::ImplicitEnumBase => None,
                     });
-                primary.chain(secondary)
+                let entries = declaration
+                    .enum_entries
+                    .iter()
+                    .zip(&self.enum_entries[class])
+                    .map(|(entry, slots)| {
+                        (
+                            slots,
+                            entry.args.as_slice(),
+                            entry.constructor_parameter_types.as_slice(),
+                        )
+                    });
+                primary.chain(secondary).chain(entries)
             })
     }
 
@@ -188,6 +211,13 @@ impl ConstructorSlots {
             .chain(&declaration.super_args)
             .copied();
         out.extend(super_roots.map(|root| (root, self.super_args[class].clone())));
+        for (entry, slots) in declaration
+            .enum_entries
+            .iter()
+            .zip(&self.enum_entries[class])
+        {
+            out.extend(entry.args.iter().map(|&root| (root, slots.clone())));
+        }
     }
 }
 
@@ -221,6 +251,16 @@ pub(super) fn erase_delegation_targets(ir: &mut IrFile, under: &super::Under) {
             collect_scalar_operands(
                 &constructor.delegate_args,
                 target_params,
+                &mut passed_to_scalars,
+            );
+        }
+        for entry in &mut class.enum_entries {
+            for parameter in &mut entry.constructor_parameter_types {
+                *parameter = super::erase(parameter, under);
+            }
+            collect_scalar_operands(
+                &entry.args,
+                &entry.constructor_parameter_types,
                 &mut passed_to_scalars,
             );
         }
