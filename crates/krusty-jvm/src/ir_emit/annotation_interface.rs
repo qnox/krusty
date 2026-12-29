@@ -56,6 +56,7 @@ fn java_target_mirror(
     elements.sort_unstable();
     elements.dedup();
     Some(krusty::ir::AppliedAnnotation {
+        source_line: 0,
         written_order: None,
         internal: krusty::types::type_name("java/lang/annotation/Target"),
         values: vec![(
@@ -115,6 +116,7 @@ pub(super) fn emit_annotation_class(
     // is what both the JVM and classpath consumers read the retention back from.
     let enum_stamp =
         |internal: &str, enum_ty: &str, constant: &str| krusty::ir::AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: krusty::types::type_name(internal),
             values: vec![(
@@ -138,6 +140,7 @@ pub(super) fn emit_annotation_class(
         && !declares("java/lang/annotation/Documented")
     {
         mirrors.push(krusty::ir::AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: krusty::types::type_name("java/lang/annotation/Documented"),
             values: Vec::new(),
@@ -214,6 +217,7 @@ mod tests {
     fn target_annotations(entries: &[&str]) -> krusty::ir::DeclarationAnnotations {
         let enum_owner = krusty::types::type_name("kotlin/annotation/AnnotationTarget");
         let annotation = krusty::ir::AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: krusty::types::type_name("kotlin/annotation/Target"),
             values: vec![(

@@ -27,6 +27,11 @@ fun box(): String {
         shown { require(leaf?.inner != null) },
         shown { require(leaf?.at(step) != null && none?.inner != null) },
         shown { require(leaf?.label != null) },
+        shown { require(leaf?.label?.length == 3) },
+        shown { require(none?.label?.length == step) },
+        shown { require(leaf?.label?.length != 4) },
+        shown { require(3 == none?.label?.length) },
+        shown { require(4 == leaf?.label?.length && none?.inner?.label?.length != 0) },
     )
     val expected = listOf(
         "\nrequire(none?.at(step + 1) != null)\n        |     |            |\n        |     |            false\n        |     null\n        null\n",
@@ -34,6 +39,11 @@ fun box(): String {
         "\nrequire(leaf?.inner?.label != null)\n        |     |      |     |\n        |     |      |     false\n        |     |      null\n        |     null\n        Node(leaf)\n",
         "\nrequire(leaf?.inner != null)\n        |     |     |\n        |     |     false\n        |     null\n        Node(leaf)\n",
         "\nrequire(leaf?.at(step) != null && none?.inner != null)\n        |     |        |          |     |     |\n        |     |        |          |     |     false\n        |     |        |          |     null\n        |     |        |          null\n        |     |        true\n        |     leaf1\n        Node(leaf)\n",
+        "passed",
+        "\nrequire(leaf?.label?.length == 3)\n        |     |      |      |\n        |     |      |      false\n        |     |      4\n        |     leaf\n        Node(leaf)\n",
+        "\nrequire(none?.label?.length == step)\n        |     |      |      |  |\n        |     |      |      |  1\n        |     |      |      false\n        |     |      null\n        |     null\n        null\n",
+        "\nrequire(leaf?.label?.length != 4)\n        |     |      |      |\n        |     |      |      false\n        |     |      4\n        |     leaf\n        Node(leaf)\n",
+        "\nrequire(3 == none?.label?.length)\n          |  |     |      |\n          |  |     |      null\n          |  |     null\n          |  null\n          false\n",
         "passed",
     )
     return if (actual == expected) "OK" else "FAIL: " + actual.joinToString("§")

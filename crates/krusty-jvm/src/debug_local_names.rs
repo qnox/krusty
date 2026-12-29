@@ -506,6 +506,7 @@ mod tests {
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },
@@ -634,6 +635,7 @@ mod tests {
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },
@@ -751,6 +753,7 @@ mod tests {
             krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
                 retention: krusty::ir::AnnoRetention::Binary,
                 annotation: krusty::ir::AppliedAnnotation {
+                    source_line: 0,
                     internal: krusty::types::wk::jvm_name(),
                     values: vec![(
                         "name".into(),
@@ -906,6 +909,7 @@ mod tests {
             krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
                 retention: krusty::ir::AnnoRetention::Binary,
                 annotation: krusty::ir::AppliedAnnotation {
+                    source_line: 0,
                     internal: krusty::types::wk::jvm_name(),
                     values: vec![(
                         "name".into(),

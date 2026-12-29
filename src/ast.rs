@@ -1663,6 +1663,8 @@ pub struct File {
     pub expression_annotations: crate::fx_hash::HashMap<ExprId, Vec<UseSiteAnnotation>>,
     /// Number of source lines, including a final empty line after a trailing newline.
     pub source_line_count: u32,
+    /// The byte offset each source line begins at, line 1 first.
+    pub source_line_starts: Vec<u32>,
     pub decls: Vec<DeclId>,
     /// The class a Kotlin script compiles to: its declarations are the class's members and its
     /// statements are the class's initializers.
@@ -2034,6 +2036,12 @@ pub struct File {
 }
 
 impl File {
+    /// The 1-based source line containing `offset`; 0 for a file with no recorded source.
+    pub fn source_line(&self, offset: u32) -> u32 {
+        self.source_line_starts
+            .partition_point(|&start| start <= offset) as u32
+    }
+
     /// Release body arenas while retaining declaration metadata.
     pub fn release_body_arenas(&mut self) {
         let mut retained_expr_spans = crate::fx_hash::HashMap::default();

@@ -223,9 +223,6 @@ impl<'a> CommonIrBodySink<'a> {
         super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
         super::class_activation::record(index, self.ir);
-        // Equality with a safe-call operand short-circuits the other operand when the receiver is
-        // null. Record that source evaluation order in common IR before any backend consumes it.
-        super::safe_call_equality::fold_safe_call_equalities(self.ir);
         super::version_wrappers::publish(index, self.source, self.ir, &mut self.lowering_context)?;
         super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
@@ -703,6 +700,7 @@ impl<'a> CommonIrBodySink<'a> {
                 .push_metadata_visible(crate::ir::RetainedAnnotation {
                     retention: crate::types::AnnotationRetention::Binary,
                     annotation: crate::ir::AppliedAnnotation {
+                        source_line: 0,
                         written_order: None,
                         internal: crate::types::wk::published_api(),
                         values: Vec::new(),

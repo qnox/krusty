@@ -987,10 +987,19 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .filter(|(_, function)| {
                 crate::backend::has_standalone_dependency_code(unit.ir(), *function)
             })
+            // A public member of an `external` class a library declares is the import a source
+            // call of it targets.
+            .chain(unit.js_external_members())
             // A synthetic accessor the library generated for an inline function is no provider
             // declaration: only the bodies of this unit call it, so nothing is published for it.
             .filter(|(identity, _)| {
                 !(bodies.is_synthetic_accessor(identity)
+                    && platform.external_callable_by_dependency(identity).is_none())
+            })
+            // The function standing for a library's `js(…)` function that no provider declares
+            // (an internal or file-private one) is called by this unit's bodies only.
+            .filter(|(identity, function)| {
+                !(unit.is_js_code_wrapper(*function)
                     && platform.external_callable_by_dependency(identity).is_none())
             })
             .map(|(identity, function)| (identity.clone(), function))
@@ -1227,6 +1236,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         if let Err(identity) = super::builtin_implementations::record_checked(
             &mut callables,
             unit.ir(),
+            symbols.number_runtime(),
             crate::resolve::RepresentedOverrides::new(platform, &dispatched_classes),
         ) {
             diags.internal_error(
@@ -1290,6 +1300,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             stems: anchor.stems,
             origins: anchor.origins,
             plugins_realized: false,
+            safe_call_equalities_folded: false,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
@@ -1645,6 +1656,11 @@ fn prepare_bodyless_externals(
     let mut visited = HashSet::default();
     while let Some(identity) = prep.pending.pop_front() {
         if !visited.insert(identity.clone()) {
+            continue;
+        }
+        // A function the host realizes as JavaScript has no emitted body whose callees need
+        // preparing, whatever its serialized body calls.
+        if capabilities.callees.js_external(&identity).is_some() {
             continue;
         }
         if let Some(target) = prep
@@ -2128,10 +2144,12 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through.
+        if self.bodies.is_library_private(&callee)
+            || self.bodies.is_abstract_member_of_local_class(&callee)
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its

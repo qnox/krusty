@@ -10,6 +10,7 @@ fn checked_source(optional_expectation: bool) -> DeclarationAnnotations {
             ..Default::default()
         },
         written: Box::new(crate::types::WrittenAnnotation {
+            line: 0,
             short_name: "SourceMark".into(),
             use_site: None,
             order: Box::new([]),
@@ -57,6 +58,7 @@ fn frozen_resolved_applications_share_checked_retention_partitioning() {
                     ..Default::default()
                 },
                 written: Box::new(crate::types::WrittenAnnotation {
+                    line: 0,
                     short_name: "SharedPolicy".into(),
                     use_site: None,
                     order: Box::new([]),

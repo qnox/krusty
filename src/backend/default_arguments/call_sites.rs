@@ -320,7 +320,9 @@ pub(super) fn replace(ir: &mut IrFile, site: ExprId, call: IrExpr, result: Ty) {
         None => {
             ir.set_logical_type(site, result);
         }
-        Some(site_type) if site_type == result => {}
+        // The node replaced may have named that type itself, as a construction does; the call
+        // does not.
+        Some(site_type) if site_type == result => ir.set_logical_type_if_absent(site, result),
         Some(site_type) => {
             let call = ir.add_expr(call);
             ir.set_logical_type(call, result);
