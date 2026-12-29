@@ -1320,6 +1320,7 @@ pub(crate) fn lower_value_classes(
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
     let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
+    let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {
@@ -3087,6 +3088,10 @@ pub(crate) fn lower_value_classes(
                 },
                 IrExpr::SetValue { var, value } => match slots.get(var) {
                     Some(t) => vec![(*value, *t)],
+                    None => continue,
+                },
+                IrExpr::PropertyWrite { value, .. } => match supertype_property_writes.get(&id) {
+                    Some(ty) => vec![(*value, *ty)],
                     None => continue,
                 },
                 IrExpr::SetStatic { index, value } => {

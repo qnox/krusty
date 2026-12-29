@@ -268,3 +268,27 @@ pub(super) fn when_merge_pairs(
     }
     Some(branches.iter().map(|&(_, value)| (value, result)).collect())
 }
+
+/// The declared type of each property write into a supertype slot, read before erasure retypes the
+/// write: the assigned value is adapted to it, so a value class stored as `Any` or an interface is
+/// boxed. A write of a value-class property passes the carrier to its mangled setter.
+pub(super) fn supertype_property_writes(
+    ir: &IrFile,
+    under: &Under,
+) -> krusty::fx_hash::HashMap<ExprId, Ty> {
+    ir.exprs
+        .iter()
+        .enumerate()
+        .filter_map(|(id, expression)| match expression {
+            IrExpr::PropertyWrite { ty, .. }
+                if !ty
+                    .non_null()
+                    .obj_internal()
+                    .is_some_and(|name| under.contains_key(&name)) =>
+            {
+                Some((id as ExprId, *ty))
+            }
+            _ => None,
+        })
+        .collect()
+}

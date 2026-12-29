@@ -1,5 +1,6 @@
 // A static declared as a supertype of the value class it holds keeps the box: a top-level `val`,
-// `var` and private `val`, their later writes, and a companion's properties.
+// `var` and private `val`, their later writes, and a companion's properties. So does a property of
+// an object or a class written through its setter.
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Id(val x: Int)
 
@@ -18,6 +19,14 @@ private val hidden: Any = Id(3)
 var nullable: Any? = null
 val named: Named = Label("n")
 var unsigned: Any = 1u
+
+object Single {
+    var held: Any = 0
+}
+
+class Plain {
+    var held: Any = 0
+}
 
 class Holder {
     companion object {
@@ -41,5 +50,10 @@ fun box(): String {
     if (Holder.held.toString() != "Id(x=4)") return "companion: ${Holder.held}"
     Holder.rewritten = Id(8)
     if (Holder.rewritten.toString() != "Id(x=8)") return "companion write: ${Holder.rewritten}"
+    Single.held = Id(9)
+    if (Single.held.toString() != "Id(x=9)") return "object write: ${Single.held}"
+    val plain = Plain()
+    plain.held = Id(10)
+    if (plain.held.toString() != "Id(x=10)") return "class write: ${plain.held}"
     return "OK"
 }
