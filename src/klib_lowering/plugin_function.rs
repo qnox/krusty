@@ -315,7 +315,8 @@ impl Builder<'_> {
             | ExpressionKind::When(_)
             | ExpressionKind::Throw(_)
             | ExpressionKind::Try(_)
-            | ExpressionKind::GetObject(_) => Err(
+            | ExpressionKind::GetObject(_)
+            | ExpressionKind::TypeOperator(_) => Err(
                 "krusty's KLIB plugin function lowering does not cover this expression yet".into(),
             ),
         }

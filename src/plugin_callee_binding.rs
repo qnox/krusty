@@ -251,6 +251,9 @@ fn bind_expression(
         ExpressionKind::SetValue { to: inner, .. }
         | ExpressionKind::Return(inner)
         | ExpressionKind::Throw(inner) => bind_expression(table, inner, packages),
+        ExpressionKind::TypeOperator(operation) => {
+            bind_expression(table, &operation.argument, packages)
+        }
         ExpressionKind::Call(call) => {
             if let Callee::External(callee) = &call.callee {
                 if table.symbol(callee).is_none() {

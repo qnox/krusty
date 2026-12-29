@@ -33,6 +33,7 @@ import org.jetbrains.kotlin.ir.expressions.IrBranch
 import org.jetbrains.kotlin.ir.expressions.IrCatch
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
 import org.jetbrains.kotlin.ir.expressions.impl.IrBlockImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrBranchImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
@@ -50,6 +51,7 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrSetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrStringConcatenationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrThrowImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrTryImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrTypeOperatorCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrWhenImpl
 import org.jetbrains.kotlin.ir.overrides.FakeOverrideBuilderStrategy
 import org.jetbrains.kotlin.ir.overrides.IrFakeOverrideBuilder
@@ -763,6 +765,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             8 -> readWhen(start, end)
             9 -> readThrow(start, end)
             10 -> readTry(start, end)
+            14 -> readTypeOperator(start, end)
             11 -> {
                 val className = readClassName()
                 Node { _, _ ->
@@ -796,6 +799,25 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             withScope(values) {
                 IrBlockImpl(start, end, type(function), origin, statements.map { it.build(function, values) })
             }
+        }
+    }
+
+    private fun DataInputStream.readTypeOperator(start: Int, end: Int): Node {
+        val operator = when (val tag = readByte().toInt()) {
+            0 -> IrTypeOperator.INSTANCEOF
+            1 -> IrTypeOperator.NOT_INSTANCEOF
+            2 -> IrTypeOperator.CAST
+            3 -> IrTypeOperator.SAFE_CAST
+            4 -> IrTypeOperator.IMPLICIT_CAST
+            else -> throw Refused("unknown type operator $tag")
+        }
+        val typeOperand = readTypeNode()
+        val type = readTypeNode()
+        val argument = readExpression()
+        return Node { function, values ->
+            IrTypeOperatorCallImpl(
+                start, end, type(function), operator, typeOperand(function), argument.expression(function, values),
+            )
         }
     }
 

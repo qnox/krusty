@@ -226,6 +226,27 @@ pub enum ExpressionKind {
     Try(Box<TryIr>),
     /// singleton instance read (`IrGetObjectValue`), e.g. `Foo` for `object Foo`.
     GetObject(ClassName),
+    /// `is`, `!is`, `as`, `as?`, or the cast a smart cast inserts (`IrTypeOperatorCall`).
+    TypeOperator(Box<TypeOperatorIr>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeOperator {
+    InstanceOf,
+    NotInstanceOf,
+    Cast,
+    SafeCast,
+    ImplicitCast,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeOperatorIr {
+    pub operator: TypeOperator,
+    /// The type tested for or cast to.
+    pub type_operand: TypeIdentity,
+    /// What the whole expression is.
+    pub ty: TypeIdentity,
+    pub argument: ExpressionIr,
 }
 
 /// Which construct a block stands for, as kotlinc's IR records it.

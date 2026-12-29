@@ -243,6 +243,9 @@ fn collect_in_expr(
         ExpressionKind::Return(inner) | ExpressionKind::Throw(inner) => {
             collect_in_expr(inner, outer_len, captures)
         }
+        ExpressionKind::TypeOperator(operation) => {
+            collect_in_expr(&operation.argument, outer_len, captures)
+        }
         ExpressionKind::Call(call) => {
             for arg in call.arguments.iter().flatten() {
                 collect_in_expr(arg, outer_len, captures)?;

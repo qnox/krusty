@@ -565,6 +565,19 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     ) -> Result<ExpressionIr, Refusal> {
         match conversion.map(|conversion| conversion.kind) {
             None | Some(FirConversionKind::NullabilityWidening { .. }) => self.expression(value),
+            // kotlinc writes no coercion over a value that is `Unit` or never completes.
+            Some(FirConversionKind::CoerceToUnit) if self.is_unit_or_nothing(value) => {
+                self.expression(value)
+            }
+            // A value whose declared bounds already reach the type is read as it is.
+            Some(
+                FirConversionKind::SmartCast { upcast: true, .. }
+                | FirConversionKind::BoundView { .. },
+            ) => self.expression(value),
+            Some(FirConversionKind::SmartCast { to, .. }) => {
+                let argument = self.expression(value)?;
+                self.implicit_cast(argument, to.get(), span)
+            }
             Some(
                 conv @ (FirConversionKind::NumericWidening { to }
                 | FirConversionKind::NumericConversion { to }),
@@ -652,6 +665,13 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         }
     }
 
+    fn is_unit_or_nothing(&self, value: FirExprId) -> bool {
+        self.observed
+            .body
+            .expr(value)
+            .is_some_and(|expr| matches!(expr.ty.get(), Ty::Unit | Ty::Nothing))
+    }
+
     fn converted_ty(
         &self,
         value: FirExprId,
@@ -659,7 +679,12 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         span: Span,
     ) -> Result<Ty, Refusal> {
         match conversion.map(|conversion| conversion.kind) {
-            None | Some(FirConversionKind::NullabilityWidening { .. }) => self
+            None
+            | Some(
+                FirConversionKind::NullabilityWidening { .. }
+                | FirConversionKind::SmartCast { upcast: true, .. }
+                | FirConversionKind::BoundView { .. },
+            ) => self
                 .observed
                 .body
                 .expr(value)
@@ -669,6 +694,10 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 FirConversionKind::NumericWidening { to }
                 | FirConversionKind::NumericConversion { to },
             ) => Ok(self.actualized_scalar_ty(to.get())),
+            Some(FirConversionKind::SmartCast {
+                to, upcast: false, ..
+            }) => Ok(to.get()),
+            Some(FirConversionKind::CoerceToUnit) if self.is_unit_or_nothing(value) => Ok(Ty::Unit),
             Some(other) => {
                 Err(self.refuse(span, format!("the conversion {}", conversion_kind(&other))))
             }
@@ -997,6 +1026,11 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 };
                 return self.when_expression(when, span);
             }
+            FirExprKind::TypeOperation {
+                operation,
+                operand,
+                target,
+            } => self.type_operation(*operation, *operand, *target, expression.ty.get(), span)?,
             FirExprKind::Throw(value) => ExpressionKind::Throw(Box::new(self.expression(*value)?)),
             FirExprKind::Try {
                 body: try_body,

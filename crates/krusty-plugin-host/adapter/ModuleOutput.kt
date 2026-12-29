@@ -38,6 +38,8 @@ import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrSetField
 import org.jetbrains.kotlin.ir.expressions.IrSetValue
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrStringConcatenation
 import org.jetbrains.kotlin.ir.expressions.IrThrow
 import org.jetbrains.kotlin.ir.expressions.IrTry
@@ -630,6 +632,22 @@ internal class ModuleWriter(
                     }
                 }
                 writeOptionalExpression(expression.finallyExpression, function, values)
+            }
+            is IrTypeOperatorCall -> {
+                writeByte(14)
+                writeByte(
+                    when (expression.operator) {
+                        IrTypeOperator.INSTANCEOF -> 0
+                        IrTypeOperator.NOT_INSTANCEOF -> 1
+                        IrTypeOperator.CAST -> 2
+                        IrTypeOperator.SAFE_CAST -> 3
+                        IrTypeOperator.IMPLICIT_CAST -> 4
+                        else -> throw uncovered(expression, "a ${expression.operator} type operator")
+                    },
+                )
+                writeType(expression.typeOperand, function)
+                writeType(expression.type, function)
+                writeExpression(expression.argument, function, values)
             }
             is IrGetObjectValue -> {
                 val classId = expression.symbol.owner.classId
