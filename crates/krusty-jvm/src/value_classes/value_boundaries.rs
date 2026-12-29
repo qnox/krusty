@@ -111,14 +111,12 @@ pub(super) fn record_value_boundary(
                 ops.push((value, op));
                 return;
             }
-            let mut tails = Vec::new();
-            value_tails(exprs, value, &mut tails);
-            for tail in tails {
-                if matches!(repr_ctx.repr(tail), Repr::Unboxed(tail_class) if tail_class == value_class)
-                {
-                    ops.push((tail, repr_ctx.box_op(tail, value_class)));
-                }
-            }
+            box_unboxed_tails(ops, exprs, repr_ctx, value);
+        }
+        // Branches of different kinds: the merge is described by the first one, but each value
+        // class among them is widened as its own.
+        Repr::NotVc if matches!(target, Target::Boxed) => {
+            box_unboxed_tails(ops, exprs, repr_ctx, value);
         }
         // An unboxed branch result may still contain a boxed value-class tail. Unbox that tail so
         // every path entering the merge has the same representation.
@@ -159,6 +157,65 @@ pub(super) fn record_value_boundary(
     }
 }
 
+/// Box each tail of `value` that leaves a carrier, as the value class that tail is: branches of
+/// one merge may hold different value classes.
+fn box_unboxed_tails(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    exprs: &[IrExpr],
+    repr_ctx: &ReprCtx<'_>,
+    value: ExprId,
+) {
+    let mut tails = Vec::new();
+    merge_tails(exprs, repr_ctx, value, &mut tails);
+    for tail in tails {
+        if let Repr::Unboxed(tail_class) = repr_ctx.repr(tail) {
+            ops.push((tail, repr_ctx.box_op(tail, tail_class)));
+        }
+    }
+}
+
+/// The values that reach the merge at `value`: its tails, looking through a `try` whose body and
+/// handlers yield different kinds of value. A `try` of one value class merges on the carrier and
+/// stays whole.
+fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mut Vec<ExprId>) {
+    let mut tails = Vec::new();
+    value_tails(exprs, value, &mut tails);
+    for tail in tails {
+        if !matches!(exprs[tail as usize], IrExpr::Try { .. }) {
+            out.push(tail);
+            continue;
+        }
+        let mut branches = Vec::new();
+        for branch in krusty::ir::selected_values(&exprs[tail as usize]) {
+            merge_tails(exprs, repr_ctx, branch, &mut branches);
+        }
+        if one_value_class(exprs, repr_ctx, &branches) {
+            out.push(tail);
+        } else {
+            out.append(&mut branches);
+        }
+    }
+}
+
+/// Whether every one of `tails` that completes with a value other than `null` is an unboxed value
+/// of the same value class.
+fn one_value_class(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
+    let mut classes = tails
+        .iter()
+        .filter(|&&tail| {
+            !repr_ctx.operand_null_only(tail)
+                && !matches!(exprs[tail as usize], IrExpr::Throw { .. })
+        })
+        .map(|&tail| match repr_ctx.repr(tail) {
+            Repr::Unboxed(value_class) => Some(value_class),
+            _ => None,
+        });
+    match classes.next() {
+        Some(first) => first.is_some() && classes.all(|class| class == first),
+        None => true,
+    }
+}
+
 /// The box a value whose `when` joins on the carrier of `value_class` takes as a whole. When every
 /// branch (a safe call `x?.id` included) yields that carrier or `null`, the merge holds the carrier,
 /// so boxing a branch tail would only be unboxed again there. Like kotlinc, box the joined value
@@ -183,7 +240,7 @@ fn carrier_join_box(
         return None;
     }
     let mut tails = Vec::new();
-    value_tails(exprs, join, &mut tails);
+    merge_tails(exprs, repr_ctx, join, &mut tails);
     let mut nullable = false;
     for tail in tails {
         if repr_ctx.operand_null_only(tail) {
