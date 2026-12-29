@@ -540,6 +540,7 @@ fn a_private_member_a_plugin_adds_to_a_planned_class_is_called_directly() {
             &IntsAndReferences,
             &ir,
             &plan,
+            None,
             &mut Default::default(),
             &|_| None,
         )
