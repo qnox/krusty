@@ -15,6 +15,8 @@ public class Source {
     public static StringBuilder builder = new StringBuilder("ef");
     public static List<String> list = Arrays.asList("g", "h");
     public static Map<String, String> map = new LinkedHashMap<>();
+    public static Source absent = null;
+    public static Source present = new Source();
 
     static {
         map.put("i", "j");
@@ -39,7 +41,11 @@ fun list(): String { var r = ""; for (item in Source.list) r += item; return r }
 fun map(): String { var r = ""; for (entry in Source.map) r += entry.key; return r }
 fun iterator(): String { var r = ""; for (item in Source.iterator()) r += item; return r }
 
+operator fun Source?.iterator(): Iterator<String> = listOf(if (this == null) "-" else "+").iterator()
+fun absent(): String { var r = ""; for (item in Source.absent) r += item; return r }
+fun present(): String { var r = ""; for (item in Source.present) r += item; return r }
+
 fun box(): String {
-    val got = words() + returnedWords() + numbers() + text() + builder() + list() + map() + iterator()
-    return if (got == "abab3cdefghigh") "OK" else got
+    val got = words() + returnedWords() + numbers() + text() + builder() + list() + map() + iterator() + absent() + present()
+    return if (got == "abab3cdefghigh-+") "OK" else got
 }

@@ -437,13 +437,12 @@ impl Checker<'_> {
             }
         };
         // kotlinc checks an unchecked Java source where the loop stores it: an indexed array or
-        // `String`, or the receiver of an extension `iterator()`. A member `iterator()` is a
-        // plain dispatch and is not checked.
-        if iteration_ty.array_read_elem().is_some()
-            || iteration_ty == Ty::String
-            || self.iterates_through_extension(iterable)
-        {
+        // `String`, or the receiver of an extension `iterator()` that rejects `null`. A member
+        // `iterator()` is a plain dispatch and is not checked.
+        if iteration_ty.array_read_elem().is_some() || iteration_ty == Ty::String {
             self.guard_platform_value(iteration_ty, iterable, PlatformNarrowing::Argument);
+        } else if let Some(call) = self.iterator_call(iterable) {
+            self.narrow_operator_receiver(iterable, &call);
         }
         let variable_ty = self.resolve_loop_variable_type(scope, statement, elem);
         let body_scope = scope.child(ScopeKind::Block);
@@ -654,15 +653,10 @@ impl Checker<'_> {
         Ok(Some(elem))
     }
 
-    fn iterates_through_extension(&self, iterable: ExprId) -> bool {
+    fn iterator_call(&self, iterable: ExprId) -> Option<super::ResolvedCall> {
         self.iterator_protocols
             .get(&iterable)
-            .is_some_and(|target| {
-                matches!(
-                    target.iterator.call.as_ref(),
-                    super::ResolvedCall::Extension(_)
-                )
-            })
+            .map(|target| target.iterator.call.as_ref().clone())
     }
 
     /// What a `for (… in iterable)` loop may iterate through besides the iterable's own iterator:
