@@ -143,6 +143,7 @@ mod property_layouts;
 pub mod referenced_classifiers;
 mod references;
 mod reified_markers;
+mod reified_plugin_markers;
 mod reified_templates;
 mod reproduced_plugin_defects;
 mod sam_function_value_adapter;
@@ -514,6 +515,15 @@ pub enum IrExpr {
         /// Resolved semantic types the plugin needs. Kept separately from names so generic
         /// arguments and nullability remain semantic data across the plugin boundary.
         types: Vec<Ty>,
+    },
+    /// The value of `call`, a call that inlines a compiled dependency or same-module body, with what
+    /// a plugin substitutes for its markers in that body: one operand per reified type parameter
+    /// the plugin answers for. A backend emits the operand where the body's marker stood; the
+    /// inliner it hands the code to never learns what the marker meant. The operands are children
+    /// of this node, so every walker, copy and remapping reaches them as it reaches an argument.
+    ReifiedPluginMarkers {
+        call: ExprId,
+        markers: Box<[IrReifiedPluginMarker]>,
     },
     /// `IrReturn` from the enclosing function.
     Return(Option<ExprId>),
@@ -1531,8 +1541,8 @@ impl InlineLambdaPlacement {
 }
 
 /// The operand a plugin substitutes for its markers under one reified type parameter of an inlined
-/// compiled body; see [`IrFile::reified_plugin_markers`].
-#[derive(Clone, Debug)]
+/// compiled body; see [`IrExpr::ReifiedPluginMarkers`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IrReifiedPluginMarker {
     /// Position of the reified type parameter among the callee's declared type parameters.
     pub type_parameter: usize,
@@ -2542,10 +2552,10 @@ pub struct IrFile {
     /// declaration keeps the callee's `reifiedOperationMarker` for the host's caller to specialize.
     /// This is the classpath analogue of the IR inliner's same-file `reified_subst`.
     pub reified_call_subst: crate::fx_hash::HashMap<u32, Vec<(String, Ty)>>,
-    /// Call `ExprId` → what a plugin substitutes for its markers in the compiled body the call
-    /// inlines, one operand per reified type parameter the plugin answers for. A backend emits the
-    /// operand where the body's marker stood; the inliner it hands the code to never learns what the
-    /// marker meant.
+    /// The JVM's realization of [`IrExpr::ReifiedPluginMarkers`]: call `ExprId` → what a plugin
+    /// substitutes for its markers in the compiled body that call inlines. The JVM backend derives
+    /// it at its realization boundary, once common lowering and inline expansion no longer copy
+    /// calls; the common IR carries the same facts as the marker node's own operands.
     pub reified_plugin_markers: crate::fx_hash::HashMap<u32, Vec<IrReifiedPluginMarker>>,
     /// The JVM reified-operation markers recorded per catch and per array creation.
     pub reified_markers: reified_markers::ReifiedMarkers,

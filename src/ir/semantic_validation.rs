@@ -388,6 +388,7 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         IrExpr::PluginPlaceholder { types, .. } => {
             reject_all("plugin operation type", types.iter().copied())
         }
+        IrExpr::ReifiedPluginMarkers { .. } => Ok(()),
         IrExpr::TypeOp { type_operand, .. } => reject("type operation", *type_operand),
         IrExpr::Variable { ty, .. } => reject("local variable", *ty),
         IrExpr::PrimitiveNeg { ty, .. } => reject("primitive negation", *ty),

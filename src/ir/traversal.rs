@@ -276,6 +276,10 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
             finally.iter().for_each(|&fin| f(fin));
         }
         IrExpr::PluginPlaceholder { exprs: kids, .. } => kids.iter().for_each(|&k| f(k)),
+        IrExpr::ReifiedPluginMarkers { call, markers } => {
+            f(*call);
+            markers.iter().for_each(|marker| f(marker.operand));
+        }
         IrExpr::KClassLiteral { value, .. } => value.iter().for_each(|&value| f(value)),
         IrExpr::EnumEntry { self_receiver, .. } => self_receiver.iter().for_each(|&value| f(value)),
         IrExpr::LocalDelegateAccess(access) => {

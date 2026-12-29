@@ -58,17 +58,18 @@ impl BodyLowering<'_> {
         result
     }
 
-    /// Lower the operands a plugin planned for the markers in the compiled body `call` inlines, and
-    /// publish them under the callee's names for its reified type parameters.
+    /// Lower the operands a plugin planned for the markers in the compiled body `call` inlines and
+    /// wrap `call` with them, published under the callee's names for its reified type parameters.
+    /// A call the plugin planned nothing for is returned as it is.
     fn lower_reified_plugin_markers(
         &mut self,
         expression_id: FirExprId,
         call: ExprId,
-    ) -> Result<(), FirLoweringFailure> {
+    ) -> Result<ExprId, FirLoweringFailure> {
         let body = self.body;
         let planned = body.reified_plugin_markers(expression_id);
         if planned.is_empty() {
-            return Ok(());
+            return Ok(call);
         }
         // A callee whose body this file holds names its parameters here; a dependency's are named
         // where the backend binds the call's type arguments to the declaration's metadata.
@@ -97,8 +98,13 @@ impl BodyLowering<'_> {
                 operand: self.lower_expression(marker.operand, None)?,
             });
         }
-        self.ir.reified_plugin_markers.insert(call, lowered);
-        Ok(())
+        let wrapper = self.ir.add_expr(IrExpr::ReifiedPluginMarkers {
+            call,
+            markers: lowered.into_boxed_slice(),
+        });
+        self.ir.copy_position(call, wrapper);
+        self.ir.copy_types(call, wrapper);
+        Ok(wrapper)
     }
 
     fn expression_inner(
@@ -430,12 +436,12 @@ impl BodyLowering<'_> {
             FirExprKind::Call(call) => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_call(call, source_line)?;
-                self.lower_reified_plugin_markers(expression_id, lowered)?;
                 // The checker's `EnhancedNullability` rides on the call's node, as kotlinc keeps it
                 // on the value's type.
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
+                let lowered = self.lower_reified_plugin_markers(expression_id, lowered)?;
                 let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
                     self.index
                         .delegated_function(forwarder_id)

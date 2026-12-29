@@ -71,14 +71,6 @@ fn clone_expression_dags_reusing(
         let target = ir.add_expr(expression);
         copy_expression_facts(ir, source, target);
         cloned.insert(source, target);
-        // A plugin's replacement for the markers of the body this call inlines is part of the call:
-        // the copy gets its own operands, not the original's.
-        if let Some(mut markers) = ir.reified_plugin_markers.remove(&target) {
-            for marker in &mut markers {
-                marker.operand = clone_one(ir, marker.operand, cloned, reused);
-            }
-            ir.reified_plugin_markers.insert(target, markers);
-        }
         target
     }
 
@@ -909,6 +901,12 @@ pub(crate) fn remap_direct_children(
         IrExpr::PluginPlaceholder { exprs, .. } => {
             exprs.iter_mut().for_each(|value| *value = map(*value));
         }
+        IrExpr::ReifiedPluginMarkers { call, markers } => {
+            *call = map(*call);
+            markers
+                .iter_mut()
+                .for_each(|marker| marker.operand = map(marker.operand));
+        }
         IrExpr::KClassLiteral { value, .. } => map_option(value, &mut map),
         IrExpr::EnumEntry { self_receiver, .. } => map_option(self_receiver, &mut map),
         IrExpr::LocalDelegateAccess(access) => {
@@ -1233,23 +1231,35 @@ mod tests {
     fn expression_clone_gives_a_copied_call_its_own_plugin_marker_operands() {
         let mut ir = IrFile::default();
         let operand = ir.add_expr(crate::ir::IrExpr::Const(crate::ir::IrConst::Int(1)));
-        let source = ir.add_expr(crate::ir::IrExpr::Const(crate::ir::IrConst::Int(2)));
-        ir.reified_plugin_markers.insert(
-            source,
-            vec![crate::ir::IrReifiedPluginMarker {
+        let call = ir.add_expr(crate::ir::IrExpr::Const(crate::ir::IrConst::Int(2)));
+        let source = ir.add_expr(crate::ir::IrExpr::ReifiedPluginMarkers {
+            call,
+            markers: vec![crate::ir::IrReifiedPluginMarker {
                 type_parameter: 0,
                 parameter: "T".to_owned(),
                 stubs: &[],
                 operand,
-            }],
-        );
+            }]
+            .into_boxed_slice(),
+        });
 
         let (target, _) = clone_expression_dag(&mut ir, source);
 
-        let copied = &ir.reified_plugin_markers[&target];
+        let crate::ir::IrExpr::ReifiedPluginMarkers {
+            call: copied_call,
+            markers: copied,
+        } = &ir.exprs[target as usize]
+        else {
+            panic!("the copy is a marker node");
+        };
         assert_eq!(copied.len(), 1);
         assert_ne!(copied[0].operand, operand);
-        assert_eq!(ir.reified_plugin_markers[&source][0].operand, operand);
+        assert_ne!(*copied_call, call);
+        let crate::ir::IrExpr::ReifiedPluginMarkers { markers, .. } = &ir.exprs[source as usize]
+        else {
+            panic!("the original is untouched");
+        };
+        assert_eq!(markers[0].operand, operand);
     }
 
     #[test]

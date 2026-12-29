@@ -19,6 +19,7 @@ pub(super) fn realize(
     callables: &krusty::backend::CheckedBackendCallables,
     default_call_operands: &mut DefaultCallOperands,
 ) -> Result<(), ExternalRealizationError> {
+    realize_reified_plugin_markers(ir);
     realize_expressions(
         ir,
         classifiers,
@@ -27,6 +28,14 @@ pub(super) fn realize(
         default_call_operands,
         Realized::File,
     )
+}
+
+/// Record each plugin marker node's markers as the JVM's own realization fact, under the call
+/// they belong to.
+fn realize_reified_plugin_markers(ir: &mut IrFile) {
+    for (call, markers) in ir.take_reified_plugin_markers() {
+        ir.reified_plugin_markers.insert(call, markers.into_vec());
+    }
 }
 
 /// Realize the calls native plugins generated to the runtime declarations they selected at the handoff, and the file's calls to declarations a plugin's

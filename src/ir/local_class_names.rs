@@ -968,6 +968,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             data.iter_mut().for_each(|value| name(value, names));
             tys(types, names);
         }
+        IrExpr::ReifiedPluginMarkers { .. } => {}
         IrExpr::PropertyRead {
             owner, ty: value, ..
         }

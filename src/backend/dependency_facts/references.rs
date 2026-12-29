@@ -197,6 +197,7 @@ impl ReferencedDependencies {
             | IrExpr::SetValue { .. }
             | IrExpr::SetFrameResult { .. }
             | IrExpr::PluginPlaceholder { .. }
+            | IrExpr::ReifiedPluginMarkers { .. }
             | IrExpr::Return(_)
             | IrExpr::Block { .. }
             | IrExpr::When { .. }

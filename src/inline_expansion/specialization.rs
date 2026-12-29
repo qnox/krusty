@@ -174,6 +174,7 @@ fn specialize_typed_expression(
             specialize_ty(ret, bindings);
         }
         IrExpr::PluginPlaceholder { types, .. } => specialize_tys(types, bindings),
+        IrExpr::ReifiedPluginMarkers { .. } => {}
         IrExpr::Lambda { sam: Some(sam), .. } => specialize_sam_target(sam, bindings),
         IrExpr::MethodCall { type_arguments, .. } => specialize_tys(type_arguments, bindings),
         IrExpr::Const(_)
