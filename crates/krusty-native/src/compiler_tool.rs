@@ -253,6 +253,7 @@ pub fn compile_native(
         ))
     };
     let stubs = opened.bitcode_stubs();
+    let included = opened.included_archives().clone();
     let (libraries, imports) = opened.into_parts();
     let libraries = libraries.with_api_version(options.api_version);
 
@@ -377,6 +378,10 @@ pub fn compile_native(
         .objects_for(&objects)
         .map_err(|error| failed(format!("link: {error}")))?;
     objects.extend(helper_objects.iter().map(Vec::as_slice));
+    let archive_objects = included
+        .objects_for(&objects)
+        .map_err(|error| failed(format!("link: {error}")))?;
+    objects.extend(archive_objects.iter().map(Vec::as_slice));
     let image = crate::linker::link_program_with_libraries(&objects, &imports, options.target)
         .map_err(|error| failed(format!("link: {error}")))?;
     krusty::trace_compiler!("phase", "link {:?}", phase_clock.elapsed());
