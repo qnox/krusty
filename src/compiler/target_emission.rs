@@ -109,6 +109,17 @@ impl CheckedModule {
         let platform = self.state.symbols.semantic_platform();
         let represented = crate::resolve::RepresentedOverrides::new(platform, dispatched_classes);
         for file in &mut self.files {
+            // A rewritten `in` check may compare with bounds the source file never read.
+            let classifiers =
+                crate::backend::CheckedBackendClassifiers::new(&self.state.facts, platform);
+            if let Err(error) =
+                file.callables
+                    .freeze_membership_dependencies(&file.ir, platform, &classifiers)
+            {
+                diags.set_file(file.raw_source as u32);
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error:?}"));
+                return;
+            }
             if let Err(error) = super::backend_handoff::record_checked_klib_dependency_facts(
                 &mut file.callables,
                 platform,
@@ -354,13 +365,15 @@ pub(super) fn emit_program<B: Backend>(
             // A target emitting library bodies builds a range class it does not lay out through
             // the library's own declaration, which support emission below then selects.
             diags.set_file(retained.raw_source as u32);
-            if let Err(error) = crate::backend::range_constructions::realize(
-                &mut file.ir,
-                &file.callables,
-                &|classifier| backend.represents_dependency_classifier(classifier),
-            ) {
-                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
-                return;
+            if backend.emits_dependency_support() {
+                if let Err(error) = crate::backend::range_constructions::realize(
+                    &mut file.ir,
+                    &file.callables,
+                    &|classifier| backend.represents_dependency_classifier(classifier),
+                ) {
+                    diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                    return;
+                }
             }
             checked.push((retained.raw_source, state, file));
         }

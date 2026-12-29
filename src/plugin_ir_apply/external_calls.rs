@@ -13,7 +13,9 @@ use crate::fir_lower::{
     PluginBinaryRequest,
 };
 use crate::fx_hash::HashMap;
-use crate::ir::{ExprId, IrBinOp, IrCheckedArgument, IrExpr, SameModuleInlining};
+use crate::ir::{
+    ExprId, IrBinOp, IrCheckedArgument, IrCheckedOperation, IrExpr, SameModuleInlining,
+};
 use crate::libraries::builtin_declaration::BuiltinMemberDeclaration;
 use crate::libraries::builtin_member_realization::{
     is_boolean_not, is_numeric_conversion, is_primitive_compare, is_string_plus_member_declaration,
@@ -284,6 +286,39 @@ impl BodyDecoder<'_, '_> {
             &format!("typed call to `{}`", realization.callable.name),
         )?;
 
+        // A range class the compiler builds itself has no callable `rangeTo`: the declaration
+        // says which construction its call is, as in source lowering.
+        if let Some(operation) = realization.callable.member_realization.range_construction() {
+            let (Some((start, start_type)), [Some((end, end_type))]) =
+                (receiver, value_operands.as_slice())
+            else {
+                return Err(format!(
+                    "plugin IR passed unexpected arguments to `{}`",
+                    realization.callable.name
+                ));
+            };
+            // The construction names that declaration, so the target needs its facts.
+            let declaration = realization.callable.external_identity;
+            if let Some(declaration) = declaration {
+                self.freeze_external_callable(declaration)?;
+            }
+            let construction = self.ir.add_expr(IrExpr::Checked(Box::new(
+                IrCheckedOperation::RangeConstruction {
+                    operation,
+                    start,
+                    start_type,
+                    end: *end,
+                    end_type: *end_type,
+                    result: substituted_ret,
+                    declaration,
+                },
+            )));
+            if realization.callable.inline.can_inline() {
+                self.ir.external_inline_expansions.insert(construction);
+            }
+            return Ok((construction, substituted_ret));
+        }
+
         let is_string_plus = match realization
             .declaration_owner
             .or(realization.callable.declaration_owner)
@@ -498,10 +533,7 @@ impl BodyDecoder<'_, '_> {
             return Ok((expr, substituted_ret));
         }
 
-        self.callables
-            .freeze_plugin_external_callable(ext_id, self.platform)
-            .map_err(|error| format!("cannot freeze external callable {ext_id:?}: {error:?}"))?;
-        self.record_external_builtin_member(ext_id)?;
+        self.freeze_external_callable(ext_id)?;
         if let Some(default_provider) = realization.callable.external_default_provider {
             self.callables
                 .freeze_plugin_external_callable(default_provider, self.platform)
@@ -862,6 +894,14 @@ impl BodyDecoder<'_, '_> {
                     format_ty(actual_recv_ty),
                 )
             })
+    }
+
+    /// Publishes the facts of the selected dependency callable `identity` to the file's IR.
+    fn freeze_external_callable(&mut self, identity: ExternalCallableId) -> Result<(), String> {
+        self.callables
+            .freeze_plugin_external_callable(identity, self.platform)
+            .map_err(|error| format!("cannot freeze external callable {identity:?}: {error:?}"))?;
+        self.record_external_builtin_member(identity)
     }
 
     fn record_external_builtin_member(

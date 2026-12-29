@@ -25,6 +25,8 @@ pub(super) struct CallSpans {
     explicit_this: HashSet<Span>,
     /// Source spans of the negations `!in` wrote.
     negated_memberships: HashSet<Span>,
+    /// The span of the `a..b` written inside each `x in a..b`.
+    membership_ranges: HashMap<Span, Option<Span>>,
 }
 
 impl CallSpans {
@@ -36,6 +38,7 @@ impl CallSpans {
         let mut catch_keywords = HashMap::default();
         let mut explicit_this = HashSet::default();
         let mut negated_memberships = HashSet::default();
+        let mut membership_ranges = HashMap::default();
         for (id, expr) in file.expr_arena.iter().enumerate() {
             let expr_id = ExprId(id as u32);
             if let Expr::Try { catches, .. } = expr {
@@ -59,6 +62,13 @@ impl CallSpans {
                 let token = file.operator_token_spans.get(&(id as u32));
                 if token.is_some() && token == file.operator_token_spans.get(&operand.0) {
                     negated_memberships.insert(span);
+                }
+            }
+            if let Expr::InRange { start, end, .. } = expr {
+                let start = outer_spans[start.0 as usize];
+                let end = outer_spans[end.0 as usize];
+                if let (Some(start), Some(end)) = (start, end) {
+                    record_span(&mut membership_ranges, span, Span::new(start.lo, end.hi));
                 }
             }
             let effective = effective_spans[id].unwrap_or(span);
@@ -123,6 +133,7 @@ impl CallSpans {
             catch_keywords,
             explicit_this,
             negated_memberships,
+            membership_ranges,
         }
     }
 
@@ -134,6 +145,12 @@ impl CallSpans {
     /// The span of the receiver written in the call, read or write at `span`.
     pub(super) fn receiver(&self, span: Span) -> Option<Span> {
         self.receivers.get(&span).copied().flatten()
+    }
+
+    /// The span of the range written in the membership at `span`, `None` when `span` is no
+    /// membership in a range literal.
+    pub(super) fn membership_range(&self, span: Span) -> Option<Span> {
+        self.membership_ranges.get(&span).copied().flatten()
     }
 
     /// `raw` extended with outer parentheses written around its edge operands, when unambiguous.
@@ -204,6 +221,7 @@ fn edge_children(file: &File, id: ExprId) -> (Option<ExprId>, Option<ExprId>) {
             (Some(*operand), Some(*operand))
         }
         Expr::Unary { operand, .. } => (None, Some(*operand)),
+        Expr::InRange { value, end, .. } => (Some(*value), Some(*end)),
         Expr::NotNull { operand } | Expr::Is { operand, .. } | Expr::As { operand, .. } => {
             (Some(*operand), None)
         }
