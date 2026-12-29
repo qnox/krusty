@@ -80,7 +80,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -1890,50 +1890,9 @@ pub(crate) fn lower_value_classes(
                     result: params.as_ref().map_or(under[&owner], |(_, ret)| *ret),
                 })
             }
-            // An ordinary, already-selected `equals(Any?)` call on an UNBOXED value-class receiver.
-            // This is purely JVM ABI realization: checked FIR and common IR retain the normal member
-            // call. Equal unboxed classes compare their carriers directly; every other argument uses
-            // the value class's static `equals-impl(U, Object)` entry point, whose first parameter is
-            // the carrier and whose second parameter is boxed by the normal call-boundary pass below.
-            IrExpr::Call {
-                callee: call_callee,
-                dispatch_receiver: Some(receiver),
-                args,
-            } if let Callee::Virtual { owner, name, .. } = &**call_callee
-                && (name == "equals" && args.len() == 1 && callable_under.contains_key(owner)) =>
-            {
-                match repr_ctx.unboxed_value_class(*receiver, &callable_under) {
-                    Some(receiver_class) if receiver_class == *owner => {
-                        let argument = args[0];
-                        let argument_value = value_class_equals_argument(&ir.exprs, argument);
-                        if repr_ctx.unboxed_value_class(argument_value, &callable_under)
-                            == Some(*owner)
-                        {
-                            let eq =
-                                IrExpr::primitive_bin_op(IrBinOp::Eq, *receiver, argument_value);
-                            Some(Rw::Ctor(eq))
-                        } else {
-                            let underlying = callable_under
-                                .get(owner)
-                                .map(|ty| erase(ty, &callable_under))
-                                .unwrap_or(Ty::Error);
-                            Some(Rw::Ctor(IrExpr::Call {
-                                callee: Box::new(Callee::Static {
-                                    owner: *owner,
-                                    name: "equals-impl".to_string(),
-                                    descriptor: format!(
-                                        "({}Ljava/lang/Object;)Z",
-                                        desc(&underlying)
-                                    ),
-                                    inline: InlineKind::None,
-                                }),
-                                dispatch_receiver: None,
-                                args: vec![*receiver, argument],
-                            }))
-                        }
-                    }
-                    _ => None,
-                }
+            // An `equals` call takes kotlinc's specialized comparison, chosen with `==` in step 5.
+            _ if let Some(call) = equality::equals_call(ir, id, &callable_under) => {
+                equality::unwidened(ir, id, call).map(Rw::Ctor)
             }
             // A selected member of this file's or a sibling file's value class becomes its static
             // `-impl` (a computed accessor's `getX-impl(U)` too), the dispatch receiver moving to
@@ -2486,6 +2445,16 @@ pub(crate) fn lower_value_classes(
         let mut reach = HashSet::default();
         collect_reachable_scoped(&ir.exprs, root, &mut reach);
         for id in reach {
+            if let Some(call) = equality::equals_call(ir, id, &callable_under) {
+                let with_unsigned = ReprCtx {
+                    under: &callable_under,
+                    ..repr_ctx
+                };
+                if let Some(specialized) = equality::specialize_call(&with_unsigned, call) {
+                    equalities.push((id, specialized));
+                    continue;
+                }
+            }
             if let IrExpr::NotNullAssert { operand, .. } = &ir.exprs[id as usize] {
                 match repr_ctx.repr(*operand) {
                     // `X!!` over an UNBOXED primitive-underlying value class is redundant (a primitive
@@ -2796,7 +2765,7 @@ pub(crate) fn lower_value_classes(
                         continue;
                     }
                 }
-                if let Some(specialized) = equality::specialize(&repr_ctx, l, r) {
+                if let Some(specialized) = equality::specialize(&repr_ctx, id) {
                     equalities.push((id, specialized));
                     continue;
                 }
@@ -3282,7 +3251,7 @@ pub(crate) fn lower_value_classes(
     }
 
     for (id, specialized) in equalities {
-        equality::realize(ir, id, specialized, &under, &mut fresh);
+        equality::realize(ir, id, specialized, &callable_under, &mut fresh);
     }
 
     // Constructor delegations keep their selected parameter shape until here, where the argument
@@ -3664,27 +3633,6 @@ fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
         }
     }
     Repr::NotVc
-}
-
-/// The actual value passed to the already-selected `equals(Any?)` declaration. Common IR keeps the
-/// checked widening to `Any?`; JVM value-class realization needs the value underneath when two
-/// unboxed instances can compare their carriers directly.
-fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
-    match &exprs[argument as usize] {
-        IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } if type_operand
-            .non_null()
-            .obj_internal()
-            .is_some_and(|classifier| classifier == krusty::types::wk::any()) =>
-        {
-            *arg
-        }
-        _ => argument,
-    }
 }
 
 fn target(t: &Ty, under: &Under) -> Target {

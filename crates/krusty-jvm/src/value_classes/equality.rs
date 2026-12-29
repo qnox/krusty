@@ -1,4 +1,5 @@
-//! kotlinc's specialized `==`/`!=` over a value class (`JvmInlineClassLowering.specializeEqualsCall`).
+//! kotlinc's specialized `==`/`!=` and `equals` call over a value class
+//! (`JvmInlineClassLowering.specializeEqualsCall`).
 //!
 //! The left operand is of value class `V` (nullable or not), and at least one operand is carried
 //! unboxed: a non-null `V`, or a `V?` over a reference carrier. A non-null `V` that arrives as its
@@ -12,101 +13,371 @@
 //! An operand that is not already a variable read goes to a temporary, in source order, which the
 //! bytecode optimizer folds back onto the stack as kotlinc's does. `!=` negates the same
 //! expression. Two boxed operands, or a value class only on the right, keep the boxed `areEqual`.
+//!
+//! An `equals` call takes the same shapes with the receiver on the left. Its argument may be any
+//! value: one of another class is compared through `equals-impl`, boxed first when it is an unboxed
+//! value class. Two unsigned values of different classes compare their carriers with `areEqual`.
+//! A `null` literal keeps the member call.
 
 use super::{desc, erase, Repr, ReprCtx, Under};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile};
+use krusty::ir::{
+    Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrTypeOp, IrValueClassAnyMember,
+    ValueClassAdapter,
+};
 use krusty::libraries::InlineKind;
-use krusty::types::{Ty, TypeName};
+use krusty::types::{type_name, wk, Ty, TypeName};
 
-/// The specialized comparison chosen for one `==`/`!=`.
+/// The specialized comparison chosen for one `==`/`!=` or `equals` call.
 #[derive(Clone, Copy)]
 pub(super) struct Equality {
     value_class: TypeName,
+    lhs: ExprId,
+    rhs: ExprId,
     left: Operand,
     right: Operand,
+    comparison: Comparison,
+    negate: bool,
+}
+
+/// What compares the two values once neither is null.
+#[derive(Clone, Copy)]
+enum Comparison {
+    /// `equals-impl0` over two carriers of the value class.
+    SameClass,
+    /// `equals-impl` of the left carrier against a reference.
+    Reference,
+    /// The two unsigned values' carriers, the right one's being `other`.
+    Carriers { other: Ty },
+}
+
+/// The representation change between an operand as it is and as the comparison takes it.
+#[derive(Clone, Copy)]
+enum Adaptation {
+    None,
+    Unbox(TypeName),
+    Box(TypeName),
 }
 
 /// How one operand is carried.
 #[derive(Clone, Copy)]
 struct Operand {
     nullable: bool,
-    /// The operand is compared as the value class's carrier, not as a reference to a box or
-    /// another object.
+    /// The operand is compared as the value class's carrier, so a `null` is that carrier's.
     unboxed: bool,
-    /// The operand arrives as its box and is unboxed before the comparison.
-    arrives_boxed: bool,
     /// The operand's type as a temporary holds it.
     ty: Ty,
+    adaptation: Adaptation,
 }
 
-/// The specialization kotlinc applies to `left == right`, if any.
-pub(super) fn specialize(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> Option<Equality> {
-    let is_null = |id: ExprId| matches!(ctx.exprs[id as usize], IrExpr::Const(IrConst::Null));
-    if is_null(left) || is_null(right) {
+fn is_null(ctx: &ReprCtx<'_>, id: ExprId) -> bool {
+    matches!(ctx.exprs[id as usize], IrExpr::Const(IrConst::Null))
+}
+
+fn carrier_type(ctx: &ReprCtx<'_>, value_class: TypeName, nullable: bool) -> Option<Ty> {
+    let carrier = erase(ctx.under.get(&value_class)?, ctx.under);
+    Some(if nullable {
+        Ty::nullable(carrier)
+    } else {
+        carrier
+    })
+}
+
+/// The specialization kotlinc applies to the `==`/`!=` at `id`, if any.
+pub(super) fn specialize(ctx: &ReprCtx<'_>, id: ExprId) -> Option<Equality> {
+    let (negate, lhs, rhs) = match ctx.exprs[id as usize] {
+        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } | IrExpr::Equality { op, lhs, rhs, .. }
+            if matches!(op, IrBinOp::Eq | IrBinOp::Ne) =>
+        {
+            (matches!(op, IrBinOp::Ne), lhs, rhs)
+        }
+        _ => return None,
+    };
+    if is_null(ctx, lhs) || is_null(ctx, rhs) {
         return None;
     }
-    let carrier = |x: TypeName, nullable: bool| {
-        let carrier = erase(ctx.under.get(&x)?, ctx.under);
-        Some(if nullable {
-            Ty::nullable(carrier)
-        } else {
-            carrier
-        })
-    };
-    let boxed = |x: TypeName, nullable: bool| {
-        Some(Operand {
-            nullable,
-            unboxed: !nullable,
-            arrives_boxed: !nullable,
-            ty: if nullable {
-                Ty::nullable(Ty::obj_name(x))
-            } else {
-                carrier(x, false)?
-            },
-        })
-    };
-    let left_nullable = !ctx.operand_nonnull(left);
-    let (value_class, left) = match ctx.repr(left) {
+    let left_nullable = !ctx.operand_nonnull(lhs);
+    let (value_class, left) = match ctx.repr(lhs) {
         Repr::Unboxed(x) => (
             x,
             Operand {
                 nullable: left_nullable,
                 unboxed: true,
-                arrives_boxed: false,
-                ty: carrier(x, left_nullable)?,
+                ty: carrier_type(ctx, x, left_nullable)?,
+                adaptation: Adaptation::None,
             },
         ),
-        Repr::Boxed(x) => (x, boxed(x, left_nullable)?),
+        Repr::Boxed(x) if left_nullable => (x, boxed_receiver(x)),
+        Repr::Boxed(x) => (x, arriving_boxed(ctx, x)?),
         _ => return None,
     };
-    let right_nullable = !ctx.operand_nonnull(right);
-    let right = match ctx.repr(right) {
+    let right_nullable = !ctx.operand_nonnull(rhs);
+    let right = match ctx.repr(rhs) {
         Repr::Unboxed(y) if y == value_class => Operand {
             nullable: right_nullable,
             unboxed: true,
-            arrives_boxed: false,
-            ty: carrier(y, right_nullable)?,
+            ty: carrier_type(ctx, y, right_nullable)?,
+            adaptation: Adaptation::None,
         },
-        Repr::Boxed(y) if y == value_class => boxed(y, right_nullable)?,
+        Repr::Boxed(y) if y == value_class && !right_nullable => arriving_boxed(ctx, y)?,
+        Repr::Boxed(y) if y == value_class => Operand {
+            nullable: true,
+            unboxed: false,
+            ty: Ty::nullable(Ty::obj_name(y)),
+            adaptation: Adaptation::None,
+        },
         Repr::NotVc => Operand {
             nullable: right_nullable,
             unboxed: false,
-            arrives_boxed: false,
             ty: ctx
                 .types
-                .get(&right)
+                .get(&rhs)
                 .filter(|ty| ty.is_nullable() || !ty.is_jvm_scalar())?,
+            adaptation: Adaptation::None,
         },
         _ => return None,
     };
+    let comparison = if right.unboxed {
+        Comparison::SameClass
+    } else {
+        Comparison::Reference
+    };
     (left.unboxed || right.unboxed).then_some(Equality {
         value_class,
+        lhs,
+        rhs,
         left,
         right,
+        comparison,
+        negate,
     })
 }
 
-/// Rewrite the `==`/`!=` at `id` as `equality`. `fresh` is the next unused local slot.
+/// An operand whose type is a non-null value class and that arrives as its box (`x as V`): unboxed
+/// before the comparison.
+fn arriving_boxed(ctx: &ReprCtx<'_>, value_class: TypeName) -> Option<Operand> {
+    Some(Operand {
+        nullable: false,
+        unboxed: true,
+        ty: carrier_type(ctx, value_class, false)?,
+        adaptation: Adaptation::Unbox(value_class),
+    })
+}
+
+/// A `V?` left operand that is a box: null-checked, then unboxed.
+fn boxed_receiver(value_class: TypeName) -> Operand {
+    Operand {
+        nullable: true,
+        unboxed: false,
+        ty: Ty::nullable(Ty::obj_name(value_class)),
+        adaptation: Adaptation::Unbox(value_class),
+    }
+}
+
+/// An already-selected `equals(Any?)` call whose receiver is a value class.
+#[derive(Clone, Copy)]
+pub(super) struct EqualsCall {
+    value_class: TypeName,
+    receiver: ExprId,
+    argument: ExprId,
+}
+
+/// The `equals(Any?)` call at `id`, if it is one on a value class in `under`.
+pub(super) fn equals_call(ir: &IrFile, id: ExprId, under: &Under) -> Option<EqualsCall> {
+    match &ir.exprs[id as usize] {
+        IrExpr::Call {
+            callee,
+            dispatch_receiver: Some(receiver),
+            args,
+        } => match (&**callee, args.as_slice()) {
+            (
+                Callee::Virtual {
+                    owner,
+                    name,
+                    params,
+                    ..
+                },
+                &[argument],
+            ) if name == "equals"
+                && under.contains_key(owner)
+                && params.as_ref().is_none_or(|(parameters, _)| {
+                    matches!(parameters.as_slice(), [parameter] if parameter.non_null().obj_internal() == Some(wk::any()))
+                }) =>
+            {
+                Some(EqualsCall {
+                    value_class: *owner,
+                    receiver: *receiver,
+                    argument,
+                })
+            }
+            _ => None,
+        },
+        IrExpr::MethodCall {
+            class,
+            index,
+            receiver,
+            args,
+            ..
+        } => {
+            let class = &ir.classes[*class as usize];
+            let member = class.methods.get(*index as usize)?;
+            let any_member = ir
+                .jvm_value_class_any_delegators
+                .get(member)
+                .or_else(|| ir.jvm_value_class_generated_any.get(member));
+            match (any_member, args.as_slice()) {
+                (Some(IrValueClassAnyMember::Equals), &[Some(argument)])
+                    if under.contains_key(&class.fq_name) =>
+                {
+                    Some(EqualsCall {
+                        value_class: class.fq_name,
+                        receiver: *receiver,
+                        argument,
+                    })
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The call at `id` with its argument as checked before the widening to `Any?`. kotlinc chooses the
+/// comparison from that value's own type, so the widening must not box it first.
+pub(super) fn unwidened(ir: &IrFile, id: ExprId, call: EqualsCall) -> Option<IrExpr> {
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.exprs[call.argument as usize]
+    else {
+        return None;
+    };
+    if type_operand.non_null().obj_internal() != Some(wk::any()) {
+        return None;
+    }
+    let mut unwidened = ir.exprs[id as usize].clone();
+    match &mut unwidened {
+        IrExpr::Call { args, .. } => args[0] = arg,
+        IrExpr::MethodCall { args, .. } => args[0] = Some(arg),
+        _ => unreachable!("an `equals` call is a call"),
+    }
+    Some(unwidened)
+}
+
+/// The specialization kotlinc applies to `call`, if any. `ctx` knows the unsigned classes too.
+/// kotlinc decides by each operand's type, so a box whose type is a non-null value class is unboxed.
+pub(super) fn specialize_call(ctx: &ReprCtx<'_>, call: EqualsCall) -> Option<Equality> {
+    let EqualsCall {
+        value_class,
+        receiver,
+        argument,
+    } = call;
+    if is_null(ctx, argument) {
+        return None;
+    }
+    // The class and carrying of an operand whose type is a value class.
+    let classify = |id: ExprId| {
+        let nullable = !ctx.operand_nonnull(id);
+        match ctx.repr(id) {
+            Repr::Unboxed(x) => Some((x, nullable, true, Adaptation::None)),
+            Repr::Boxed(x) if !nullable => Some((x, false, true, Adaptation::Unbox(x))),
+            Repr::Boxed(x) => Some((x, true, false, Adaptation::None)),
+            // A literal records no representation, and an unsigned one is its carrier.
+            Repr::NotVc => {
+                let unsigned = match ctx.exprs[id as usize] {
+                    IrExpr::Const(IrConst::UByte(_)) => Ty::UByte,
+                    IrExpr::Const(IrConst::UShort(_)) => Ty::UShort,
+                    IrExpr::Const(IrConst::UInt(_)) => Ty::UInt,
+                    IrExpr::Const(IrConst::ULong(_)) => Ty::ULong,
+                    _ => return None,
+                };
+                Some((
+                    unsigned.kotlin_class_internal()?,
+                    false,
+                    true,
+                    Adaptation::None,
+                ))
+            }
+        }
+    };
+    let left_nullable = !ctx.operand_nonnull(receiver);
+    let left = match classify(receiver) {
+        Some((x, nullable, true, adaptation)) if x == value_class => Operand {
+            nullable,
+            unboxed: true,
+            ty: carrier_type(ctx, x, nullable)?,
+            adaptation,
+        },
+        Some((x, true, false, _)) if x == value_class => boxed_receiver(x),
+        // A receiver of the class itself that records no representation fact, such as a
+        // generic result.
+        None if ctx.unboxed_value_class(receiver, ctx.under) == Some(value_class) => Operand {
+            nullable: left_nullable,
+            unboxed: true,
+            ty: carrier_type(ctx, value_class, left_nullable)?,
+            adaptation: Adaptation::None,
+        },
+        _ => return None,
+    };
+    let unsigned = |class: TypeName| Ty::obj_name(class).canonical_semantic().is_unsigned();
+    let (right, comparison) = match classify(argument) {
+        Some((y, nullable, true, adaptation)) => {
+            // kotlinc compares two unsigned values by their carriers, whatever their classes.
+            let comparison = if unsigned(value_class) && unsigned(y) && !nullable {
+                Comparison::Carriers {
+                    other: carrier_type(ctx, y, false)?,
+                }
+            } else if y == value_class {
+                Comparison::SameClass
+            } else {
+                Comparison::Reference
+            };
+            let adaptation = match (comparison, adaptation) {
+                (Comparison::Reference, Adaptation::None) => Adaptation::Box(y),
+                (Comparison::Reference, _) => Adaptation::None,
+                _ => adaptation,
+            };
+            let operand = Operand {
+                nullable,
+                unboxed: true,
+                ty: carrier_type(ctx, y, nullable)?,
+                adaptation,
+            };
+            (operand, comparison)
+        }
+        Some((y, nullable, false, adaptation)) => {
+            let operand = Operand {
+                nullable,
+                unboxed: false,
+                ty: Ty::nullable(Ty::obj_name(y)),
+                adaptation,
+            };
+            (operand, Comparison::Reference)
+        }
+        // Any other value, as the call already passes it.
+        None => {
+            let operand = Operand {
+                nullable: !ctx.operand_nonnull(argument),
+                unboxed: false,
+                ty: Ty::nullable(Ty::obj_name(wk::any())),
+                adaptation: Adaptation::None,
+            };
+            (operand, Comparison::Reference)
+        }
+    };
+    (left.unboxed || right.unboxed).then_some(Equality {
+        value_class,
+        lhs: receiver,
+        rhs: argument,
+        left,
+        right,
+        comparison,
+        negate: false,
+    })
+}
+
+/// Rewrite the comparison at `id` as `equality`. `fresh` is the next unused local slot.
 pub(super) fn realize(
     ir: &mut IrFile,
     id: ExprId,
@@ -114,36 +385,44 @@ pub(super) fn realize(
     under: &Under,
     fresh: &mut u32,
 ) {
-    let (op, lhs, rhs) = match ir.exprs[id as usize] {
-        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } | IrExpr::Equality { op, lhs, rhs, .. } => {
-            (op, lhs, rhs)
-        }
-        _ => unreachable!("a specialized equality is a primitive or recorded `==`/`!=`"),
-    };
     let Equality {
         value_class: owner,
+        lhs,
+        rhs,
         left,
         right,
+        comparison,
+        negate,
     } = equality;
     let carrier = under
         .get(&owner)
         .map(|underlying| erase(underlying, under))
         .expect("a specialized value class has an underlying type");
-    // kotlinc's `specializeEqualsCall` builds the specialized comparison at the `==`'s offsets:
-    // every node built here takes its position.
+    // kotlinc's `specializeEqualsCall` builds the specialized comparison at the comparison's
+    // offsets: every node built here takes its position.
     let built = ir.exprs.len();
     let position = ir.position(id);
-    let mut carried = |operand: Operand, value: ExprId| match operand.arrives_boxed {
-        true => unbox(ir, value, owner),
-        false => value,
+    // A box whose type is not nullable is unboxed where it is produced, as kotlinc does, so a
+    // temporary holds its carrier. A `V?` box waits for its null check.
+    let mut unbox_non_null = |value: ExprId, operand: Operand| match operand.adaptation {
+        Adaptation::Unbox(_) if !operand.nullable => (
+            adapt(ir, value, operand.adaptation, under),
+            Operand {
+                adaptation: Adaptation::None,
+                ..operand
+            },
+        ),
+        _ => (value, operand),
     };
-    let lhs = carried(left, lhs);
-    let rhs = carried(right, rhs);
+    let (lhs, left) = unbox_non_null(lhs, left);
+    let (rhs, right) = unbox_non_null(rhs, right);
     let left_check = left.nullable;
     let right_check = right.unboxed && right.nullable;
     if !left_check && !right_check {
-        let equals = compare(ir, owner, &carrier, right.unboxed, lhs, rhs);
-        ir.exprs[id as usize] = negated_if(ir, equals, matches!(op, IrBinOp::Ne));
+        let left_value = adapt(ir, lhs, left.adaptation, under);
+        let right_value = adapt(ir, rhs, right.adaptation, under);
+        let equals = compare(ir, owner, &carrier, comparison, left_value, right_value);
+        ir.exprs[id as usize] = negated_if(ir, equals, negate);
         ir.settle_positions(built..ir.exprs.len(), position);
         return;
     }
@@ -165,12 +444,11 @@ pub(super) fn realize(
     let left_slot = hold(ir, lhs, left.ty);
     let right_slot = hold(ir, rhs, right.ty);
     let read = |ir: &mut IrFile, slot: u32| ir.add_expr(IrExpr::GetValue(slot));
-    let mut left_value = read(ir, left_slot);
-    if left_check && !left.unboxed {
-        left_value = unbox(ir, left_value, owner);
-    }
+    let left_value = read(ir, left_slot);
+    let left_value = adapt(ir, left_value, left.adaptation, under);
     let right_value = read(ir, right_slot);
-    let mut equals = compare(ir, owner, &carrier, right.unboxed, left_value, right_value);
+    let right_value = adapt(ir, right_value, right.adaptation, under);
+    let mut equals = compare(ir, owner, &carrier, comparison, left_value, right_value);
     if right_check {
         let unequal = constant(ir, IrConst::Boolean(false));
         equals = if_null(ir, right_slot, unequal, equals);
@@ -189,13 +467,35 @@ pub(super) fn realize(
         stmts,
         value: Some(equals),
     });
-    ir.exprs[id as usize] = negated_if(ir, block, matches!(op, IrBinOp::Ne));
+    ir.exprs[id as usize] = negated_if(ir, block, negate);
     ir.settle_positions(built..ir.exprs.len(), position);
+}
+
+fn adapt(ir: &mut IrFile, value: ExprId, adaptation: Adaptation, under: &Under) -> ExprId {
+    match adaptation {
+        Adaptation::None => value,
+        Adaptation::Unbox(owner) => unbox(ir, value, owner),
+        Adaptation::Box(owner) => {
+            debug_assert!(under.contains_key(&owner));
+            ir.add_expr(IrExpr::Call {
+                callee: Box::new(Callee::ValueClassAdapter {
+                    adapter: ValueClassAdapter::Box,
+                    owner,
+                }),
+                dispatch_receiver: None,
+                args: vec![value],
+            })
+        }
+    }
 }
 
 /// `value`, or `value == false` for `!=`, which kotlinc emits as the negated branch over it.
 pub(super) fn negated_if(ir: &mut IrFile, value: ExprId, negate: bool) -> IrExpr {
     if !negate {
+        // A primitive comparison is the node itself, so a condition branches on it directly.
+        if let comparison @ IrExpr::PrimitiveBinOp { .. } = &ir.exprs[value as usize] {
+            return comparison.clone();
+        }
         return IrExpr::Block {
             stmts: Vec::new(),
             value: Some(value),
@@ -218,31 +518,75 @@ pub(super) fn same_class_comparison(
 ) -> IrExpr {
     let built = ir.exprs.len();
     let position = ir.position(id);
-    let call = compare(ir, owner, carrier, true, left, right);
+    let call = compare(ir, owner, carrier, Comparison::SameClass, left, right);
     let comparison = negated_if(ir, call, negate);
     ir.settle_positions(built..ir.exprs.len(), position);
     comparison
 }
 
-/// `equals-impl0(left, right)` over two carriers, or `equals-impl(left, right)` with a reference.
-pub(super) fn compare(
+/// kotlinc's comparison of two unsigned carriers: the primitive `==` of one carrier type, and
+/// `areEqual` over the boxed carriers of two different ones.
+fn compare_carriers(
     ir: &mut IrFile,
-    owner: TypeName,
-    carrier: &Ty,
-    right_unboxed: bool,
+    left_carrier: Ty,
+    right_carrier: Ty,
     left: ExprId,
     right: ExprId,
 ) -> ExprId {
+    let mut read_as = |value: ExprId, carrier: Ty| {
+        ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, carrier))
+    };
+    let left = read_as(left, left_carrier);
+    let right = read_as(right, right_carrier);
+    if left_carrier == right_carrier {
+        return ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, left, right));
+    }
+    let any = Ty::nullable(Ty::obj_name(wk::any()));
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Static {
+            owner: type_name("kotlin/jvm/internal/Intrinsics"),
+            name: "areEqual".to_string(),
+            descriptor: "(Ljava/lang/Object;Ljava/lang/Object;)Z".to_string(),
+            inline: InlineKind::None,
+        }),
+        dispatch_receiver: None,
+        args: vec![left, right],
+    });
+    ir.call_declared_params
+        .insert(call, vec![any, any].into_boxed_slice());
+    call
+}
+
+/// `equals-impl0(left, right)` over two carriers of one value class, `equals-impl(left, right)`
+/// with a reference, or the unsigned carriers' comparison.
+fn compare(
+    ir: &mut IrFile,
+    owner: TypeName,
+    carrier: &Ty,
+    comparison: Comparison,
+    left: ExprId,
+    right: ExprId,
+) -> ExprId {
+    if let Comparison::Carriers { other } = comparison {
+        return compare_carriers(ir, *carrier, other, left, right);
+    }
     let carrier = desc(carrier);
     let value = Ty::obj_name(owner);
-    let (name, descriptor, right_parameter) = if right_unboxed {
-        ("equals-impl0", format!("({carrier}{carrier})Z"), value)
-    } else {
-        (
+    let any = Ty::nullable(Ty::obj_name(wk::any()));
+    let (owner, name, descriptor, parameters) = match comparison {
+        Comparison::SameClass => (
+            owner,
+            "equals-impl0",
+            format!("({carrier}{carrier})Z"),
+            [value, value],
+        ),
+        Comparison::Reference => (
+            owner,
             "equals-impl",
             format!("({carrier}Ljava/lang/Object;)Z"),
-            Ty::nullable(Ty::obj("kotlin/Any")),
-        )
+            [value, any],
+        ),
+        Comparison::Carriers { .. } => unreachable!("carriers are compared by `compare_carriers`"),
     };
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Static {
@@ -257,7 +601,7 @@ pub(super) fn compare(
     // The declared parameters: the value class, and the other operand as the class or `Any?`. An
     // `Any?` carrier erases to `Object` like the second parameter, which only this tells apart.
     ir.call_declared_params
-        .insert(call, vec![value, right_parameter].into_boxed_slice());
+        .insert(call, parameters.to_vec().into_boxed_slice());
     call
 }
 
