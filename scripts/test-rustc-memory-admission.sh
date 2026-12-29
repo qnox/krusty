@@ -17,7 +17,7 @@ cleanup() {
   rm -rf "${fixture:?}"
 }
 trap cleanup EXIT
-unset CARGO_MAKEFLAGS CARGO_PKG_NAME KRUSTY_INNER_RUSTC_WRAPPER
+unset CARGO_MAKEFLAGS CARGO_PKG_NAME KRUSTY_INNER_RUSTC_WRAPPER KRUSTY_HARNESS_OPT_LEVEL
 
 # The stand-in notes that it started, then runs until its release file appears.
 cat >"$fixture/rustc" <<'STANDIN'
@@ -154,6 +154,16 @@ incremental=(-C opt-level=2 -C incremental=/t/inc "$link")
   fail "the harness loses its incremental session"
 [ "$(passed "${incremental[@]}")" = "--crate-name krusty -C opt-level=2 -C incremental=/t/inc $link " ] ||
   fail "the library keeps its incremental session"
+
+# A caller can lower the harness's optimization; nothing else changes.
+[ "$(passed --test "${incremental[@]}")" = "--crate-name krusty --test -C opt-level=2 $link " ] ||
+  fail "without the setting the harness keeps its optimization"
+[ "$(KRUSTY_HARNESS_OPT_LEVEL=0 passed --test "${incremental[@]}")" = "--crate-name krusty --test -C opt-level=0 $link " ] ||
+  fail "the harness takes the requested optimization"
+[ "$(KRUSTY_HARNESS_OPT_LEVEL=0 passed --test -Copt-level=2 "$link")" = "--crate-name krusty --test -Copt-level=0 $link " ] ||
+  fail "the joined spelling of the option is replaced too"
+[ "$(KRUSTY_HARNESS_OPT_LEVEL=0 passed "${incremental[@]}")" = "--crate-name krusty -C opt-level=2 -C incremental=/t/inc $link " ] ||
+  fail "the library keeps its optimization"
 
 # Without a budget nothing is held back, and a displaced wrapper still runs rustc.
 finish plain
