@@ -99,6 +99,8 @@ fn operand_nonnull(
             )
             .is_some_and(non_null_ty),
         IrExpr::GetValue(i) => slots.get(i).is_some_and(non_null_ty),
+        // A captured mutable unsigned local is read at its declared type.
+        IrExpr::RefGet { elem, .. } => elem.is_unsigned(),
         IrExpr::InvokeFunction { ret, .. } => non_null_ty(ret),
         IrExpr::Block { value: Some(v), .. } => {
             operand_nonnull(exprs, rets, fields, slots, constructs_value_class, *v)

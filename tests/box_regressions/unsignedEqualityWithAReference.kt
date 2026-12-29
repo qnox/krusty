@@ -21,7 +21,32 @@ fun whenAny(x: UInt, y: Any?): Int = when (x) {
     else -> 2
 }
 
+val top: UInt = 5u
+private val hidden: UInt = 5u
+var topLong: ULong = 5UL
+val topNullable: UInt? = 5u
+val reference: Any = 5u
+val longReference: Any = 5UL
+
+fun topLevel(): Boolean =
+    top == reference && reference == top && hidden == reference && reference == hidden &&
+        topLong == longReference && longReference == topLong &&
+        topNullable == reference && reference == topNullable
+
+fun captured(a: Any?): Boolean {
+    var u: UInt = 5u
+    var n: UByte = 200u
+    val touch = {
+        u += 0u
+        n = n
+    }
+    touch()
+    return a == u && u == a && a != n && n != a
+}
+
 fun box(): String {
+    if (!topLevel()) return "topLevel"
+    if (!captured(5u) || captured(5)) return "captured"
     if (!any(5u, 5u) || any(5u, 5) || any(5u, 5UL) || any(5u, null)) return "any"
     if (anyNe(5UL, 5UL) || !anyNe(5UL, 5L)) return "anyNe"
     if (!byte(200u, 200u.toUByte()) || byte(200u, (-56).toByte())) return "byte"
