@@ -996,9 +996,13 @@ impl IrPlugin for SerializationPlugin {
     ) {
         let serializer_type = type_name(KSERIALIZER_FQ);
         for call in &ctx.calls {
-            if let Some(plan) = descriptor_element::plan(ctx, call) {
-                plans.push((call.expression, plan));
-                continue;
+            // The JVM inlines kotlinx's `element<T>` body and the plugin replaces its serializer
+            // marker; only the KLIB expansion still plans the helper as a plugin operation.
+            if self.associates_serializers {
+                if let Some(plan) = descriptor_element::plan(ctx, call) {
+                    plans.push((call.expression, plan));
+                    continue;
+                }
             }
             if let Some(plan) = intrinsic_serializer::plan_call(ctx, call) {
                 plans.push((call.expression, plan));
