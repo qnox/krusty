@@ -245,8 +245,8 @@ fn answers_queries(plugin: &LoadedPlugin) -> bool {
     })
 }
 
-/// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules,
-/// `ct.sym` companions, and common-expectation KLIBs that kotlinc locates via `-jdk-home`.
+/// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules
+/// and `ct.sym` companions, which kotlinc locates via `-jdk-home`.
 pub fn session_classpath(inputs: &JvmCompilationInputInventory) -> Vec<PathBuf> {
     let implicit: HashSet<&std::path::Path> = inputs.implicit_files().collect();
     inputs

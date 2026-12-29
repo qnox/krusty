@@ -1487,6 +1487,11 @@ impl<'a> BodyLowering<'a> {
             )?;
         }
         for record in records {
+            if record.suspend != suspend {
+                return Err(mismatch(
+                    "an override's suspend modifier differs from its member declaration",
+                ));
+            }
             let target = ResolvedFunctionOverrideTarget::External(
                 self.linker.external_override(&record.identity)?,
             );
@@ -1513,7 +1518,7 @@ impl<'a> BodyLowering<'a> {
                     implementation_parameter_identities: Vec::new(),
                     overridden_parameter_identities: record.declared_parameter_identities,
                     implementation_result: ret,
-                    suspend: false,
+                    suspend,
                     has_kotlin_superclass_override: false,
                     depth: 1,
                 });
@@ -1532,6 +1537,9 @@ impl<'a> BodyLowering<'a> {
         interface: bool,
         ty: Ty,
     ) -> Lowered<()> {
+        if record.suspend || self.ir.suspend_funs.contains(&fun) {
+            return Err(mismatch("a property accessor override is suspend"));
+        }
         let target = crate::fir::ResolvedFunctionOverrideTarget::External(
             self.linker.external_override(&record.identity)?,
         );
