@@ -1181,6 +1181,12 @@ KRef kt_map_remove(KRef self, KRef key);
 void kt_map_clear(KRef self);
 kt_boolean kt_map_contains_key(KRef self, KRef key);
 kt_boolean kt_map_contains_value(KRef self, KRef value);
+/* `get` and `containsKey` at a site whose key is a number not yet boxed: the answer the generic
+   entry gives for that number's box, without making one where the map can be asked without. */
+KRef kt_map_get_long(KRef self, kt_long key);
+KRef kt_map_get_int(KRef self, kt_int key);
+kt_boolean kt_map_contains_key_long(KRef self, kt_long key);
+kt_boolean kt_map_contains_key_int(KRef self, kt_int key);
 /* The views, the same object on every call. */
 KRef kt_map_keys(KRef self);
 KRef kt_map_values(KRef self);
@@ -1189,6 +1195,9 @@ KRef kt_map_entries(KRef self);
 /* A set's members, which a map's views answer too: `keys` by key, `entries` by entry and `values`
    by value. A view has no `add`. */
 kt_boolean kt_set_contains(KRef self, KRef value);
+/* `contains` at a site whose element is a number not yet boxed; see `kt_map_get_long`. */
+kt_boolean kt_set_contains_long(KRef self, kt_long value);
+kt_boolean kt_set_contains_int(KRef self, kt_int value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
 kt_boolean kt_set_remove_all(KRef self, KRef elements);
