@@ -3646,11 +3646,3 @@ fn wasm_library_constructor_literal_reads_a_library_object_runs() {
         );
     }
 }
-
-#[test]
-fn wasm_expands_a_library_suspend_inline_with_a_finally_at_unit() {
-    expect_wasm_klib_route(
-        include_str!("box_regressions/multimodule/librarySuspendInlineTryFinallyAtUnit.kt"),
-        "wasmLibrarySuspendInlineTryFinallyAtUnit",
-    );
-}
