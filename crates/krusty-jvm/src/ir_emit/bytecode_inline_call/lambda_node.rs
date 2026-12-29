@@ -1070,21 +1070,31 @@ impl Emitter<'_> {
                 tail = *value;
                 expression_end = self.ir.end_line(tail).or(expression_end);
             }
-            if let Some(line) = self
+            let end_mark = self
                 .ir
                 .end_line(tail)
                 .or(expression_end)
-                .filter(|_| !is_callable_reference)
-            {
-                self.mark_expression_line(tail, line, &mut scratch);
-            }
-            // A body that ends in an inlined call leaves the callee's erased result to the cast
-            // after that call's frame closes (its `nop`s come first); any other body is cast to
-            // its declared result inside the lambda, ahead of its own closing `nop`.
-            if result_erased_by_callee && scratch.line_forgotten() {
-                result
+                .filter(|_| !is_callable_reference);
+            if result_erased_by_callee {
+                if let Some(line) = end_mark {
+                    self.mark_expression_line(tail, line, &mut scratch);
+                }
+                // A body that ends in an inlined call leaves the callee's erased result to the
+                // cast after that call's frame closes (its `nop`s come first).
+                if scratch.line_forgotten() {
+                    result
+                } else {
+                    self.cast_lambda_result(declared_result, result, &mut scratch)
+                }
             } else {
-                self.cast_lambda_result(declared_result, result, &mut scratch)
+                // Any other body is cast to its declared result inside the lambda, ahead of its
+                // own closing `nop`: kotlinc's `visitReturn` marks the return's line once the
+                // value is coerced, so the cast stays on the line the body's last instruction had.
+                let result = self.cast_lambda_result(declared_result, result, &mut scratch);
+                if let Some(line) = end_mark {
+                    self.mark_expression_line(tail, line, &mut scratch);
+                }
+                result
             }
         };
         // A `Unit` body may or may not leave `Unit.INSTANCE`; any other body leaves its value. A

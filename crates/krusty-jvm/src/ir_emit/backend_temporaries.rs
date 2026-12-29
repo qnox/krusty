@@ -156,10 +156,61 @@ impl Emitter<'_> {
         (slot, t, lease)
     }
 
+    /// Store operands already pushed in order (`types`, first pushed first) into fresh temporaries,
+    /// top of the stack first: the slots are numbered in push order, as kotlinc's stack fixing
+    /// saves the operands below a suspension's call as it reaches it.
+    pub(super) fn spill_pushed_operands(
+        &mut self,
+        types: &[Ty],
+        code: &mut CodeBuilder,
+    ) -> Vec<(u16, Ty, TemporaryLease)> {
+        let temps: Vec<TempSlot> = types
+            .iter()
+            .map(|&t| self.frame.enter_temp(TempRole::OperandSpill, t))
+            .collect();
+        let slots: Vec<u16> = temps.iter().map(|temp| temp.slot()).collect();
+        for (&t, &slot) in types.iter().zip(&slots).rev() {
+            store(t, slot, code);
+        }
+        temps
+            .into_iter()
+            .zip(types)
+            .map(|(temp, &t)| {
+                let slot = temp.slot();
+                let lease = self.lease_frame_temporary(temp, t);
+                (slot, t, lease)
+            })
+            .collect()
+    }
+
+    /// Store operands already pushed in order into fresh temporaries, the top of the stack first
+    /// and numbered first, as kotlinc saves the arguments of a construction before its `new`.
+    pub(super) fn spill_pushed_operands_top_first(
+        &mut self,
+        types: &[Ty],
+        code: &mut CodeBuilder,
+    ) -> Vec<(u16, Ty, TemporaryLease)> {
+        let mut temps: Vec<(u16, Ty, TemporaryLease)> = types
+            .iter()
+            .rev()
+            .map(|&t| {
+                let temp = self.frame.enter_temp(TempRole::OperandSpill, t);
+                let slot = temp.slot();
+                store(t, slot, code);
+                let lease = self.lease_frame_temporary(temp, t);
+                (slot, t, lease)
+            })
+            .collect();
+        temps.reverse();
+        temps
+    }
+
     /// Release spilled operands once they are loaded, newest first as they were entered, so the
     /// frame's cursor returns below the first of them.
     pub(super) fn release_operand_spills(&mut self, temps: &[(u16, Ty, TemporaryLease)]) {
-        for &(_, _, lease) in temps.iter().rev() {
+        let mut leases: Vec<TemporaryLease> = temps.iter().map(|&(_, _, lease)| lease).collect();
+        leases.sort_by_key(|lease| std::cmp::Reverse(lease.0));
+        for lease in leases {
             self.release_temporary(lease);
         }
     }

@@ -167,6 +167,8 @@ impl Checker<'_> {
             .unwrap_or_else(|| {
                 self.check_expected_operand(scope, expression, expected, has_receiver, None)
             });
+        let actual =
+            self.recorded_expression_type_for_expected(scope, expression, actual, expected);
         // A default fills its parameter. A platform result committed to a parameter that rejects
         // null is guarded in the `$default` method, the same transition a call argument guards.
         if !expected.upper_bound_admits_null() {
