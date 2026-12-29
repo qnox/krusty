@@ -80,9 +80,21 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
                 class.fq_name,
                 &native_steps,
             ),
-            wasm: wasm_triggers(profile, class.fq_name, &steps, |owner| {
-                has_class_static_initializers(index, owner)
-            }),
+            wasm: {
+                let triggers = wasm_triggers(profile, class.fq_name, &steps, |owner| {
+                    has_class_static_initializers(index, owner)
+                });
+                if (class.is_value || class.is_full_value)
+                    && profile.has_on(
+                        Quirk::WasmValueClassConstructionSkipsItsCompanion,
+                        KotlincPlatform::WasmJs,
+                    )
+                {
+                    without_construction_triggers(triggers)
+                } else {
+                    triggers
+                }
+            },
             native_steps: native_steps.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
         };
@@ -180,6 +192,17 @@ fn wasm_triggers(
         on_constructor_entry: with_statics.iter().chain(&companions).copied().collect(),
         on_static_use: with_statics.into_boxed_slice(),
         before_companion: Box::default(),
+    }
+}
+
+/// `triggers` where constructing the class initializes nothing: a value class's construction is
+/// its stored value and runs no constructor, so only a use of its statics initializes it
+/// ([`Quirk::WasmValueClassConstructionSkipsItsCompanion`]).
+fn without_construction_triggers(triggers: IrActivationTriggers) -> IrActivationTriggers {
+    IrActivationTriggers {
+        before_arguments: Box::default(),
+        on_constructor_entry: Box::default(),
+        ..triggers
     }
 }
 

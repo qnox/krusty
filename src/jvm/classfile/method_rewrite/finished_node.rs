@@ -339,6 +339,22 @@ fn builder_labels(
             node.dead_arrival_labels.push(target);
         }
     }
+    for &label in &builder.flow_ended_labels {
+        if label.builder != builder.id {
+            continue;
+        }
+        let Some(&offset) = builder.labels.get(label.index as usize) else {
+            continue;
+        };
+        if offset > code_len || builder.is_dead_bound(label.index) {
+            continue;
+        }
+        let ended = *own.entry(label.index).or_insert_with(|| {
+            fresh.push(label.index);
+            node.new_label()
+        });
+        node.flow_ended_labels.insert(ended);
+    }
     fresh.sort_by_key(|&label| (builder.bind_sequence(label as usize), label));
     let mut standing: BTreeMap<usize, Vec<(Node, bool)>> = BTreeMap::new();
     for label in fresh {

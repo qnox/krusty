@@ -19,7 +19,7 @@ const METHOD_FORMAL_PARAMETER: u8 = 0x16;
 /// One step of a `type_path` (JVMS 4.7.20.2) below a member type's outermost classifier. A Java
 /// reference array is `kotlin.Array<E>`, so an array step is argument 0 of the array reached so
 /// far. A nested-class step addresses a classifier segment, not a written type argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypePathStep {
     /// The bound of a wildcard type argument (`? extends @Nullable T`).
     WildcardBound,
@@ -29,7 +29,7 @@ pub enum TypePathStep {
 
 /// A nullability qualifier a `TYPE_USE` annotation places on a type written inside a member type:
 /// `Pair<@Nullable T, @NotNull String>` qualifies arguments `[Argument(0)]` and `[Argument(1)]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct TypeArgumentQualifier {
     pub path: Vec<TypePathStep>,
     pub nullability: JavaNullability,
@@ -37,7 +37,7 @@ pub struct TypeArgumentQualifier {
 
 /// A nullability qualification on one formal type parameter bound. JVMS bound index zero is
 /// reserved for the class bound, including when a signature omits it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct FormalBoundQualifier {
     pub formal: u8,
     pub bound: u8,
@@ -45,7 +45,7 @@ pub struct FormalBoundQualifier {
 }
 
 /// Qualifiers on types written in a Java class header.
-#[derive(Clone, Debug, Default)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default)]
 pub struct ClassTypeNullability {
     pub(super) formal_bounds: Vec<FormalBoundQualifier>,
     pub(super) supertype_arguments: Vec<(u16, TypeArgumentQualifier)>,
@@ -53,7 +53,7 @@ pub struct ClassTypeNullability {
 
 /// The qualifiers on the types written inside a method's result and parameter types, each below the
 /// member type's own classifier, which `return_nullability` and `parameter_nullability` qualify.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypeArgumentQualifiers {
     /// The method's return type, or a field's type.
     pub result: Vec<TypeArgumentQualifier>,

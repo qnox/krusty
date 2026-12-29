@@ -7,6 +7,7 @@
 mod c_calls;
 mod default_entries;
 mod dependency_exports;
+mod foreign_struct;
 
 use super::*;
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -796,11 +797,26 @@ impl BodyLowering<'_, '_, '_> {
                                     signature,
                                 )
                             {
-                                self.frame_iterator_site = self.keeps_loop_iterator_in_frame(site);
+                                self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
                                 let realized = self.implemented_member(
-                                    internal, *target, signature, receiver, args, *ret,
+                                    internal,
+                                    *target,
+                                    signature,
+                                    super::lists::MemberOperands {
+                                        receiver,
+                                        args,
+                                        ret: *ret,
+                                    },
+                                    realization
+                                        .owner_is_interface
+                                        .then(|| realization.member_slot_identity())
+                                        .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
+                                        .map(|identity| (identity, params.as_slice())),
                                 );
-                                self.frame_iterator_site = false;
+                                self.frame.iterator_site = false;
                                 if let Some(realized) = realized {
                                     return realized;
                                 }

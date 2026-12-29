@@ -152,6 +152,7 @@ impl<'a> FileLowering<'a> {
             builder.ins().return_(&[]);
             builder.finalize(frontend_config);
         }
+        super::image_symbols::mark_in_image(&mut context.func);
         self.module
             .define_function(entry_id, &mut context)
             .map_err(|error| format!("compiling `{PROGRAM_ENTRY}` ({error})"))?;
@@ -194,8 +195,8 @@ mod tests {
     fn a_native_runtime_detail_is_passed_to_the_runtime_only_when_asked_for() {
         use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
         let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
-        assert_eq!(library_quirks(reproduced) & 32, 0);
+        assert_eq!(library_quirks(reproduced) & (32 | 64), 0);
         let asked = reproduced.with_fixes(QuirkFixes::all(QuirkKind::NativeRuntime));
-        assert_eq!(library_quirks(asked), 31 | 32);
+        assert_eq!(library_quirks(asked), 31 | 32 | 64);
     }
 }
