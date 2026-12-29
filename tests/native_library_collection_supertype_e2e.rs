@@ -1,7 +1,7 @@
 //! A library collection held at the abstract class it extends, beside a class of the program that
 //! extends the same class.
 //!
-//! PLATFORM-SPECIFIC: the program holds an `ArrayList` as an `AbstractMutableList` and a `HashSet`
+//! PLATFORM-SPECIFIC: the programs hold an `ArrayList` as an `AbstractMutableList` and a `HashSet`
 //! as an `AbstractMutableSet`. On the JVM those classes are Java's, which extend neither.
 
 use super::common::expect_native_box;
@@ -49,4 +49,51 @@ fun box(): String {
 #[test]
 fn a_library_collection_answers_through_its_abstract_superclass() {
     expect_native_box(PROGRAM, "LibraryCollectionSupertype", "OK");
+}
+
+/// Which abstract classes each library collection extends, as kotlinc-native answers for the same
+/// program: mutable list, mutable collection, collection, mutable set, and a list or set that is
+/// read-only.
+const CLASSES: &str = r#"
+class Numbers : AbstractMutableList<Int>() {
+    override val size: Int get() = 0
+    override fun get(index: Int): Int = index
+    override fun set(index: Int, element: Int): Int = element
+    override fun add(index: Int, element: Int) {}
+    override fun removeAt(index: Int): Int = index
+}
+
+class Tags : AbstractMutableSet<Int>() {
+    override val size: Int get() = 0
+    override fun iterator(): MutableIterator<Int> = mutableListOf<Int>().iterator()
+    override fun add(element: Int): Boolean = false
+}
+
+fun classes(it: Any): String = listOf(
+    it is AbstractMutableList<*>, it is AbstractMutableCollection<*>, it is AbstractCollection<*>,
+    it is AbstractMutableSet<*>, it is AbstractList<*>, it is AbstractSet<*>,
+).joinToString("") { if (it) "1" else "0" }
+
+fun held(it: Any): Int = (it as AbstractMutableList<Any?>).size + (it as AbstractMutableCollection<Any?>).size
+
+fun box(): String {
+    val numbers = hashMapOf(1 to 1)
+    val answers = listOf(
+        Numbers(), Tags(), arrayListOf(1), mutableListOf(1), listOf(1).map { it }, arrayListOf(1, 2).subList(0, 1),
+        hashSetOf(1), linkedSetOf(1), numbers.keys, numbers.values, numbers.entries, numbers, "text",
+    ).joinToString(" ") { classes(it) }
+    val expected = "111000 011100 111000 111000 111000 111000 011100 011100 011100 011000 011100 000000 000000"
+    if (answers != expected) return answers
+    if (held(arrayListOf(1, 2)) != 4) return "held"
+    return try {
+        "cast ${hashSetOf(1) as Any as AbstractMutableList<*>}"
+    } catch (expected: ClassCastException) {
+        "OK"
+    }
+}
+"#;
+
+#[test]
+fn a_library_collection_is_an_instance_of_its_abstract_superclasses() {
+    expect_native_box(CLASSES, "LibraryCollectionSuperclasses", "OK");
 }

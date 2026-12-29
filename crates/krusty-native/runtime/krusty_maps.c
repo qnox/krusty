@@ -164,23 +164,13 @@ static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interfac
 static const KType *const kt_mutable_iterator_interfaces[] = {&kt_type_mutable_iterator_interface,
                                                               &kt_type_iterator_interface};
 
-/* The abstract classes a set and the views extend, which a program sees only as a superclass. */
-#define KT_ABSTRACT(identifier, package, simple, parent)                                           \
-    static const KType identifier = {KT_NAMED(package, simple),                                    \
-                                     .instance_size = sizeof(KObjectHeader),                       \
-                                     .super = parent,                                              \
-                                     .vtable = kt_any_vtable,                                      \
-                                     .vtable_length = 3};
-KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection", &kt_type_any)
-KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
-            "AbstractMutableCollection", &kt_type_abstract_collection)
-KT_ABSTRACT(kt_type_abstract_mutable_set, "kotlin.collections.", "AbstractMutableSet",
+/* The classes a set and the views extend, beside the two every collection shares. */
+static KT_ABSTRACT(kt_type_abstract_mutable_set, "kotlin.collections.", "AbstractMutableSet",
             &kt_type_abstract_mutable_collection)
-KT_ABSTRACT(kt_type_hash_map_entry_set_base, "kotlin.collections.", "HashMapEntrySetBase",
+static KT_ABSTRACT(kt_type_hash_map_entry_set_base, "kotlin.collections.", "HashMapEntrySetBase",
             &kt_type_abstract_mutable_set)
 /* `HashMap.Itr`, the open class the three iterators extend. */
-KT_ABSTRACT(kt_type_hash_map_itr, "kotlin.collections.HashMap.", "Itr", &kt_type_any)
-#undef KT_ABSTRACT
+static KT_ABSTRACT(kt_type_hash_map_itr, "kotlin.collections.HashMap.", "Itr", &kt_type_any)
 
 /* The classes are Kotlin/Native's own, `kotlin.collections.*`, which is what `::class` names there.
    `storage` is empty for a class the header publishes and `static` for one only this file
