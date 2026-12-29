@@ -56,6 +56,21 @@ impl IrFile {
         }
     }
 
+    /// The expression whose value `expression` is: itself, or the operand of the implicit
+    /// upcasts around it, which convert nothing (kotlinc inserts no cast for one).
+    pub(crate) fn without_upcasts(&self, mut expression: ExprId) -> ExprId {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            upcast: true,
+            ..
+        } = self.expr(expression)
+        {
+            expression = *arg;
+        }
+        expression
+    }
+
     /// `operand is target` (or `!is`). A target `Nothing` has no instances, but kotlinc does not
     /// fold the test: the operand is still tested, and each backend answers it from its own
     /// representation of the uninstantiable type.

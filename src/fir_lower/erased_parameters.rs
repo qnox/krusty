@@ -6,7 +6,7 @@
 //! records it as a semantic coercion from the checked type to the declared one.
 
 use crate::fir::{FirConversion, FirConversionKind, FirExprId};
-use crate::ir::{ExprId, IrExpr, IrTypeOp};
+use crate::ir::{ExprId, IrExpr};
 use crate::types::Ty;
 
 use super::{BodyLowering, FirLoweringFailure};
@@ -50,6 +50,6 @@ impl BodyLowering<'_> {
             return value;
         }
         self.ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, declared))
+            .add_expr(IrExpr::implicit_coercion(value, Some(actual), declared))
     }
 }

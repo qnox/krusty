@@ -502,10 +502,7 @@ impl Realizer<'_> {
         if let Some(widening) = widening {
             return self.widen_unsigned_operand(operand, &widening);
         }
-        self.add_checked(
-            IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target),
-            target,
-        )
+        self.add_checked(IrExpr::implicit_coercion(operand, ty, target), target)
     }
 
     /// `lower <= value`. An unsigned one is `0 <= value.compareTo(lower)`, as kotlinc's
