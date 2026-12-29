@@ -248,6 +248,20 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether `expression` is a value the lambda being checked produces: a terminal value of its
+    /// body or the operand of a return to it.
+    pub(super) fn is_active_lambda_result(&self, expression: ExprId) -> bool {
+        if self.lambda_returns.is_result_value(expression) {
+            return true;
+        }
+        let Some((lambda, body, _)) = self.lambda_returns.active_result() else {
+            return false;
+        };
+        let mut values = Vec::new();
+        self.lambda_return_values(lambda, body, &mut values);
+        values.contains(&expression)
+    }
+
     /// A known callable reference carries the status of the declaration it invokes. Unknown
     /// function values leave the original call responsible for its result.
     fn returning_reference_can_be_ignored(&self, reference: ExprId) -> bool {
