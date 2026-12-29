@@ -266,7 +266,8 @@ impl BodyUses {
                 }
                 _ => {}
             }
-            crate::ir::for_each_child(&ir.exprs, parent, &mut |child| {
+            // A nested lambda's inline body numbers its own slots.
+            crate::ir::for_each_value_child(&ir.exprs, parent, &mut |child| {
                 if let IrExpr::GetValue(slot) = ir.expr(child) {
                     uses.reads.entry(*slot).or_default().push(child);
                 }

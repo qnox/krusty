@@ -140,12 +140,9 @@ impl Locals {
         let mut declared: HashMap<u32, Option<ExprId>> = HashMap::default();
         let mut assigned = HashSet::default();
         let mut calls = Vec::new();
-        let mut pending = vec![body];
-        let mut seen = HashSet::default();
-        while let Some(node) = pending.pop() {
-            if !seen.insert(node) {
-                continue;
-            }
+        // A nested lambda's inline body numbers its own slots, so only its captures are this
+        // function's.
+        for node in crate::ir::value_namespace_expressions(ir, body) {
             match ir.expr(node) {
                 IrExpr::Variable { index, init, .. } => {
                     let twice = declared.contains_key(index);
@@ -161,7 +158,6 @@ impl Locals {
                 } if matches!(**callee, Callee::External { .. }) => calls.push(node),
                 _ => {}
             }
-            crate::ir::for_each_child(&ir.exprs, node, &mut |child| pending.push(child));
         }
         let inits = declared
             .into_iter()

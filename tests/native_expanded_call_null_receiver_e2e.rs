@@ -1,4 +1,5 @@
-//! A member call Native expands into its caller still throws on a null receiver.
+//! A member call Native expands into its caller still throws on a null receiver, after its
+//! arguments have been evaluated.
 //!
 //! PLATFORM-SPECIFIC: no shared program can hold this. kotlinc's own targets differ on a `null`
 //! that an unchecked generic cast gives as a class type: the JVM throws at the call, Wasm fails
@@ -14,17 +15,24 @@ class Holder {
 }
 
 class Answer {
-    fun value(): Holder = Holder()
+    fun value(argument: Int): Holder = Holder()
 }
 
 @Suppress("UNCHECKED_CAST")
 fun <T> unchecked(value: Any?): T = value as T
 
+var log = ""
+
+fun argument(): Int {
+    log += "argument"
+    return 1
+}
+
 fun box(): String = try {
     val missing: Answer = unchecked<Answer>(null)
-    "no throw ${missing.value().held}"
+    "no throw ${missing.value(argument()).held}"
 } catch (e: NullPointerException) {
-    "OK"
+    if (log == "argument") "OK" else "threw before its argument"
 }
 "#;
 

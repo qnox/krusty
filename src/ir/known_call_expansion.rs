@@ -56,15 +56,9 @@ impl IrFile {
         // Every construction first, so each call sees which objects its operands and its
         // target's result are.
         for &(_, body) in &callers {
-            let holders = self.ref_holder_slots(body);
             for site in self.call_sites_in(body) {
                 if matches!(self.expr(site), IrExpr::New { .. })
-                    && self.expand_construction(
-                        site,
-                        &mut next_temporary,
-                        not_allocatable,
-                        &holders,
-                    )
+                    && self.expand_construction(site, &mut next_temporary, not_allocatable)
                 {
                     expanded += 1;
                 }
@@ -125,19 +119,10 @@ impl IrFile {
                     continue;
                 }
                 let statement = self.functions[function as usize].ret == crate::types::Ty::Unit;
-                let mut operands = operands;
                 // The call checked its receiver before entering the member, whether or not the
                 // member reads `this`: the copy keeps that check unless the receiver cannot be null.
-                if target.dispatch_receiver.is_some()
-                    && !self.is_known_non_null(caller, operands[0], &allocated)
-                {
-                    operands[0] = self.add_expr(IrExpr::NotNullAssert {
-                        operand: operands[0],
-                        check: crate::ir::NullCheck::Unnamed {
-                            site: crate::ir::NullCheckSite::Value,
-                        },
-                    });
-                }
+                let checks_receiver = target.dispatch_receiver.is_some()
+                    && !self.is_known_non_null(caller, operands[0], &allocated);
                 let Ok(spliced) = splice_inline_body(
                     self,
                     InlineBodySplice {
@@ -154,6 +139,10 @@ impl IrFile {
                     continue;
                 };
                 let mut statements = spliced.statements;
+                if checks_receiver {
+                    // As a call does, after every argument has been evaluated.
+                    statements.push(self.receiver_check(statements[0]));
+                }
                 let value = match spliced.produced {
                     SplicedResult::Value(value) => value,
                     SplicedResult::Statement(statement) => {
@@ -177,6 +166,20 @@ impl IrFile {
         expanded
     }
 
+    /// The null check of the receiver `binding` declares.
+    fn receiver_check(&mut self, binding: ExprId) -> ExprId {
+        let IrExpr::Variable { index, .. } = *self.expr(binding) else {
+            unreachable!("an expansion binds each operand to a local");
+        };
+        let receiver = self.add_expr(IrExpr::GetValue(index));
+        self.add_expr(IrExpr::NotNullAssert {
+            operand: receiver,
+            check: crate::ir::NullCheck::Unnamed {
+                site: crate::ir::NullCheckSite::Value,
+            },
+        })
+    }
+
     /// Whether `value`, an operand in `caller`, is never null: the caller's own `this`, an
     /// allocation, or a local that holds one.
     fn is_known_non_null(&self, caller: usize, value: ExprId, allocated: &HashSet<u32>) -> bool {
@@ -193,20 +196,14 @@ impl IrFile {
     /// the body builds and keeps to itself is already replaced where it is.
     fn returns_new_object(&self, body: ExprId) -> bool {
         let locals = super::exact_local_calls::allocated_slots(self, body);
-        let mut pending = vec![body];
-        let mut seen = HashSet::default();
-        while let Some(node) = pending.pop() {
-            if !seen.insert(node) {
-                continue;
-            }
-            if let IrExpr::Return(Some(value)) = self.expr(node) {
-                if self.is_allocated_here(*value, &locals) {
-                    return true;
-                }
-            }
-            crate::ir::for_each_child(&self.exprs, node, &mut |child| pending.push(child));
-        }
-        self.is_allocated_here(body, &locals)
+        // A nested lambda's returns leave the lambda, not this body.
+        crate::ir::value_namespace_expressions(self, body)
+            .into_iter()
+            .any(|node| {
+                matches!(self.expr(node), IrExpr::Return(Some(value))
+                    if self.is_allocated_here(*value, &locals))
+            })
+            || self.is_allocated_here(body, &locals)
     }
 
     /// Whether `value` is an object its function allocates: an allocation, a block producing one,
@@ -278,7 +275,6 @@ impl IrFile {
         site: ExprId,
         next_temporary: &mut u32,
         not_allocatable: &[bool],
-        holders: &HashSet<u32>,
     ) -> bool {
         let IrExpr::New {
             internal,
@@ -295,19 +291,17 @@ impl IrFile {
         if ctor_desc.is_some() || external_target.is_some() || !defaults.is_empty() {
             return false;
         }
-        // A mutable variable a closure captures travels as its holder, which the constructor's
-        // declared parameter type does not say: such an argument keeps the constructor call.
-        let holds_a_holder = |argument: &ExprId| match self.expr(*argument) {
-            IrExpr::GetValue(slot) => holders.contains(slot),
-            IrExpr::RefNew { .. } => true,
-            _ => false,
-        };
-        if args.iter().any(holds_a_holder) {
-            return false;
-        }
         let Some(class_id) = self.class_id_by_name(internal) else {
             return false;
         };
+        // A mutable variable a closure captures travels as its holder, which the constructor's
+        // declared parameter type does not say: such a class keeps the constructor call.
+        if (0..args.len()).any(|parameter| {
+            self.constructor_shared_cell_element(class_id, parameter)
+                .is_some()
+        }) {
+            return false;
+        }
         if crate::backend::selected_constructor(self, site, class_id, ctor_params.as_deref())
             != Some(0)
         {
@@ -453,45 +447,6 @@ impl IrFile {
         true
     }
 
-    /// The locals of `body` that hold a variable's holder: those declared as a new holder and the
-    /// copies taken of them.
-    fn ref_holder_slots(&self, body: ExprId) -> HashSet<u32> {
-        let mut declarations = Vec::new();
-        let mut pending = vec![body];
-        let mut seen = HashSet::default();
-        while let Some(node) = pending.pop() {
-            if !seen.insert(node) {
-                continue;
-            }
-            if let IrExpr::Variable {
-                index,
-                init: Some(init),
-                ..
-            } = self.expr(node)
-            {
-                declarations.push((*index, *init));
-            }
-            crate::ir::for_each_child(&self.exprs, node, &mut |child| pending.push(child));
-        }
-        let mut holders: HashSet<u32> = HashSet::default();
-        loop {
-            let before = holders.len();
-            for &(index, init) in &declarations {
-                let holds = match self.expr(init) {
-                    IrExpr::RefNew { .. } => true,
-                    IrExpr::GetValue(slot) => holders.contains(slot),
-                    _ => false,
-                };
-                if holds {
-                    holders.insert(index);
-                }
-            }
-            if holders.len() == before {
-                return holders;
-            }
-        }
-    }
-
     /// The functions a call may expand: a body of at most [`EXPANDED_BODY_NODES`] expressions that
     /// calls no function of this file by `Callee::Local` (so one round of expansion is the whole
     /// expansion), or a function with a single call site; neither suspend nor a `tailrec` loop.
@@ -581,10 +536,10 @@ impl IrFile {
         counts
     }
 
+    /// The call sites of one function body. A nested lambda's inline body belongs to the lambda's
+    /// own function, which lists them.
     fn call_sites_in(&self, body: ExprId) -> Vec<ExprId> {
-        let mut nodes = HashSet::default();
-        crate::inline_expansion::mark_subtree(self, body, &mut nodes);
-        let mut sites: Vec<ExprId> = nodes
+        let mut sites: Vec<ExprId> = crate::ir::value_namespace_expressions(self, body)
             .into_iter()
             .filter(|&node| {
                 matches!(
