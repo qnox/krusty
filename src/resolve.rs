@@ -537,6 +537,7 @@ use lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
 use super_calls::is_super_qualifier;
 pub use super_calls::ResolvedSuperCall;
 mod superclass_validation;
+mod suspend_call_forms;
 mod type_parameter_owners;
 use type_parameter_owners::ty_param_names_into;
 mod checked_source_results;

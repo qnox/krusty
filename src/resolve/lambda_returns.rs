@@ -1089,9 +1089,7 @@ impl Checker<'_> {
             let passed_to_builtin_suspend = self.resolved_calls.iter().any(|(call, resolved)| {
                 matches!(self.file.expr(*call), Expr::Call { args, .. } if args.contains(&lambda))
                     && matches!(resolved, super::ResolvedCall::TopLevel(top_level)
-                        if top_level.callable.name == "suspend"
-                            && top_level.callable.declaration_owner
-                                == Some(crate::types::SemanticCallableOwner::Package(type_name("kotlin"))))
+                        if super::suspend_call_forms::is_built_in_suspend(&top_level.callable))
             });
             if passed_to_builtin_suspend {
                 self.diags.report_error(
