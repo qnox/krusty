@@ -111,6 +111,48 @@ impl Emitter<'_> {
         self.inline_coercions.restore_pending(enclosing);
     }
 
+    /// kotlinc unboxes an erased `Byte` or `Short` read that is widened to `Int`, `Long`, `Float`
+    /// or `Double` straight into the wider type (`Number.intValue`, `Number.longValue`), never
+    /// narrowing to the sub-int type first. `arg` reaches such a read through implicit
+    /// coercions to `Byte` or `Short` over a call that leaves an erased reference.
+    fn emit_widened_erased_sub_int_read(
+        &mut self,
+        arg: ExprId,
+        widened: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if !matches!(widened, Ty::Int | Ty::Long | Ty::Float | Ty::Double) {
+            return false;
+        }
+        let mut read = arg;
+        let mut sub_int = false;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(read)
+        {
+            if !matches!(*type_operand, Ty::Byte | Ty::Short) {
+                return false;
+            }
+            sub_int = true;
+            read = *inner;
+        }
+        if !sub_int
+            || !matches!(
+                self.ir.expr(read),
+                IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+            )
+            || !self.value_ty(read).is_reference()
+        {
+            return false;
+        }
+        let produced = self.emit_consumed_operand(read, code);
+        unbox_prim_from(self.cw, code, produced, widened);
+        true
+    }
+
     fn emit_type_operation_now(&mut self, operation: TypeOperation<'_>, code: &mut CodeBuilder) {
         let TypeOperation {
             expression,
@@ -133,6 +175,11 @@ impl Emitter<'_> {
             }
         }
         if op == IrTypeOp::ImplicitCoercion && self.emit_erased_suspension_result(arg, jvm_ty, code)
+        {
+            return;
+        }
+        if op == IrTypeOp::ImplicitCoercion
+            && self.emit_widened_erased_sub_int_read(arg, type_operand, code)
         {
             return;
         }
@@ -865,6 +912,39 @@ impl Emitter<'_> {
         Some(slot)
     }
 
+    /// An inlined body with statements that ends in a function value's invocation leaves the
+    /// erased result to the coercion over the body, so the cast follows the body and takes the
+    /// call's line.
+    fn emit_invocation_block_result(
+        &mut self,
+        block: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let IrExpr::Block {
+            stmts,
+            value: Some(result),
+        } = self.ir.expr(block)
+        else {
+            return None;
+        };
+        let result = *result;
+        if stmts.is_empty()
+            || !self.block_ends_in_invocation(block)
+            || !matches!(
+                self.erased_reference_result(result),
+                Some(super::operand_representation::ErasedResult::Invocation)
+            )
+        {
+            return None;
+        }
+        let inserted = self.erased_results.insert(result);
+        self.emit_value(block, code);
+        if inserted {
+            self.erased_results.remove(&result);
+        }
+        Some(Ty::obj("java/lang/Object"))
+    }
+
     /// A reference target's operand, as [`Self::emit_implicit_coercion_operand`] emits it.
     fn emit_implicit_coercion_reference_operand(
         &mut self,
@@ -881,6 +961,9 @@ impl Emitter<'_> {
             // A reference target materializes an erased result at its own type, so the result's
             // narrowing to the substituted type is not written first.
             let source = self.emit_consumed_operand(arg, code);
+            return (source, source);
+        }
+        if let Some(source) = self.emit_invocation_block_result(arg, code) {
             return (source, source);
         }
         if !self.is_elvis_safe_call_selector(arg) {
@@ -999,7 +1082,10 @@ impl Emitter<'_> {
                 || array_temporary_initializer)
                 .then(|| self.ir.source_line(arg))
                 .flatten()
-                .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
+                .filter(|_| {
+                    crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg)
+                        || self.block_ends_in_invocation(arg)
+                })
                 .map(|line| self.mapped_expression_line(arg, line));
             let restored = implicit_reference_coercion::emit(
                 self.ir.expr(arg),
@@ -1024,6 +1110,20 @@ impl Emitter<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the block's value is a function value's invocation: the callee returned its erased
+    /// result to the caller's line, which the narrowing then writes again. A value the body
+    /// merely reads back (`also`'s receiver) is not a result of that line.
+    fn block_ends_in_invocation(&self, block: ExprId) -> bool {
+        let mut tail = block;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(tail)
+        {
+            tail = *value;
+        }
+        matches!(self.ir.expr(tail), IrExpr::InvokeFunction { .. })
     }
 
     /// Finish a consumer-side inline-result coercion after the copied declaration's locals close.

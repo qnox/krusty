@@ -575,7 +575,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Option<Value>, Unsupported> {
         match checked {
             Some(object) if !self.terminated => {
-                self.convert(object, Some(Ty::nullable(any())), target)
+                self.convert_checked_reference(object, Some(Ty::nullable(any())), target)
             }
             other => Ok(other),
         }
@@ -755,7 +755,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     if self.terminated {
                         return Ok(None);
                     }
-                    return self.convert(checked, Some(Ty::nullable(target)), type_operand);
+                    return self.convert_checked_reference(
+                        checked,
+                        Some(Ty::nullable(target)),
+                        type_operand,
+                    );
                 }
                 let Some(descriptor) =
                     self.checked_cast_target(erased.unwrap_or(type_operand), function_interface)?

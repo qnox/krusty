@@ -49,6 +49,9 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         let Some((arg, through_cast)) = reboxed_operand(ir, &uses, coercion) else {
             continue;
         };
+        // A generic result crosses the declaration's read and then the consumer's: the unbox sits
+        // on the producer beneath every coercion only this chain uses.
+        let arg = sole_use_producer(ir, &uses, arg);
         let unbox = match op {
             // A cast that kept no check boxes back whatever its operand unboxed, null included.
             BoxOp::Box(_)
@@ -124,6 +127,23 @@ fn through_blocks(ir: &IrFile, uses: &HashMap<ExprId, usize>, mut id: ExprId) ->
     id
 }
 
+/// The producer beneath the implicit coercions over `expression` that nothing else reads, or
+/// `expression` itself when the first coercion has another use.
+fn sole_use_producer(ir: &IrFile, uses: &HashMap<ExprId, usize>, mut expression: ExprId) -> ExprId {
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[expression as usize]
+    {
+        if uses.get(&expression).copied().unwrap_or_default() != 1 {
+            break;
+        }
+        expression = arg;
+    }
+    expression
+}
+
 /// Drop an `unbox-impl` only when every use of its operand is a discarded implicit coercion, and
 /// make each such coercion its operand. BoxOps are attached to ExprIds, not use edges, so removing
 /// one shared operand's operation when another coercion still consumes it would also remove the
@@ -168,7 +188,13 @@ fn drop_null_comparison_unboxes(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile)
     let removable_operands: HashSet<ExprId> = null_compared
         .iter()
         .filter_map(|(&operand, coercions)| {
-            (uses.get(&operand).copied().unwrap_or_default() == coercions.len()).then_some(operand)
+            let direct = coercions
+                .iter()
+                .filter(|&&coercion| {
+                    matches!(ir.expr(coercion), IrExpr::TypeOp { arg, .. } if *arg == operand)
+                })
+                .count();
+            (uses.get(&operand).copied().unwrap_or_default() == direct).then_some(operand)
         })
         .collect();
     if removable_operands.is_empty() {
@@ -283,7 +309,13 @@ fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<Ex
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, discarded_uses, false, |_| true)
+    propagate_consumed_coercions(
+        ir,
+        uses,
+        discarded_uses,
+        Through::BlocksAndCoercions,
+        |_| true,
+    )
 }
 
 /// Implicit coercions over `unbox_nulls` whose result only feeds a null comparison (`== null`,
@@ -318,18 +350,34 @@ fn null_compared_coercions(
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, null_compared_uses, true, |arg| {
-        unbox_nulls.contains(&arg)
-    })
+    propagate_consumed_coercions(
+        ir,
+        uses,
+        null_compared_uses,
+        Through::EmptyBlocksAndCoercions,
+        |arg| unbox_nulls.contains(&arg),
+    )
 }
 
-/// Resolve direct consumer counts backward through `Block` tails to a fixed point and group
-/// matched `ImplicitCoercion` nodes by their operand.
+/// What passes a consumer's use on to the value it wraps.
+#[derive(Clone, Copy)]
+enum Through {
+    /// A block with no statements (`run { b.x } == null` materializes the unbox in a scope) and
+    /// every implicit coercion: a generic read crosses the declaration's coercion and then the
+    /// consumer's, and `null` is compared with the erased reference beneath both.
+    EmptyBlocksAndCoercions,
+    /// Every block tail, and every implicit coercion: a value nothing reads is popped as the
+    /// callee left it, whatever coercions the checker stacked over it.
+    BlocksAndCoercions,
+}
+
+/// Resolve direct consumer counts backward through `Block` tails (and, as `through` says,
+/// implicit coercions) to a fixed point and group matched `ImplicitCoercion` nodes by their operand.
 fn propagate_consumed_coercions(
     ir: &IrFile,
     uses: &HashMap<ExprId, usize>,
     mut consumed_uses: HashMap<ExprId, usize>,
-    empty_blocks_only: bool,
+    through: Through,
     mut include_operand: impl FnMut(ExprId) -> bool,
 ) -> HashMap<ExprId, Vec<ExprId>> {
     let mut fully_consumed = HashSet::default();
@@ -346,14 +394,21 @@ fn propagate_consumed_coercions(
         }
         for id in newly_consumed {
             fully_consumed.insert(id);
-            if let IrExpr::Block {
-                stmts,
-                value: Some(value),
-            } = ir.expr(id)
-            {
-                if !empty_blocks_only || stmts.is_empty() {
+            match ir.expr(id) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if matches!(through, Through::BlocksAndCoercions) || stmts.is_empty() => {
                     *consumed_uses.entry(*value).or_default() += 1;
                 }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => {
+                    *consumed_uses.entry(*arg).or_default() += 1;
+                }
+                _ => {}
             }
         }
     }
@@ -372,6 +427,21 @@ fn propagate_consumed_coercions(
         {
             if include_operand(*arg) {
                 coercions.entry(*arg).or_default().push(id);
+            } else if matches!(through, Through::EmptyBlocksAndCoercions) {
+                // A coercion stacked over another one that reads the operand directly.
+                let mut base = *arg;
+                while let IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg: inner,
+                    ..
+                } = ir.expr(base)
+                {
+                    base = *inner;
+                    if include_operand(base) {
+                        coercions.entry(base).or_default().push(id);
+                        break;
+                    }
+                }
             }
         }
     }
