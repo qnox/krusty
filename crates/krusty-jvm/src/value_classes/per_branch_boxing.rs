@@ -63,24 +63,30 @@ pub(super) fn declared_values(exprs: &[IrExpr]) -> HashSet<ExprId> {
 }
 
 /// The values to box one by one, when `value` is a conditional whose every completing branch
-/// yields `value_class`'s carrier. Empty otherwise: the joined value is boxed as a whole.
+/// yields `value_class`'s carrier. A nested conditional is one such value, boxed where it has
+/// merged, as kotlinc does. Empty otherwise: the joined value is boxed as a whole.
 pub(super) fn tails(repr_ctx: &ReprCtx<'_>, value: ExprId, value_class: TypeName) -> Vec<ExprId> {
     let Some(conditional) = conditional(repr_ctx.exprs, value) else {
         return Vec::new();
     };
-    let mut tails = Vec::new();
-    for branch in selected_values(&repr_ctx.exprs[conditional as usize]) {
-        value_tails(repr_ctx.exprs, branch, &mut tails);
+    let branches = selected_values(&repr_ctx.exprs[conditional as usize])
+        .filter(|&branch| !repr_ctx.types.never_completes(branch))
+        .map(|branch| through_blocks(repr_ctx.exprs, branch))
+        .collect::<Vec<_>>();
+    let mut merged = Vec::new();
+    for &branch in &branches {
+        value_tails(repr_ctx.exprs, branch, &mut merged);
     }
-    tails.retain(|&tail| !repr_ctx.types.never_completes(tail));
-    let carriers = tails.iter().all(|&tail| {
-        !repr_ctx.operand_null_only(tail)
-            && matches!(repr_ctx.repr(tail), Repr::Unboxed(found) if found == value_class)
+    let carriers = merged.iter().all(|&tail| {
+        repr_ctx.types.never_completes(tail)
+            || (!repr_ctx.operand_null_only(tail)
+                && matches!(repr_ctx.repr(tail), Repr::Unboxed(found) if found == value_class))
     });
-    if !carriers {
-        tails.clear();
+    if carriers {
+        branches
+    } else {
+        Vec::new()
     }
-    tails
 }
 
 /// kotlinc's inline-class lowering builds its `box-impl` calls without source offsets: a dispatch
@@ -182,11 +188,17 @@ fn elvis_over_a_box(ir: &IrFile, join: ExprId, value_class: TypeName) -> Option<
                 .then_some(())?;
             continue;
         }
-        value_tails(&ir.exprs, value, &mut carried);
+        if !ir.expr_diverges_by(value, &|_, _| false) {
+            carried.push(through_blocks(&ir.exprs, value));
+        }
     }
-    carried.retain(|&tail| !ir.expr_diverges_by(tail, &|_, _| false));
-    let constructed = !carried.is_empty()
-        && carried.iter().all(|&tail| {
+    let mut merged = Vec::new();
+    for &value in &carried {
+        value_tails(&ir.exprs, value, &mut merged);
+    }
+    merged.retain(|&tail| !ir.expr_diverges_by(tail, &|_, _| false));
+    let constructed = !merged.is_empty()
+        && merged.iter().all(|&tail| {
             matches!(&ir.exprs[through_coercions(ir, tail) as usize], IrExpr::Call { callee, .. }
                 if matches!(&**callee, Callee::Static { owner, name, .. }
                     if *owner == value_class && name == "constructor-impl"))

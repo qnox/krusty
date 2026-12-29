@@ -32,11 +32,32 @@ fun elvisLocal(count: Count?): String {
 fun argument(c: Boolean, count: Count?): String =
     shown(if (c) Count(12) else Count(13)) + shown(count ?: Count(14))
 
+// A nested conditional is boxed where it has merged, not in each of its own branches.
+fun nestedIf(n: Int): Count? = if (n > 0) (if (n == 1) Count(17) else Count(18)) else Count(19)
+
+fun nestedThrow(n: Int): String {
+    val got: Count? =
+        if (n > 0) (if (n == 1) Count(20) else throw RuntimeException("x")) else Count(21)
+    return shown(got)
+}
+
+fun nestedWhen(n: Int): Count? = when {
+    n > 0 -> when (n) {
+        1 -> Count(22)
+        else -> Count(23)
+    }
+    else -> Count(24)
+}
+
+fun nested(): String =
+    "${nestedIf(1)};${nestedIf(2)};${nestedThrow(1)};${nestedWhen(2)};${nestedWhen(0)}"
+
 fun box(): String {
     val got = "${returnedIf(true)};${returnedWhen(1)};${returnedTry()};${local(true)};" +
-        "${elvisReturned(null)};${elvisNullable(Count(15))};${argument(false, null)}"
+        "${elvisReturned(null)};${elvisNullable(Count(15))};${argument(false, null)};${nested()}"
     val expected = "Count(raw=1);Count(raw=3);Count(raw=5);Count(raw=7);" +
-        "Count(raw=9);Count(raw=15);Count(raw=13)Count(raw=14)"
+        "Count(raw=9);Count(raw=15);Count(raw=13)Count(raw=14);" +
+        "Count(raw=17);Count(raw=18);Count(raw=20);Count(raw=23);Count(raw=24)"
     if (got != expected) return got
     val hashed = elvisLocal(Count(16))
     return if (hashed == "16Count(raw=16)") "OK" else hashed
