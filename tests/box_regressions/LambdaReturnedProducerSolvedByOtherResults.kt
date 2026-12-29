@@ -20,6 +20,11 @@ fun box(): String {
         if (flag) return@x listOf("OK")
         none()
     }
+    // The producer keeps its own classifier: the result is `List<String>`, not `MutableList<String>`.
+    val widened = x@{
+        if (flag) return@x none()
+        mutableListOf("OK")
+    }
     val asArgument = invoke(x@{
         if (flag) return@x listOf("OK")
         none<String>()
@@ -29,5 +34,7 @@ fun box(): String {
     val lateResult: List<String> = late()
     val tailResult: List<String> = tail()
     if (lateResult != listOf("OK") || tailResult != listOf("OK")) return "fail late"
+    val widenedResult: List<String> = widened()
+    if (widenedResult != listOf<String>()) return "fail widened"
     return if (asArgument == listOf("OK")) "OK" else "fail argument"
 }
