@@ -682,10 +682,14 @@ impl Parser<'_> {
                 );
             }
             let operand = self.parse_bp(BP_PREFIX);
-            let end = self.file.expr_spans[operand.0 as usize];
+            // The operation ends where its operand is written to end: a parenthesized operand
+            // keeps no node, so its closing parenthesis is the last token consumed.
+            let end = self.file.expr_spans[operand.0 as usize]
+                .hi
+                .max(self.t[self.i.saturating_sub(1)].span.hi);
             return self
                 .file
-                .add_expr(Expr::Unary { op, operand }, Span::new(start.lo, end.hi));
+                .add_expr(Expr::Unary { op, operand }, Span::new(start.lo, end));
         }
         // Prefix `++target` / `--target` as a value (the new value). Statement position is intercepted
         // in `parse_stmt` before reaching here, so this fires only when used as a value.
