@@ -3979,10 +3979,8 @@ compiler/testData/diagnostics/tests/platformTypes/methodCall/flexibilityThroughT
 compiler/testData/diagnostics/tests/platformTypes/methodCall/multipleExactBoundsNullable.kt
 compiler/testData/diagnostics/tests/platformTypes/noAnnotationInClassPath.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/methodTypeParameter.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/noInheritanceReturnType.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/onTypeProjection.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/substitutionInSuperType.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/supplier.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/arithmetic.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/array.kt
