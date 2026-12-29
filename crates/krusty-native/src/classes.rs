@@ -508,6 +508,19 @@ pub(super) fn module_plan(
     )
 }
 
+/// Whether the runtime owns `superclass`, a base no file lays out.
+fn runtime_owns_base(superclass: TypeName) -> bool {
+    superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+}
+
+/// Whether a class of `ir` extends a class no unit has laid out yet: the unit's tables wait for the
+/// unit that lays that class out.
+pub(super) fn extends_a_class_not_laid_out(ir: &IrFile, laid_out: &LaidOutClasses) -> bool {
+    class_tables::extends_a_class_not_laid_out(&runtime_owns_base, ir, &|superclass| {
+        laid_out.get(superclass).is_some()
+    })
+}
+
 /// How Native carries values, as the shared tables ask it.
 struct NativeRepresentation<'v> {
     values: &'v ValueClassInventory,
@@ -520,7 +533,7 @@ impl Representation for NativeRepresentation<'_> {
     }
 
     fn owns_base(&self, superclass: TypeName) -> bool {
-        superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+        runtime_owns_base(superclass)
     }
 
     fn runtime_exception_base(&self, superclass: TypeName) -> bool {

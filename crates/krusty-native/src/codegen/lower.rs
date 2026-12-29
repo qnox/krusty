@@ -47,7 +47,7 @@ mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 pub use declared_capabilities::ProgramDeclarations;
-use extended_classes::extended_elsewhere;
+pub(super) use extended_classes::extended_elsewhere;
 mod associated_objects;
 mod atomic_accesses;
 mod functions;
@@ -82,6 +82,7 @@ mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
+mod value_classes;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
@@ -237,7 +238,19 @@ pub struct FileInput<'a> {
     /// The classes earlier files of the source module laid out, which a class of this file may
     /// extend.
     pub laid_out: &'a LaidOutClasses,
+    /// The layouts, slots and interface numbers of this file's classes, planned once before any
+    /// unit it selects was lowered.
+    pub class_model: ClassModel,
+    /// What each class a later file extends publishes by declaration identity, from the plan.
+    pub class_slots: HashMap<
+        krusty::ir::ClassId,
+        krusty::backend::class_tables::module_slots::PublishedClassSlots,
+    >,
+    /// The classes of this file another file of the module extends.
+    pub extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
 }
+
+pub(in crate::codegen) use module_abi::planned_class_slots;
 
 pub fn lower_file(
     input: FileInput<'_>,
@@ -272,25 +285,13 @@ pub fn lower_file(
         slot_plan,
         module_facts,
         laid_out,
+        class_model,
+        class_slots,
+        extended,
     } = input;
     if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
         program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
     }
-    let class_model = model::build(
-        ir,
-        value_classes,
-        slot_plan,
-        &mut dependency_interface_numbers.extended,
-        laid_out,
-        callables,
-    )?;
-    let extended = extended_elsewhere(
-        ir,
-        unit_kind,
-        module_facts,
-        classifiers,
-        dependency_signatures,
-    )?;
     let exported = module_abi::exported_classes(&class_model, &extended);
     // Another file calls a default-argument entry by the one symbol its identity names.
     if let Some(declaration) = ir.default_entries.keys().find(|&&declaration| {
@@ -345,6 +346,7 @@ pub fn lower_file(
         module_facts,
         laid_out,
         extended,
+        class_slots,
         exported,
         class_descriptors: Vec::new(),
         value_boxes: Vec::new(),
@@ -529,6 +531,11 @@ struct FileLowering<'a> {
     value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
     /// The classes of this file another file of the module extends.
     extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
+    /// What each class of `extended` publishes by declaration identity, as the plan numbered it.
+    class_slots: HashMap<
+        krusty::ir::ClassId,
+        krusty::backend::class_tables::module_slots::PublishedClassSlots,
+    >,
     /// The classes of `extended` and their superclasses here, whose table entries another file
     /// links by symbol.
     exported: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
