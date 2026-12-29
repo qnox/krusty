@@ -16,9 +16,7 @@ use super::{
 };
 use crate::collection_override_signatures::OverrideSignature;
 use crate::override_results::OverrideResults;
-use crate::read_only_collection_stubs::star_projected;
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
-use krusty::jvm::mapped_builtin_declarations::CollectionSignaturePolicy;
 use krusty::types::Ty;
 
 const NOT_NULL: &str = "Lorg/jetbrains/annotations/NotNull;";
@@ -530,16 +528,29 @@ pub(super) fn placed_declared_method_signature(
     function: u32,
     is_holder: bool,
 ) -> Option<String> {
-    let declaration = &ir.functions[function as usize];
     // A value class's static replacement (`addAll-impl`) overrides nothing: kotlinc signs it as
-    // any member, its moved receiver first, and the policy shapes only the override it backs.
+    // any member, its moved receiver first, and the policy shapes only the override it backs. A
+    // `$DefaultImpls` holder's static overrides nothing either.
     let policy = override_results
         .collection_signatures
         .policy(function)
-        .filter(|_| !ir.jvm_value_class_receiver_impls.contains(&function));
+        .filter(|_| !is_holder && !ir.jvm_value_class_receiver_impls.contains(&function));
     if let Some(policy) = policy {
         return collection_override_signature(formatter, ir, function, policy);
     }
+    declared_types_signature(formatter, ir, override_results, function, is_holder)
+}
+
+/// The signature of `function`'s own declared types, which a static that only forwards to the
+/// member writes: it overrides nothing, so no collection declaration's policy shapes it.
+pub(super) fn declared_types_signature(
+    formatter: &JvmSignatureFormatter<'_>,
+    ir: &IrFile,
+    override_results: &OverrideResults,
+    function: u32,
+    is_holder: bool,
+) -> Option<String> {
+    let declaration = &ir.functions[function as usize];
     // The unboxed shape decides whether a signature is needed at all; boxing a primitive result
     // never adds generic structure.
     method_signature(formatter, ir, function, declaration)?;
@@ -667,20 +678,10 @@ fn policy_signature(
     result: Ty,
     policy: OverrideSignature,
 ) -> Option<String> {
-    match policy {
-        OverrideSignature::Policy(CollectionSignaturePolicy::ErasedCollectionParameter(index)) => {
-            let parameter = &mut parameters[usize::from(index)];
-            *parameter = star_projected(*parameter);
-            formatter.method_positions(&parameters, &result)
-        }
-        OverrideSignature::Policy(CollectionSignaturePolicy::DeclarationSiteWildcards) => {
-            formatter.method_positions_with_declaration_site_wildcards(&parameters, &result)
-        }
-        OverrideSignature::ErasedCheckedParameters(checked) => {
-            for &index in checked {
-                parameters[usize::from(index)] = Ty::nullable(Ty::obj("kotlin/Any"));
-            }
-            formatter.method_positions(&parameters, &result)
-        }
+    policy.shape_parameters(&mut parameters, true);
+    if policy.writes_declaration_site_wildcards() {
+        formatter.method_positions_with_declaration_site_wildcards(&parameters, &result)
+    } else {
+        formatter.method_positions(&parameters, &result)
     }
 }

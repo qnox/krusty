@@ -340,11 +340,27 @@ fn forwarder(
         (!default.suspend).then_some(&default.applied_result),
         result,
     );
+    // The forwarder overrides what the inherited member does, under the same signature policy.
+    let mut params = params;
+    let mut wildcards = Wildcards::Declared;
+    if let Some(policy) = override_results
+        .collection_signatures
+        .inherited_policy(default)
+    {
+        policy.shape_parameters(&mut params, param_tys == jvm_tys(&default.parameters));
+        if policy.writes_declaration_site_wildcards() {
+            wildcards = Wildcards::Generic;
+        }
+    }
     let signature = forwarder_signature(
         formatter,
         class_type_params,
         &default.type_parameters,
-        (&params, result),
+        SignedShape {
+            params: &params,
+            result,
+            wildcards,
+        },
         (&param_tys, ret),
         default.suspend,
         default.vararg,
@@ -446,15 +462,27 @@ fn is_value_class(ir: &IrFile, ty: Ty) -> bool {
 ///
 /// The member's own type parameters are declared ahead of the parameter list with their bounds as
 /// the class's applied supertype substitutes them (`<T::Ljava/lang/Comparable<-TT;>;>`).
+/// The semantic types a forwarder's signature names, and how their variance is written.
+pub(super) struct SignedShape<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) result: Ty,
+    pub(super) wildcards: Wildcards,
+}
+
 pub(super) fn forwarder_signature(
     formatter: &JvmSignatureFormatter<'_>,
     class_type_params: &[String],
     type_parameters: &[krusty::fir::InheritedTypeParameter],
-    (semantic_params, semantic_ret): (&[Ty], Ty),
+    signed: SignedShape<'_>,
     (param_tys, ret): (&[Ty], Ty),
     suspend: bool,
     vararg: bool,
 ) -> Option<ForwarderSignature> {
+    let SignedShape {
+        params: semantic_params,
+        result: semantic_ret,
+        wildcards,
+    } = signed;
     let known = class_type_params
         .iter()
         .cloned()
@@ -502,7 +530,7 @@ pub(super) fn forwarder_signature(
         let formatted = if vararg_index == Some(index) {
             formatter.vararg_element_ty(parameter, Wildcards::Declared)?
         } else {
-            formatter.method_ty(parameter, Wildcards::Declared)?
+            formatter.method_ty(parameter, wildcards)?
         };
         parameters.push_str(&formatted);
     }

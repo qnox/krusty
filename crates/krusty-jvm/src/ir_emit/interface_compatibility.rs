@@ -73,7 +73,11 @@ pub(super) fn emit_inherited_default_surface(
             &formatter,
             &interface_type_params,
             &default.type_parameters,
-            (&semantic_params, semantic_ret),
+            super::inherited_default_forwarders::SignedShape {
+                params: &semantic_params,
+                result: semantic_ret,
+                wildcards: super::signature_formatter::Wildcards::Declared,
+            },
             (&param_tys, physical_ret),
             default.suspend,
             default.vararg,
@@ -341,7 +345,14 @@ pub(super) fn emit_own_member_forward(
         signature_formatter,
         ir,
         c.fq_name,
-        declared_method_signature(signature_formatter, ir, env.override_results, fid).as_deref(),
+        super::override_result_emission::declared_types_signature(
+            signature_formatter,
+            ir,
+            env.override_results,
+            fid,
+            false,
+        )
+        .as_deref(),
         &member_desc,
     );
     let mut nullability = super::override_result_emission::declared_nullability(ir, env, fid);
