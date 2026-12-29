@@ -11154,6 +11154,19 @@ impl<'a> Checker<'a> {
                                         ty_mentions_param(result, &expected_only_formals)
                                     });
                             let has_receiver = sig.lambda_recv.get(pi).copied().unwrap_or(false);
+                            // The declaration spells the lambda's result as one of the callee's
+                            // type variables, solved (or given explicitly) after the body is typed.
+                            if sig.generic_sig.as_ref().is_some_and(|generic| {
+                                declared_parameter
+                                    .and_then(Ty::fun_ret)
+                                    .is_some_and(|result| {
+                                        ty_mentions_param(result, &generic.formals)
+                                    })
+                            }) {
+                                if let Expr::Lambda { body, .. } = self.file.expr(a) {
+                                    self.variable_result_bodies.insert(*body);
+                                }
+                            }
                             let checked =
                                 self.with_argument_lambda(a, sig.inlines_lambda_for(pi), |c| {
                                     if fixed_expected_return {
@@ -22918,6 +22931,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         allow_lambda_mutation: false,
         inline_access: inline_access::InlineAccessState::default(),
         argument_lambda_inlining: HashMap::default(),
+        variable_result_bodies: HashSet::default(),
         delegate_receiver_expectation: None,
         symbolic_signature_inference: false,
         postponed_call_constraints: Vec::new(),
@@ -24902,6 +24916,8 @@ struct Checker<'a> {
     /// here was taken by no selected parameter, so its body runs in a frame of its own. Recorded where an argument
     /// is checked against its parameter, and read when the lambda's return scope opens.
     argument_lambda_inlining: HashMap<ExprId, bool>,
+    /// Lambda bodies whose declared result is a type variable of the call they are passed to.
+    variable_result_bodies: HashSet<ExprId>,
     /// The delegate being re-checked under its `getValue` receiver type, which fixes its lambda's result.
     delegate_receiver_expectation: Option<ExprId>,
     /// Enables symbolic generic substitution while inferring declaration signatures. Ordinary checking
@@ -35211,6 +35227,12 @@ impl<'a> Checker<'a> {
         }
         self.argument_lambda_inlining
             .insert(arg, expectation.inlined);
+        if let Expr::Lambda { body, .. } = self.file.expr(arg) {
+            let body = *body;
+            if expectation.result_is_variable {
+                self.variable_result_bodies.insert(body);
+            }
+        }
         // The declared result decides the body's POSITION, not just its type: a `Unit` result puts
         // the last expression in statement position, so a trailing `when` with no `else` is legal
         // there. Dropping it made every builder block reject the `when` a Kotlin DSL is written
