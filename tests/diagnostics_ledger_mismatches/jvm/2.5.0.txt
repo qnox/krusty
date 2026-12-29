@@ -4822,7 +4822,6 @@ compiler/testData/diagnostics/tests/strictEquals/enabled/wrongElementsAnnotated.
 compiler/testData/diagnostics/tests/substitutions/kt4887.kt
 compiler/testData/diagnostics/tests/subtyping/extFunctionTypeAsSuperType.kt
 compiler/testData/diagnostics/tests/subtyping/findClosestCorrespondingSupertype.kt
-compiler/testData/diagnostics/tests/subtyping/kFunctionalCST.kt
 compiler/testData/diagnostics/tests/subtyping/kt3159.kt
 compiler/testData/diagnostics/tests/subtyping/localClasses.kt
 compiler/testData/diagnostics/tests/subtyping/nestedLocalClasses.kt
