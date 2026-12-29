@@ -413,11 +413,6 @@ pub(super) struct FunctionalArgumentExpectation {
     /// The result is only bounded by the call's expected type: its variable was solved by that
     /// bound alone, so the body sees it as a hint and the call keeps the variable open.
     pub(super) result_bounded: bool,
-    /// The declaration's own result is one of the callee's type variables (`() -> R`). Inference
-    /// solves it with the call, so the body's tail is typed on its own and converted to the
-    /// solution once; a result the declaration spells (`(MatchResult) -> CharSequence`) is the
-    /// expected type the tail is checked against.
-    pub(super) result_is_variable: bool,
 }
 
 impl FunctionalArgumentExpectation {
@@ -487,7 +482,6 @@ pub(super) fn functional_argument_expectation(
                     inlined,
                     callee_formals,
                     result_bounded: false,
-                    result_is_variable: false,
                 })
             }
             _ if has_receiver => {
@@ -524,7 +518,6 @@ pub(super) fn functional_argument_expectation(
                     inlined,
                     callee_formals,
                     result_bounded: false,
-                    result_is_variable: false,
                 })
             }
             _ => {
@@ -541,7 +534,6 @@ pub(super) fn functional_argument_expectation(
                         inlined,
                         callee_formals,
                         result_bounded: false,
-                        result_is_variable: false,
                     });
                 }
                 let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, target)?;
@@ -562,7 +554,6 @@ pub(super) fn functional_argument_expectation(
                     inlined,
                     callee_formals,
                     result_bounded: false,
-                    result_is_variable: false,
                 })
             }
         }
@@ -627,7 +618,6 @@ mod tests {
                 .map(|formal| crate::types::TyParamName::new(formal))
                 .collect(),
             result_bounded: false,
-            result_is_variable: false,
         }
     }
 

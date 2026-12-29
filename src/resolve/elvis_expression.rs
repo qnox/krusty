@@ -49,7 +49,6 @@ impl Checker<'_> {
                 }
             }
             let rt = match conditional_expected {
-                Some(ty) if declared => self.expr_declared(&rhs_scope, rhs, ty),
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
                 // The left operand is only a lower bound of the result: its non-null type hints at
                 // what the fallback leaves open. The bottom type contributes no constraint, so
@@ -162,21 +161,7 @@ impl Checker<'_> {
                 result,
                 [(lhs, lt), (rhs, rt)],
             );
-            // An expectation that reaches the elvis types it, so each operand converts to that
-            // type where it produces the value.
-            match fixed {
-                Some(wide)
-                    if result != wide
-                        && !result.is_nullable()
-                        && !wide.is_nullable()
-                        && result.is_reference()
-                        && matches!(wide.kind(), TyKind::Obj(..))
-                        && self.receiver_is_assignable(result, wide) =>
-                {
-                    wide
-                }
-                _ => result,
-            }
+            result
         };
         self.set(e, t)
     }

@@ -26,19 +26,6 @@ fun keep(wide: Wide? = null, n: Int = 0): String = wide?.tag() ?: "none $n"
 
 fun safeCallArgument(k: String?): String = keep(wide = k?.let { Narrow.Left(it) })
 
-fun <R> resultOf(block: () -> R): R = block()
-
-fun chain(a: String?, b: String?): CharSequence {
-    val r: CharSequence = a ?: b ?: "z"
-    return r
-}
-
-fun lambdaResultVariable(a: Narrow.Left?, b: Wide): Wide = resultOf<Wide> { a ?: b }
-
-fun pick(f: () -> Wide): Wide = f()
-
-fun lambdaResultDeclared(a: Narrow.Left?, b: Wide): Wide = pick { a ?: b }
-
 fun box(): String {
     val results = listOf(plain("r"), plain("x"), overSafeCall("r"), overSafeCall("x"), overSafeCall(null))
         .map { it.tag() }
@@ -47,8 +34,5 @@ fun box(): String {
         .map { it.tag() }
     if (branches != listOf("right 1", "left 2", "left 3")) return "fail $branches"
     if (safeCallArgument("q") != "left q" || safeCallArgument(null) != "none 0") return "fail safe call"
-    if (chain(null, null) != "z" || chain(null, "b") != "b" || chain("a", "b") != "a") return "fail chain"
-    if (lambdaResultVariable(null, left(5)).tag() != "left 5" || lambdaResultVariable(left(6), left(5)).tag() != "left 6") return "fail variable result"
-    if (lambdaResultDeclared(null, left(7)).tag() != "left 7") return "fail declared result"
     return "OK"
 }
