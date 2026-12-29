@@ -45,6 +45,9 @@ pub(super) struct LibraryMemberDeclaration<'a> {
 pub(super) struct BuiltinMembers {
     members: Vec<Member>,
     builders: BuilderMembers,
+    /// The struct of the runtime `ClassCastException`, declared once a member compares its
+    /// receiver with an argument it must first read as the receiver's own class.
+    class_cast: Option<u32>,
 }
 
 /// What the runtime's `StringBuilder` (`super::string_builders`) does for the library members a
@@ -211,6 +214,29 @@ impl Runtime {
                 }
             }
         }
+        if self.builtin_members.class_cast.is_none()
+            && implementations.iter().any(|implementation| {
+                implementation
+                    .declaration
+                    .as_ref()
+                    .is_some_and(|declaration| {
+                        matches!(
+                            declaration.operation,
+                            Some(
+                                BackendCompilerIntrinsic::PrimitiveCompare
+                                    | BackendCompilerIntrinsic::UnsignedCompare { .. }
+                                    | BackendCompilerIntrinsic::StringCompare
+                            )
+                        )
+                    })
+            })
+        {
+            self.builtin_members.class_cast = Some(self.exception_class(
+                module,
+                classifiers,
+                RuntimeExceptionKind::ClassCast.classifier(),
+            )?);
+        }
         if let Some(operation) = string {
             if matches!(operation, Operation::StringSubSequence) {
                 self.string_sub_sequence(module, classifiers)?;
@@ -314,6 +340,24 @@ impl Runtime {
             .implement(form.class, member, function)
     }
 
+    /// Throw the runtime `ClassCastException` unless the member's argument (local 1) is a `class`,
+    /// as the bridge of `Comparable<T>.compareTo` casts its argument to the receiver's class.
+    /// Leaves the stack as it found it.
+    fn guard_argument_class(&mut self, code: &mut Code, class: HeapType) -> Result<(), String> {
+        let failure = self
+            .builtin_members
+            .class_cast
+            .ok_or("a comparison implemented before its `ClassCastException`")?;
+        code.local_get(1)
+            .ref_test(false, class)
+            .op(super::runtime::EQZ32)
+            .if_(BlockType::Empty);
+        self.exceptions
+            .construct_class(code, failure, None, self.string)?;
+        code.throw(self.exceptions.tag).end();
+        Ok(())
+    }
+
     /// A function carried as `member` is that reads its receiver as `receiver` holds it and
     /// performs `operation` on it and the member's other parameters.
     fn define_implementation(
@@ -332,6 +376,7 @@ impl Runtime {
                     .ok_or_else(|| format!("an order of boxed `{:?}`", form.boxed))?;
                 // The receiver's and the argument's keys, each read out of its box.
                 let (left, right) = (2, 3);
+                self.guard_argument_class(&mut code, HeapType::Concrete(form.structure()))?;
                 form.emit_unbox(&mut code);
                 builtin_order::store_order_key(&mut code, &self.hashing, form.boxed, left);
                 code.local_get(1);
@@ -343,6 +388,7 @@ impl Runtime {
             (Receiver::Box(form), Operation::UnsignedCompare(key)) => {
                 let (left, right) = (2, 3);
                 let boxed = form.boxed.canonical_semantic();
+                self.guard_argument_class(&mut code, HeapType::Concrete(form.structure()))?;
                 form.emit_unbox(&mut code);
                 numeric_conversions::fit(&mut code, boxed, boxed);
                 code.local_set(left).local_get(1);
@@ -354,6 +400,7 @@ impl Runtime {
             }
             (Receiver::String, Operation::StringCompare) => {
                 let compare = self.string_compare(module);
+                self.guard_argument_class(&mut code, HeapType::Concrete(self.string))?;
                 code.ref_cast(false, HeapType::Concrete(self.string))
                     .local_get(1)
                     .ref_cast(false, HeapType::Concrete(self.string))
