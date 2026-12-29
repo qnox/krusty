@@ -312,7 +312,7 @@ impl Emitter<'_> {
     /// invariant. A constant operand is fused like any other: kotlinc's `jumpIfFalse(false)` is a
     /// `goto`, so `a > 0 && false` jumps both ways to the shared `iconst_0` and the method passes
     /// leave `ifle L; L: iconst_0`, not an ordinary `when`'s two materialized branches.
-    fn short_circuit_operands(
+    pub(super) fn short_circuit_operands(
         &self,
         expression: u32,
     ) -> Option<(u32, u32, krusty::ir::IrShortCircuitKind)> {
