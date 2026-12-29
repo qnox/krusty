@@ -600,7 +600,7 @@ impl Checker<'_> {
         // written parameter: the parser gives it a single synthetic name and destructures it in the
         // body.
         let postponed = provider_postponed_shape(
-            &candidate,
+            candidate,
             &semantic,
             &binds,
             bounded_formals,
