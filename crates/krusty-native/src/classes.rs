@@ -225,11 +225,16 @@ pub(super) struct ExternalBase {
 const THROWABLE_MESSAGE_OFFSET: u32 = HEADER_SIZE;
 pub(super) const THROWABLE_CAUSE_OFFSET: u32 = HEADER_SIZE + 8;
 pub(super) const THROWABLE_SUPPRESSED_OFFSET: u32 = HEADER_SIZE + 16;
-const THROWABLE_FIELDS_END: u32 = HEADER_SIZE + 24;
+/// The `NativePtrArray` of return addresses captured at construction (`stackTrace`).
+pub(super) const THROWABLE_STACK_TRACE_OFFSET: u32 = HEADER_SIZE + 24;
+const THROWABLE_STACK_FRAMES_OFFSET: u32 = HEADER_SIZE + 32;
+const THROWABLE_FIELDS_END: u32 = HEADER_SIZE + 40;
 const THROWABLE_REFERENCE_OFFSETS: &[u32] = &[
     THROWABLE_MESSAGE_OFFSET,
     THROWABLE_CAUSE_OFFSET,
     THROWABLE_SUPPRESSED_OFFSET,
+    THROWABLE_STACK_TRACE_OFFSET,
+    THROWABLE_STACK_FRAMES_OFFSET,
 ];
 
 /// The base `superclass` names, when it is one the runtime owns rather than one this file declares.
@@ -521,6 +526,19 @@ pub(super) fn local_dependency_plan(
         .map(|classes| module_plan(&classes, values, declarations, classifiers, laid_out))
 }
 
+/// Whether the runtime owns `superclass`, a base no file lays out.
+fn runtime_owns_base(superclass: TypeName) -> bool {
+    superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+}
+
+/// Whether a class of `ir` extends a class no unit has laid out yet: the unit's tables wait for the
+/// unit that lays that class out.
+pub(super) fn extends_a_class_not_laid_out(ir: &IrFile, laid_out: &LaidOutClasses) -> bool {
+    class_tables::extends_a_class_not_laid_out(&runtime_owns_base, ir, &|superclass| {
+        laid_out.get(superclass).is_some()
+    })
+}
+
 /// How Native carries values, as the shared tables ask it.
 struct NativeRepresentation<'v> {
     values: &'v ValueClassInventory,
@@ -533,7 +551,7 @@ impl Representation for NativeRepresentation<'_> {
     }
 
     fn owns_base(&self, superclass: TypeName) -> bool {
-        superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+        runtime_owns_base(superclass)
     }
 
     fn runtime_exception_base(&self, superclass: TypeName) -> bool {

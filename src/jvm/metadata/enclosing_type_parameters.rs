@@ -15,7 +15,7 @@ pub(super) fn is_inner(class_flags: u64) -> bool {
 }
 
 /// One type parameter a declaration may address by its metadata id.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct ScopedTypeParameter {
     pub id: u64,
     pub name: String,
@@ -24,7 +24,7 @@ pub struct ScopedTypeParameter {
 
 /// A classfile's packed `@Metadata` (`d1`, `d2`, `k`, `pn`), kept for an inner class whose
 /// declarations decode completely only once its outer class's scope is known.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RawMetadata {
     pub d1: Vec<String>,
     pub d2: Vec<String>,

@@ -613,6 +613,16 @@ pub fn is_declared_in_executable_code(ir: &IrFile, id: ClassId) -> bool {
         || ir.specialized_anonymous_classes.contains_key(&id)
 }
 
+/// Whether a class of `ir` extends a class that no unit has laid out yet and `ir` does not declare:
+/// its tables cannot be built until the unit that lays that class out has been lowered.
+pub fn extends_a_class_not_laid_out(
+    owns_base: &dyn Fn(TypeName) -> bool,
+    ir: &IrFile,
+    laid_out: &dyn Fn(TypeName) -> bool,
+) -> bool {
+    hierarchy::first_undeclared_superclass(owns_base, ir, laid_out).is_some()
+}
+
 /// The superclasses of `ir`'s classes that no class of `ir` declares and another file laid out.
 fn laid_out_superclasses(
     ir: &IrFile,

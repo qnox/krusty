@@ -50,6 +50,7 @@ impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
         let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
+        let arg = self.scalar_operand(arg, target);
         let Some(value) = self.expression(arg)? else {
             // `Unit` is a value in Kotlin, and a position that wants a reference wants that value:
             // `val u: Any = Unit`, an argument of type `Any?`, a `Unit`-returning lambda's result.
@@ -64,6 +65,25 @@ impl BodyLowering<'_, '_, '_> {
         }
         let source = self.physical_type(arg);
         self.convert(value, source, target)
+    }
+
+    /// An argument evaluated once, at its own type, for a call whose arms each convert it from
+    /// there. `Unit` is a value in Kotlin, so an argument of that type is the `Unit` instance
+    /// whether or not evaluating it left anything behind. `None` once evaluation has left.
+    pub(super) fn operand(&mut self, arg: u32) -> Result<Option<(Value, Option<Ty>)>, Unsupported> {
+        let value = self.expression(arg)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let source = self.physical_type(arg);
+        match value {
+            Some(value) if source.is_none_or(|ty| self.carrier(ty) != Carrier::Void) => {
+                Ok(Some((value, source)))
+            }
+            _ => Ok(self
+                .runtime_call("kt_unit", &[], any(), &[])?
+                .map(|unit| (unit, Some(any())))),
+        }
     }
 
     /// The reference beneath a smart cast to a primitive, when `target` is a reference again.
@@ -598,6 +618,9 @@ impl BodyLowering<'_, '_, '_> {
                 Ok(Some(self.resize(value, from, signed, to)))
             }
             (Some(_), Carrier::Void) => Ok(None),
+            // `Unit` is a value in Kotlin: where a reference is wanted it is the program's one
+            // instance, whatever the expression that evaluated to it left behind.
+            (Some(Carrier::Void), Carrier::Ref) => self.runtime_call("kt_unit", &[], any(), &[]),
             (Some(Carrier::Void), _) => Err("a coercion from `Unit`".into()),
         }
     }

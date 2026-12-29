@@ -12,5 +12,6 @@ pub use identity::{
 pub use module::{
     BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
     ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr,
-    ParameterIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    ParameterIr, PropertyIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr,
+    WhenOrigin,
 };

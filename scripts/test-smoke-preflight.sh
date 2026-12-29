@@ -9,7 +9,8 @@ while IFS= read -r variable; do
 done < <(git rev-parse --local-env-vars)
 
 # The cases set what they read; a caller's own settings must not answer for them.
-unset KRUSTY_NODE JAVA_HOME KRUSTY_REF_JAVA_HOME KRUSTY_SURVEY_JDK_MODULES
+unset KRUSTY_NODE JAVA_HOME KRUSTY_REF_JAVA_HOME KRUSTY_SURVEY_JDK_MODULES \
+  KRUSTY_KOTLINC KRUSTY_KOTLIN_NATIVE
 
 scripts="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)
@@ -68,6 +69,32 @@ grep -q 'JAVA_HOME is not set' "$fixture/output" || fail "the missing JDK is exp
 : >"$fixture/jdk/lib/modules"
 JAVA_HOME="$fixture/jdk" PATH="$fixture/bin" preflight "$fixture" require_smoke_tools jvm ||
   fail "a machine with every tool and a JDK passes"
+
+# A download that fails stops the run and is named; a set variable is kept and nothing is fetched.
+status=0
+preflight "$fixture" require_provisioned KRUSTY_KOTLIN_NATIVE false || status=$?
+[ "$status" = 2 ] || fail "a failed provision stops the run: got $status"
+grep -q "could not provision KRUSTY_KOTLIN_NATIVE" "$fixture/output" || fail "it names what is missing"
+status=0
+preflight "$fixture" require_provisioned KRUSTY_KOTLIN_NATIVE true || status=$?
+[ "$status" = 2 ] || fail "a provision that prints nothing stops the run: got $status"
+KRUSTY_KOTLIN_NATIVE=mine preflight "$fixture" require_provisioned KRUSTY_KOTLIN_NATIVE false ||
+  fail "a set variable is not provisioned again"
+preflight "$fixture" eval 'require_provisioned KRUSTY_KOTLINC echo fetched; bash -c "echo \$KRUSTY_KOTLINC"'
+grep -qx fetched "$fixture/output" || fail "what was provisioned is exported"
+
+# The provisioned JDK homes are exported; a failed download stops the run.
+mkdir -p "$fixture/repo/scripts"
+printf '#!/usr/bin/env bash\nfor n in "$@"; do echo "KRUSTY_JDK_${n}_HOME=/jdks/$n"; done\n' \
+  >"$fixture/repo/scripts/provision-jdks.sh"
+chmod +x "$fixture/repo/scripts/provision-jdks.sh"
+preflight "$fixture/repo" eval 'provision_smoke_jdks; bash -c "echo \$KRUSTY_JDK_25_HOME"' ||
+  fail "provisioned JDKs are accepted"
+grep -qx /jdks/25 "$fixture/output" || fail "the JDK homes are exported"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$fixture/repo/scripts/provision-jdks.sh"
+status=0
+preflight "$fixture/repo" provision_smoke_jdks || status=$?
+[ "$status" = 2 ] || fail "a failed JDK download stops the run: got $status"
 
 if ((failures)); then
   echo "$failures smoke-preflight check(s) failed" >&2
