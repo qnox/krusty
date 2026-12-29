@@ -23,8 +23,9 @@ impl crate::parser::Parser<'_> {
 
     /// Whether the token after a `return` and its label closes the return without a value. This is
     /// kotlinc's `parseReturn`: a value only when it starts on the same line and the token can
-    /// start an expression. A closing bracket, a comma, or an `else` ends the expression around the
-    /// return: in `if (c) return else alternative` the `else` belongs to the `if`.
+    /// start an expression. A closing bracket, a comma, an `else`, a `when` entry's arrow or an
+    /// operator that cannot begin an expression ends the return: in `if (c) return else alternative`
+    /// the `else` belongs to the `if`, and the enclosing construct reports a token really out of place.
     fn at_return_value_end(&self) -> bool {
         self.at_eol_or_semicolon()
             || matches!(
@@ -33,7 +34,41 @@ impl crate::parser::Parser<'_> {
                     | TokenKind::RParen
                     | TokenKind::RBracket
                     | TokenKind::Comma
+                    | TokenKind::Colon
+                    | TokenKind::Dot
+                    | TokenKind::Eq
+                    | TokenKind::Star
+                    | TokenKind::Slash
+                    | TokenKind::Percent
+                    | TokenKind::EqEq
+                    | TokenKind::NotEq
+                    | TokenKind::RefEq
+                    | TokenKind::RefNe
+                    | TokenKind::Lt
+                    | TokenKind::LtEq
+                    | TokenKind::Gt
+                    | TokenKind::GtEq
+                    | TokenKind::Amp
+                    | TokenKind::AndAnd
+                    | TokenKind::OrOr
+                    | TokenKind::Arrow
+                    | TokenKind::DotDot
+                    | TokenKind::DotDotLt
+                    | TokenKind::PlusEq
+                    | TokenKind::MinusEq
+                    | TokenKind::StarEq
+                    | TokenKind::SlashEq
+                    | TokenKind::PercentEq
+                    | TokenKind::Question
                     | TokenKind::KwElse
+                    | TokenKind::KwIn
+                    | TokenKind::KwPackage
+                    | TokenKind::KwClass
+                    | TokenKind::KwVal
+                    | TokenKind::KwVar
+                    | TokenKind::TemplateEnd
+                    | TokenKind::StrChunk
+                    | TokenKind::Dollar
             )
     }
 
