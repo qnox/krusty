@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// Stable identity for a semantic receiver supplied by the checker's `this`-label stack rather
+/// than by a live lexical [`CheckerScope`] rung. The label index is preserved while a nested/local
+/// classifier is checked, whereas its nearest-first receiver depth changes when the new class adds
+/// its own `this`. Capture discovery snapshots use counts across exactly that nested check, so this
+/// identity follows the same runtime receiver without comparing its type, label spelling, or shifted
+/// depth. Real scope identities use an address in the first component and cannot collide with the
+/// reserved sentinel.
+pub(super) fn receiver_label_identity(index: usize) -> (usize, usize) {
+    (usize::MAX, index)
+}
+
 #[derive(Clone, Copy)]
 struct UnavailableDispatchReceiver {
     identity: (usize, usize),
@@ -218,6 +229,7 @@ fn complete_class_receivers(
                 current: receiver_depth == 0,
                 receiver_depth,
                 dsl_shadowed: false,
+                proven_present: false,
             },
         );
     }
@@ -282,6 +294,7 @@ impl Checker<'_> {
                 current: idx == top,
                 receiver_depth: label_depth,
                 dsl_shadowed: false,
+                proven_present: false,
             },
         }
     }
@@ -291,7 +304,12 @@ impl Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
     ) -> Vec<ImplicitReceiver> {
-        declared_receivers(self, scope)
+        let mut receivers = declared_receivers(self, scope);
+        for receiver in &mut receivers {
+            let path = NarrowPath::root_only(super::scope::PathRoot::Receiver(receiver.identity));
+            receiver.proven_present = self.lookup_path_narrowing(scope, &path).is_some();
+        }
+        receivers
     }
 
     pub(super) fn implicit_receiver_types(&self, scope: &CheckerScope<'_>) -> Vec<Ty> {
@@ -392,6 +410,7 @@ pub(super) fn declared_receivers(
                         coordinate
                     },
                     dsl_shadowed: false,
+                    proven_present: false,
                 }
             },
         )
@@ -441,6 +460,7 @@ pub(super) fn declared_receivers(
                         current: depth == 0,
                         receiver_depth: depth,
                         dsl_shadowed: false,
+                        proven_present: false,
                     },
                 );
             }
@@ -502,6 +522,7 @@ pub(super) fn declared_receivers(
                 current: false,
                 receiver_depth: usize::MAX,
                 dsl_shadowed: false,
+                proven_present: false,
             });
         }
     }
@@ -531,6 +552,7 @@ pub(super) fn declared_receivers(
                 current: false,
                 receiver_depth: usize::MAX,
                 dsl_shadowed: false,
+                proven_present: false,
             });
         }
     }
@@ -553,6 +575,7 @@ impl ImplicitReceiver {
             current: true,
             receiver_depth: 0,
             dsl_shadowed: false,
+            proven_present: false,
         }
     }
 }
@@ -661,6 +684,7 @@ impl Checker<'_> {
             },
         );
         self.record_dsl_scope_use(expression, receiver);
+        self.record_lambda_receiver_use(expression, &receiver);
         if record_use {
             self.mark_extension_receiver_used(expression, receiver);
         }
@@ -752,6 +776,7 @@ mod tests {
             current: receiver_depth == 0,
             receiver_depth,
             dsl_shadowed: false,
+            proven_present: false,
         }
     }
 

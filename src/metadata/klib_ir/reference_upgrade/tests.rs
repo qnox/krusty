@@ -487,11 +487,10 @@ fn a_block_that_is_not_a_plain_adapted_reference_keeps_its_serialized_form() {
 /// same parameter types forwarding them in the same order.
 #[test]
 fn an_upgraded_reference_forwards_arguments_like_the_serialized_rich_form() {
-    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").filter(|value| !value.is_empty())
-    else {
+    let Some(root) = crate::toolchain::environment_kotlin_native_distribution() else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
-            "KRUSTY_REQUIRE_KLIB is set but KRUSTY_KOTLIN_NATIVE is not"
+            "KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native distribution is provisioned"
         );
         return;
     };

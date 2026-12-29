@@ -32,6 +32,9 @@ pub struct ResolvedSuperCall {
     /// provider that publishes none leaves this unset.
     pub declared_params: Option<Box<[Ty]>>,
     pub ret: Ty,
+    /// The result carries kotlinc's `EnhancedNullability`: a Java result that the selected
+    /// declaration's overrides fix not-null, which a not-null boundary checks.
+    pub enhanced_result: bool,
     pub physical_ret: Ty,
     /// Empty for a source signature whose descriptor is derived from the semantic parameter types.
     pub descriptor: String,
@@ -81,6 +84,13 @@ impl ResolvedSuperCall {
         let source_member = member.source_member;
         let external_property = member.external_property_identity;
         let suspend = member.suspend();
+        let enhanced_result = member
+            .enhanced_result
+            .marks
+            .with_head(
+                member.call_sig.result_enhancement == crate::libraries::ResultEnhancement::NotNull,
+            )
+            .head();
         let overridden_declarations = member.overridden_declarations.clone();
         let vararg_index = member.call_sig.vararg_index;
         let physical_owner = member.owner?;
@@ -116,6 +126,7 @@ impl ResolvedSuperCall {
             physical_params: member.physical_params,
             declared_params: member.declared_params,
             ret: member.ret,
+            enhanced_result,
             physical_ret: member.physical_ret,
             descriptor: member.descriptor,
             interface,
@@ -164,6 +175,7 @@ impl ResolvedSuperCall {
             physical_params: callable.physical_params,
             declared_params: callable.declared_params,
             ret: callable.ret,
+            enhanced_result: callable.enhanced_result.marks.head(),
             physical_ret: callable.physical_ret,
             descriptor: callable.descriptor,
             interface,
@@ -197,16 +209,28 @@ impl Checker<'_> {
             // member extension, `scope.this_ty()` is the extension receiver (`fun D.foo()` sees
             // `D` as plain `this`), but `super<B>.m()` still dispatches through the containing
             // class. Use the same receiver-stack coordinate as an explicit `super@Class` spelling.
-            self.this_labels
+            // In the constructor arguments of an anonymous object that object does not exist
+            // yet: `super` there is the enclosing class's, as `this` is.
+            let mut classes = self
+                .this_labels
                 .iter()
-                .rposition(|(_, _, is_class, _)| *is_class)
-                .or_else(|| {
-                    scope.this_ty().and_then(|ty| {
-                        self.this_labels
-                            .iter()
-                            .rposition(|(_, candidate, _, _)| *candidate == ty)
-                    })
-                })?
+                .enumerate()
+                .rev()
+                .filter_map(|(index, (_, _, is_class, _))| is_class.then_some(index));
+            let nearest = classes.next();
+            // Each anonymous object under construction has its label pushed already: skip all of
+            // them, so nested constructor arguments reach the same enclosing class.
+            let constructing = self
+                .this_unavailable
+                .then(|| classes.nth(self.constructor_receiver_frames.len().max(1) - 1))
+                .flatten();
+            constructing.or(nearest).or_else(|| {
+                scope.this_ty().and_then(|ty| {
+                    self.this_labels
+                        .iter()
+                        .rposition(|(_, candidate, _, _)| *candidate == ty)
+                })
+            })?
         };
         Some(index)
     }

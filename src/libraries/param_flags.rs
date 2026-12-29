@@ -8,7 +8,7 @@
 use std::fmt;
 use std::ops::Deref;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ParamFlags(&'static [bool]);
 
 impl ParamFlags {

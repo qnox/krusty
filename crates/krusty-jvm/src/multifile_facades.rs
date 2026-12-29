@@ -244,9 +244,9 @@ fn forwarder(part: &str, method: &ClassMethod) -> Result<ClassMethod, String> {
     }
     node.nodes.push(Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: part.to_string(),
-        name: method.name.clone(),
-        desc: method.desc.clone(),
+        owner: part.into(),
+        name: method.name.as_str().into(),
+        desc: method.desc.as_str().into(),
         interface: false,
     }));
     node.nodes.push(Node::Insn(Insn::Op(if result == "V" {
