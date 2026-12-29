@@ -3,7 +3,7 @@
 use super::enclosing_capture_owners::CheckedClassCaptureSource;
 use super::*;
 use crate::ast::DeclId;
-use crate::fir::FirAnonymousSuperArgument;
+use crate::fir::{FirAnonymousSuperArgument, FirArrayElement};
 use crate::resolve::{AnonymousObjectCaptureSource, AnonymousObjectReceiverSource};
 
 #[derive(Clone)]
@@ -1173,7 +1173,11 @@ impl BodyFirChecker<'_> {
                 .is_some_and(|anchor| {
                     matches!(
                         anchor.kind,
-                        DeclarationKind::Function | DeclarationKind::Accessor
+                        DeclarationKind::Function
+                            | DeclarationKind::Accessor
+                            | DeclarationKind::Constructor
+                            | DeclarationKind::Initializer
+                            | DeclarationKind::Property
                     )
                 })
     }
@@ -1562,6 +1566,8 @@ impl BodyFirChecker<'_> {
                                     BodyCheckFailureKind::MissingStableCallTarget,
                                 )
                             })?
+                        } else if let Some(binding) = self.class_capture_binding(logical_identity) {
+                            binding
                         } else if let Some(binding) = capture
                             .storage_ty
                             .is_some()
@@ -1949,65 +1955,47 @@ impl BodyFirChecker<'_> {
             "anonymous checked captures declaration={declaration:?} captures={}",
             captures.len(),
         );
-        let plan = self.index.classifier_header(declaration).ok_or_else(|| {
-            self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
-        })?;
-        crate::trace_compiler!(
-            "fir",
-            "anonymous delegate FIR declaration={declaration:?} ast={} resolved={} captures={} sources={:?}",
-            class.interface_delegations.len(),
-            plan.interface_delegations.len(),
-            captures.len(),
-            plan.interface_delegations
-                .iter()
-                .map(|delegation| delegation.source)
-                .collect::<Vec<_>>(),
-        );
-        if plan.interface_delegations.len() != class.interface_delegations.len() {
-            return Err(self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget));
-        }
-        let mut delegate_arguments = Vec::new();
-        for (ordinal, (delegation, resolved)) in class
-            .interface_delegations
-            .iter()
-            .zip(plan.interface_delegations.iter())
-            .enumerate()
-        {
-            let crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(
-                parameter,
-            ) = resolved.source
-            else {
-                return Err(self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget));
-            };
-            let expected_parameter = captures
-                .len()
-                .checked_add(delegate_arguments.len())
-                .and_then(|parameter| u32::try_from(parameter).ok())
-                .ok_or_else(|| {
-                    self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
-                })?;
-            if parameter != expected_parameter {
-                return Err(self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget));
-            }
-            delegate_arguments.push(FirInterfaceDelegateArgument {
-                delegation: u32::try_from(ordinal).map_err(|_| {
-                    self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
-                })?,
-                value: self.value_at_coerced_boundary(delegation.value, resolved.interface)?,
-            });
-        }
         let super_arguments = self.anonymous_super_arguments(transient, class)?;
         self.record_settled_class_name(transient, declaration);
         Ok(FirExprKind::AnonymousObject(FirAnonymousObject {
             declaration,
             captures,
             capture_order,
-            delegate_arguments: delegate_arguments.into_boxed_slice(),
             super_arguments,
             decl_line: class.decl_line,
             decl_start_line: class.decl_start_line,
             decl_end_line: class.decl_end_line,
+            method_lines: self.anonymous_method_lines(transient, class),
         }))
+    }
+
+    /// The lines of the methods an anonymous object declares. An object a foreign inline template
+    /// declares is lowered after its own file's syntax is gone.
+    fn anonymous_method_lines(
+        &self,
+        transient: DeclId,
+        class: &crate::ast::ClassDecl,
+    ) -> Box<[crate::fir::FirMethodLines]> {
+        let Some(active) = self.session.active_source.as_ref() else {
+            return Box::default();
+        };
+        class
+            .methods
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, method)| {
+                let declaration = active.class_method_declaration(
+                    transient,
+                    u32::try_from(ordinal).expect("a method ordinal fits in u32"),
+                )?;
+                Some(crate::fir::FirMethodLines {
+                    declaration,
+                    decl_line: method.decl_line,
+                    signature_line: method.sig_line,
+                    end_line: method.body_lines.end,
+                })
+            })
+            .collect()
     }
 
     /// Non-constant, non-capture super-constructor arguments of an anonymous object are evaluated
@@ -2027,7 +2015,9 @@ impl BodyFirChecker<'_> {
                 (
                     resolved.argument_slots.clone(),
                     resolved.argument_types.clone(),
-                    resolved.vararg,
+                    resolved
+                        .packed_vararg()
+                        .and_then(|slot| Some((slot, *resolved.target.params().get(slot)?))),
                 )
             });
         let forwarded = self
@@ -2036,10 +2026,11 @@ impl BodyFirChecker<'_> {
             .get(&transient)
             .cloned()
             .unwrap_or_default();
-        if forwarded.is_empty() {
+        let packs = matches!(&delegation, Some((_, _, Some(_))));
+        if forwarded.is_empty() && !packs {
             return Ok(Box::new([]));
         }
-        let (argument_slots, argument_types, vararg) = delegation.ok_or_else(|| {
+        let (argument_slots, argument_types, mut packed) = delegation.ok_or_else(|| {
             self.failure(
                 Some(class.span),
                 BodyCheckFailureKind::MissingStableCallTarget,
@@ -2047,16 +2038,28 @@ impl BodyFirChecker<'_> {
         })?;
         let mut forwards = Vec::new();
         for (index, argument) in class.base_args.iter().copied().enumerate() {
-            if !forwarded.contains(&argument) {
+            let slot = argument_slots.get(index).copied();
+            if let Some((vararg, array)) = packed.filter(|(vararg, _)| slot == Some(*vararg)) {
+                forwards.push(self.packed_super_vararg(
+                    transient,
+                    class,
+                    &argument_slots,
+                    vararg,
+                    array,
+                )?);
+                packed = None;
+            }
+            if !forwarded.contains(&argument)
+                || forwards
+                    .iter()
+                    .any(|record| slot == Some(record.slot as usize))
+            {
                 continue;
             }
             let (core, shells) = peel_super_type_operators(self.file, argument);
-            let slot = argument_slots.get(index).copied().ok_or_else(|| {
+            let slot = slot.ok_or_else(|| {
                 self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
             })?;
-            if vararg == Some(slot) {
-                continue;
-            }
             let slot = u32::try_from(slot).map_err(|_| {
                 self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
             })?;
@@ -2090,7 +2093,94 @@ impl BodyFirChecker<'_> {
                 type_operator_shells: shells,
             });
         }
+        // A vararg no argument reaches is still one array, in its parameter's place.
+        if let Some((vararg, array)) = packed {
+            let record =
+                self.packed_super_vararg(transient, class, &argument_slots, vararg, array)?;
+            let position = forwards
+                .iter()
+                .position(|forward| forward.slot > record.slot)
+                .unwrap_or(forwards.len());
+            forwards.insert(position, record);
+        }
         Ok(forwards.into_boxed_slice())
+    }
+
+    /// The one array an anonymous object's construction site builds for the superclass vararg.
+    fn packed_super_vararg(
+        &mut self,
+        transient: DeclId,
+        class: &crate::ast::ClassDecl,
+        argument_slots: &[usize],
+        vararg: usize,
+        array: crate::types::Ty,
+    ) -> Result<FirAnonymousSuperArgument, BodyCheckFailure> {
+        let slot = u32::try_from(vararg).map_err(|_| {
+            self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
+        })?;
+        let array_type = self.resolved_type(class.span, array)?;
+        let cause = self.origins.source(self.source, class.span);
+        let previous = self.hoist_anonymous_super_argument;
+        self.hoist_anonymous_super_argument = true;
+        self.construction_site_receiver_frames.push(transient);
+        let elements = class
+            .base_args
+            .iter()
+            .zip(argument_slots)
+            .filter(|(_, slot)| **slot == vararg)
+            .map(|(argument, _)| {
+                // A named array passed whole is copied at the construction site, as a spread is.
+                let spread = self.file.is_spread_arg(*argument)
+                    || self
+                        .info
+                        .resolved_whole_array_vararg_args
+                        .contains(argument);
+                let expected = if spread {
+                    array
+                } else {
+                    array.array_read_elem().ok_or_else(|| {
+                        self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
+                    })?
+                };
+                let target = self.resolved_type(class.span, expected)?;
+                let value = self.expression(*argument)?;
+                Ok(FirArrayElement {
+                    value,
+                    spread,
+                    conversion: self.selected_value_conversion(*argument, value, target, cause)?,
+                })
+            })
+            .collect::<Result<Vec<_>, BodyCheckFailure>>();
+        self.construction_site_receiver_frames
+            .pop()
+            .expect("anonymous super vararg frame");
+        self.hoist_anonymous_super_argument = previous;
+        let elements = elements?;
+        let origin = match elements.first() {
+            Some(first) => {
+                self.body
+                    .expr(first.value)
+                    .expect("checked vararg element")
+                    .origin
+            }
+            None => self
+                .origins
+                .synthetic(cause, SyntheticOriginKind::VarargArray),
+        };
+        let value = self.body.add_expr(FirExpr {
+            origin,
+            ty: array_type,
+            kind: FirExprKind::ArrayLiteral {
+                array_type,
+                elements: elements.into_boxed_slice(),
+                vararg_factory: true,
+            },
+        });
+        Ok(FirAnonymousSuperArgument {
+            slot,
+            value,
+            type_operator_shells: 0,
+        })
     }
 
     pub(super) fn local_class_enclosing_receiver(

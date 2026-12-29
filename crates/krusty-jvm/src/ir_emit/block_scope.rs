@@ -676,12 +676,23 @@ impl Emitter<'_> {
         }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+        // kotlinc writes the call's line again before the cast of an inlined call's result.
+        let restored_line = (self.declared_block == Some(block))
+            .then_some(arg)
+            .filter(|arg| self.ir.inline_call_sites.contains(arg))
+            .and_then(|arg| self.ir.source_line(arg))
+            .map(|line| self.mapped_expression_line(arg, line));
+        (code.stack_height() - before == 1)
+            .then_some(PendingResultCast::Call(target, restored_line))
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
         match cast {
-            PendingResultCast::Call(target) => {
+            PendingResultCast::Call(target, restored_line) => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
             }
             PendingResultCast::Suspension(result) => {
@@ -1485,6 +1496,36 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
+    /// Whether the variable `declaration` is bound straight from a local's read.
+    fn binds_local_read(&self, declaration: u32) -> bool {
+        matches!(
+            self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(init), .. } if self.plain_local_operand(*init)
+        )
+    }
+
+    /// Whether the variable `declaration` is bound straight from a read of an earlier variable of
+    /// `block` itself (the call's receiver operand): the read is the first instruction of its
+    /// store, where the call's line starts. A local read from outside the block keeps the lines
+    /// its own emission writes.
+    fn reads_variable_of_block(&self, block: u32, declaration: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        let IrExpr::Variable {
+            init: Some(init), ..
+        } = self.ir.expr(declaration)
+        else {
+            return false;
+        };
+        let IrExpr::GetValue(read) = self.ir.expr(*init) else {
+            return false;
+        };
+        stmts.iter().take_while(|&&statement| statement != declaration).any(|&statement| {
+            matches!(self.ir.expr(statement), IrExpr::Variable { index, .. } if index == read)
+        })
+    }
+
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
     /// the call's operands. kotlinc's `genValueAndPut` stores each straight into its parameter
     /// slot, with no line of its own, as a same-module call's operands are bound
@@ -1503,13 +1544,37 @@ impl Emitter<'_> {
         if index < opening.marker_index {
             if opening.binds_operands {
                 self.copied_operand_binding = Some(statement);
+            } else if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            ) && !code.is_dead()
+            {
+                // The lambda's parameter takes the call's operand ahead of the frame marker, and
+                // the call's line starts at that store, after the operand's own lines.
+                if let Some(line) = opening.line {
+                    if self.reads_variable_of_block(opening.block, statement) {
+                        self.mark_expression_line(opening.block, line, code);
+                        self.operand_lines.receiver_line_written = Some(statement);
+                    } else if !self.binds_local_read(statement) {
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
+                    }
+                }
+            } else if self.ir.debug_local_provenance(statement).is_none()
+                && self.ir.call_operand_bindings.contains(&statement)
+                && !self.binds_local_read(statement)
+            {
+                // The call's receiver is evaluated first and stored into its parameter slot with
+                // no line of its own.
+                self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
                 // A value class local is stored into the receiver through the box coercion the
                 // inliner erases, so the line starts at that store.
                 if let Some(line) = opening.line {
                     if self.receiver_stores_value_class_local(statement) {
-                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
                     } else {
                         self.mark_expression_line(opening.block, line, code);
                     }
@@ -1790,7 +1855,19 @@ impl Emitter<'_> {
                 Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
             )
         });
-        if !opens_frame || code.is_dead() {
+        if !opens_frame {
+            return;
+        }
+        if code.is_dead() && !returned && !self.ir.returns_past_frame(block) {
+            // The lambda left by `return`, `break` or `throw`: kotlinc still writes the line its
+            // caller resumes on, in code its dead-code pass removes.
+            code.drop_dead_lines();
+            let previous = code.set_kept_dead_lines(true);
+            self.mark_frame_resumption_line(block, marks_line, code);
+            code.set_kept_dead_lines(previous);
+            return;
+        }
+        if code.is_dead() {
             return;
         }
         if brace {
@@ -2272,7 +2349,7 @@ impl Emitter<'_> {
                 code,
             );
             if pending.marks_after_inlined_call {
-                code.line_after_inline(self.inside_condition);
+                self.line_after_inlined_body(pending.block, code);
             }
         }
         true
@@ -2445,17 +2522,24 @@ impl Emitter<'_> {
             .and_then(|local| local.inline_frame)
     }
 
-    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
+    /// Run `emit` inside an implicit callable body scope so nested blocks and inlined calls close
+    /// their own debug-local ranges before control leaves the region.
+    pub(super) fn with_implicit_callable_scope<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let saved_depth = self.block_depth;
-        // A `$default` stub has no root `Block`, so its parameter defaults run inside an implicit
-        // callable body scope — just like `enter_class_initializer` — allowing nested blocks and
-        // inlined calls inside a default expression to close their own debug-local ranges.
         if self.block_depth == 0 {
             self.block_depth = 1;
         }
         let result = emit(self);
         self.block_depth = saved_depth;
+        result
+    }
+
+    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_default_argument, true);
+        let result = self.with_implicit_callable_scope(emit);
         self.in_default_argument = saved;
         result
     }
@@ -2906,7 +2990,7 @@ fn jump_to_next(code: &mut CodeBuilder) {
 /// The narrowing of a block's trailing call result that waits for the block's locals to end.
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
-    Call(Ty),
+    Call(Ty, Option<u32>),
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }

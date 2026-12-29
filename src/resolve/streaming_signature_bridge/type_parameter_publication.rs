@@ -5,7 +5,6 @@ use crate::libraries::GenericSig;
 use crate::types::Ty;
 
 use super::super::SymbolTable;
-use crate::diag::DiagnosticIdentity;
 
 /// A written bound: its type parameter, syntax, reference and the parameter's declared span.
 pub(super) type DeclaredBound = (String, crate::fir::HeaderTypeId, TypeRef, crate::diag::Span);
@@ -139,14 +138,19 @@ pub(super) fn symbolic(
             types,
             identities,
             is_classifier,
-            &mut |span, message| {
-                let identity = DiagnosticIdentity::CyclicUpperBound { reference: span };
+            super::super::cyclic_upper_bounds::forbids_array_upper_bounds(
+                semantics.table.compilation_target,
+            ),
+            &mut |kind, span, message| {
                 semantics.record_unconditional_diagnostic_at(
                     declaration,
                     source,
                     span,
-                    identity,
-                    message,
+                    kind.identity(span),
+                    crate::diag::Finding {
+                        name: kind.array_name(),
+                        message,
+                    },
                 );
             },
         )

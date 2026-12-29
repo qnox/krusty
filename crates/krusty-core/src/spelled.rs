@@ -24,7 +24,7 @@ use crate::types::{ResolvedAnnotation, Ty, TyKind, TypeName};
 ///
 /// The default means "no source-side fact was retained at or below this node", which is the
 /// overwhelmingly common case and allocates nothing.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, Default, PartialEq)]
 pub struct Spelled {
     /// Zero-based written segment where resolution first selected a classifier for this source
     /// occurrence. This frontend-only binding fact lets Pass 2 diagnose type arguments on package
@@ -416,7 +416,7 @@ impl Spelled {
 /// stable-metadata boundary, as [`Self::Checked`] (see [`Spelled::seal`]); nothing past that
 /// boundary may meet a `Bound` one. An application decoded from a dependency is `Checked` from
 /// the start.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq)]
 pub enum TypeUseAnnotation {
     Bound(AnnotationOccurrence),
     Checked(ResolvedAnnotation),
@@ -436,7 +436,7 @@ impl TypeUseAnnotation {
 }
 
 /// A source annotation application, by its file and the exact span of its classifier reference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnnotationOccurrence {
     pub source: u32,
     pub span: crate::span::Span,
@@ -616,8 +616,7 @@ pub struct DeclaredSpellings {
 /// A mandatory semantic header whose compact Pass-1 graph owned only part of its source spelling
 /// surface. Selected slots carry their complete Pass-1 spelling. Active slots carry only a
 /// source-shaped annotation tree: Pass 1 folds and seals those applications, while active Pass 2
-/// performs the type's one and only name binding. Bounds are always selected by type-parameter
-/// publication and therefore never deferred here.
+/// performs the type's one and only name binding (including deferred type-parameter bounds).
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeferredSpellingRole {
     Selected {
@@ -645,7 +644,7 @@ pub struct DeferredDeclaredSpellings {
     pub getter_ret: DeferredSpellingRole,
     pub params: Vec<DeferredSpellingRole>,
     pub receiver: DeferredSpellingRole,
-    pub type_param_bounds: Vec<Vec<Spelled>>,
+    pub type_param_bounds: Vec<Vec<DeferredSpellingRole>>,
 }
 
 impl DeferredDeclaredSpellings {
@@ -657,14 +656,12 @@ impl DeferredDeclaredSpellings {
         for role in [&mut self.ret, &mut self.getter_ret, &mut self.receiver]
             .into_iter()
             .chain(&mut self.params)
+            .chain(self.type_param_bounds.iter_mut().flatten())
         {
             match role {
                 DeferredSpellingRole::Selected { spelling, .. }
                 | DeferredSpellingRole::Active(spelling) => spelling.seal(checked, unchecked),
             }
-        }
-        for spelling in self.type_param_bounds.iter_mut().flatten() {
-            spelling.seal(checked, unchecked);
         }
     }
 }
@@ -751,13 +748,17 @@ impl DeclaredSpellingsForBinding {
         }
     }
 
-    pub fn bound(&self, parameter: usize, bound: usize) -> Option<&Spelled> {
+    pub fn bound(&self, parameter: usize, bound: usize) -> Option<DeclaredSpellingRole<'_>> {
         match self {
-            Self::Complete(spellings) => Some(spellings.bound(parameter, bound)),
+            Self::Complete(spellings) => Some(DeclaredSpellingRole::Selected {
+                semantic: None,
+                spelling: spellings.bound(parameter, bound),
+            }),
             Self::Deferred(spellings) => spellings
                 .type_param_bounds
                 .get(parameter)
-                .and_then(|bounds| bounds.get(bound)),
+                .and_then(|bounds| bounds.get(bound))
+                .map(DeferredSpellingRole::as_binding),
         }
     }
 }
