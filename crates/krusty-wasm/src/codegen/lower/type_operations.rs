@@ -35,6 +35,9 @@ impl Body<'_> {
         let checked_read = declaration_result && self.carrier_of(arg)? == Some(REFERENCE);
         let checked_cast = matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull);
         match op {
+            _ if checked_cast && type_operand.non_null() == Ty::Nothing => {
+                self.nothing_cast(arg, type_operand, null)
+            }
             _ if (checked_cast || checked_read) && self.is_classifier_cast(type_operand) => {
                 self.cast(arg, type_operand, null)
             }
@@ -108,6 +111,22 @@ impl Body<'_> {
             None => {
                 self.declared_reads.remove(&call);
             }
+        }
+        Ok(())
+    }
+
+    /// A cast to `Nothing?` passes `null` alone, and one to `Nothing` passes nothing: every other
+    /// value throws `ClassCastException`.
+    fn nothing_cast(&mut self, arg: u32, target: Ty, null: NullOperand) -> Result<(), Unsupported> {
+        self.value(arg, super::objects::any())?;
+        let value = self.local(REFERENCE);
+        self.code.local_tee(value);
+        self.code.ref_is_null();
+        self.throw_class_cast_unless()?;
+        self.code.local_get(value);
+        self.reject_null(REFERENCE, null)?;
+        if target == Ty::Nothing {
+            self.code.unreachable();
         }
         Ok(())
     }

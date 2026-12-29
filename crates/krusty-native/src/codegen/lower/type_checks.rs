@@ -8,6 +8,8 @@
 //! answers the same questions through the descriptor its own emission defines; see
 //! `super::objects`.
 
+mod exact_class;
+
 use super::*;
 
 /// What the checker recorded about a cast, beside its operand and target.
@@ -240,6 +242,9 @@ impl<'a> FileLowering<'a> {
             Ty::Float => "kt_type_float",
             Ty::Double => "kt_type_double",
             Ty::Unit => "kt_type_unit",
+            // No object wears it, so a cast to `Nothing?` passes `null` alone and one to
+            // `Nothing` passes nothing.
+            Ty::Nothing => "kt_type_nothing",
             // The four unsigned types. Each is a descriptor of its own precisely so that an `is`
             // against it can answer, and so that `1u as? Int` cannot.
             Ty::UByte => "kt_type_ubyte",
@@ -368,14 +373,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         // A reference carrier can be null and is checked in place; a scalar cannot represent
         // null, so `!!` is only the identity operation for it.
-        let checked = if ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref) {
-            self.runtime_call("kt_not_null", &[any()], any(), &[value])?
-                .expect("`kt_not_null` returns its argument")
-        } else {
-            value
-        };
-        if self.terminated {
-            return Ok(None);
+        // `!!` raises the same `NullPointerException` a member access on `null` does, so the two
+        // share the frame's cold block. It is the program's own check: it stays where receivers go
+        // unchecked.
+        if ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref) {
+            let is_null = self.is_null(value);
+            let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
+            self.null_checks.record(branch, value, passed);
         }
         // `!!` changes the semantic occurrence from nullable to non-null even when both happen to
         // use a reference carrier. That distinction matters for value classes: `Outer?` may be a
@@ -383,8 +387,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // reference itself. Convert between the two semantic types rather than comparing only
         // their machine carriers.
         match ty {
-            Some(source) => self.convert(checked, Some(source), source.non_null()),
-            None => Ok(Some(checked)),
+            Some(source) => self.convert(value, Some(source), source.non_null()),
+            None => Ok(Some(value)),
         }
     }
 
@@ -482,8 +486,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         } else {
             "kt_cast_non_null"
         };
-        let descriptor = self.data_address(descriptor);
-        let checked = self.runtime_call(helper, &[any(), any()], any(), &[value, descriptor])?;
+        let checked = self.cast_call(helper, value, ty, descriptor)?;
         checked.ok_or_else(|| declined!("a `{helper}` that answers no value"))
     }
 
@@ -607,7 +610,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .declared_call_result(arg)
                 .is_some_and(|declared| declared.non_null().is_ty_param())
         {
-            if type_operand == Ty::Unit {
+            // kotlinc-native checks no result against `Nothing` or `Nothing?` either: only a cast
+            // written in a body does.
+            if type_operand == Ty::Unit || type_operand.non_null() == Ty::Nothing {
                 return self.coerce(arg, type_operand);
             }
             return self.type_operation(
@@ -661,20 +666,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(object) = self.receiver(arg)? else {
                     return Ok(None);
                 };
-                let descriptor = self.data_address(descriptor);
-                let mut result = self
-                    .runtime_call(
-                        "kt_is_instance",
-                        &[any(), any()],
-                        Ty::Boolean,
-                        &[object, descriptor],
-                    )?
-                    .expect("`kt_is_instance` returns a Boolean");
-                if tested.is_nullable() {
-                    // `x is T?` admits `null`; `kt_is_instance(null, …)` is false, so `or` it in.
-                    let is_null = self.is_null(object);
-                    result = self.builder.ins().bor(result, is_null);
-                }
+                let mut result =
+                    self.instance_test(object, tested, descriptor, tested.is_nullable())?;
                 if op == IrTypeOp::NotInstanceOf {
                     let one = self.builder.ins().iconst(types::I8, 1);
                     result = self.builder.ins().bxor(result, one);
@@ -741,14 +734,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let Some(object) = self.receiver(arg)? else {
                         return Ok(None);
                     };
-                    let descriptor = self.data_address(descriptor);
                     let helper = if type_operand.is_nullable() {
                         "kt_cast"
                     } else {
                         "kt_cast_non_null"
                     };
-                    let checked =
-                        self.runtime_call(helper, &[any(), any()], any(), &[object, descriptor])?;
+                    let checked = self.cast_call(helper, object, target, descriptor)?;
                     let Some(checked) = checked else {
                         return Ok(None);
                     };
@@ -801,9 +792,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(object) = self.receiver(arg)? else {
                     return Ok(None);
                 };
-                let descriptor = self.data_address(descriptor);
-                let checked =
-                    self.runtime_call(helper, &[any(), any()], any(), &[object, descriptor])?;
+                let cast_to = erased.unwrap_or(type_operand);
+                let checked = self.cast_call(helper, object, cast_to, descriptor)?;
                 // What passed the check is an OBJECT; where the target is a value class carried
                 // as its value, the value is read out of it.
                 self.checked_object(checked, type_operand)
