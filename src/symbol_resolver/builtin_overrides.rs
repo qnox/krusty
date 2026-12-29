@@ -7,8 +7,8 @@
 //! box) dispatches the call itself, and asks here which declaration each builtin class runs. The
 //! member hierarchy's override edges answer it; the member's name only collects the candidates.
 
-use crate::fir::ExternalCallableId;
-use crate::libraries::LibraryCallable;
+use crate::fir::{ClassMemberOverride, ExternalCallableId};
+use crate::libraries::{LibraryCallable, TypeKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::{OverriddenDeclaration, Ty, TypeName, REPRESENTED_BUILTINS};
 
@@ -175,6 +175,65 @@ pub(crate) fn represented_implementation_facts(
         })
         .collect();
     implementation_facts(overrides_by(source, subtypes, owner, name, identity)).into_vec()
+}
+
+/// Every external member function of a proper supertype that `class` overrides, with the function
+/// it overrides it with, from the member hierarchy's override edges. Empty unless `class` is a
+/// class without type parameters that nothing extends: only a value of such a class is known to
+/// run these declarations. A builtin class is left to [`builtin_implementation_facts`].
+pub(crate) fn class_member_overrides(
+    source: &dyn SymbolSource,
+    class: TypeName,
+) -> Box<[ClassMemberOverride]> {
+    let nothing_extends = source.classifier(class).is_some_and(|declaration| {
+        declaration.kind == TypeKind::Class
+            && !declaration.inheritance.is_extensible
+            && !declaration.inheritance.is_abstract
+            && declaration.type_params().is_empty()
+    });
+    let receiver = Ty::obj_name(class);
+    if !nothing_extends || REPRESENTED_BUILTINS.contains(&receiver) {
+        return Box::new([]);
+    }
+    let mut supertypes = supertype_preorder(source, class)
+        .into_iter()
+        .filter(|&(_, visit)| visit > 0)
+        .collect::<Vec<_>>();
+    supertypes.sort_unstable_by_key(|&(_, visit)| visit);
+    let mut overrides = Vec::new();
+    for (owner, _) in supertypes {
+        let Some(declaration) = source.classifier(owner) else {
+            continue;
+        };
+        for name in &declaration.declared_callable_order {
+            let (functions, _) =
+                declared_member_declarations(source, Ty::obj_name(owner), name).into_parts();
+            for function in &functions.overloads {
+                let Some(overridden) = function.callable.external_identity else {
+                    continue;
+                };
+                let base = BaseMember {
+                    name,
+                    kind: MemberKind::Function,
+                    identity: function_declaration_identity(function),
+                };
+                let Some(ClassifierOverride { callable, identity }) =
+                    classifier_override(source, receiver, &base)
+                else {
+                    continue;
+                };
+                if let Some(function) = callable.external_identity {
+                    overrides.push(ClassMemberOverride {
+                        overridden,
+                        function,
+                        params: identity.params,
+                        ret: identity.ret,
+                    });
+                }
+            }
+        }
+    }
+    overrides.into_boxed_slice()
 }
 
 /// The handoff form of `overrides`, consumed by checked IR and backends.

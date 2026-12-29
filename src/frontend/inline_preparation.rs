@@ -634,7 +634,7 @@ fn publish_default_source(
             .checked_parameters
             .record(source, info.checked_parameter_types(file));
     }
-    if let Err(identity) = store.record_builtin_implementations(&info.builtin_implementations) {
+    if let Err(identity) = store.record_external_member_facts(&info.external_member_facts) {
         crate::trace_compiler!(
             "fir",
             "Pass 1 inconsistent builtin implementation facts for {identity:?}",
@@ -795,7 +795,7 @@ pub(super) fn from_checked_analysis(
                 .record(source, info.checked_parameter_types(file));
         }
         if let Err(identity) =
-            inline_bodies.record_builtin_implementations(&info.builtin_implementations)
+            inline_bodies.record_external_member_facts(&info.external_member_facts)
         {
             crate::trace_compiler!(
                 "fir",
@@ -1075,7 +1075,7 @@ pub(super) fn streaming(
                 symbols,
             );
             if let Err(identity) =
-                inline_bodies.record_builtin_implementations(&info.builtin_implementations)
+                inline_bodies.record_external_member_facts(&info.external_member_facts)
             {
                 diags.internal_error(
                     crate::diag::Span::new(0, 0),

@@ -144,7 +144,8 @@ pub(crate) use actualization_names::actualization_type_bindings;
 #[cfg(test)]
 pub(crate) use actualization_names::resolve_actualization_classifier_for_test;
 pub(crate) use builtin_implementation::{
-    published_override_facts, record_default_provider as record_builtin_default_provider,
+    published_override_facts, record_class_overrides,
+    record_default_provider as record_builtin_default_provider,
     record_member as record_builtin_member, record_override_edges, RepresentedOverrides,
 };
 pub(crate) use checked_annotation_publication::publish_checked_declaration_annotations;
@@ -1461,9 +1462,8 @@ pub struct TypeInfo {
     /// [`ResolvedCall`] for the target kinds and the typed accessors ([`Self::resolved_member`],
     /// [`Self::resolved_top_level_call`], …).
     pub resolved_calls: HashMap<ExprId, ResolvedCall>,
-    /// Builtin override implementations selected for external members in this checked unit.
-    /// Common lowering carries these facts into IR; backend handoff does not reopen the hierarchy.
-    pub(crate) builtin_implementations: builtin_implementation::Facts,
+    /// See [`crate::fir::ExternalMemberFacts`]. Common lowering carries them into IR.
+    pub(crate) external_member_facts: crate::fir::ExternalMemberFacts,
     /// The exact semantic receiver selected for an unqualified member access through the implicit-receiver
     /// stack. This is deliberately separate from [`Self::resolved_calls`]: the selected callable says
     /// what to invoke, while this map says which runtime object supplies its dispatch/extension
@@ -23692,8 +23692,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.report_inferred_empty_intersection_warnings();
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
-    let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
-        Ok(implementations) => implementations,
+    let external_member_facts = match builtin_implementation::for_checked_unit(&c) {
+        Ok(facts) => facts,
         Err(error) => {
             c.diags.internal_error(
                 Span::new(0, 0),
@@ -23701,7 +23701,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
                     "internal error: selected external member has incomplete builtin implementation facts: {error:?}"
                 ),
             );
-            HashMap::default()
+            Default::default()
         }
     };
     c.approximate_selected_call_results();
@@ -23940,7 +23940,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         generated_class_names,
         narrowed_this_member,
         resolved_calls,
-        builtin_implementations,
+        external_member_facts,
         implicit_receiver_selections,
         resolved_source_calls,
         inspection_source_declarations: Arc::default(),

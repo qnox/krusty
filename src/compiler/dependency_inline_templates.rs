@@ -86,6 +86,7 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
             crate::libraries::ExternalCallableKind::Constructor => bodies.bodies(),
             _ => bodies.inline_bodies(),
         };
+        let first = ir.exprs.len();
         let Some(template) = lower_inline_template(ir, &realization, prepared, callees) else {
             crate::trace_compiler!(
                 "lower",
@@ -99,6 +100,19 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
                 crate::trace_compiler!("lower", "inline dependency template declined: {decline}");
             })
             .ok()?;
+        // The body's own types name classes no source expression need name.
+        let types = (first..ir.exprs.len())
+            .filter_map(|expression| ir.checked_type(expression as crate::ir::ExprId))
+            .collect::<Vec<_>>();
+        crate::resolve::record_class_overrides(
+            &mut ir.external_member_facts,
+            self.platform.as_ref(),
+            types.into_iter(),
+        )
+        .map_err(|member| {
+            crate::trace_compiler!("lower", "inline dependency member {member:?} has no facts");
+        })
+        .ok()?;
         Some(DependencyInlineTemplate {
             function: template.function,
             name: realization.callable.name.clone(),

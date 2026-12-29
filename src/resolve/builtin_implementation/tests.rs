@@ -22,5 +22,5 @@ fn a_unit_that_selects_no_dependency_member_derives_no_builtin_facts() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     let info = analysis.types[0].as_ref().expect("checked source");
-    assert_eq!(info.builtin_implementations.len(), 0);
+    assert_eq!(info.external_member_facts.builtin_implementations.len(), 0);
 }

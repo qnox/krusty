@@ -336,7 +336,7 @@ pub(crate) fn check_body_group(
     // The body-local override plans published above can name external declarations no checked
     // selection reached; freeze their builtin implementation facts with the unit's own.
     if let Err(identity) = crate::resolve::record_override_edges(
-        &mut info.builtin_implementations,
+        &mut info.external_member_facts.builtin_implementations,
         index,
         symbols.semantic_platform(),
         raw_source as u32,

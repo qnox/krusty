@@ -10,9 +10,9 @@
 //! The held type is read from the stores, not from the call's type arguments: the stored body no
 //! longer names its type parameter there. A local qualifies when every value stored in it is, under
 //! coercions and block results alone, one same type whose values are never an instance of a
-//! subclass (a builtin scalar), or another such local, and when a member is called on it or on
-//! a local it is compared with or stored in. A local that is only handed on keeps its box: typing
-//! it would box the value again at each use.
+//! subclass (a builtin scalar, or a class nothing extends), or another such local, and when a
+//! member is called on it or on a local it is compared with or stored in. A local that is only
+//! handed on keeps its box: typing it would box the value again at each use.
 //!
 //! A program can see this: the local no longer keeps one box, so two reads of it are not the same
 //! object. A backend that keeps kotlinc's boxes (the JVM, and Native when asked for them) does not
@@ -34,7 +34,13 @@ enum Held {
 impl IrFile {
     /// Declare each local of an expanded inline body at the one type it holds. Returns how many
     /// locals it retyped.
-    pub fn type_inline_locals_by_what_they_hold(&mut self) -> usize {
+    ///
+    /// `exact` answers whether no class extends the class it is given, so that a value declared
+    /// that class is an instance of exactly it.
+    pub fn type_inline_locals_by_what_they_hold(
+        &mut self,
+        exact: &dyn Fn(crate::types::TypeName) -> bool,
+    ) -> usize {
         let bodies: Vec<ExprId> = self
             .functions
             .iter()
@@ -42,11 +48,15 @@ impl IrFile {
             .collect();
         bodies
             .into_iter()
-            .map(|body| self.type_held_locals(body))
+            .map(|body| self.type_held_locals(body, exact))
             .sum()
     }
 
-    fn type_held_locals(&mut self, body: ExprId) -> usize {
+    fn type_held_locals(
+        &mut self,
+        body: ExprId,
+        exact: &dyn Fn(crate::types::TypeName) -> bool,
+    ) -> usize {
         let expressions = value_namespace_expressions(self, body);
         // Each local one inline copy declares with an initializer, and every value stored in it.
         let mut declarations: HashMap<u32, ExprId> = HashMap::default();
@@ -100,7 +110,7 @@ impl IrFile {
             for &slot in &candidates {
                 let mut answer = None;
                 for &value in &stores[&slot] {
-                    let stored = match self.stored_type(value, &candidates, &held) {
+                    let stored = match self.stored_type(value, &candidates, &held, exact) {
                         Stored::Unknown => continue,
                         Stored::Of(ty) => Held::Only(ty),
                         Stored::Other => Held::Mixed,
@@ -208,7 +218,13 @@ impl IrFile {
     }
 
     /// The type of the value `stored` computes beneath the coercions and block results over it.
-    fn stored_type(&self, stored: ExprId, candidates: &[u32], held: &HashMap<u32, Held>) -> Stored {
+    fn stored_type(
+        &self,
+        stored: ExprId,
+        candidates: &[u32],
+        held: &HashMap<u32, Held>,
+        exact: &dyn Fn(crate::types::TypeName) -> bool,
+    ) -> Stored {
         let value = self.beneath_widenings(stored);
         if let IrExpr::GetValue(slot) = self.expr(value) {
             if candidates.contains(slot) {
@@ -220,22 +236,13 @@ impl IrFile {
             }
         }
         match self.checked_type(value) {
-            Some(ty) if self.admits_no_subclass(ty) => Stored::Of(ty),
+            Some(ty) if admits_no_subclass(ty, exact) => Stored::Of(ty),
             _ => Stored::Other,
         }
     }
 
-    /// Whether every value of `ty` is an instance of exactly `ty`'s class and never `null`: a
-    /// builtin scalar. A coercion of such a value to another type can only have widened it.
-    ///
-    /// A value class is as exact, but a member of a supertype called on one is not yet the
-    /// class's own member, so a local holding one keeps its box until that call is direct.
-    fn admits_no_subclass(&self, ty: Ty) -> bool {
-        ty.is_builtin_scalar()
-    }
-
     /// The expression whose value `stored` answers through block results and implicit coercions.
-    fn beneath_widenings(&self, mut stored: ExprId) -> ExprId {
+    pub(super) fn beneath_widenings(&self, mut stored: ExprId) -> ExprId {
         loop {
             stored = match self.expr(stored) {
                 IrExpr::Block {
@@ -253,7 +260,7 @@ impl IrFile {
 
     /// Make each implicit coercion on the way from `stored` to its value answer its operand as it
     /// is, a `held`: the local now holds the operand's type.
-    fn store_unwidened(&mut self, mut stored: ExprId, held: Ty) {
+    pub(super) fn store_unwidened(&mut self, mut stored: ExprId, held: Ty) {
         loop {
             stored = match self.expr(stored) {
                 IrExpr::Block {
@@ -290,4 +297,12 @@ enum Stored {
     Unknown,
     Of(Ty),
     Other,
+}
+
+/// Whether every value of `ty` is an instance of exactly `ty`'s class and never `null`: a builtin
+/// scalar, or a class without type arguments that `exact` says nothing extends. A coercion of
+/// such a value to another type can only have widened it.
+pub(super) fn admits_no_subclass(ty: Ty, exact: &dyn Fn(crate::types::TypeName) -> bool) -> bool {
+    ty.is_builtin_scalar()
+        || (!ty.is_nullable() && ty.type_args().is_empty() && ty.obj_internal().is_some_and(exact))
 }

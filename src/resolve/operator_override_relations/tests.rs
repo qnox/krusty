@@ -55,6 +55,7 @@ fn any_equals_relation_is_published_for_every_classifier_placement() {
         analysis.types[0]
             .as_ref()
             .expect("checked source")
+            .external_member_facts
             .builtin_implementations
             .contains_key(&core_identity),
         "the checker records builtin facts for an external override target even without a call"

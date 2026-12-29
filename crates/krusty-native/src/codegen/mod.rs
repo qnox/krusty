@@ -287,7 +287,6 @@ impl CraneliftBackend {
             );
             return None;
         }
-        lower::type_inline_locals(&mut file.ir);
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
@@ -723,6 +722,11 @@ impl CraneliftBackend {
 }
 
 impl Backend for CraneliftBackend {
+    /// A value boxed for a supertype is the cost this target pays for a call through it.
+    fn calls_members_of_exact_receivers(&self) -> bool {
+        true
+    }
+
     type State = CodegenModule;
 
     fn compilation_target(&self) -> krusty::compilation_target::CompilationTarget {

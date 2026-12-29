@@ -411,7 +411,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         classifier_roles: _,
         serialization_cache_methods: _,
         singleton_extension_unread_receivers: _,
-        external_builtin_implementations: _,
+        external_member_facts: _,
         external_overridden_declarations: _,
         dependency_methods: _,
         callable_semantic_roles: _,

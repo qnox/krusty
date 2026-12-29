@@ -22,22 +22,7 @@
 
 use super::*;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{ExprId, IrFile};
-
-/// Whether the program asked for the boxes kotlinc-native's library bodies hand on.
-fn library_bodies_hand_on_every_box(ir: &IrFile) -> bool {
-    ir.reference
-        .has(krusty::kotlin_version::Quirk::NativeLibraryLoopHandsOnTheBoxItRead)
-}
-
-/// Declare each local of an expanded inline body at the builtin scalar it holds, so the scalar is
-/// not boxed for the local. Kotlin/Native keeps the box, which a program can tell from a new one,
-/// so a program that asked for its boxes keeps the locals as they are.
-pub(in crate::codegen) fn type_inline_locals(ir: &mut IrFile) {
-    if !library_bodies_hand_on_every_box(ir) {
-        ir.type_inline_locals_by_what_they_hold();
-    }
-}
+use krusty::ir::ExprId;
 
 /// The reads of one body that answer a scalar where their declaration answers a reference.
 #[derive(Default)]
@@ -146,7 +131,10 @@ impl BodyLowering<'_, '_, '_> {
     /// Whether the program asked for the boxes kotlinc-native's bodies hand on, so that no scalar
     /// is handed over in place of its box.
     fn hands_on_every_box(&self) -> bool {
-        library_bodies_hand_on_every_box(self.file.ir)
+        self.file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeLibraryLoopHandsOnTheBoxItRead)
     }
 
     /// The callee of the call `id` as this lowering asks it: `callee`, answering the scalar the

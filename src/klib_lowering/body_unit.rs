@@ -723,7 +723,8 @@ impl DependencyBodyUnit {
         callees: &KlibCalleeFacts<'_>,
     ) -> Result<(), crate::fir::ExternalCallableId> {
         self.ir
-            .record_external_builtin_implementations(callees.builtin_implementation_facts())
+            .external_member_facts
+            .merge_builtin_implementations(callees.builtin_implementation_facts())
     }
 
     /// Consume the closed dependency-body unit after its roots and all reachable callees have

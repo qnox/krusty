@@ -71,7 +71,6 @@ mod references;
 mod reified_templates;
 mod representation;
 mod scalar_handover;
-pub(super) use scalar_handover::type_inline_locals;
 mod scope;
 mod static_c_function;
 mod statics;

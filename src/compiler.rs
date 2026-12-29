@@ -11,6 +11,7 @@ mod dependency_body_emission;
 mod dependency_inline_serialization;
 mod dependency_inline_templates;
 mod emission_session;
+mod exact_receivers;
 mod lowering_failure;
 mod metadata_handoff;
 mod module_transform;
@@ -759,6 +760,7 @@ fn emit_analyzed_into<B: Backend>(
                     .and_then(|preparation| preparation.target_calls)
                     .and_then(|calls| calls.added_constructors),
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
+                calls_members_of_exact_receivers: backend.calls_members_of_exact_receivers(),
                 klib_first_stage_inlining: features
                     .has("IrIntraModuleInlinerBeforeKlibSerialization"),
             },
@@ -1129,7 +1131,8 @@ fn consume_body_group(
     checked_parameters.extend(info.checked_parameter_types(active_file));
     if let Err(identity) = sink
         .ir_mut()
-        .record_external_builtin_implementations(&info.builtin_implementations)
+        .external_member_facts
+        .merge(&info.external_member_facts)
     {
         diags.internal_error(
             Span::new(0, 0),

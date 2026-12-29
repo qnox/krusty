@@ -90,6 +90,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+pub mod exact_receiver_calls;
 mod held_types;
 mod inline_copies;
 pub mod number_runtime;
@@ -2579,10 +2580,8 @@ pub struct IrFile {
     pub semantic_call_roles: crate::fx_hash::HashMap<ExprId, crate::types::SemanticCallRole>,
     /// See [`external_overrides::ExternalOverriddenDeclarations`].
     pub external_overridden_declarations: external_overrides::ExternalOverriddenDeclarations,
-    /// Builtin override implementations computed by the checker for selected external members.
-    /// Backends consume this fact table without traversing the source member hierarchy.
-    pub(crate) external_builtin_implementations:
-        crate::fx_hash::HashMap<ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
+    /// See [`crate::fir::ExternalMemberFacts`].
+    pub(crate) external_member_facts: crate::fir::ExternalMemberFacts,
     /// The dependency member declarations this file emits as methods of a class it materializes,
     /// so an override edge naming one is an override of a method of this file.
     pub dependency_methods: crate::fx_hash::HashMap<crate::fir::ExternalCallableId, FunId>,
@@ -3018,7 +3017,6 @@ mod data_class_members;
 mod debug_lines;
 pub use debug_lines::IrExternalFrameLine;
 mod debug_locals;
-mod external_builtin_implementations;
 mod external_overrides;
 mod generated_members;
 pub use data_class_members::IrDataClassMemberRole;

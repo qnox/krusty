@@ -428,6 +428,10 @@ impl SymbolSource for KlibLibraries {
         Some(&self.per.memos.builtin_implementations)
     }
 
+    fn class_member_override_memo(&self) -> Option<&crate::symbol_source::ClassMemberOverrideMemo> {
+        Some(&self.per.memos.class_member_overrides)
+    }
+
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
         Some(&self.per.memos.hierarchy_members)
     }

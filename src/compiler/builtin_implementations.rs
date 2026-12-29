@@ -20,7 +20,7 @@ pub(super) fn record_checked(
     // overrides (`for_checked_klib_bodies`); a member whose two complete facts disagree is
     // rejected.
     let mut implementations = crate::fx_hash::HashMap::default();
-    for (&identity, facts) in &ir.external_builtin_implementations {
+    for (&identity, facts) in &ir.external_member_facts.builtin_implementations {
         implementations.insert(identity, represented.complete(identity, facts)?);
     }
     // Range and number-read realization call members no source selection names (`ir.range_runtime`,

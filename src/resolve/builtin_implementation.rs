@@ -1,11 +1,15 @@
-//! Builtin implementations selected for external members used by a checked source unit.
+//! Builtin implementations selected for external members used by a checked source unit, and the
+//! overrides of the dependency classes it names ([`class_member_overrides`]).
 
-use crate::fir::{BuiltinImplementation, ExternalCallableId};
+use crate::fir::{BuiltinImplementation, ExternalCallableId, ExternalMemberFacts};
 use crate::symbol_resolver::{builtin_implementation_facts, represented_implementation_facts};
 use crate::types::{SemanticCallableOwner, TypeName};
 
 use super::selected_external_members::SelectedExternal;
 use super::Checker;
+
+mod class_member_overrides;
+pub(crate) use class_member_overrides::record_class_overrides;
 
 pub(super) type Facts = crate::fx_hash::HashMap<ExternalCallableId, Box<[BuiltinImplementation]>>;
 
@@ -15,7 +19,9 @@ pub(super) type Facts = crate::fx_hash::HashMap<ExternalCallableId, Box<[Builtin
 ///
 /// The selected declarations are the unit's ledger, which every committed selection records
 /// into as the checker makes it (see [`super::selected_external_members`]).
-pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalCallableId> {
+pub(super) fn for_checked_unit(
+    checker: &Checker<'_>,
+) -> Result<ExternalMemberFacts, ExternalCallableId> {
     let source = checker.libraries;
     let mut facts = Facts::default();
     for selected in checker.selected_external_members.snapshot(source) {
@@ -39,6 +45,11 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
     if let Some(index) = checker.resolved_index {
         record_override_edges(&mut facts, index, source, checker.file_index)?;
     }
+    let mut facts = ExternalMemberFacts {
+        builtin_implementations: facts,
+        ..ExternalMemberFacts::default()
+    };
+    class_member_overrides::record_checked_unit(&mut facts, checker)?;
     Ok(facts)
 }
 
