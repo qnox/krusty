@@ -140,7 +140,7 @@ fn trusted() -> MemFlagsData {
 /// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
 /// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
-fn isa_for(
+pub(crate) fn isa_for(
     target: NativeTarget,
     verify: bool,
 ) -> Result<cranelift_codegen::isa::OwnedTargetIsa, Unsupported> {
