@@ -25,7 +25,34 @@ fun a(h: Holder): List<String> {
     return r.names
 }
 
+class H(val p: Any?)
+
+fun k(x: Any?) {
+    if (x is Int || x is Long) {
+        val t = x
+        println(t)
+    }
+}
+
+fun k3(h: H) {
+    if (h.p is Int || h.p is Long) {
+        val t = h.p
+        println(t)
+    }
+}
+
+fun k4(x: Any?) {
+    if (x is String || x is StringBuilder) {
+        val t = x
+        println(t.length)
+        println(t)
+    }
+}
+
 fun box(): String {
+    k(1)
+    k3(H(2L))
+    k4("s")
     val names = a(Holder(Cls(listOf("x", "y"))))
     return if (names == listOf("x", "y")) "OK" else "Fail $names"
 }
