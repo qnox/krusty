@@ -897,7 +897,7 @@ impl<'a> Checker<'a> {
             &callables,
             expected_result,
         ) {
-            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => selected,
+            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => *selected,
             crate::symbol_resolver::ReceiverFunctionSelection::Ambiguous(candidates)
                 if matches!(self.file.expr(site), Expr::Binary { .. }) =>
             {
@@ -1303,7 +1303,7 @@ impl Checker<'_> {
             bindings,
             ..
         } = match selected {
-            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => selected,
+            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => *selected,
             crate::symbol_resolver::ReceiverFunctionSelection::None => return Ok(None),
             crate::symbol_resolver::ReceiverFunctionSelection::Ambiguous(_) => {
                 if let Some((span, _)) = diagnostic_spans {

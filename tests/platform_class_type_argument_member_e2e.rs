@@ -59,7 +59,7 @@ fn a_java_not_null_type_variable_bound_to_a_platform_type_stays_non_null() {
                 "public interface B1 extends A<String> {}\n".to_owned(),
             ),
         ],
-        &[annotations.clone()],
+        std::slice::from_ref(&annotations),
     )
     .expect("javac builds the Java fixture");
     let result = common::compiler_diagnostics(

@@ -480,13 +480,13 @@ impl<'a> SymbolResolver<'a> {
             };
             merge_specialized_return(provider, inferred)
         };
-        ReceiverFunctionSelection::Selected(SelectedReceiverFunction {
+        ReceiverFunctionSelection::Selected(Box::new(SelectedReceiverFunction {
             function: Box::new(selected),
             params,
             ret,
             applied_receiver,
             bindings,
-        })
+        }))
     }
 }
 
