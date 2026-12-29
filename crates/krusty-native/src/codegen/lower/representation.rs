@@ -66,6 +66,25 @@ impl BodyLowering<'_, '_, '_> {
         self.convert(value, source, target)
     }
 
+    /// An argument evaluated once, at its own type, for a call whose arms each convert it from
+    /// there. `Unit` is a value in Kotlin, so an argument of that type is the `Unit` instance
+    /// whether or not evaluating it left anything behind. `None` once evaluation has left.
+    pub(super) fn operand(&mut self, arg: u32) -> Result<Option<(Value, Option<Ty>)>, Unsupported> {
+        let value = self.expression(arg)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let source = self.physical_type(arg);
+        match value {
+            Some(value) if source.is_none_or(|ty| self.carrier(ty) != Carrier::Void) => {
+                Ok(Some((value, source)))
+            }
+            _ => Ok(self
+                .runtime_call("kt_unit", &[], any(), &[])?
+                .map(|unit| (unit, Some(any())))),
+        }
+    }
+
     /// The reference beneath a smart cast to a primitive, when `target` is a reference again.
     ///
     /// A smart cast only narrows what a reference is known to hold, so a value that goes straight
@@ -598,6 +617,9 @@ impl BodyLowering<'_, '_, '_> {
                 Ok(Some(self.resize(value, from, signed, to)))
             }
             (Some(_), Carrier::Void) => Ok(None),
+            // `Unit` is a value in Kotlin: where a reference is wanted it is the program's one
+            // instance, whatever the expression that evaluated to it left behind.
+            (Some(Carrier::Void), Carrier::Ref) => self.runtime_call("kt_unit", &[], any(), &[]),
             (Some(Carrier::Void), _) => Err("a coercion from `Unit`".into()),
         }
     }
