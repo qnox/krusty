@@ -1091,12 +1091,13 @@ impl CallLinker for TemplateCalls<'_, '_> {
         let KlibDeclarationSignature::Public(callee) = signature else {
             return Ok(None);
         };
-        // A prepared body can retain a numeric conversion even on a builtin whose physical
-        // declaration is virtual. Its exact scalar contract is the same as in an ordinary KLIB.
+        // A prepared body keeps a builtin's operator call even where its physical declaration is
+        // virtual. Its exact scalar contract is the same as in an ordinary KLIB.
         self.provider_fact(signature, callee, |callable| {
-            (callable.compiler_intrinsic()
-                == Some(crate::libraries::CompilerIntrinsic::NumericConversion))
-            .then(|| super::primitive_calls::authenticate(callable, self.callees.declarations))
+            Some(super::primitive_calls::authenticate(
+                callable,
+                self.callees.declarations,
+            ))
         })?
         .transpose()
         .map(Option::flatten)
