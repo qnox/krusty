@@ -34,3 +34,32 @@ impl LiftingOwner {
         matches!(self, Self::LocalClass(_) | Self::AnonymousObject(_))
     }
 }
+
+/// Where a callable stands in source order. A callable that lowering or a plugin adds stands
+/// after the source callable it follows, without moving any other: a body registered later still
+/// takes the place its source position says.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub struct LiftingOrder {
+    /// One past the source position it stands at or follows; zero ahead of all of them.
+    written: u32,
+    /// Its place among the callables added after that source position.
+    added: u32,
+}
+
+impl LiftingOrder {
+    /// The order of the source callable the frontend recorded at `position`.
+    pub fn of_source(position: u32) -> Self {
+        Self {
+            written: position + 1,
+            added: 0,
+        }
+    }
+
+    /// The first order after this one.
+    pub(crate) fn after(self) -> Self {
+        Self {
+            added: self.added + 1,
+            ..self
+        }
+    }
+}

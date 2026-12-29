@@ -1,6 +1,7 @@
 //! The sequences kotlinc numbers the local callables it lifts in.
 
 // A target names an owner's sequences, so the owner is part of the IR contract.
+use crate::lifting_provenance::LiftingOrder;
 pub use crate::lifting_provenance::LiftingOwner;
 
 /// One sequence of lifted local callables: the source file that declares it, the lexical owner,
@@ -35,10 +36,9 @@ pub struct IrLiftingEntry {
     /// name are distinct containers; a target whose ABI renames one of them names and numbers its
     /// lifted callables after that realization.
     pub container: Option<super::IrEnclosure>,
-    /// Source order used to assign `$lambda$N`. A Java SAM adapter is not a source callable, so it
-    /// takes an order between the value it adapts and the next source callable; `position` stays
-    /// the stable key the frontend recorded.
-    pub order: u32,
+    /// Source order used to assign `$lambda$N`; `position` stays the stable key the frontend
+    /// recorded.
+    pub order: LiftingOrder,
     /// Set for a copy a compiler plugin wrote in a member it adds: the target emits its method
     /// after every source member's, in the order of the added members.
     pub added_member: Option<AddedMember>,
@@ -76,9 +76,9 @@ impl super::IrFile {
                     .zip(written_through)
                     .is_some_and(|(written, through)| written <= through)
             })
-            .map(|entry| entry.order + 1)
+            .map(|entry| entry.order.after())
             .max()
-            .unwrap_or(0);
+            .unwrap_or_default();
         self.lifting_sequence_source_order
             .entry(sequence.clone())
             .or_insert(source_order);
@@ -129,9 +129,9 @@ impl super::IrFile {
         let order = following.unwrap_or_else(|| {
             entries
                 .values()
-                .map(|entry| entry.order + 1)
+                .map(|entry| entry.order.after())
                 .max()
-                .unwrap_or(0)
+                .unwrap_or_default()
         });
         // Nested in a lambda, it is written in the declaration that lambda is written in.
         let container = scope
@@ -150,14 +150,14 @@ impl super::IrFile {
         sequence: IrLiftingSequence,
         mut path: Vec<crate::fir::FirLiftingStep>,
         scope: Option<u32>,
-        order: u32,
+        order: LiftingOrder,
         container: super::IrEnclosure,
         implementation: super::FunId,
     ) {
         let entries = self.lifting_sequences.entry(sequence.clone()).or_default();
         let position = entries.keys().max().map_or(0, |last| last + 1);
         for entry in entries.values_mut().filter(|entry| entry.order >= order) {
-            entry.order += 1;
+            entry.order = entry.order.after();
         }
         entries.insert(
             position,
@@ -359,7 +359,7 @@ mod tests {
                 lifted: true,
                 scope: None,
                 container: Some(IrEnclosure::Function(function)),
-                order,
+                order: LiftingOrder::of_source(order),
                 added_member: None,
             },
         );
@@ -375,12 +375,9 @@ mod tests {
         ir.place_generated_lambda(sequence(), 0, IrEnclosure::Function(3), 10);
         ir.place_generated_lambda(sequence(), 0, IrEnclosure::Function(4), 11);
         let entries = &ir.lifting_sequences[&sequence()];
-        let order_of = |position: u32| entries[&position].order;
-        let [first, first_generated, second, second_generated] = [0, 2, 1, 3].map(order_of);
-        assert_eq!(
-            [first, first_generated, second, second_generated],
-            [0, 1, 2, 3]
-        );
+        let mut positions = entries.keys().copied().collect::<Vec<_>>();
+        positions.sort_by_key(|position| entries[position].order);
+        assert_eq!(positions, [0, 2, 1, 3]);
     }
 
     #[test]
@@ -390,9 +387,8 @@ mod tests {
         source_lambda(&mut ir, 1, 1, 5);
         ir.place_generated_lambda(sequence(), 0, IrEnclosure::Function(4), 10);
         let entries = &ir.lifting_sequences[&sequence()];
-        assert_eq!(
-            [0, 2, 1].map(|position| entries[&position].order),
-            [0, 1, 2]
-        );
+        let mut positions = entries.keys().copied().collect::<Vec<_>>();
+        positions.sort_by_key(|position| entries[position].order);
+        assert_eq!(positions, [0, 2, 1]);
     }
 }

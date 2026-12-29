@@ -31,6 +31,9 @@ pub(super) fn ir_sam_frames(
 
 use super::BodyLowering;
 
+/// The first position a SAM adapter takes in a lifting sequence.
+const ADAPTER_POSITIONS: u32 = 1 << 31;
+
 /// Where a SAM adapter's lifted method is counted.
 struct SamLiftingParent {
     sequence: crate::ir::IrLiftingSequence,
@@ -254,23 +257,16 @@ impl BodyLowering<'_> {
             .filter(|(position, _)| lowered.contains(position))
             .map(|(_, entry)| entry.order)
             .max();
-        let order = frontier.map_or(0, |order| order.saturating_add(1));
+        let order = frontier.map_or_else(
+            Default::default,
+            crate::lifting_provenance::LiftingOrder::after,
+        );
+        // Positions apart from the frontend's, which a body registered later may still record.
         let position = group()
             .map(|(&position, _)| position.saturating_add(1))
             .max()
-            .unwrap_or(0);
-        for (_, entries) in self
-            .ir
-            .lifting_sequences
-            .iter_mut()
-            .filter(|(other, _)| numbered_together(other))
-        {
-            for entry in entries.values_mut() {
-                if entry.order >= order {
-                    entry.order = entry.order.saturating_add(1);
-                }
-            }
-        }
+            .unwrap_or(0)
+            .max(ADAPTER_POSITIONS);
         let entries = self
             .ir
             .lifting_sequences

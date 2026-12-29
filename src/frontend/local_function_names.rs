@@ -326,8 +326,10 @@ impl Walker<'_> {
 
     /// The owner of an enum entry's body, within its enum's owner.
     fn entry_owner(owner: &LiftingOwner, entry: &str) -> LiftingOwner {
+        // Only a named classifier may be an enum. The walk runs before a local one is rejected,
+        // and its entries then stay with the owner the file is rejected under.
         let LiftingOwner::Class(class) = owner else {
-            unreachable!("only a named classifier declares enum entries");
+            return owner.clone();
         };
         LiftingOwner::Class(format!("{class}.{entry}").into())
     }

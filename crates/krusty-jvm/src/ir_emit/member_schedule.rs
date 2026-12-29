@@ -807,7 +807,10 @@ fn popup_body_order(
         ir.lifting_sequences
             .get(sequence)
             .and_then(|entries| entries.get(&step.position))
-            .map_or(step.position, |entry| entry.order)
+            .map_or_else(
+                || krusty::lifting_provenance::LiftingOrder::of_source(step.position),
+                |entry| entry.order,
+            )
     };
     for (left_step, right_step) in left.iter().zip(right) {
         if left_step.position != right_step.position {

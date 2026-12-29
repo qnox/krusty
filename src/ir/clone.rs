@@ -529,9 +529,9 @@ fn copied_lifting_position(
         .map_or(0, |last| last.saturating_add(1));
     entry.order = entries
         .values()
-        .map(|other| other.order)
+        .map(|other| other.order.after())
         .max()
-        .map_or(0, |order| order.saturating_add(1));
+        .unwrap_or_default();
     if let Some(moved) = moved {
         entry.container = Some(moved.enclosure);
         entry.added_member = Some(match moved.member {
