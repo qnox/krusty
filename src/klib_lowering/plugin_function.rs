@@ -505,6 +505,7 @@ mod tests {
                         name: "x".to_string(),
                         ty: kotlin("Int"),
                         mutable: true,
+                        temporary: false,
                         initializer: Some(at(ExpressionKind::Constant(Constant::Int(1)))),
                     }),
                     StatementIr::Expression(at(ExpressionKind::SetValue {

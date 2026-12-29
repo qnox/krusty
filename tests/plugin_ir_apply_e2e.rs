@@ -17,10 +17,10 @@ use krusty::plugin_ir_apply::{
 use krusty::source::SourceInput;
 use krusty_jvm::JvmBackend;
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, CatchIr,
-    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionExpressionIr, ModuleIr,
-    ParameterIr, Span, StatementIr, TryIr, TypeArgument, TypeIdentity, TypeParameterOwner, ValueId,
-    VariableIr, WhenIr, WhenOrigin,
+    BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind,
+    Callee, CatchIr, ClassName, Classifier, Constant, ExpressionIr, ExpressionKind,
+    FunctionExpressionIr, ModuleIr, ParameterIr, Span, StatementIr, TryIr, TypeArgument,
+    TypeIdentity, TypeParameterOwner, ValueId, VariableIr, WhenIr, WhenOrigin,
 };
 use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 use krusty_wasm::{WasmBackend, WasmTarget};
@@ -344,6 +344,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "a".into(),
                 ty: kotlin_type("Int", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::Module {
                         file: 0,
@@ -360,6 +361,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "b".into(),
                 ty: kotlin_type("Long", false),
                 mutable: true,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Constant(Constant::Long(10)))),
             }),
             StatementIr::Expression(expr(ExpressionKind::SetValue {
@@ -371,6 +373,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "flag".into(),
                 ty: kotlin_type("Boolean", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Constant(Constant::Boolean(true)))),
             }),
             StatementIr::Variable(VariableIr {
@@ -378,6 +381,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "nothing".into(),
                 ty: kotlin_type("String", true),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Constant(Constant::Null(kotlin_type(
                     "String", true,
                 ))))),
@@ -387,6 +391,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "c".into(),
                 ty: kotlin_type("Int", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::Module {
                         file: 1,
@@ -403,6 +408,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "rep".into(),
                 ty: kotlin_type("String", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(repeat)),
                     origin: CallOrigin::None,
@@ -421,6 +427,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "sub".into(),
                 ty: kotlin_type("CharSequence", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(sub_sequence)),
                     origin: CallOrigin::None,
@@ -440,6 +447,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "xs".into(),
                 ty: collection_type("List", kotlin_type("Int", false)),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(list_of)),
                     origin: CallOrigin::None,
@@ -453,6 +461,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "emp".into(),
                 ty: collection_type("List", kotlin_type("String", false)),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(empty_list)),
                     origin: CallOrigin::None,
@@ -466,6 +475,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "txt".into(),
                 ty: kotlin_type("String", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(to_string)),
                     origin: CallOrigin::None,
@@ -479,6 +489,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
                 name: "kept".into(),
                 ty: kotlin_type("String", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::Module {
                         file: 0,
@@ -795,6 +806,7 @@ fn plugin_type_checks_and_shape_refusals() {
                     name: "bad".into(),
                     ty: kotlin_type("Int", false),
                     mutable: false,
+                    temporary: false,
                     initializer: Some(expr(ExpressionKind::Constant(Constant::String(
                         "no".into(),
                     )))),
@@ -1192,6 +1204,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 name: "initial".into(),
                 ty: kotlin_type("Int", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(counter_get.clone())),
                     origin: CallOrigin::None,
@@ -1205,6 +1218,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 name: "added".into(),
                 ty: kotlin_type("Int", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(add_with_default.clone())),
                     origin: CallOrigin::None,
@@ -1225,6 +1239,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 name: "updated".into(),
                 ty: kotlin_type("Int", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(counter_get.clone())),
                     origin: CallOrigin::None,
@@ -1238,6 +1253,7 @@ fn plugin_rewrites_dependency_properties_and_defaults() {
                 name: "len".into(),
                 ty: kotlin_type("Int", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::External(Box::new(string_length.clone())),
                     origin: CallOrigin::None,
@@ -1316,6 +1332,7 @@ fn plugin_rewrites_module_on_wasm_klib_backend() {
                 name: "count".into(),
                 ty: kotlin_type("Int", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                     callee: Callee::Module {
                         file: 0,
@@ -1500,12 +1517,14 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
             vec![StatementIr::Expression(expr(ExpressionKind::Block(
                 Box::new(BlockIr {
                     ty: kotlin_type("Unit", false),
+                    origin: BlockOrigin::None,
                     statements: vec![
                         StatementIr::Variable(VariableIr {
                             span: Span::UNDEFINED,
                             name: "tmp0".into(),
                             ty: kotlin_type("Int", false),
                             mutable: false,
+                            temporary: false,
                             initializer: Some(expr(ExpressionKind::GetValue(ValueId(0)))),
                         }),
                         StatementIr::Variable(VariableIr {
@@ -1513,6 +1532,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                             name: "tmp1".into(),
                             ty: kotlin_type("Int", false),
                             mutable: false,
+                            temporary: false,
                             initializer: Some(expr(ExpressionKind::GetValue(ValueId(1)))),
                         }),
                         StatementIr::Variable(VariableIr {
@@ -1520,6 +1540,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                             name: "tmp2".into(),
                             ty: kotlin_type("Boolean", false),
                             mutable: false,
+                            temporary: false,
                             initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                                 callee: Callee::External(Box::new(eqeq.clone())),
                                 origin: CallOrigin::Eqeq,
@@ -1578,12 +1599,14 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
             vec![StatementIr::Expression(expr(ExpressionKind::Block(
                 Box::new(BlockIr {
                     ty: kotlin_type("Unit", false),
+                    origin: BlockOrigin::None,
                     statements: vec![
                         StatementIr::Variable(VariableIr {
                             span: Span::UNDEFINED,
                             name: "c0".into(),
                             ty: kotlin_type("Int", false),
                             mutable: false,
+                            temporary: false,
                             initializer: Some(expr(ExpressionKind::GetValue(ValueId(0)))),
                         }),
                         StatementIr::Variable(VariableIr {
@@ -1591,6 +1614,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                             name: "c1".into(),
                             ty: kotlin_type("Int", false),
                             mutable: false,
+                            temporary: false,
                             initializer: Some(expr(ExpressionKind::GetValue(ValueId(1)))),
                         }),
                         StatementIr::Variable(VariableIr {
@@ -1598,6 +1622,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                             name: "c2".into(),
                             ty: kotlin_type("Boolean", false),
                             mutable: false,
+                            temporary: false,
                             initializer: Some(expr(ExpressionKind::Call(Box::new(CallIr {
                                 callee: Callee::External(Box::new(eqeq.clone())),
                                 origin: CallOrigin::Eqeq,
@@ -1640,10 +1665,12 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                 name: "first".into(),
                 ty: kotlin_type("String", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Try(Box::new(TryIr {
                     ty: kotlin_type("String", false),
                     try_result: Box::new(expr(ExpressionKind::Block(Box::new(BlockIr {
                         ty: kotlin_type("String", false),
+                        origin: BlockOrigin::None,
                         statements: vec![
                             StatementIr::Expression(expr(ExpressionKind::Call(Box::new(CallIr {
                                 callee: Callee::Module {
@@ -1670,6 +1697,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                             name: "e".into(),
                             ty: kotlin_type("Throwable", false),
                             mutable: false,
+                            temporary: false,
                             initializer: None,
                         },
                         result: expr(ExpressionKind::StringConcatenation(vec![expr(
@@ -1690,6 +1718,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                 name: "second".into(),
                 ty: kotlin_type("String", false),
                 mutable: false,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Try(Box::new(TryIr {
                     ty: kotlin_type("String", false),
                     try_result: Box::new(expr(ExpressionKind::When(Box::new(WhenIr {
@@ -1701,6 +1730,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                                 condition: expr(ExpressionKind::Constant(Constant::Boolean(true))),
                                 result: expr(ExpressionKind::Block(Box::new(BlockIr {
                                     ty: kotlin_type("String", false),
+                                    origin: BlockOrigin::None,
                                     statements: vec![
                                         StatementIr::Expression(expr(ExpressionKind::Call(
                                             Box::new(CallIr {
@@ -1743,6 +1773,7 @@ fn synthetic_power_assert_rewrite_runs_on_jvm_and_wasm() {
                             name: "e".into(),
                             ty: kotlin_type("Throwable", false),
                             mutable: false,
+                            temporary: false,
                             initializer: None,
                         },
                         result: expr(ExpressionKind::StringConcatenation(vec![expr(
@@ -1959,6 +1990,7 @@ fn power_assert_ir_constructs_refuse_invalid_shapes_explicitly() {
             vec![StatementIr::Expression(expr(ExpressionKind::Return(
                 Box::new(expr(ExpressionKind::Block(Box::new(BlockIr {
                     ty: kotlin_type("String", false),
+                    origin: BlockOrigin::None,
                     statements: Vec::new(),
                 })))),
             )))];
@@ -1981,11 +2013,13 @@ fn power_assert_ir_constructs_refuse_invalid_shapes_explicitly() {
             vec![StatementIr::Expression(expr(ExpressionKind::Return(
                 Box::new(expr(ExpressionKind::Block(Box::new(BlockIr {
                     ty: kotlin_type("String", false),
+                    origin: BlockOrigin::None,
                     statements: vec![StatementIr::Variable(VariableIr {
                         span: Span::UNDEFINED,
                         name: "s".into(),
                         ty: kotlin_type("String", false),
                         mutable: false,
+                        temporary: false,
                         initializer: Some(expr(ExpressionKind::Constant(Constant::String(
                             "x".into(),
                         )))),
@@ -2013,6 +2047,7 @@ fn power_assert_ir_constructs_refuse_invalid_shapes_explicitly() {
                 name: "x".into(),
                 ty: kotlin_type("Int", false),
                 mutable: true,
+                temporary: false,
                 initializer: Some(expr(ExpressionKind::Constant(Constant::Int(1)))),
             }),
             StatementIr::Expression(expr(ExpressionKind::FunctionExpression(Box::new(
@@ -2083,6 +2118,7 @@ fn power_assert_ir_constructs_refuse_invalid_shapes_explicitly() {
                             name: "x".into(),
                             ty: kotlin_type("Int", false),
                             mutable: false,
+                            temporary: false,
                             initializer: None,
                         },
                         result: expr(ExpressionKind::Constant(Constant::String("bad".into()))),
