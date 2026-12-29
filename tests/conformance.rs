@@ -45,8 +45,8 @@ mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
 mod class_initialization_order;
-#[path = "common/compiler_plugin_fixture.rs"]
-mod compiler_plugin_fixture;
+#[path = "common/compiler_plugin_reference.rs"]
+mod compiler_plugin_reference;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;

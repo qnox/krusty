@@ -4,7 +4,7 @@
 
 use super::box_jvm_compile::{compile_box_case, HOSTED_PLUGINS, PLUGIN_ARGS};
 use super::common;
-use super::compiler_plugin_fixture::{
+use super::compiler_plugin_reference::{
     classes_in, kotlinc_plugin_jar, plugin_switches, PluginFixture,
 };
 use super::sam_with_receiver_program::{java_library, MAIN};
