@@ -21,7 +21,7 @@ use super::{Checker, CheckerScope, ExprId, MemberCallTowerRung, Ty};
 use crate::fir::ResolvedDelegatedMember;
 use crate::fx_hash::HashMap;
 use crate::symbol_source::SymbolSource;
-use crate::types::TypeName;
+use crate::types::{TyKind, TypeName};
 
 /// What the checker recorded about reads kept at their declared type instead of the smart-cast one.
 #[derive(Default)]
@@ -59,6 +59,20 @@ impl Checker<'_> {
             (Some(receiver), _) => receiver.declared_ty,
             (None, Some(receiver)) => self.smart_cast_declared_receiver(scope, receiver)?,
             (None, None) => return None,
+        };
+        // A declared type unrelated to the proof stays a constituent of the smart cast, non-null
+        // when the proof is: a `K?` cast to `A` is a `K & A`, and `K`'s member is called on the
+        // value itself. A proof below the declaration replaces it.
+        let declared = match narrowed.kind() {
+            TyKind::Intersection(parts)
+                if parts
+                    .parts()
+                    .iter()
+                    .any(|&part| part == declared.non_null()) =>
+            {
+                declared.non_null()
+            }
+            _ => declared,
         };
         // A nullable declared type has no member scope of its own: the call needs the narrowing.
         if declared == narrowed
