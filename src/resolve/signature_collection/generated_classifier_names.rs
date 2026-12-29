@@ -22,6 +22,7 @@ pub(in crate::resolve) struct GeneratedSourceClassifier {
 pub(in crate::resolve) struct ClassifierPluginFacts {
     classifier: TypeName,
     companion: Option<TypeName>,
+    companion_annotations: Vec<TypeName>,
     kind: crate::libraries::TypeKind,
     is_sealed: bool,
     is_abstract: bool,
@@ -41,6 +42,7 @@ impl ClassifierPluginFacts {
         crate::plugins::FrontendClassifierHeader {
             classifier: self.classifier,
             companion: self.companion,
+            companion_annotations: &self.companion_annotations,
             kind: self.kind,
             is_sealed: self.is_sealed,
             is_abstract: self.is_abstract,
@@ -171,12 +173,22 @@ pub(in crate::resolve) fn plugin_generated_classifiers(
                     companion,
                 )
             });
-            let annotations = class
-                .annotations
-                .iter()
-                .filter_map(|annotation| names.annotation_binding(&annotation.name))
-                .map(|binding| binding.classifier)
-                .collect::<Vec<_>>();
+            let bound = |class: &crate::ast::ClassDecl| {
+                class
+                    .annotations
+                    .iter()
+                    .filter_map(|annotation| names.annotation_binding(&annotation.name))
+                    .map(|binding| binding.classifier)
+                    .collect::<Vec<_>>()
+            };
+            let annotations = bound(class);
+            let companion_annotations = class
+                .companion
+                .and_then(|companion| match file.decl(companion) {
+                    Decl::Class(companion) => Some(bound(companion)),
+                    Decl::Fun(_) | Decl::Property(_) => None,
+                })
+                .unwrap_or_default();
             let annotation_class_arguments = compact_headers
                 .zip(stub)
                 .map(|(headers, stub)| {
@@ -191,6 +203,7 @@ pub(in crate::resolve) fn plugin_generated_classifiers(
             let mut facts = ClassifierPluginFacts {
                 classifier,
                 companion,
+                companion_annotations,
                 kind: frontend_class_kind(flags, is_enum),
                 is_sealed: flags.has(ClassFlags::SEALED),
                 is_abstract: flags.has(ClassFlags::ABSTRACT),

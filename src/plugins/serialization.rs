@@ -312,6 +312,19 @@ fn serializer_accessor_owner(ir: &IrFile, class_id: ClassId) -> TypeName {
     })
 }
 
+/// Whether `class_id` names a custom serializer and so does its `@Serializable` companion object,
+/// which then declares the one `serializer()` on that companion.
+fn companion_declares_the_accessor(ctx: &PluginContext, ir: &IrFile, class_id: ClassId) -> bool {
+    custom_serializer_of(ctx, ir, class_id).is_some()
+        && ir.classes[class_id as usize]
+            .companion_class
+            .is_some_and(|companion| {
+                ctx.classes_with(type_name(SERIALIZABLE_FQ))
+                    .into_iter()
+                    .any(|serializable| ir.classes[serializable as usize].fq_name_id() == companion)
+            })
+}
+
 /// The plugin-owned body of a generated function whose target realization is still to come.
 const GENERATED_BODY: &str = "generated-body";
 
@@ -1232,6 +1245,9 @@ impl IrPlugin for SerializationPlugin {
     fn generate_declarations(&self, ir: &mut IrFile, ctx: &PluginContext) {
         serial_info::record_declared(ir, ctx);
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
+            if companion_declares_the_accessor(ctx, ir, class_id) {
+                continue;
+            }
             let accessor = declare_serializer_accessor(ir, class_id);
             let class = &ir.classes[class_id as usize];
             if custom_serializer_of(ctx, ir, class_id).is_some() || class.is_enum {
@@ -1273,6 +1289,9 @@ impl IrPlugin for SerializationPlugin {
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let class_name = ir.classes[class_id as usize].fq_name_id();
             self.associate_serializer(ir, ctx, class_id);
+            if companion_declares_the_accessor(ctx, ir, class_id) {
+                continue;
+            }
             // `@Serializable(with = X::class)`: no generated `$serializer` — `serializer()` returns an
             // instance of the explicit serializer `X` (`new X(C::class)`), the way kotlinc compiles it.
             if let Some(custom) = custom_serializer_of(ctx, ir, class_id) {

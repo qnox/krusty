@@ -237,6 +237,8 @@ pub enum FrontendCallableOwner {
 pub struct FrontendClassifierHeader<'a> {
     pub classifier: TypeName,
     pub companion: Option<TypeName>,
+    /// The annotations of the class's declared companion object, bound like [`Self::annotations`].
+    pub companion_annotations: &'a [TypeName],
     pub kind: crate::libraries::TypeKind,
     pub is_sealed: bool,
     pub is_abstract: bool,
