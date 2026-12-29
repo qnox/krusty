@@ -25,7 +25,7 @@ use crate::metadata::klib_fragment::{
 };
 use crate::metadata::semantic::parse_package_fragment_checked;
 
-use super::write::{KlibPlatform, KlibStamp, KlibWriter};
+use crate::klib::write::{KlibPlatform, KlibStamp, KlibWriter};
 
 /// The prefix of every construct this backend declines; what follows names the construct.
 pub const DECLINE_PREFIX: &str = "krusty: the KLIB writer does not support ";
