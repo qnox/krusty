@@ -50,7 +50,7 @@ impl KotlinMembers {
 }
 
 /// One class file's member messages, packed until [`Self::decode`] first runs.
-#[derive(Clone, Debug, Default)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default)]
 pub struct LazyMembers(Option<Arc<PackedMembers>>);
 
 /// `Debug` shows the packed messages, which determine the members, and never whether they have
@@ -67,6 +67,27 @@ struct PackedMembers {
     declares_package_members: bool,
     decoded: OnceLock<MetadataResult<KotlinMembers>>,
     package_member_names: OnceLock<MetadataResult<PackageMemberNames>>,
+}
+
+/// As its `Debug` form: the packed messages, never the members decoded from them on demand.
+impl krusty_core::canonical::Canonical for PackedMembers {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let Self {
+            d1,
+            d2,
+            is_class,
+            is_value_class,
+            enclosing,
+            declares_package_members: _,
+            decoded: _,
+            package_member_names: _,
+        } = self;
+        d1.encode(out);
+        d2.encode(out);
+        is_class.encode(out);
+        is_value_class.encode(out);
+        enclosing.encode(out);
+    }
 }
 
 impl std::fmt::Debug for PackedMembers {
