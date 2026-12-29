@@ -227,7 +227,6 @@ coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendInlineReference.kt
 coroutines/suspendLambdaInInterface.kt
-coroutines/suspendTwoProblematicExpressionsInOneCoroutine.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/inlineWithoutStateMachine.kt
 coroutines/tailCallOptimizations/innerObjectRetransformation.kt
