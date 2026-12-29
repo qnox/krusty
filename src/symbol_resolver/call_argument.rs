@@ -526,19 +526,50 @@ pub(crate) fn nested_result_is_input_constrained(
         .any(|formal| formal_is_input_constrained(generic_sig, formal))
 }
 
-/// Whether a nested call's own receiver or value parameters mention `formal`, so the call's
-/// arguments can bind it. A result formal they do not mention reads as its declared bound in the
-/// provisional result: that is a placeholder, not evidence.
 fn formal_is_input_constrained(
     generic_sig: &GenericSig,
     formal: &crate::types::TyParamName,
 ) -> bool {
-    generic_sig.receiver.is_some_and(|receiver| {
-        crate::types::ty_mentions_param(receiver, std::slice::from_ref(formal))
-    }) || generic_sig
-        .params
+    reached_through_bounds(generic_sig, formal, |reached| {
+        let mentions = |ty: Ty| crate::types::ty_mentions_param(ty, std::slice::from_ref(reached));
+        generic_sig.receiver.is_some_and(mentions)
+            || generic_sig.params.iter().copied().any(mentions)
+    })
+}
+
+/// Whether the inputs reach `formal`: one of them names it, which `directly` answers, or it is
+/// named by a declared bound of a formal they reach. `R` of `<T : (A) -> R, R, A> (T, A)` is read
+/// from the function `T` is bound to.
+pub(crate) fn reached_through_bounds(
+    generic_sig: &GenericSig,
+    formal: &crate::types::TyParamName,
+    directly: impl Fn(&crate::types::TyParamName) -> bool,
+) -> bool {
+    let mut reached = generic_sig
+        .formals
         .iter()
-        .any(|parameter| crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal)))
+        .map(&directly)
+        .collect::<Vec<_>>();
+    let mut pending = (0..reached.len())
+        .filter(|&index| reached[index])
+        .collect::<Vec<_>>();
+    while let Some(index) = pending.pop() {
+        for &bound in generic_sig.formal_bounds.get(index).into_iter().flatten() {
+            for (other, declared) in generic_sig.formals.iter().enumerate() {
+                if !reached[other]
+                    && crate::types::ty_mentions_param(bound, std::slice::from_ref(declared))
+                {
+                    reached[other] = true;
+                    pending.push(other);
+                }
+            }
+        }
+    }
+    generic_sig
+        .formals
+        .iter()
+        .zip(reached)
+        .any(|(declared, reached)| reached && declared == formal)
 }
 
 /// A nested call's expectation-free result type, and whether it still mentions an open formal.

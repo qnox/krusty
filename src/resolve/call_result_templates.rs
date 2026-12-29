@@ -299,7 +299,7 @@ impl Checker<'_> {
         let reaches = |formal: &crate::types::TyParamName, ty: Ty| {
             ty_mentions_param(ty, std::slice::from_ref(formal))
         };
-        let reached_by_input = |formal: &crate::types::TyParamName| {
+        let named_by_input = |formal: &crate::types::TyParamName| {
             signature
                 .receiver
                 .is_some_and(|receiver| reaches(formal, receiver))
@@ -312,6 +312,9 @@ impl Checker<'_> {
                         .get(binding.parameter + context_parameters)
                         .is_some_and(|&parameter| reaches(formal, parameter))
                 })
+        };
+        let reached_by_input = |formal: &crate::types::TyParamName| {
+            crate::symbol_resolver::reached_through_bounds(signature, formal, named_by_input)
         };
         !recorded.is_empty()
             && recorded.iter().all(Option::is_some)
