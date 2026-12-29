@@ -86,7 +86,7 @@ pub(crate) enum Request<'a> {
     FirGenerate(&'a ModuleHeaders),
     FirSources(&'a ModuleHeaders),
     FirSam(&'a ClassName),
-    FirAssign(&'a ClassName),
+    FirAssign(&'a ClassName, bool),
     /// Read a script template's definition from its compilation configuration.
     ScriptDefinition {
         classpath: &'a [String],
@@ -194,9 +194,10 @@ pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Resu
             payload.push(FIR_SAM);
             put_class_name(&mut payload, converted);
         }
-        Request::FirAssign(target) => {
+        Request::FirAssign(target, writable) => {
             payload.push(FIR_ASSIGN);
             put_class_name(&mut payload, target);
+            payload.push(u8::from(*writable));
         }
         Request::ScriptDefinition {
             classpath,

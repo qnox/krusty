@@ -63,6 +63,16 @@ impl Checker<'_> {
             .unwrap_or_else(|| Span::new(target.lo.saturating_sub(1), target.lo))
     }
 
+    /// The write of a property or variable of type `ty`: a `val` cannot be reassigned, and the
+    /// hosted assignment alterers are asked about a `var`, which kotlinc offers them too.
+    pub(super) fn admit_assignment(&mut self, span: Span, ty: Ty, writable: bool) {
+        if writable {
+            self.resolver().offer_var_assignment(ty);
+        } else {
+            self.report_val_reassignment(span);
+        }
+    }
+
     pub(super) fn report_val_reassignment(&mut self, span: Span) {
         if self.unreachable_statement_depth != 0 {
             return;

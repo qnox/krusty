@@ -9,6 +9,9 @@ use super::compiler_plugin_reference::{
     classes_in, kotlinc_plugin_jar, plugin_switches, PluginFixture,
 };
 use super::sam_with_receiver_program;
+use krusty_plugin_api::fir::{FirQueryPlugin, ModuleHeaders};
+use krusty_plugin_api::ir::ClassName;
+use krusty_plugin_api::ModuleIrRefusal;
 use std::path::PathBuf;
 
 /// One program compiled by both compilers with the plugin `jar`, krusty running it in its host.
@@ -113,4 +116,97 @@ fn a_hosted_assignment_alterer_reaches_java_declarations_like_kotlinc() {
         library: Some(assignment_program::java_library()),
     }
     .matches_kotlinc();
+}
+
+/// Records what the frontend asks about assignments.
+#[derive(Debug, Default)]
+struct AskedAlterations(std::sync::Mutex<Vec<(String, bool)>>);
+
+impl FirQueryPlugin for AskedAlterations {
+    fn sources(&self, _module: &ModuleHeaders) -> Result<(), ModuleIrRefusal> {
+        Ok(())
+    }
+
+    fn sam_takes_receiver(&self, _converted: &ClassName) -> Result<bool, ModuleIrRefusal> {
+        Ok(false)
+    }
+
+    fn alters_assignment(
+        &self,
+        target: &ClassName,
+        writable: bool,
+    ) -> Result<bool, ModuleIrRefusal> {
+        let class = target.classes.last().expect("a class has a name").clone();
+        self.0
+            .lock()
+            .expect("no thread panics while it records")
+            .push((class, writable));
+        Ok(false)
+    }
+}
+
+/// kotlinc offers its assignment alterers a `var` as it does a `val`, so krusty asks about every
+/// kind of property write; an alterer's change of a `var` is then refused, not passed over.
+#[test]
+fn the_hosted_alterers_are_offered_every_kind_of_var_assignment() {
+    const PROGRAM: &str = "\
+class Local
+class Member
+class Implicit
+class TopLevel
+class Extension
+class Shared
+class Fixed
+
+class Holder {
+    var member = Member()
+    var implicit = Implicit()
+    val fixed = Fixed()
+
+    fun write() {
+        implicit = Implicit()
+    }
+
+    companion object {
+        var shared = Shared()
+    }
+}
+
+var top = TopLevel()
+
+var Holder.extended: Extension
+    get() = Extension()
+    set(value) {}
+
+fun test(holder: Holder) {
+    var local = Local()
+    local = Local()
+    holder.member = Member()
+    holder.extended = Extension()
+    Holder.shared = Shared()
+    top = TopLevel()
+    holder.fixed = Fixed()
+}
+";
+    let asked = std::sync::Arc::new(AskedAlterations::default());
+    let plugin: std::sync::Arc<dyn FirQueryPlugin> = asked.clone();
+    let diagnostics = common::front_end_diagnostics_with_query_plugin(PROGRAM, plugin);
+    assert_eq!(diagnostics, ["'val' cannot be reassigned."]);
+    let mut questions = asked
+        .0
+        .lock()
+        .expect("no thread panics while it records")
+        .clone();
+    questions.sort();
+    let expected = [
+        ("Extension", true),
+        ("Fixed", false),
+        ("Implicit", true),
+        ("Local", true),
+        ("Member", true),
+        ("Shared", true),
+        ("TopLevel", true),
+    ]
+    .map(|(class, writable)| (class.to_string(), writable));
+    assert_eq!(questions, expected);
 }

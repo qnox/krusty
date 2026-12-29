@@ -120,8 +120,12 @@ impl FirQueryPlugin for HostedFirQueries {
         self.ask(|host| host.fir_sam_takes_receiver(converted))
     }
 
-    fn alters_assignment(&self, target: &ClassName) -> Result<bool, ModuleIrRefusal> {
-        self.ask(|host| host.fir_alters_assignment(target))
+    fn alters_assignment(
+        &self,
+        target: &ClassName,
+        writable: bool,
+    ) -> Result<bool, ModuleIrRefusal> {
+        self.ask(|host| host.fir_alters_assignment(target, writable))
     }
 }
 

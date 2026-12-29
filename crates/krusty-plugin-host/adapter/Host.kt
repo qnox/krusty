@@ -171,7 +171,8 @@ private fun serve() {
             }
             FIR_ASSIGN -> {
                 val type = request.readClassName()
-                val reply = answer { FirAssignAnswer(altersAssignment(querySession(), type)) }
+                val writable = request.readBoolean()
+                val reply = answer { FirAssignAnswer(altersAssignment(querySession(), type, writable)) }
                 send(frames) { reply.write(this) }
             }
             SCRIPT_DEFINITION -> {

@@ -31,12 +31,15 @@ import org.jetbrains.kotlin.name.Name
 private val ASSIGN = Name.identifier("assign")
 
 /**
- * Whether the plugins' FIR assignment alterers turn `target = value`, where `target` is a `val` of
- * the class [type], into the call `target.assign(value)`. The alterers are asked about such an
- * assignment as kotlinc builds it, in the source session [queries] holds. krusty applies no other
- * statement, so one is refused.
+ * Whether the plugins' FIR assignment alterers turn `target = value`, where `target` is a variable
+ * of the class [type] (a `var` when [writable]), into the call `target.assign(value)`. The alterers
+ * are asked about such an assignment as kotlinc builds it, in the source session [queries] holds.
+ * krusty applies that call to a `val` and no other statement, so anything else is refused.
+ *
+ * The property they see is a public final member of no class: an alterer that decides by the
+ * property's own name, annotations or visibility is not answered faithfully.
  */
-internal fun altersAssignment(queries: QuerySession, type: ClassName): Boolean {
+internal fun altersAssignment(queries: QuerySession, type: ClassName, writable: Boolean): Boolean {
     val session = queries.session
     val coneType = queries.classes.types.of(ClassType(type, emptyList(), false, emptyList()))
     val name = Name.identifier("target")
@@ -48,7 +51,7 @@ internal fun altersAssignment(queries: QuerySession, type: ClassName): Boolean {
         resolvePhase = FirResolvePhase.BODY_RESOLVE
         status = FirDeclarationStatusImpl(Visibilities.Public, Modality.FINAL)
         this.name = name
-        isVar = false
+        isVar = writable
         isLocal = false
         symbol = target
         returnTypeRef = buildResolvedTypeRef { this.coneType = coneType }
@@ -73,11 +76,12 @@ internal fun altersAssignment(queries: QuerySession, type: ClassName): Boolean {
     val call = altered.singleOrNull() as? FirFunctionCall
     // The receiver is the assignment's left side, or a copy of it that reads the same property.
     val receiver = (call?.explicitReceiver as? FirPropertyAccessExpression)?.calleeReference
-    if (call == null || call.calleeReference.name() != ASSIGN ||
+    if (writable || call == null || call.calleeReference.name() != ASSIGN ||
         (receiver as? FirResolvedNamedReference)?.resolvedSymbol !== target ||
         call.arguments.singleOrNull() !== value
     ) {
-        throw Refused("the plugin altered an assignment to a val of $type into what krusty does not apply yet")
+        val kind = if (writable) "var" else "val"
+        throw Refused("the plugin altered an assignment to a $kind of $type into what krusty does not apply yet")
     }
     return true
 }

@@ -22,7 +22,7 @@ struct Shared {
 #[derive(Debug, Default)]
 struct State {
     sam_receivers: HashMap<ClassName, bool>,
-    altered_assignments: HashMap<ClassName, bool>,
+    altered_assignments: HashMap<(ClassName, bool), bool>,
     refusal: Option<String>,
 }
 
@@ -73,17 +73,18 @@ impl HostedQueries {
         }
     }
 
-    pub(crate) fn alters_assignment(&self, target: &ClassName) -> bool {
+    pub(crate) fn alters_assignment(&self, target: &ClassName, writable: bool) -> bool {
         let mut state = self.state();
         if state.refusal.is_some() {
             return false;
         }
-        if let Some(&answer) = state.altered_assignments.get(target) {
+        let question = (target.clone(), writable);
+        if let Some(&answer) = state.altered_assignments.get(&question) {
             return answer;
         }
-        match self.0.plugin.alters_assignment(target) {
+        match self.0.plugin.alters_assignment(target, writable) {
             Ok(answer) => {
-                state.altered_assignments.insert(target.clone(), answer);
+                state.altered_assignments.insert(question, answer);
                 answer
             }
             Err(refusal) => {

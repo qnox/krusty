@@ -13361,9 +13361,7 @@ impl<'a> Checker<'a> {
             .or_else(|| property.storage().map(|(ty, is_var)| (ty, is_var, ty)));
         match found {
             Some((storage_ty, is_var, nominal_read_ty)) => {
-                if !is_var {
-                    self.report_val_reassignment(target_span);
-                }
+                self.admit_assignment(target_span, storage_ty, is_var);
                 let read_ty = if local.is_some() {
                     self.local_narrowing(scope, &name)
                         .unwrap_or(nominal_read_ty)
@@ -13514,6 +13512,9 @@ impl<'a> Checker<'a> {
                 self.report_val_reassignment(self.assignment_target_span(s));
                 return;
             }
+            if scoped.is_some_and(|local| local.is_var) {
+                self.resolver().offer_var_assignment(ty);
+            }
             if let Some(ReceiverFnValueOrigin::DispatchProperty {
                 receiver_identity, ..
             }) = scoped.map(|binding| binding.origin)
@@ -13550,6 +13551,8 @@ impl<'a> Checker<'a> {
         // `field = …` inside a setter writes the backing field.
         if name == "field" && local.is_none() && self.field_ty.is_some() {
             let fty = self.field_ty.unwrap();
+            // Only a `var` property has a setter to write its backing field from.
+            self.resolver().offer_var_assignment(fty);
             self.expect_assignable(fty, vt, self.value_diagnostic_span(value, vt), "assignment");
             let receiver = self.field_receiver(scope);
             if let Some(receiver) = receiver {
@@ -13565,9 +13568,7 @@ impl<'a> Checker<'a> {
         } else {
             match local {
                 Some((lty, is_var)) => {
-                    if !is_var {
-                        self.report_val_reassignment(target_span);
-                    }
+                    self.admit_assignment(target_span, lty, is_var);
                     self.expect_assignable(
                         lty,
                         vt,
@@ -13665,9 +13666,11 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                             }
-                            if !resolution.is_var {
-                                self.report_val_reassignment(target_span);
-                            }
+                            self.admit_assignment(
+                                target_span,
+                                resolution.property_ty,
+                                resolution.is_var,
+                            );
                             self.expect_assignable(
                                 resolution.property_ty,
                                 vt,
@@ -13680,9 +13683,11 @@ impl<'a> Checker<'a> {
                             );
                         }
                         PropertyWriteSelection::Receiverless(property) => {
-                            if property.property.setter.is_none() {
-                                self.report_val_reassignment(target_span);
-                            }
+                            self.admit_assignment(
+                                target_span,
+                                property.property.ty,
+                                property.property.setter.is_some(),
+                            );
                             self.expect_assignable(
                                 property.property.ty,
                                 vt,
@@ -13814,6 +13819,7 @@ impl<'a> Checker<'a> {
                     self.report_val_reassignment(self.assignment_target_span(s));
                     return;
                 };
+                self.resolver().offer_var_assignment(property.ty);
                 let value_ty = self.expr_expected(scope, value, property.ty);
                 let value_ty =
                     self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
@@ -36868,9 +36874,7 @@ impl<'a> Checker<'a> {
                     .or_else(|| property.storage())
                 {
                     Some((storage_ty, is_var)) => {
-                        if !is_var {
-                            self.report_val_reassignment(self.span(target));
-                        }
+                        self.admit_assignment(self.span(target), storage_ty, is_var);
                         let selected = self.select_inc_dec(
                             scope,
                             IncDecSelection {
