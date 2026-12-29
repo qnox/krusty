@@ -1073,7 +1073,6 @@ compiler/testData/diagnostics/tests/contracts/varCapturing/callsInPlaceExclusion
 compiler/testData/diagnostics/tests/contracts/varCapturing/crossReassignments.kt
 compiler/testData/diagnostics/tests/contracts/varCapturing/directReassignmentAfterCapture.kt
 compiler/testData/diagnostics/tests/contracts/varCapturing/nestedScopes.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedEnumCompanionVals.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedOrReassignedVariables.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/accessToCompanionInBaseEnumInitSection_function.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/accessToCompanionInBaseEnumInitSection_property.kt
@@ -1164,7 +1163,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/repeatUnitializedErrorOn
 compiler/testData/diagnostics/tests/controlFlowAnalysis/safeCallAfterVariableInitialization.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/smartcastOnThisInInitializationSection.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninintializedProperyWithDirectAndDelayedInitialization.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedCompanionOfEnum.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitRecursiveInLambda.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitWithConstructor.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitWithErroneousDelegation.kt
@@ -1777,7 +1775,6 @@ compiler/testData/diagnostics/tests/enum/multipleConstructorsNoneApplicable.kt
 compiler/testData/diagnostics/tests/enum/openMemberInEnum.kt
 compiler/testData/diagnostics/tests/enum/overrideFinalEnumMethods.kt
 compiler/testData/diagnostics/tests/enum/referenceToEnumEntry.kt
-compiler/testData/diagnostics/tests/enum/referenceToPreviousEnum.kt
 compiler/testData/diagnostics/tests/enum/secondaryConstructorWithoutDelegatingToPrimaryOneWithEnabledFeature.kt
 compiler/testData/diagnostics/tests/enum/starImportNestedClassAndEntries.kt
 compiler/testData/diagnostics/tests/enum/typeCompatibility.kt
