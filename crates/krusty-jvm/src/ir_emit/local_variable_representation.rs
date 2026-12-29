@@ -275,6 +275,38 @@ impl Emitter<'_> {
         true
     }
 
+    /// kotlinc's `JvmOptimizationLowering` removes an `IR_TEMPORARY_VARIABLE` initialized from an
+    /// immutable binding, so an elvis over such a read holds no slot and stores nothing while its
+    /// right side runs. Common IR (and a serialized KLIB body) still declares the temporary: it
+    /// names the binding's own slot here.
+    fn shares_stable_elvis_operand(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        initializer: Option<ExprId>,
+    ) -> bool {
+        if !self.ir.elvis_temporaries.contains_key(&declaration) {
+            return false;
+        }
+        let Some(initializer) = initializer.filter(|&value| {
+            self.ir.binding_read_stability.get(&value)
+                == Some(&krusty::ir::IrBindingStability::Stable)
+        }) else {
+            return false;
+        };
+        let IrExpr::GetValue(source) = *self.ir.expr(initializer) else {
+            return false;
+        };
+        if self.unassigned_values.contains(&source) {
+            return false;
+        }
+        let Some(&(slot, source_ty)) = self.slots.get(&source) else {
+            return false;
+        };
+        self.slots.insert(index, (slot, source_ty));
+        true
+    }
+
     /// Whether `declaration` is an inline lambda's receiver bound to a plain local of a value
     /// class. kotlinc passes the local's own slot for the generic parameter and stores it into
     /// the receiver through the coercion the inliner erases, so the load carries no line of its
@@ -398,7 +430,9 @@ impl Emitter<'_> {
             .take()
             .filter(|&(receiver, _)| receiver == declaration)
             .map(|(_, guard)| guard);
-        if self.shares_local_operand(declaration, index, initializer) {
+        if self.shares_local_operand(declaration, index, initializer)
+            || self.shares_stable_elvis_operand(declaration, index, initializer)
+        {
             return;
         }
         // A mutable captured local's initializer yields its cell: a new one, or the one an
