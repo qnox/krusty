@@ -548,7 +548,8 @@ struct SurfaceAccessor {
     parameters: Box<[Ty]>,
     parameter_identities: Box<[ResolvedParameterIdentity]>,
     result: Ty,
-    /// A function's own type parameters as the applied view bounds them; an accessor has none.
+    /// The declaration's own type parameters as the applied view bounds them: a function's, or for
+    /// an accessor its property's.
     type_parameters: Box<[crate::fir::InheritedTypeParameter]>,
     suspend: bool,
     /// The declaration's last physical parameter is its declared `vararg`.
@@ -730,6 +731,7 @@ fn module_surface(
                     .into_iter()
                     .find(|property| property.stable_declaration == Some(child))
                     .expect("a module interface property is visible through its provider");
+                let type_parameters = property_type_parameters(source, receiver, &applied);
                 let mut parameters = signature
                     .parameters
                     .iter()
@@ -755,7 +757,7 @@ fn module_surface(
                     parameters: parameters.clone().into_boxed_slice(),
                     parameter_identities: getter_identities.clone().into_boxed_slice(),
                     result: signature.result.get(),
-                    type_parameters: Box::default(),
+                    type_parameters: type_parameters.clone(),
                     suspend: false,
                     vararg: false,
                     is_abstract,
@@ -784,7 +786,7 @@ fn module_surface(
                         parameters: parameters.into_boxed_slice(),
                         parameter_identities: setter_identities.into_boxed_slice(),
                         result: Ty::Unit,
-                        type_parameters: Box::default(),
+                        type_parameters,
                         suspend: false,
                         vararg: false,
                         is_abstract,
@@ -862,6 +864,7 @@ fn dependency_surface(
                         .is_some_and(|getter| functions.contains(&getter))
             })
         {
+            let type_parameters = property_type_parameters(source, receiver, &applied);
             let mut accessors = vec![dependency_accessor(
                 &property.getter,
                 property.visibility,
@@ -869,6 +872,7 @@ fn dependency_surface(
                 None,
                 property.receiver.is_some(),
                 InheritedMemberName::PropertyGetter(property.name.as_str().into()),
+                type_parameters.clone(),
             )];
             if let Some(setter) = &property.setter {
                 accessors.push(dependency_accessor(
@@ -878,6 +882,7 @@ fn dependency_surface(
                     property.setter_parameter_name.as_deref(),
                     property.receiver.is_some(),
                     InheritedMemberName::PropertySetter(property.name.as_str().into()),
+                    type_parameters,
                 ));
             }
             surface.push(SurfaceMember {
@@ -910,24 +915,81 @@ fn type_parameters(
         .formals
         .iter()
         .enumerate()
-        .map(|(ordinal, name)| crate::fir::InheritedTypeParameter {
-            semantic_name: name.as_str().into(),
-            bounds: signature
-                .formal_bounds
-                .get(ordinal)
-                .into_iter()
-                .flatten()
-                .map(|&bound| crate::fir::ResolvedTypeParameterBound {
-                    ty: crate::fir::ResolvedTy::new(bound)
-                        .expect("an applied member's formal bound is a published type"),
-                    is_interface: crate::fir::ResolvedTypeParameterBound::is_interface_type(
-                        bound,
-                        |owner| is_interface(source, owner),
-                    ),
-                })
-                .collect(),
+        .map(|(ordinal, name)| {
+            inherited_type_parameter(
+                source,
+                name.as_str(),
+                signature
+                    .formal_bounds
+                    .get(ordinal)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
         })
         .collect()
+}
+
+/// The type parameters `property` declares, bounded as its applied view substitutes them. A single
+/// bound travels on each occurrence; several are recorded by their declaration's provider.
+fn property_type_parameters(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    property: &PropertyInfo,
+) -> Box<[crate::fir::InheritedTypeParameter]> {
+    let bindings = receiver
+        .obj_internal()
+        .and_then(|owner| source.classifier(owner))
+        .map(|classifier| crate::libraries::classifier_bindings(&classifier, receiver))
+        .unwrap_or_default();
+    property
+        .formals
+        .iter()
+        .map(|name| {
+            let bounds: Vec<Ty> = source
+                .type_variable_bounds(name.as_str())
+                .map(|bounds| {
+                    // Declared bounds name the interface's own parameters; the applied view
+                    // states them for its arguments.
+                    bounds
+                        .into_iter()
+                        .map(|bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    property
+                        .receiver
+                        .iter()
+                        .chain(&property.getter.params)
+                        .chain(std::iter::once(&property.ty))
+                        .find_map(|ty| occurrence_bound(*ty, name.as_str()))
+                        .into_iter()
+                        .collect()
+                });
+            inherited_type_parameter(source, name.as_str(), bounds)
+        })
+        .collect()
+}
+
+fn inherited_type_parameter(
+    source: &dyn SymbolSource,
+    name: &str,
+    bounds: impl IntoIterator<Item = Ty>,
+) -> crate::fir::InheritedTypeParameter {
+    crate::fir::InheritedTypeParameter {
+        semantic_name: name.into(),
+        bounds: bounds
+            .into_iter()
+            .map(|bound| crate::fir::ResolvedTypeParameterBound {
+                ty: crate::fir::ResolvedTy::new(bound)
+                    .expect("an applied member's formal bound is a published type"),
+                is_interface: crate::fir::ResolvedTypeParameterBound::is_interface_type(
+                    bound,
+                    |owner| is_interface(source, owner),
+                ),
+            })
+            .collect(),
+    }
 }
 
 fn dependency_function(
@@ -973,6 +1035,7 @@ fn dependency_accessor(
     setter_parameter_name: Option<&str>,
     extension_receiver: bool,
     name: InheritedMemberName,
+    type_parameters: Box<[crate::fir::InheritedTypeParameter]>,
 ) -> SurfaceAccessor {
     let mut identities = context_parameter_identities.to_vec();
     if matches!(name, InheritedMemberName::PropertySetter(_)) {
@@ -1004,7 +1067,7 @@ fn dependency_accessor(
         parameters: callable.params.clone().into_boxed_slice(),
         parameter_identities: identities.into_boxed_slice(),
         result: callable.ret,
-        type_parameters: Box::default(),
+        type_parameters,
         suspend: callable.suspend,
         // A property accessor never declares a `vararg`.
         vararg: false,

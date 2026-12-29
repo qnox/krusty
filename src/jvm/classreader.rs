@@ -43,7 +43,7 @@ pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_VARARGS: u16 = 0x0080;
 pub const ACC_ENUM: u16 = 0x4000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct MethodSig {
     pub access: u16,
     pub name: String,
@@ -162,7 +162,7 @@ impl MethodSig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct FieldSig {
     pub access: u16,
     pub name: String,
@@ -179,6 +179,9 @@ pub struct FieldSig {
     /// The deprecation the declaration states: Kotlin's `@Deprecated`, or a Java field's
     /// `Deprecated` attribute.
     pub deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
+    /// A nullable qualifier on the field read at kotlinc's `warn` level. Written by the
+    /// qualifier pass.
+    pub warns_nullable: bool,
     /// The classes of the field's declaration annotations other than the nullability qualifiers.
     pub annotations: Box<[crate::types::TypeName]>,
 }
@@ -194,7 +197,7 @@ impl FieldSig {
 
 /// A field's compile-time constant value (from the `ConstantValue` attribute). Its `Debug` form
 /// distinguishes every floating value, NaN payloads included.
-#[derive(Clone, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, PartialEq)]
 pub enum ConstVal {
     Int(i32),
     Long(i64),
@@ -351,7 +354,7 @@ impl DeprecationAttributes {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct ClassInfo {
     pub major: u16,
     /// class access flags (`ACC_PUBLIC`, …)
@@ -405,7 +408,7 @@ pub struct ClassInfo {
     pub inner_metadata: Option<std::sync::Arc<crate::jvm::metadata::RawMetadata>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct InnerClassRef {
     pub inner: String,
     pub outer: Option<String>,
@@ -1194,7 +1197,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
 
     let read_members = |r: &mut Reader| -> Result<Vec<RawMember>, ReadError> {
         let n = r.u2()?;
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity(usize::from(n));
         for _ in 0..n {
             let access = r.u2()?;
             let name = utf8(r.u2()?);
@@ -1240,6 +1243,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             signature: member.attributes.signature,
             nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
+            warns_nullable: false,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             annotations: member.attributes.annotations.identities.into_boxed_slice(),
         })

@@ -21,14 +21,18 @@ mod c_abi;
 mod c_globals;
 mod calls;
 mod carrier;
+mod check_failures;
+use check_failures::CheckFailure;
 mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
+mod conditions;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
 mod dispatch;
+mod dominated_null_checks;
 mod entry;
 mod enums;
 mod equality;
@@ -36,10 +40,12 @@ mod exceptions;
 mod expression_types;
 mod frame_objects;
 mod generated_property_reads;
+mod image_symbols;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 pub use declared_capabilities::ProgramDeclarations;
+mod associated_objects;
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
@@ -50,7 +56,7 @@ pub(super) use imported_functions::ImportedAbis;
 mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
-pub(super) use lists::realizes_dependency_getter;
+pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
 mod local_delegates;
 mod maps;
 mod member_calls;
@@ -72,6 +78,7 @@ mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
+mod value_classes;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
@@ -123,14 +130,15 @@ pub struct Lowered {
     pub value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
 }
 
-/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
-/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Flags for a load or store through a reference the program already holds: aligned by
 /// construction, and non-trapping because null receivers are checked before any access.
 fn trusted() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
+/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
+/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
+/// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
 fn isa_for(
     target: NativeTarget,
     verify: bool,
@@ -142,9 +150,9 @@ fn isa_for(
     let mut flags = settings::builder();
     for (name, value) in [
         ("is_pic", "false"),
-        ("opt_level", "none"),
+        ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
-        ("use_colocated_libcalls", "false"),
+        ("use_colocated_libcalls", "true"),
     ] {
         flags
             .set(name, value)
@@ -986,6 +994,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
+        let null_checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1011,12 +1020,16 @@ impl<'a> FileLowering<'a> {
                     terminated: false,
                     handlers: Vec::new(),
                     propagate: None,
+                    check_failures: check_failures::CheckFailures::default(),
+                    null_checks: dominated_null_checks::NullChecks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
                     unboxed_from: krusty::fx_hash::HashMap::default(),
+                    frame_iterators: krusty::fx_hash::HashSet::default(),
+                    frame_iterator_site: false,
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
                 };
@@ -1046,15 +1059,18 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
+                null_checks = std::mem::take(&mut body.null_checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
+        null_checks.drop_dominated(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
         self.leaves.inline_into(&mut context)?;
         self.leaves.remember(id, &context.func);
+        image_symbols::mark_in_image(&mut context.func);
         if let Err(error) = self.module.define_function(id, &mut context) {
             return Err(declined!(
                 "compiling `{name}` ({error:?})\n{}",
@@ -1130,7 +1146,9 @@ impl<'a> FileLowering<'a> {
                 if let Some(class) = initialized_enum {
                     lowering.root_class_static_storage(class)?;
                 }
-                lowering.frame_objects = lowering.frame_constructions(body);
+                let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
+                lowering.frame_objects = lowering.frame_constructions(body, &locals);
+                lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
                 lowering.statement(body)
             },
         );
@@ -1219,6 +1237,10 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The block that leaves this frame with the exception still pending — created on first use,
     /// because a function whose body makes no call cannot observe one.
     propagate: Option<Block>,
+    /// The blocks this frame's failed checks raise their exceptions in.
+    check_failures: check_failures::CheckFailures,
+    /// The null tests this frame has emitted, for the pass that drops the dominated ones.
+    null_checks: dominated_null_checks::NullChecks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
@@ -1245,6 +1267,12 @@ struct BodyLowering<'a, 'b, 'c> {
     /// allocate on every move. The unboxing dominates every use of its scalar, and so does the
     /// box it read, so the reuse is valid wherever the scalar is.
     unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
+    /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
+    frame_iterators: krusty::fx_hash::HashSet<u32>,
+    /// Whether the interface call being lowered is an `iterator()` call of `frame_iterators`: the
+    /// runtime arm of that call builds its iterator in the frame, the arm of a program's own class
+    /// answers through its stub as before.
+    frame_iterator_site: bool,
     /// The field variables of each local that holds a frame object.
     frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
     /// The enum constant whose construction is being lowered, taken by that construction: its
@@ -1747,16 +1775,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.coerce(cond, Ty::Boolean)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(condition) = condition else {
-            return Err("a loop condition of no value".into());
-        };
-        self.builder
-            .ins()
-            .brif(condition, body_block, &[], exit, &[]);
+        self.branch_on(cond, body_block, exit)?;
         Ok(())
     }
 
@@ -1859,18 +1878,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.coerce(*condition, Ty::Boolean)?;
-                    if self.terminated {
-                        break;
-                    }
-                    let Some(condition) = condition else {
-                        return Err("a condition of no value".into());
-                    };
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(condition, then_block, &[], else_block, &[]);
+                    if !self.branch_on(*condition, then_block, else_block)? {
+                        break;
+                    }
                     self.continue_in(then_block);
                     self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
@@ -2017,6 +2029,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn lowered_expression(&mut self, id: u32) -> Result<Option<Value>, Unsupported> {
         if let Some(result) = match self.file.ir.expr(id) {
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::ForeignStructCall { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.foreign_struct_call(&operation))
+            }
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::StaticCStructEntry { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.static_c_struct_entry(&operation))
+            }
             IrExpr::Checked(operation) => self.emitted_dependency_property(id, operation),
             _ => None,
         } {
@@ -2929,6 +2959,7 @@ fn describe(node: &IrExpr) -> String {
 mod tests {
     use super::*;
     use cranelift_codegen::ir::ArgumentExtension;
+    use cranelift_codegen::settings::OptLevel;
 
     #[test]
     fn a_nullable_primitive_is_carried_as_a_reference() {
@@ -2970,6 +3001,14 @@ mod tests {
                 isa_for(target, true).unwrap().flags().enable_verifier(),
                 "{target}"
             );
+        }
+    }
+
+    #[test]
+    fn every_target_compiles_with_the_optimizer() {
+        for &target in NativeTarget::ALL {
+            let isa = isa_for(target, false).unwrap();
+            assert!(isa.flags().opt_level() == OptLevel::Speed, "{target}");
         }
     }
 }

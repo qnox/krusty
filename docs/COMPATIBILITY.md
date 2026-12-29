@@ -56,6 +56,9 @@ element and not for two.
   no identity in Kotlin, so a scalar read out of a box and stored again reuses that box
   (`NativeUnboxedScalarIsReboxed`) where kotlinc-native allocates a second one. A program that
   depends on such a detail compiles unchanged with the key.
+- `NativeListKeepsBoxedInts`: a runtime `ArrayList<Int>` keeps its numbers in a primitive array, so a
+  box added to it is not the box a read answers (`===`). Kotlin promises nothing about the identity
+  of a boxed number; the key restores kotlinc-native's, with the list keeping the boxes.
 - Only a difference a program can observe is a quirk. A change that affects speed or memory alone
   needs no entry and no key.
 - A boxed primitive and a boxed value class have no identity a program can rely on. Whether two

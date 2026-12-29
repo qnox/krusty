@@ -355,7 +355,9 @@ fn value_class_constructor_and_member_receiver_captures() {
             form: IrLambdaForm::Literal,
             explicit_suspend: false,
             restricted_receiver: false,
+            result_spelling: Default::default(),
             class_provenance: None,
+            deep_copy: false,
         },
     );
     let anon_fn = add_static(&mut ir, vec![Ty::String]);
@@ -374,7 +376,9 @@ fn value_class_constructor_and_member_receiver_captures() {
             form: IrLambdaForm::AnonymousFunction,
             explicit_suspend: false,
             restricted_receiver: false,
+            result_spelling: Default::default(),
             class_provenance: None,
+            deep_copy: false,
         },
     );
     let local_fn = add_static(&mut ir, vec![Ty::String]);

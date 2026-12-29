@@ -103,6 +103,9 @@ pub(super) struct FirBodyDebugLines {
     /// 1-based line of the declaration's header, where kotlinc maps code it generates for the
     /// declaration itself ahead of the body (0 = unknown).
     header_line: u32,
+    /// 1-based line of each declared parameter, in declaration order, where kotlinc maps a read of
+    /// the parameter that a compiler plugin builds for the declaration.
+    parameter_lines: Vec<u32>,
 }
 
 impl FirBodyDebugLines {
@@ -183,6 +186,15 @@ impl FirBody {
     /// declaration ahead of its body; 0 when there is none.
     pub const fn header_line(&self) -> u32 {
         self.debug_lines.header_line
+    }
+
+    /// The line each declared parameter stands on, in declaration order.
+    pub fn parameter_lines(&self) -> &[u32] {
+        &self.debug_lines.parameter_lines
+    }
+
+    pub(crate) fn set_parameter_lines(&mut self, lines: &[u32]) {
+        self.debug_lines.parameter_lines = lines.to_vec();
     }
 
     pub(crate) fn set_header_line(&mut self, line: u32) {
