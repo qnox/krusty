@@ -11158,19 +11158,7 @@ impl<'a> Checker<'a> {
                                         ty_mentions_param(result, &expected_only_formals)
                                     });
                             let has_receiver = sig.lambda_recv.get(pi).copied().unwrap_or(false);
-                            // The declaration spells the lambda's result as one of the callee's
-                            // type variables, solved (or given explicitly) after the body is typed.
-                            if sig.generic_sig.as_ref().is_some_and(|generic| {
-                                declared_parameter
-                                    .and_then(Ty::fun_ret)
-                                    .is_some_and(|result| {
-                                        ty_mentions_param(result, &generic.formals)
-                                    })
-                            }) {
-                                if let Expr::Lambda { body, .. } = self.file.expr(a) {
-                                    self.variable_result_bodies.insert(*body);
-                                }
-                            }
+                            self.record_declared_variable_result(a, declared_parameter, sig);
                             let checked =
                                 self.with_argument_lambda(a, sig.inlines_lambda_for(pi), |c| {
                                     if fixed_expected_return {
@@ -35161,12 +35149,7 @@ impl<'a> Checker<'a> {
         }
         self.argument_lambda_inlining
             .insert(arg, expectation.inlined);
-        if let Expr::Lambda { body, .. } = self.file.expr(arg) {
-            let body = *body;
-            if expectation.result_is_variable {
-                self.variable_result_bodies.insert(body);
-            }
-        }
+        self.record_variable_result_body(arg, expectation.result_is_variable);
         // The declared result decides the body's POSITION, not just its type: a `Unit` result puts
         // the last expression in statement position, so a trailing `when` with no `else` is legal
         // there. Dropping it made every builder block reject the `when` a Kotlin DSL is written

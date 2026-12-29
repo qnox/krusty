@@ -9,6 +9,43 @@ use super::{
     module_member_lambda_params, packed_vararg_element, ContextualCallShape, GenericMemberPlan,
 };
 
+/// Whether the declared parameter type is a function whose result mentions one of the callee's
+/// type variables: inference solves it with the call, after the body is typed.
+pub(super) fn declares_variable_result<F: crate::types::TyParamKey>(
+    declared: Option<Ty>,
+    formals: &[F],
+) -> bool {
+    matches!(
+        declared.map(|ty| ty.non_null().kind()),
+        Some(TyKind::Fun(function)) if crate::types::ty_mentions_param(function.ret, formals)
+    )
+}
+
+impl super::Checker<'_> {
+    /// Record, when `variable` holds, that the body of the lambda `argument` has the call's own
+    /// type variable as its result: its tail is typed on its own and converted to the solution once.
+    pub(super) fn record_variable_result_body(&mut self, argument: ExprId, variable: bool) {
+        if let (true, Expr::Lambda { body, .. }) = (variable, self.file.expr(argument)) {
+            let body = *body;
+            self.variable_result_bodies.insert(body);
+        }
+    }
+
+    /// The same, for an argument whose declared parameter is `declared` in the signature `sig`.
+    pub(super) fn record_declared_variable_result(
+        &mut self,
+        argument: ExprId,
+        declared: Option<Ty>,
+        sig: &super::Signature,
+    ) {
+        let variable = sig
+            .generic_sig
+            .as_ref()
+            .is_some_and(|generic| declares_variable_result(declared, &generic.formals));
+        self.record_variable_result_body(argument, variable);
+    }
+}
+
 /// The source parameter layout of one expected function shape.
 pub(super) struct FunctionLambdaInputLayout<'a> {
     pub(super) contexts: &'a [Ty],
