@@ -63,6 +63,7 @@ pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
 mod host_imports;
+mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{
@@ -128,6 +129,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -1130,7 +1132,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
@@ -2093,8 +2095,8 @@ pub struct IrFile {
         crate::fx_hash::HashMap<crate::types::TypeName, crate::spelling::DeclaredSpellings>,
     /// Where a class's declared superclass stands in its source supertype list, keyed by the class's
     /// fully-qualified name. `@Metadata` lists supertypes in source order (`class C : I, Base(), J`
-    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. Absent when
-    /// the superclass is written first or none is declared.
+    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. A written
+    /// superclass has an entry, `kotlin.Any` included; an implicit one has none.
     pub class_superclass_positions: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     /// The same, for a class PROPERTY, keyed by `(class fully-qualified name, stable declaration
     /// order)`. Source spelling is metadata payload, not declaration identity: an ordinary property
@@ -3028,7 +3030,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
+pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
 pub use exported_entries::RuntimeBinding;
