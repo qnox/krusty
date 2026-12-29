@@ -21,12 +21,15 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod foreign_struct_calls;
 mod interop_type_of;
 mod ktype_arguments;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
 mod reference_identity;
+mod struct_abi;
+mod target_call_rewrites;
 
 use reference_identity::ReferenceDeclaration;
 
@@ -54,6 +57,9 @@ struct DependencyExport {
     /// The entry an ordinary call to an overridable member goes through, which dispatches on
     /// the receiver; [`Self::symbol`] stays the member's own body.
     dispatch_entry: Option<String>,
+    /// Whether the export is a forwarder of a bodyless member, which takes the member's receiver
+    /// as its first parameter: its default entry numbers that receiver among the masked operands.
+    forwards_receiver: bool,
 }
 
 /// One source function this target must publish for dependent source modules.
@@ -269,8 +275,9 @@ impl Backend for CraneliftBackend {
             property_reference_values: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
-                realize: ktype_arguments::realize_target_calls,
+                realize: target_call_rewrites::realize_target_calls,
                 bound_objects: Some(interop_type_of::companions),
+                added_constructors: Some(ktype_arguments::ADDED_CONSTRUCTORS),
             }),
         })
     }
@@ -311,6 +318,7 @@ impl Backend for CraneliftBackend {
             // only throws, so no unit emits it.
             || declaration.is_cvariable_type_of()
             || declaration.is_static_c_function()
+            || declaration.is_associated_object_lookup()
     }
 
     fn realizes_dependency_getter(
@@ -589,6 +597,7 @@ impl Backend for CraneliftBackend {
                     .singleton_extension_unread_receiver(callable),
                 default_entry: default_entry.clone(),
                 dispatch_entry: dispatch_entry.clone(),
+                forwards_receiver: file.ir.facts(callable).forwards_receiver,
             };
             if state
                 .dependency_symbols
@@ -651,6 +660,7 @@ impl Backend for CraneliftBackend {
                     singleton_extension_receiver: None,
                     default_entry: Some(default_entry.clone()),
                     dispatch_entry: None,
+                    forwards_receiver: false,
                 },
             );
             dependency_exports.insert(

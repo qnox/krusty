@@ -54,7 +54,7 @@ impl BodyLowering<'_> {
         if access.symbol.kind != KlibIrSymbolKind::Function {
             return Err(mismatch("a call target's symbol is not a function"));
         }
-        let inherited = match self.linker.inherited_member(&access.symbol.signature) {
+        let inherited = match self.linker.inherited_member(&access.symbol.signature)? {
             Some(member) => Some(member),
             None => self
                 .linker
@@ -822,6 +822,19 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        if let (
+            KlibIrSymbolKind::Class,
+            KlibIrSignature::FileLocal { .. },
+            KlibIrSymbolKind::Function,
+            KlibIrSignature::FileLocal { .. },
+        ) = (
+            qualifier.kind,
+            &qualifier.signature,
+            access.symbol.kind,
+            &access.symbol.signature,
+        ) {
+            return self.super_call_of_file_private_class(qualifier, access, ty);
+        }
         let (KlibIrSymbolKind::Class, KlibIrSignature::Public(qualifier)) =
             (qualifier.kind, &qualifier.signature)
         else {
@@ -883,6 +896,34 @@ impl BodyLowering<'_> {
         let direct = DirectCall {
             qualifier: classifier_name(qualifier)?,
             function,
+        };
+        self.linked_call_with(linked, access, ty, CallDispatch::Direct(direct))
+    }
+
+    /// `super<Q>.f(…)` where `Q` is a class private to its file, so `f` is a member the library
+    /// serializes under a file-local signature and the unit lowers with the class. The callee is
+    /// the unit's own method; it runs without dispatch like any other `super` call.
+    fn super_call_of_file_private_class(
+        &mut self,
+        qualifier: &KlibIrSymbol,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let name = self
+            .linker
+            .file_private_class_name(&qualifier.signature)
+            .ok_or_else(|| mismatch("a `super` qualifier is a class this unit does not lower"))?;
+        let linked = self
+            .linker
+            .link_local_function(self.ir, &access.symbol.signature)?;
+        if !matches!(linked.callee, Callee::Local { .. }) || linked.receiver.is_none() {
+            return unsupported(
+                "a `super` call of a member of a file-private class this unit does not lower",
+            );
+        }
+        let direct = DirectCall {
+            qualifier: name,
+            function: None,
         };
         self.linked_call_with(linked, access, ty, CallDispatch::Direct(direct))
     }
@@ -1468,12 +1509,7 @@ impl BodyLowering<'_> {
                 "an unintercepted suspension call has another operand shape",
             ));
         };
-        let IrExpr::Lambda {
-            impl_fn,
-            inline_body,
-            ..
-        } = &mut self.ir.exprs[*block as usize]
-        else {
+        let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[*block as usize] else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an unintercepted suspension block that is not a KLIB closure",
             ));
@@ -1481,12 +1517,15 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .functions
-            .get(*impl_fn as usize)
+            .get(impl_fn as usize)
             .and_then(|function| function.body);
         let Some(body) = body else {
             return Err(KlibBodyDeclineReason::NoBody);
         };
-        *inline_body = Some(body);
+        let template = self.unintercepted_block_template(impl_fn, body)?;
+        if let IrExpr::Lambda { inline_body, .. } = &mut self.ir.exprs[*block as usize] {
+            *inline_body = Some(template);
+        }
         let invocation = self.ir.invoke_with_current_continuation(*block).ok_or(
             KlibBodyDeclineReason::UnsupportedOperation(
                 "an unintercepted suspension block with another invocation shape",
@@ -1495,6 +1534,40 @@ impl BodyLowering<'_> {
         self.ir
             .mark_unintercepted_suspension(invocation, logical_result, None);
         Ok(invocation)
+    }
+
+    /// The inline template of an unintercepted suspension block: a copy of the closure's body whose
+    /// own `return`s leave the block, as the template of a source block's are prepared. Left as
+    /// returns they would leave whatever inline expansion the block is spliced into, ending
+    /// `suspendCancellableCoroutine`'s caller at the block instead of continuing with its result.
+    fn unintercepted_block_template(
+        &mut self,
+        implementation: u32,
+        body: ExprId,
+    ) -> Lowered<ExprId> {
+        let result = self.ir.functions[implementation as usize].ret;
+        let (template, copies) = crate::ir::clone_expression_dag(self.ir, body);
+        // The closure numbers its own values: its parameters, then its locals.
+        let mut next_temporary = copies
+            .values()
+            .flat_map(|copy| crate::inline_expansion::value_indices(self.ir.expr(*copy)))
+            .map(|index| index.saturating_add(1))
+            .chain(Some(
+                u32::try_from(self.ir.functions[implementation as usize].params.len())
+                    .expect("a closure's parameters fit u32"),
+            ))
+            .max()
+            .unwrap_or_default();
+        crate::inline_expansion::prepare_inline_template(
+            self.ir,
+            template,
+            result,
+            true,
+            &mut next_temporary,
+        )
+        .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+            "an unintercepted suspension block whose returns cannot leave it",
+        ))
     }
 
     /// A call of Native's `getContinuation<T>()` or `returnIfSuspended<T>(argument)`, which
@@ -2196,15 +2269,47 @@ impl BodyLowering<'_> {
         }
         let captured = self.captured_type_arguments(&linked, access)?;
         let mut unset = crate::fx_hash::HashMap::default();
-        if access.type_arguments.iter().any(Option::is_none)
-            && !super::super::type_evidence::bind_formals_from_result(
+        if access.type_arguments.iter().any(Option::is_none) {
+            // The serialized result type binds a formal it names; a result that leaves a formal
+            // free (the declared result itself) or has another shape binds none, and the
+            // operands' own types bind it, as kotlinc infers an argument it is not given.
+            if !super::super::type_evidence::bind_formals_from_result(
                 linked.ret,
                 result,
                 &linked.type_parameters,
                 &mut unset,
-            )
-        {
-            return unsupported("an access that leaves a type argument unset");
+            ) {
+                unset.clear();
+            }
+            unset.retain(|_, value| {
+                !super::super::type_evidence::names_a_formal(*value, &linked.type_parameters)
+            });
+            let mut operands = Vec::with_capacity(linked.params.len());
+            for argument in arguments(access)
+                .into_iter()
+                .skip(usize::from(linked.receiver.is_some()))
+            {
+                operands.push(
+                    match argument.and_then(|argument| self.arena.expr(argument).ty) {
+                        Some(serialized) => Some(self.semantic(serialized)?),
+                        None => None,
+                    },
+                );
+            }
+            super::super::type_evidence::bind_formals_from_operands(
+                &linked.params,
+                &operands,
+                &linked.type_parameters,
+                &mut unset,
+            );
+            let unbound = linked
+                .type_parameters
+                .iter()
+                .zip(&access.type_arguments)
+                .any(|(parameter, argument)| argument.is_none() && !unset.contains_key(parameter));
+            if unbound {
+                return unsupported("an access that leaves a type argument unset");
+            }
         }
         self.bind_unnamed_formals_to_their_bounds(&linked, access, &mut unset)?;
         // A captured projection is serialized approximated to its bound; the call binds the

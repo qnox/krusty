@@ -894,17 +894,11 @@ fn a_spread_into_the_variable_arguments_of_a_c_function_declines_exactly() {
 }
 
 /// Whether `krusty cinterop` can read `target`'s headers: its pinned sysroot is installed or can
-/// be downloaded. Without it the test is skipped, unless `KRUSTY_REQUIRE_KOTLIN_NATIVE` demands it.
+/// be downloaded. A failed download fails the test with the reason; nothing is skipped.
 fn native_sysroot_installed(target: NativeTarget) -> bool {
     match krusty_native::cinterop::target_sysroot(target) {
         Ok(_) => true,
-        Err(error) => {
-            assert!(
-                std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
-                "the pinned Native sysroot is required: {error}"
-            );
-            false
-        }
+        Err(error) => panic!("the pinned Native sysroot is required: {error}"),
     }
 }
 

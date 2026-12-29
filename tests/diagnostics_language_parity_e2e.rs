@@ -525,3 +525,28 @@ fn misplaced_underscores_in_numeric_literals_match_kotlinc() {
         ]
     );
 }
+
+/// A typealias that reaches itself, directly, through other aliases or through a type argument or
+/// function type, is recursive. One that only names a recursive alias is not reported.
+#[test]
+fn a_recursive_typealias_is_reported_like_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[(
+            "RecursiveAliases.kt",
+            "typealias R = R\n\
+             typealias L = List<L>\n\
+             typealias A = B\n\
+             typealias B = A\n\
+             typealias F1 = (Int) -> F2\n\
+             typealias F2 = (F1) -> Int\n\
+             typealias F3 = (F1) -> Int\n\
+             typealias Reaches = A\n\
+             fun use(a: A, reaches: Reaches) {}\n\
+             typealias Box<T> = List<T>\n\
+             typealias T = Box<String>\n\
+             typealias Twice<T> = Box<Box<T>>\n\
+             fun shadowed(t: T, twice: Twice<T>): Int = t.size + twice.size\n",
+        )],
+        &[],
+    );
+}

@@ -859,3 +859,42 @@ fn an_expected_result_does_not_retype_a_variable_a_constructor_argument_fixes() 
     common::expect_identical_rejection(&rejected, "a constructor argument fixes the cell's type");
     let _ = std::fs::remove_dir_all(library);
 }
+
+// A JDK generic constructor written as an argument of a signature-inferred property takes its type
+// arguments from the parameter it is passed to, as a generic function call does.
+#[test]
+fn a_jdk_constructor_argument_takes_the_parameters_type_arguments() {
+    let source = r#"
+        import java.util.concurrent.SynchronousQueue
+        import java.util.concurrent.ThreadFactory
+        import java.util.concurrent.ThreadPoolExecutor
+        import java.util.concurrent.TimeUnit
+
+        class Backend(threadFactory: ThreadFactory) {
+            val executor = ThreadPoolExecutor(
+                0, Int.MAX_VALUE, 60L, TimeUnit.SECONDS, SynchronousQueue(), threadFactory,
+            )
+        }
+
+        class Names(val list: MutableList<String>)
+        class Table(val map: MutableMap<String, Int>)
+
+        fun size(list: MutableList<String>) = list.size
+
+        val names = Names(java.util.ArrayList())
+        val table = Table(java.util.HashMap())
+        val count = size(java.util.LinkedList())
+
+        fun box(): String {
+            if (Backend(ThreadFactory { Thread(it) }).executor.poolSize != 0) return "pool"
+            names.list.add("a")
+            table.map["a"] = 1
+            if (names.list.size != 1 || table.map["a"] != 1) return "generic"
+            return if (count == 0) "OK" else "count"
+        }
+    "#;
+    assert_eq!(
+        common::compile_and_run_with_stdlib(source, "JdkConstructorArgument").as_deref(),
+        Some("OK")
+    );
+}

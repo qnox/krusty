@@ -863,11 +863,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "krusty-canonical-derive"
+version = "0.0.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "krusty-cli"
 version = "0.0.1"
 dependencies = [
  "krusty",
  "krusty-build",
+ "krusty-core",
  "krusty-jvm",
  "krusty-native",
  "krusty-plugin-api",
@@ -885,6 +895,7 @@ name = "krusty-core"
 version = "0.0.1"
 dependencies = [
  "ahash",
+ "krusty-canonical-derive",
  "unicode-general-category",
 ]
 
@@ -983,6 +994,9 @@ version = "0.0.1"
 [[package]]
 name = "krusty-test-support"
 version = "0.0.1"
+dependencies = [
+ "zip",
+]
 
 [[package]]
 name = "krusty-toolchain"

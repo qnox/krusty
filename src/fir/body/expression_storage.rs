@@ -153,8 +153,6 @@ impl FirExprKind {
                         .map(FirLocalClassCapture::storage_payload_bytes)
                         .sum::<usize>()
                     + std::mem::size_of_val(object.capture_order.as_ref())
-                    + object.delegate_arguments.len()
-                        * std::mem::size_of::<FirInterfaceDelegateArgument>()
                     + object.super_arguments.len()
                         * std::mem::size_of::<FirAnonymousSuperArgument>()
             }
