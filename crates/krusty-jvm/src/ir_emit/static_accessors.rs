@@ -1631,7 +1631,7 @@ impl Walk<'_> {
     ) -> Option<(StaticOwner, StaticAccessor)> {
         let class_decl = self.ir.classes.get(class as usize)?;
         let field_decl = class_decl.fields.get(field as usize)?;
-        if !field_decl.is_private() || super::static_storage(self.ir, class_decl) {
+        if !field_decl.is_private() || field_decl.is_interface_delegate() {
             return None;
         }
         let property = class_decl
@@ -1875,6 +1875,8 @@ pub(super) struct FieldAccessorShape {
     field_descriptor: String,
     field_ty: Ty,
     words: u16,
+    /// The field is static, so the bridge takes no instance.
+    pub(super) is_static: bool,
 }
 
 fn field_accessor_shape(
@@ -1885,6 +1887,7 @@ fn field_accessor_shape(
     write: bool,
 ) -> Option<FieldAccessorShape> {
     let owner = ir.classes.get(class as usize)?;
+    let property_index = property;
     let property = owner.properties.get(property as usize)?;
     let field_index = property.backing_field? as usize;
     let field = owner.fields.get(field_index)?;
@@ -1896,10 +1899,19 @@ fn field_accessor_shape(
     } else {
         member_property_accessor_name(&property_getter_name(&property.name), false)
     };
-    let descriptor = if write {
-        format!("(L{internal};{field_descriptor})V")
+    // A named object's field is static: its bridge takes no instance and carries the
+    // property's JVM type.
+    let is_static = super::static_storage(ir, owner);
+    let (receiver, carried) = if is_static {
+        let carried = declared_property_accessor_jvm(ir, owner, property_index, field);
+        (String::new(), type_descriptor(carried))
     } else {
-        format!("(L{internal};){field_descriptor}")
+        (format!("L{internal};"), field_descriptor.clone())
+    };
+    let descriptor = if write {
+        format!("({receiver}{carried})V")
+    } else {
+        format!("({receiver}){carried}")
     };
     Some(FieldAccessorShape {
         name,
@@ -1909,6 +1921,7 @@ fn field_accessor_shape(
         field_descriptor,
         field_ty,
         words: slot_words(field_ty),
+        is_static,
     })
 }
 
@@ -1941,7 +1954,7 @@ pub(super) fn cross_class_backing_field_accessor_shape(
         return None;
     }
     let field_decl = class_decl.fields.get(field as usize)?;
-    if !field_decl.is_private() || super::static_storage(ir, class_decl) {
+    if !field_decl.is_private() || field_decl.is_interface_delegate() {
         return None;
     }
     let property = class_decl
@@ -2144,8 +2157,8 @@ impl Accessor<'_> {
     }
 
     /// Receiverless `getstatic` / `putstatic` bridge for a named object's private backing field.
-    /// A declared accessor is an instance method and stays on [`Self::member_getter`] /
-    /// [`Self::member_setter`]. Returns whether this property took the static path.
+    /// The bridge touches the field even when the property declares that accessor: the use is
+    /// inside it. Returns whether this property took the static path.
     fn emit_static_plain_field(
         &self,
         class: u32,
@@ -2157,12 +2170,7 @@ impl Accessor<'_> {
         let owner = &ir.classes[class as usize];
         let property_index = property;
         let property = &owner.properties[property as usize];
-        let declared = if write {
-            property.setter.is_some()
-        } else {
-            property.getter.is_some()
-        };
-        if declared || !super::static_storage(ir, owner) {
+        if !super::static_storage(ir, owner) {
             return false;
         }
         let field = &owner.fields[property
