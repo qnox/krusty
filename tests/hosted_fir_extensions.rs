@@ -152,9 +152,9 @@ impl FirQueryPlugin for AskedAlterations {
 /// The frontend's diagnostics for `src` over the stdlib and the JDK, with `plugin` answering as the
 /// hosted FIR extensions.
 fn front_end_diagnostics_with_query_plugin(
-    src: &str,
+    sources: &[&str],
     plugin: std::sync::Arc<dyn krusty_plugin_api::fir::FirQueryPlugin>,
-) -> Vec<String> {
+) -> Vec<(usize, usize, String)> {
     let cp = [common::stdlib_jar()];
     let jdk = common::jdk_modules();
     common::on_compiler_thread(|| {
@@ -169,7 +169,10 @@ fn front_end_diagnostics_with_query_plugin(
         .with_native_plugins(
             krusty::plugins::registry::NativePlugins::default().with_query_plugin(plugin),
         );
-        let inputs = [krusty::frontend::SourceInput::kotlin(src)];
+        let inputs: Vec<_> = sources
+            .iter()
+            .map(|source| krusty::frontend::SourceInput::kotlin(source))
+            .collect();
         let mut diags = krusty::diag::DiagSink::new();
         let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
             &inputs,
@@ -183,8 +186,9 @@ fn front_end_diagnostics_with_query_plugin(
             .diags
             .iter()
             .map(|d| {
-                d.message(krusty::diag::DiagnosticNames::Hidden)
-                    .into_owned()
+                let (line, column) = krusty::diag::line_col(sources[d.file as usize], d.span.lo);
+                let message = d.message(krusty::diag::DiagnosticNames::Hidden);
+                (line, column, message.into_owned())
             })
             .collect()
     })
@@ -235,7 +239,10 @@ fun test(holder: Holder) {
 ";
     let asked = std::sync::Arc::new(AskedAlterations::default());
     let plugin: std::sync::Arc<dyn FirQueryPlugin> = asked.clone();
-    let diagnostics = front_end_diagnostics_with_query_plugin(PROGRAM, plugin);
+    let diagnostics = front_end_diagnostics_with_query_plugin(&[PROGRAM], plugin)
+        .into_iter()
+        .map(|(_, _, message)| message)
+        .collect::<Vec<_>>();
     assert_eq!(diagnostics, ["'val' cannot be reassigned."]);
     let mut questions = asked
         .0
@@ -256,11 +263,12 @@ fun test(holder: Holder) {
     assert_eq!(questions, expected);
 }
 
-/// Registers one function type kind: `p.Marked` makes a function type a `p.internal.MarkedFunction`.
+/// The one function type kind the Compose plugin registers: `@Composable` makes a function type a
+/// `ComposableFunction`.
 #[derive(Debug)]
-struct MarkedKind;
+struct ComposableKind;
 
-impl FirQueryPlugin for MarkedKind {
+impl FirQueryPlugin for ComposableKind {
     fn sources(&self, _module: &ModuleHeaders) -> Result<(), ModuleIrRefusal> {
         Ok(())
     }
@@ -271,8 +279,8 @@ impl FirQueryPlugin for MarkedKind {
             classes: vec![name.to_string()],
         };
         Ok(vec![FunctionTypeKind {
-            annotation: class("p", "Marked"),
-            classifier_prefix: class("p.internal", "MarkedFunction"),
+            annotation: class("androidx.compose.runtime", "Composable"),
+            classifier_prefix: class("androidx.compose.runtime.internal", "ComposableFunction"),
         }])
     }
 
@@ -289,6 +297,85 @@ impl FirQueryPlugin for MarkedKind {
     }
 }
 
+const COMPOSABLE: &str = "\
+package androidx.compose.runtime
+
+@Target(
+    AnnotationTarget.FUNCTION,
+    AnnotationTarget.TYPE,
+    AnnotationTarget.TYPE_PARAMETER,
+    AnnotationTarget.PROPERTY_GETTER,
+)
+annotation class Composable
+";
+
+/// The errors kotlinc with its Compose plugin reports for `program`, each with its line, column
+/// and whole message.
+fn compose_reference_errors(fixture: &str, program: &str) -> Vec<(usize, usize, String)> {
+    let scratch = common::scratch_dir()
+        .expect("a scratch directory")
+        .join(format!("function-type-kind-{fixture}"));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).expect("create the fixture directory");
+    let mut arguments = plugin_switches(
+        "compose-compiler-plugin.jar",
+        "androidx.compose.compiler.plugins.kotlin",
+        &[],
+    );
+    arguments.extend([
+        "-cp".to_string(),
+        common::stdlib_jar().display().to_string(),
+        "-d".to_string(),
+        scratch.join("out").display().to_string(),
+    ]);
+    for (name, source) in [("Composable.kt", COMPOSABLE), ("Main.kt", program)] {
+        let path = scratch.join(name);
+        std::fs::write(&path, source).expect("write a fixture source");
+        arguments.push(path.display().to_string());
+    }
+    let (_, output) = common::kotlinc_compile(&arguments).expect("the reference compiler runs");
+    let mut blocks = Vec::<Vec<&str>>::new();
+    for line in output.lines() {
+        if line.contains(": error: ") || line.contains(": warning: ") {
+            blocks.push(vec![line]);
+        } else if let Some(block) = blocks.last_mut() {
+            block.push(line);
+        }
+    }
+    blocks
+        .into_iter()
+        .filter_map(|block| {
+            let (position, first) = block[0].split_once(": error: ")?;
+            let mut position = position.rsplit(':');
+            let column = position.next()?.parse().expect("a column");
+            let line = position.next()?.parse().expect("a line");
+            // The message's further lines come before the source excerpt and its caret.
+            let caret = block
+                .iter()
+                .rposition(|line| !line.is_empty() && line.trim().chars().all(|c| c == '^'))
+                .expect("an excerpt with a caret");
+            let mut message = first.to_string();
+            for continued in &block[1..caret - 1] {
+                message.push('\n');
+                message.push_str(continued);
+            }
+            Some((line, column, message))
+        })
+        .collect()
+}
+
+/// krusty, asking a plugin that registers the Compose kind, reports exactly the errors kotlinc with
+/// the Compose plugin reports, and `count` of them.
+fn assert_kinds_match_kotlinc(fixture: &str, program: &str, count: usize) {
+    let reference = compose_reference_errors(fixture, program);
+    assert_eq!(reference.len(), count, "{reference:#?}");
+    let plugin = std::sync::Arc::new(ComposableKind);
+    assert_eq!(
+        front_end_diagnostics_with_query_plugin(&[COMPOSABLE, program], plugin),
+        reference
+    );
+}
+
 /// A function type written with a registered kind's annotation is a type of that kind, unrelated to
 /// other function types: kotlinc with the Compose plugin reports these for `@Composable`.
 #[test]
@@ -296,16 +383,15 @@ fn a_written_function_type_takes_the_kind_its_annotation_names() {
     const PROGRAM: &str = "\
 package p
 
-@Target(AnnotationTarget.TYPE)
-annotation class Marked
+import androidx.compose.runtime.Composable
 
-typealias Block = @Marked () -> Unit
+typealias Block = @Composable () -> Unit
 
-fun parameter(c: @Marked () -> Unit) {
+fun parameter(c: @Composable () -> Unit) {
     val plain: () -> Unit = c
 }
 
-fun receiver(c: @Marked Int.(String) -> Unit) {
+fun receiver(c: @Composable Int.(String) -> Unit) {
     val plain: Int = c
 }
 
@@ -313,31 +399,21 @@ fun aliased(c: Block) {
     val plain: Int = c
 }
 
-fun nullable(c: (@Marked () -> Unit)?) {
+fun nullable(c: (@Composable () -> Unit)?) {
     val plain: Int = c
 }
 
-fun local(c: @Marked () -> Unit) {
-    val same: @Marked () -> Unit = c
+fun local(c: @Composable () -> Unit) {
+    val same: @Composable () -> Unit = c
     val function: Function<Unit> = same
     val any: Any = same
-    same()
 }
 
-class Holder(val held: @Marked () -> Unit) {
+class Holder(val held: @Composable () -> Unit) {
     fun read(): Int = held
 }
 ";
-    assert_eq!(
-        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
-        [
-            "initializer type mismatch: expected '() -> Unit', actual 'MarkedFunction0<Unit>'.",
-            "initializer type mismatch: expected 'Int', actual 'MarkedFunction2<Int, String, Unit>'.",
-            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
-            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>?'.",
-            "return type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
-        ]
-    );
+    assert_kinds_match_kotlinc("written", PROGRAM, 5);
 }
 
 /// The kind is part of the type: it keeps two overloads apart, and it survives the approximation of
@@ -347,14 +423,13 @@ fn a_rebuilt_function_type_keeps_its_kind() {
     const PROGRAM: &str = "\
 package p
 
-@Target(AnnotationTarget.TYPE)
-annotation class Marked
+import androidx.compose.runtime.Composable
 
 fun over(block: () -> Unit) {}
-fun over(block: @Marked () -> Unit) {}
+fun over(block: @Composable () -> Unit) {}
 
 class Holder<T> {
-    fun get(): @Marked () -> T = TODO()
+    fun get(): @Composable () -> T = TODO()
 }
 
 fun captured(holder: Holder<*>) {
@@ -363,13 +438,7 @@ fun captured(holder: Holder<*>) {
     val approximated: Int = block
 }
 ";
-    assert_eq!(
-        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
-        [
-            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<CapturedType(*)>'.",
-            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Any?>'.",
-        ]
-    );
+    assert_kinds_match_kotlinc("rebuilt", PROGRAM, 2);
 }
 
 /// The kind is part of an override's signature, and a diagnostic names it.
@@ -378,23 +447,17 @@ fn an_override_keeps_the_kind_of_a_function_type() {
     const PROGRAM: &str = "\
 package p
 
-@Target(AnnotationTarget.TYPE)
-annotation class Marked
+import androidx.compose.runtime.Composable
 
 interface Taker {
-    fun take(block: @Marked () -> Unit)
+    fun take(block: @Composable () -> Unit)
 }
 
 abstract class Wrong : Taker {
     override fun take(block: () -> Unit) {}
 }
 ";
-    assert_eq!(
-        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
-        [
-            "'take' overrides nothing. Potential signatures for overriding:\nfun take(block: MarkedFunction0<Unit>): Unit",
-        ]
-    );
+    assert_kinds_match_kotlinc("override", PROGRAM, 1);
 }
 
 /// A lambda takes the kind of the function type it is expected to have, or the one its own
@@ -404,29 +467,22 @@ fn a_lambda_takes_a_function_type_kind() {
     const PROGRAM: &str = "\
 package p
 
-@Target(AnnotationTarget.TYPE, AnnotationTarget.EXPRESSION)
-annotation class Marked
+import androidx.compose.runtime.Composable
 
-fun take(block: @Marked () -> Unit) {}
-fun ret(): @Marked () -> Unit = {}
+fun take(block: @Composable () -> Unit) {}
+fun ret(): @Composable () -> Unit = {}
 
 fun test(flag: Boolean) {
     take {}
     take({})
-    val a: @Marked () -> Unit = {}
-    val b: @Marked (Int) -> String = { it.toString() }
-    val c: @Marked () -> Unit = if (flag) ({}) else ({})
+    val a: @Composable () -> Unit = {}
+    val b: @Composable (Int) -> String = { it.toString() }
+    val c: @Composable () -> Unit = if (flag) ({}) else ({})
     val i: Int = a
-    var v: @Marked () -> Unit = a
+    var v: @Composable () -> Unit = a
     v = {}
-    val d: Int = @Marked {}
+    val d: Int = @Composable {}
 }
 ";
-    assert_eq!(
-        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
-        [
-            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
-            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
-        ]
-    );
+    assert_kinds_match_kotlinc("lambda", PROGRAM, 2);
 }
