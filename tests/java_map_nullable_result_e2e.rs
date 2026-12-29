@@ -77,8 +77,15 @@ fn a_not_null_annotated_java_override_of_get_answers_the_value_like_kotlinc() {
         return;
     };
     let result = common::compiler_diagnostics(
-        &[("Main.kt", "fun f(m: p.Full) { val x: String = m.get(\"a\") }\n")],
-        &[common::stdlib_jar(), common::jdk_modules(), java_dir.clone()],
+        &[(
+            "Main.kt",
+            "fun f(m: p.Full) { val x: String = m.get(\"a\") }\n",
+        )],
+        &[
+            common::stdlib_jar(),
+            common::jdk_modules(),
+            java_dir.clone(),
+        ],
     );
     if let Some(root) = java_dir.parent() {
         let _ = std::fs::remove_dir_all(root);
