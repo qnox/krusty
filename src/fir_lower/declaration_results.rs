@@ -140,13 +140,15 @@ impl BodyLowering<'_> {
 }
 
 /// Whether `result` is a class narrower than `declared`, a declaration result that mentions no
-/// type parameter and is neither nullable nor platform.
+/// type parameter and is not platform. A nullable declaration narrowed to a class is the same
+/// flow-proven read: the declared type is the one kotlinc stores.
 fn narrows_plain_declaration(declared: Ty, result: Ty) -> bool {
+    let declared_class = declared.non_null();
     declared != result
+        && declared_class != result
         && !declared.mentions_ty_param()
-        && !declared.is_nullable()
         && !matches!(declared.kind(), TyKind::PlatformNullable(_))
         && !result.is_nullable()
-        && matches!(declared.kind(), TyKind::Obj(..))
+        && matches!(declared_class.kind(), TyKind::Obj(..))
         && matches!(result.kind(), TyKind::Obj(..))
 }
