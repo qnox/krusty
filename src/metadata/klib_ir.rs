@@ -35,6 +35,7 @@ mod tree_source;
 mod wire;
 
 pub use declaration_facts::PropertyFact;
+pub(crate) use module_trees::open_inlinable_declaration_trees_where;
 pub use module_trees::{
     open_declaration_trees, read_declaration_trees, read_declaration_trees_where,
     read_inlinable_declaration_trees, read_inlinable_declaration_trees_where, KlibIrModuleTrees,

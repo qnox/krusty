@@ -453,7 +453,7 @@ fn take<'a>(
 /// One table of an IR component: the bytes the archive holds for it, and where each serialized
 /// file's blob lies in them.
 pub(super) struct PerFileTable {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<[u8]>,
     files: Vec<(usize, usize)>,
 }
 
@@ -484,7 +484,7 @@ impl std::ops::Index<usize> for PerFileTable {
 
 /// One file's blob of a [`PerFileTable`], sharing the table's bytes.
 pub(super) struct Blob {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<[u8]>,
     start: usize,
     end: usize,
 }
@@ -524,10 +524,10 @@ fn read_per_file_table_at(
     {
         return Err(KlibIrDecodeError::Missing { entry });
     }
-    per_file(archive.read(&entry)?, name)
+    per_file(archive.read_shared(&entry)?, name)
 }
 
-fn per_file(bytes: Arc<Vec<u8>>, entry: &str) -> Result<PerFileTable, KlibIrDecodeError> {
+fn per_file(bytes: Arc<[u8]>, entry: &str) -> Result<PerFileTable, KlibIrDecodeError> {
     let count = usize::try_from(u32_at(&bytes, 0, entry, "per-file count")?).expect("u32 fits");
     let header = 4usize
         .checked_add(count.checked_mul(4).ok_or_else(|| {

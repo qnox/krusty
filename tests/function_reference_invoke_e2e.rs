@@ -326,10 +326,8 @@ fn reference_carriers_run() {
     common::expect_box_same_as_kotlinc(SOURCE, "ReferenceInvokeRun");
 }
 
-/// Shapes that cannot yet move their adapter into the carrier retain the dispatching `invoke`.
-/// This pins executable behavior only. Exact class parity is not claimed for the retained path:
-/// its specialized invoke/bridge, capture fields, and metadata remain migration work. The owning
-/// backend unit test separately pins the exact decision that keeps these shapes on that path.
+/// A local function that captures its enclosing receiver emits the carrier kotlinc emits: the
+/// receiver in `this$0`, a typed `invoke`, and the erased bridge. The program also runs.
 #[test]
 fn retained_dispatching_reference_shapes_run() {
     let source = "class Host(val prefix: String) {\n\
@@ -372,21 +370,28 @@ fn retained_dispatching_reference_shapes_run() {
             )
         })
         .collect::<Vec<_>>();
+    // kotlinc's own carrier for a local function that captures the dispatch receiver: the
+    // receiver in `this$0`, the function's own `invoke(String)`, and the erased bridge.
     let expected = vec![(
         "Host$shapes$captured$1".to_string(),
-        vec![("$captured$0".to_string(), 0x0012, "LHost;".to_string())],
+        vec![("this$0".to_string(), 0x1010, "LHost;".to_string())],
         vec![
             ("<init>".to_string(), 0, "(LHost;)V".to_string()),
             (
                 "invoke".to_string(),
-                0x0001,
+                0x0011,
+                "(Ljava/lang/String;)Ljava/lang/String;".to_string(),
+            ),
+            (
+                "invoke".to_string(),
+                0x1041,
                 "(Ljava/lang/Object;)Ljava/lang/Object;".to_string(),
             ),
         ],
     )];
     assert_eq!(
         retained_plan, expected,
-        "retained shapes must keep the exact dispatching-invoke plan",
+        "a local function reference carrier must match the shape kotlinc emits",
     );
     common::expect_box_same_as_kotlinc(source, "ReferenceInvokeRetainedRun");
 }
