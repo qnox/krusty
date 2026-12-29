@@ -156,7 +156,6 @@ coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/labeledWhile.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/throwFromFinally.kt
-coroutines/controlFlow_finally1.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
