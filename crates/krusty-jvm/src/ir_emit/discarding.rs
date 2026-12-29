@@ -325,6 +325,18 @@ impl Emitter<'_> {
                     self.emit_discarded_comparison(expression, code);
                     return;
                 }
+                // A smart cast is kotlinc's implicit cast, which a discarded value never
+                // materializes: only the operand's own effects remain.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::Cast,
+                    flow_proven: true,
+                    ..
+                } if self.implicit_reference_cast_operand(expression).is_some() => {
+                    if let Some(operand) = self.implicit_reference_cast_operand(expression) {
+                        self.emit_discarding(operand, code);
+                    }
+                    return;
+                }
                 IrExpr::TypeOp {
                     op: krusty::ir::IrTypeOp::NotInstanceOf,
                     arg,
