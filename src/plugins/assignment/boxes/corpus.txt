@@ -1,0 +1,9 @@
+# The assignment compiler plugin's box corpus descriptor. See src/conformance/plugin_corpus.rs for
+# the format. The annotation names are the ones the upstream test cases declare for their value
+# containers, at the top level and in package `qualified`.
+plugin = assignment
+directive = WITH_ASSIGNMENT
+plugin-jar = dist:assignment-compiler-plugin.jar
+plugin-option = org.jetbrains.kotlin.assignment:annotation=ValueContainer
+plugin-option = org.jetbrains.kotlin.assignment:annotation=qualified.ValueContainer
+upstream = plugins/assign-plugin/testData/codegen
