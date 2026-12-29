@@ -195,14 +195,17 @@ impl BodyGraph {
                     .into_iter()
                     .flat_map(|(_, function)| function.overridden.iter())
                     .chain(&emitted.local_class_overridden);
-                for symbol in overridden {
-                    let target = crate::klib_lowering::function_type_invoke_target(source, symbol)
-                        .map_err(|reason| {
-                            CheckedKlibBodyError::Body(Box::new((identity.clone(), reason)))
-                        })?;
-                    if let Some(invoke) = target {
-                        note_member(source, members, implementations, invoke)?;
-                    }
+                let invokes = crate::klib_lowering::function_type_invoke_targets(
+                    source,
+                    bodies,
+                    &identity.module,
+                    overridden,
+                )
+                .map_err(|reason| {
+                    CheckedKlibBodyError::Body(Box::new((identity.clone(), reason)))
+                })?;
+                for invoke in invokes {
+                    note_member(source, members, implementations, invoke)?;
                 }
                 classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
                 classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
@@ -459,7 +462,8 @@ impl BodyGraph {
                 let facts = with_chain(
                     crate::klib_lowering::KlibCalleeFacts::new([selected])
                         .with_enum_entries_factory(entries_factory.clone())
-                        .with_type_oracle(&hierarchy),
+                        .with_type_oracle(&hierarchy)
+                        .with_unadmitted_superclass_as_target_boundary(),
                     &chain,
                 );
                 // A plan that does not admit the class contributes nothing. Emission declines that
