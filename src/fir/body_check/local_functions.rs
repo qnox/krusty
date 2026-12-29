@@ -665,7 +665,7 @@ impl BodyFirChecker<'_> {
     }
 }
 
-fn checked_declaration_annotations(
+pub(super) fn checked_declaration_annotations(
     info: &crate::resolve::TypeInfo,
     annotations: &[crate::ast::AnnotationRef],
 ) -> crate::ir::DeclarationAnnotations {

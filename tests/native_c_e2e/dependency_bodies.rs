@@ -587,6 +587,66 @@ fn an_official_library_body_calls_platform_posix_served_by_the_runtime() {
     );
 }
 
+// PLATFORM-SPECIFIC: glibc declares `stat` `extern inline` in its header, a body whose out-of-line
+// definition is the symbol a call names; only a library whose cinterop reads that header sees it.
+const STAT_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.statcall.stat
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+
+fun box(): String = memScoped {
+    val status = alloc<fixture.statcall.stat>()
+    if (stat(\"/\", status.ptr) != 0) return@memScoped \"stat failed\"
+    if ((status.st_mode.toInt() and 0xF000) != 0x4000) return@memScoped \"not a directory: ${status.st_mode}\"
+    if (stat(\"/krusty-no-such-path\", status.ptr) == 0) return@memScoped \"a missing path was found\"
+    \"OK\"
+}
+";
+
+#[test]
+fn a_source_calls_stat_which_the_header_defines_extern_inline() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let klib = scratch.0.join("statcall.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(
+            Path::new(krusty::toolchain::checkout_root())
+                .join("tests/fixtures/native_cinterop/stat_call.def"),
+        )
+        .args(["-Xccall-mode", "direct"])
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the stat KLIB silently"
+    );
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(klib)],
+        STAT_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`stat` reaches the runtime's own definition"
+    );
+}
+
 // PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
 const STRUCT_SIZE_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
@@ -1516,6 +1576,136 @@ fn an_official_library_body_reads_the_companion_of_its_c_variable_type_argument(
     );
 }
 
+const KTYPE_ARGUMENTS_PRODUCER: &str = "\
+package lib
+
+import kotlin.reflect.KType
+
+fun argumentCount(type: KType): Int = type.arguments.size
+";
+
+const KTYPE_ARGUMENTS_LIBRARY_CONSUMER: &str = "\
+import kotlin.reflect.typeOf
+import lib.argumentCount
+
+fun box(): String {
+    if (argumentCount(typeOf<String>()) != 0) return \"String has arguments\"
+    if (argumentCount(typeOf<Map<String, List<Int>>>()) != 2) return \"Map has no two arguments\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn a_library_body_reading_ktype_arguments_is_laid_out_with_the_projection_list() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(
+            &oracle,
+            KTYPE_ARGUMENTS_PRODUCER,
+            KTYPE_ARGUMENTS_LIBRARY_CONSUMER
+        ),
+        "OK\n",
+        "kotlinc-native answers the counts this regression expects"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, KTYPE_ARGUMENTS_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        KTYPE_ARGUMENTS_LIBRARY_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library body's `KType.arguments` builds the stdlib's `KTypeProjectionList`, which the \
+         unit lays out with its superclasses"
+    );
+}
+
+const KTYPE_ARGUMENTS_MEMBER_PRODUCER: &str = "\
+package lib
+
+import kotlin.reflect.KType
+
+class Walker(private val type: KType) : Iterator<Int> {
+    private var done = false
+    override fun hasNext(): Boolean = !done
+    override fun next(): Int {
+        done = true
+        return type.arguments.size
+    }
+}
+
+fun total(type: KType): Int {
+    var sum = 0
+    for (count in Walker(type)) sum += count
+    return sum
+}
+";
+
+const KTYPE_ARGUMENTS_MEMBER_CONSUMER: &str = "\
+import kotlin.reflect.typeOf
+import lib.total
+
+fun box(): String {
+    if (total(typeOf<String>()) != 0) return \"String has arguments\"
+    if (total(typeOf<Map<String, List<Int>>>()) != 2) return \"Map has no two arguments\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn a_library_member_only_dispatch_reaches_reads_ktype_arguments_in_one_unit() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(
+            &oracle,
+            KTYPE_ARGUMENTS_MEMBER_PRODUCER,
+            KTYPE_ARGUMENTS_MEMBER_CONSUMER
+        ),
+        "OK\n",
+        "kotlinc-native answers the counts this regression expects"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, KTYPE_ARGUMENTS_MEMBER_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        KTYPE_ARGUMENTS_MEMBER_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "an iterator's `next` reads `KType.arguments`; the member is reached only by dispatch, so \
+         the unit roots the projection list's constructor with its superclasses once the closure \
+         reaches it"
+    );
+}
+
 // PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
 const SIZE_OF_CONSUMER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
@@ -2172,5 +2362,161 @@ fn static_c_functions_take_and_return_structs_by_value() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "C calls each callback with its struct as its own compiler passes it, and reads the struct it returns"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const MEMBER_EXTENSION_PROPERTY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.cstr
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toKString
+
+fun box(): String = memScoped {
+    val text = \"abc\".cstr.ptr.toKString()
+    if (text == \"abc\") \"OK\" else \"fail: $text\"
+}
+";
+
+#[test]
+fn a_source_read_of_a_dependency_member_extension_property_binds_its_type_argument() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", MEMBER_EXTENSION_PROPERTY_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], MEMBER_EXTENSION_PROPERTY_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`CValues<T>.ptr`, a member extension of `MemScope`, reads the pointer to the C string"
+    );
+}
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const COND_MEM_SCOPED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import platform.posix.*
+
+fun box(): String = memScoped {
+    val condition = alloc<pthread_cond_t>()
+    val initialized = pthread_cond_init(condition.ptr, null)
+    val destroyed = pthread_cond_destroy(condition.ptr)
+    if (initialized == 0 && destroyed == 0) \"OK\" else \"fail: $initialized $destroyed\"
+}
+";
+
+#[test]
+fn a_source_initializes_and_destroys_a_condition_variable_allocated_in_mem_scoped() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", COND_MEM_SCOPED_CONSUMER),
+        "OK\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        COND_MEM_SCOPED_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a `pthread_cond_t` allocated by `memScoped` is initialized and destroyed in place"
+    );
+}
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const COND_HOLDER_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.nativeHeap
+import kotlinx.cinterop.ptr
+import platform.posix.*
+
+interface Probe {
+    fun roundTrip(): Int
+}
+
+class Latch : Probe {
+    override fun roundTrip(): Int {
+        val condition = nativeHeap.alloc<pthread_cond_t>()
+        val initialized = pthread_cond_init(condition.ptr, null)
+        val destroyed = pthread_cond_destroy(condition.ptr)
+        return initialized + destroyed
+    }
+}
+
+fun probe(): Probe = Latch()
+";
+
+const COND_HOLDER_CONSUMER: &str = "\
+import lib.probe
+
+fun box(): String = if (probe().roundTrip() == 0) \"OK\" else \"fail\"
+";
+
+#[test]
+fn a_library_member_that_dispatch_reaches_allocates_a_struct_in_one_unit() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, COND_HOLDER_PRODUCER, COND_HOLDER_CONSUMER),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, COND_HOLDER_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        COND_HOLDER_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a struct a dispatched library member allocates is laid out with its superclasses in the \
+         unit that holds the member, not in a unit cut while that one is being lowered"
     );
 }
