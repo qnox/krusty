@@ -5,8 +5,9 @@ mod external_calls;
 mod lambdas;
 
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, CallIr, Callee, ClassIr, ClassName, Constant, ExpressionIr, ExpressionKind,
-    FunctionIr, ModuleIr, StatementIr, TryIr, ValueId, VariableIr, WhenIr, WhenOrigin,
+    BlockIr, BodyIr, CallIr, CallableKind, Callee, ClassIr, ClassName, Constant, ExpressionIr,
+    ExpressionKind, FunctionIr, ModuleIr, StatementIr, TryIr, ValueId, VariableIr, WhenIr,
+    WhenOrigin,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 
@@ -340,6 +341,26 @@ fn apply_checked(
         }
     }
     Ok(())
+}
+
+/// Whether `expression` is kotlinc's call of `noWhenBranchMatchedException()`.
+fn is_no_branch_matched(expression: &ExpressionIr) -> bool {
+    matches!(
+        &expression.kind,
+        ExpressionKind::Call(call)
+            if call.arguments.is_empty()
+                && matches!(
+                    &call.callee,
+                    Callee::External(identity)
+                        if identity.package == "kotlin.internal.ir"
+                            && identity.classes.is_empty()
+                            && matches!(
+                                &identity.kind,
+                                CallableKind::Function { name }
+                                    if name == "noWhenBranchMatchedException"
+                            )
+                )
+    )
 }
 
 struct ApplyContext<'a> {
@@ -787,7 +808,13 @@ impl BodyDecoder<'_, '_> {
                 };
                 Ok((expr, Ty::Nothing))
             }
-            ExpressionKind::Call(call) => self.call(call, expression.span.start),
+            ExpressionKind::Call(call) => {
+                let (produced, ty) = self.call(call, expression.span.start)?;
+                // A `Nothing` call that returns all the same fails, as in source code.
+                let completed = crate::ir::complete_bottom_value(self.ir, produced, ty);
+                self.ir.set_logical_type(completed, ty);
+                Ok((completed, ty))
+            }
             ExpressionKind::Block(block) => self.block_expr(block),
             ExpressionKind::StringConcatenation(parts) => self.string_concatenation(parts),
             ExpressionKind::FunctionExpression(lambda) => self.function_expression(lambda),
@@ -967,12 +994,19 @@ impl BodyDecoder<'_, '_> {
         let when_ty = ty_from_identity(&when.ty, self.platform)?;
         let mut branches = Vec::with_capacity(when.branches.len());
         let len = when.branches.len();
+        let mut without_else = false;
         for (idx, branch) in when.branches.iter().enumerate() {
             let is_else = idx + 1 == len
                 && matches!(
                     &branch.condition.kind,
                     ExpressionKind::Constant(Constant::Boolean(true))
                 );
+            // kotlinc's `else` of an exhaustive `when` without one: the backend writes that
+            // failure for a `when` marked exhaustive, as it does for the source.
+            if is_else && is_no_branch_matched(&branch.result) {
+                without_else = true;
+                continue;
+            }
             let condition = if is_else {
                 None
             } else {
@@ -992,6 +1026,9 @@ impl BodyDecoder<'_, '_> {
             WhenOrigin::None | WhenOrigin::AndAnd | WhenOrigin::OrOr => IrWhenOrigin::Synthesized,
         };
         let expr = self.ir.add_expr(IrExpr::When { branches, origin });
+        if without_else {
+            self.ir.whens.exhaustive.insert(expr, when_ty);
+        }
         self.ir.set_logical_type(expr, when_ty);
         Ok((expr, when_ty))
     }
