@@ -1,5 +1,6 @@
 //! Materialized dependency storage and its private initialization frame in this closed unit.
 
+use super::super::function_type_invoke::InvokeImplementation;
 use super::super::member_override_abi::MemberSignature;
 use super::*;
 use crate::fx_hash::HashSet;
@@ -1312,7 +1313,7 @@ impl<'u, 's> Linker<'u, 's> {
     ) -> Result<(), KlibBodyDeclineReason> {
         // The implementation's own method when this unit declared it, and otherwise the
         // declaration the earlier unit exported (`realized`), which the edge names by callable.
-        let (method, name, params, result, parameter_identities) = match realized {
+        let (method, name, params, result, parameter_identities, suspend) = match realized {
             None => {
                 let Some(method) = self.declared_member(body) else {
                     return Ok(());
@@ -1332,6 +1333,7 @@ impl<'u, 's> Linker<'u, 's> {
                     function.params.clone(),
                     function.ret,
                     identities,
+                    ir.suspend_funs.contains(&method),
                 )
             }
             Some(selected) => {
@@ -1342,6 +1344,9 @@ impl<'u, 's> Linker<'u, 's> {
                     signature.params,
                     signature.ret,
                     signature.identities,
+                    selected
+                        .declaration_modifiers()
+                        .is_some_and(|flags| flags.is_suspend()),
                 )
             }
         };
@@ -1393,6 +1398,16 @@ impl<'u, 's> Linker<'u, 's> {
             if records.iter().any(|edge| edge.overridden == overridden) {
                 continue;
             }
+            if overridden_declaration
+                .declaration_modifiers()
+                .is_some_and(|flags| flags.is_suspend())
+                != suspend
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an inherited implementation's suspend modifier differs from its member declaration"
+                        .to_owned(),
+                ));
+            }
             records.push(crate::ir::IrFunctionOverride {
                 implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
                     implementation,
@@ -1413,11 +1428,7 @@ impl<'u, 's> Linker<'u, 's> {
                 implementation_parameter_identities: parameter_identities.clone(),
                 overridden_parameter_identities: signature.identities,
                 implementation_result: result,
-                // The overridden member's carriers end with its continuation, which the edge's
-                // own parameters leave out; an override of a suspend member is a suspend member.
-                suspend: overridden_declaration
-                    .declaration_modifiers()
-                    .is_some_and(|modifiers| modifiers.is_suspend()),
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 0,
             });
@@ -1591,8 +1602,18 @@ impl<'u, 's> Linker<'u, 's> {
             ir.functions[declared as usize].params.clone(),
             ir.functions[declared as usize].ret,
         );
+        let suspend = ir.suspend_funs.contains(&declared);
         let implementation_signature = MemberSignature::selected(selected, self.sources.bodies)?;
         for (declaration, target, owner, interface) in edges {
+            if declaration
+                .declaration_modifiers()
+                .is_some_and(|flags| flags.is_suspend())
+                != suspend
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an override's suspend modifier differs from its member declaration".to_owned(),
+                ));
+            }
             let declaration_signature =
                 MemberSignature::selected(declaration, self.sources.bodies)?;
             let (applied_parameters, applied_result) = self.applied_override_signature(
@@ -1625,11 +1646,31 @@ impl<'u, 's> Linker<'u, 's> {
                         .clone(),
                     overridden_parameter_identities: declaration_signature.identities,
                     implementation_result: result,
-                    suspend: ir.suspend_funs.contains(&declared),
+                    suspend,
                     has_kotlin_superclass_override: false,
                     depth: 0,
                 });
         }
+        let suspend = ir.suspend_funs.contains(&declared);
+        super::super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &identity.module,
+            ir,
+            &function.overridden,
+            InvokeImplementation {
+                implementation: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
+                    implementation,
+                )),
+                function: Some(declared),
+                owner: implementation_owner,
+                name: &function.name,
+                parameters: &params,
+                parameter_identities: selected.parameter_identities(),
+                result,
+                suspend,
+            },
+        )?;
         if realized_earlier {
             // An earlier unit published this member; this unit's copy only completes the class's
             // table and is called through that export.
