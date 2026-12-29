@@ -33,6 +33,8 @@ Options:
     -Xkotlinc-compatible -> reproduce kotlinc-native's defects instead of fixing them
     -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, when
         -Xkotlinc-compatible reproduces them
+    -Xskip-def-code -> leave the C code of the .def file out: building needs no C compiler, and the
+        functions that code defines stay declared but not callable
     -help, -h -> Usage info
 ";
 
@@ -58,6 +60,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut fixes = QuirkFixes::NONE;
     let mut compatible = false;
     let mut disable_experimental_annotation = false;
+    let mut skip_def_code = false;
     let mut libraries = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
@@ -105,6 +108,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             "-library" | "-l" => libraries.push(PathBuf::from(value()?)),
             "-Xdisable-experimental-annotation" => disable_experimental_annotation = true,
             "-Xstock-only-signatures" => stock_only_signatures = Some(PathBuf::from(value()?)),
+            "-Xskip-def-code" => skip_def_code = true,
             "-Xccall-mode" => match value()?.as_str() {
                 "direct" => {}
                 other => {
@@ -149,6 +153,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.module_name = module_name;
     options.stock_only_signatures = stock_only_signatures;
     options.disable_experimental_annotation = disable_experimental_annotation;
+    options.skip_def_code = skip_def_code;
     options.libraries = libraries;
     // Like a Kotlin/Native compilation, cinterop follows the language and the C library by
     // default, and only `-Xkotlinc-compatible` reproduces kotlinc-native's defects.
@@ -174,7 +179,7 @@ mod tests {
             "-def zlib.def -o out/zlib -target linux_arm64 -pkg z -compiler-option -DX=1 \
              -linker-option=-lm -header extra.h -nopack -no-default-libs -Xccall-mode direct \
              -Xmodule-name zz -Xstock-only-signatures stock.sigs -Xdisable-experimental-annotation \
-             -compiler-options",
+             -Xskip-def-code -compiler-options",
         );
         command.push("-I/a -I/b".to_string());
         let Invocation::Build(options) = parse(&command).expect("parses") else {
@@ -195,6 +200,7 @@ mod tests {
         expected.module_name = Some("zz".to_string());
         expected.stock_only_signatures = Some(PathBuf::from("stock.sigs"));
         expected.disable_experimental_annotation = true;
+        expected.skip_def_code = true;
         assert_eq!(*options, expected);
     }
 
