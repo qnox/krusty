@@ -11,14 +11,15 @@
 # nothing here.
 #
 # What would fail a run late is checked first (scripts/smoke-preflight.sh): a shallow clone is
-# completed, and a missing tool or JDK stops the run before any build.
+# completed, and a missing tool or JDK stops the run before any build. The reference toolchain and
+# the JDKs the tests use are provisioned before the build, and a failed download stops the run.
 #
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
 #      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
 #      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
-#      the pinned IntelliJ patch, the site's reading of the quirk table, and, when the change
+#      the pinned IntelliJ patch, the site's build and tests, and, when the change
 #      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
@@ -237,8 +238,8 @@ lint_job "workflow pins" scripts/check-workflow-pins.sh
 lint_job "cache writers" scripts/check-cache-writers.sh
 lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh origin/master
 lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
-# The site's compatibility page reads the quirk table; CI rejects an entry the page cannot read.
-lint_job "the site reads the quirk table" scripts/check-quirk-table.sh
+# The site is built from files outside site/; CI rejects a change the page cannot follow.
+lint_job "the site builds and its tests pass" scripts/check-site.sh
 # The scripts' own tests, which `just lint` depends on. A merge that changes none of them runs the
 # very scripts and recipes master's own run already checked.
 if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then
@@ -268,9 +269,10 @@ budget_rustc_memory
 # The lanes and the target lib tests read the exact reference toolchain of the version under test.
 v="${KRUSTY_LANGUAGE_VERSION:-$(just max-version)}"
 export KRUSTY_LANGUAGE_VERSION="$v"
-export KRUSTY_KOTLINC="${KRUSTY_KOTLINC:-$(just kotlinc "$v")}"
-export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
-export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+require_provisioned KRUSTY_KOTLINC just kotlinc "$v"
+require_provisioned KRUSTY_KOTLIN_BOX_DIR just box-corpus "$v"
+require_provisioned KRUSTY_KOTLIN_NATIVE just kotlin-native "$v"
+provision_smoke_jdks
 just platform-libraries "$v" >/dev/null
 export KRUSTY_DEPS_CACHE="${KRUSTY_DEPS_CACHE:-$PWD/target/cache/krusty-deps}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}"
@@ -435,14 +437,6 @@ export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_
 # regression first runs the target's reference compiler as its oracle (5 to 8 seconds a case), and
 # the 2,384 wasm cases took over an hour on a 4-CPU host, so that run has a deadline of its own.
 regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
-
-# The JDKs the CLI corpus names (8, 11, 17, 21) and the box runner's 25, downloaded into
-# target/cache/jdks when no installed home provides them (scripts/provision-jdks.sh).
-# The helper's status is checked before any export, so a failed download leaves nothing half set.
-jdk_homes="$(scripts/provision-jdks.sh 8 11 17 21 25)" || exit 1
-while IFS='=' read -r name home; do
-  export "$name=$home"
-done <<<"$jdk_homes"
 
 export KRUSTY_BOX_CASE_TIMEOUT_MS="${KRUSTY_BOX_CASE_TIMEOUT_MS:-8000}"
 export KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE=1

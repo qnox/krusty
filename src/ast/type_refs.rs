@@ -8,7 +8,7 @@
 use super::AnnotationRef;
 use crate::diag::Span;
 
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct TypeRef {
     pub name: String,
     /// Nullability, function-type shape, and use-site projection flags.
@@ -34,7 +34,7 @@ pub struct TypeRef {
 /// The arguments remain syntax owned by this exact occurrence even though package-owned results
 /// never participate in classifier application. Resolution must still visit them for diagnostics;
 /// annotation names have no ordinary `TypeRef::targs` path from which they could be recovered.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct QualifierSegmentArguments {
     pub segment: u32,
     pub span: Span,
@@ -46,10 +46,10 @@ pub struct QualifierSegmentArguments {
 /// `TypeRef` is embedded directly in several expression variants. A `Vec` or boxed slice would
 /// reserve two or three words in every such expression even though almost every type has no
 /// qualified-segment arguments. This exact syntax owner is one word when empty.
-#[derive(Clone, Debug, Default)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default)]
 pub struct QualifierArgumentLists(Option<Box<QualifierArgumentListStorage>>);
 
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 struct QualifierArgumentListStorage(Vec<QualifierSegmentArguments>);
 
 impl QualifierArgumentLists {
@@ -90,7 +90,7 @@ impl<'a> IntoIterator for &'a QualifierArgumentLists {
 }
 
 /// Bit-packed [`TypeRef`] flags.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrFlags(u16);
 
 impl TrFlags {
