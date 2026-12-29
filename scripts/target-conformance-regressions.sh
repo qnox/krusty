@@ -16,6 +16,9 @@ v="$3"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/test-gate-defaults.sh"
 source "$script_dir/test-deadline.sh"
+source "$script_dir/phase-timing.sh"
+source "$script_dir/quiet-test-binary.sh"
+phase_log_prefix=target-conformance-regressions
 
 case "$target" in
   native)
@@ -51,7 +54,7 @@ esac
 export KRUSTY_LANGUAGE_VERSION="$v"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}"
 set +e
-run_with_deadline "$KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS" \
+run_focused_test_binary "$target-regressions" "$KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS" \
   "$bin" "$filter" "${skips[@]}" --test-threads "$threads"
 focused_status=$?
 set -e
