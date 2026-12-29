@@ -1,7 +1,8 @@
 // A static declared as a supertype of the value class it holds keeps the box: a top-level `val`,
 // `var` and private `val`, their later writes, and a companion's properties. So does a property of
 // an object or a class written through its setter. Branches that build different value classes, or
-// one value class under a `when`, are boxed where they join a supertype.
+// one value class under a `when`, are boxed where they join a supertype, a `try` and its handlers
+// included.
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Id(val x: Int)
 
@@ -45,6 +46,21 @@ fun chosenLocal(f: Boolean): String {
 }
 
 fun widened(f: Boolean): Any = if (f) "x" else Id(13)
+
+fun fail(f: Boolean) {
+    if (f) throw RuntimeException()
+}
+
+val caught: Any = try { fail(flag); Word("t") } catch (e: Exception) { Id(14) }
+val completed: Any = try { fail(!flag); Word("c") } catch (e: Exception) { Id(15) }
+val oneClass: Any = try { fail(flag); Id(16) } catch (e: Exception) { Id(17) }
+val whole: Any = try { fail(flag); Word("w") } catch (e: Exception) { Word("h") }
+val rethrown: Any = try { Word("r") } catch (e: Exception) { throw e }
+val nested: Any = try { try { fail(flag); Word("x") } finally { fail(!flag) } } catch (e: Exception) { Id(18) }
+
+class Guarded {
+    val held: Any = try { fail(flag); Word("g") } catch (e: Exception) { Id(19) }
+}
 
 object Single {
     var held: Any = 0
@@ -90,5 +106,12 @@ fun box(): String {
     if (widened(true) != "x" || widened(false).toString() != "Id(x=13)") {
         return "returned: ${widened(false)}"
     }
+    if (caught.toString() != "Id(x=14)") return "catch: $caught"
+    if (completed.toString() != "Word(s=c)") return "try: $completed"
+    if (oneClass.toString() != "Id(x=17)") return "one class: $oneClass"
+    if (whole.toString() != "Word(s=h)") return "whole try: $whole"
+    if (rethrown.toString() != "Word(s=r)") return "rethrown: $rethrown"
+    if (nested.toString() != "Id(x=18)") return "nested try: $nested"
+    if (Guarded().held.toString() != "Id(x=19)") return "class try: ${Guarded().held}"
     return "OK"
 }

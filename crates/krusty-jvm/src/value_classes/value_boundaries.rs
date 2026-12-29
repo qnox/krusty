@@ -166,11 +166,53 @@ fn box_unboxed_tails(
     value: ExprId,
 ) {
     let mut tails = Vec::new();
-    value_tails(exprs, value, &mut tails);
+    merge_tails(exprs, repr_ctx, value, &mut tails);
     for tail in tails {
         if let Repr::Unboxed(tail_class) = repr_ctx.repr(tail) {
             ops.push((tail, repr_ctx.box_op(tail, tail_class)));
         }
+    }
+}
+
+/// The values that reach the merge at `value`: its tails, looking through a `try` whose body and
+/// handlers yield different kinds of value. A `try` of one value class merges on the carrier and
+/// stays whole.
+fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mut Vec<ExprId>) {
+    let mut tails = Vec::new();
+    value_tails(exprs, value, &mut tails);
+    for tail in tails {
+        if !matches!(exprs[tail as usize], IrExpr::Try { .. }) {
+            out.push(tail);
+            continue;
+        }
+        let mut branches = Vec::new();
+        for branch in krusty::ir::selected_values(&exprs[tail as usize]) {
+            merge_tails(exprs, repr_ctx, branch, &mut branches);
+        }
+        if one_value_class(exprs, repr_ctx, &branches) {
+            out.push(tail);
+        } else {
+            out.append(&mut branches);
+        }
+    }
+}
+
+/// Whether every one of `tails` that completes with a value other than `null` is an unboxed value
+/// of the same value class.
+fn one_value_class(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
+    let mut classes = tails
+        .iter()
+        .filter(|&&tail| {
+            !repr_ctx.operand_null_only(tail)
+                && !matches!(exprs[tail as usize], IrExpr::Throw { .. })
+        })
+        .map(|&tail| match repr_ctx.repr(tail) {
+            Repr::Unboxed(value_class) => Some(value_class),
+            _ => None,
+        });
+    match classes.next() {
+        Some(first) => first.is_some() && classes.all(|class| class == first),
+        None => true,
     }
 }
 
@@ -198,7 +240,7 @@ fn carrier_join_box(
         return None;
     }
     let mut tails = Vec::new();
-    value_tails(exprs, join, &mut tails);
+    merge_tails(exprs, repr_ctx, join, &mut tails);
     let mut nullable = false;
     for tail in tails {
         if repr_ctx.operand_null_only(tail) {

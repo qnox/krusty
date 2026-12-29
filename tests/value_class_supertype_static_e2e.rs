@@ -17,6 +17,7 @@ fn a_supertype_static_holds_the_boxed_value_class_like_kotlinc() {
             "Chosen",
             "Single",
             "Plain",
+            "Guarded",
         ],
     );
 }
