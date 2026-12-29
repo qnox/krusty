@@ -32,32 +32,47 @@ fn is_identity(internal: TypeName, names: &[&str]) -> bool {
         .any(|name| super::super::super::intrinsics::classifier_matches(internal, name))
 }
 
+/// The library's collection classes whose instances the runtime makes.
+const RUNTIME_COLLECTIONS: &[(&str, StandardCollectionImplementation)] = &[
+    (
+        "kotlin/collections/ArrayList",
+        StandardCollectionImplementation::List,
+    ),
+    (
+        "kotlin/collections/HashMap",
+        StandardCollectionImplementation::Map,
+    ),
+    (
+        "kotlin/collections/LinkedHashMap",
+        StandardCollectionImplementation::Map,
+    ),
+    (
+        "kotlin/collections/HashSet",
+        StandardCollectionImplementation::Set,
+    ),
+    (
+        "kotlin/collections/LinkedHashSet",
+        StandardCollectionImplementation::Set,
+    ),
+];
+
 pub(super) fn standard_collection_implementation(
     internal: TypeName,
 ) -> Option<StandardCollectionImplementation> {
-    Some(
-        if is_identity(internal, &["kotlin/collections/ArrayList"]) {
-            StandardCollectionImplementation::List
-        } else if is_identity(
-            internal,
-            &[
-                "kotlin/collections/HashMap",
-                "kotlin/collections/LinkedHashMap",
-            ],
-        ) {
-            StandardCollectionImplementation::Map
-        } else if is_identity(
-            internal,
-            &[
-                "kotlin/collections/HashSet",
-                "kotlin/collections/LinkedHashSet",
-            ],
-        ) {
-            StandardCollectionImplementation::Set
-        } else {
-            return None;
-        },
-    )
+    RUNTIME_COLLECTIONS
+        .iter()
+        .find(|(name, _)| is_identity(internal, &[name]))
+        .map(|&(_, implementation)| implementation)
+}
+
+/// Whether a collection the runtime makes is an instance of `class`.
+pub(super) fn has_runtime_collections(
+    classifiers: &dyn BackendClassifierSource,
+    class: TypeName,
+) -> bool {
+    RUNTIME_COLLECTIONS
+        .iter()
+        .any(|(name, _)| classifiers.is_subclassifier(krusty::types::type_name(name), class))
 }
 
 pub(super) fn is_read_only_property(internal: TypeName) -> bool {
@@ -385,8 +400,8 @@ pub(super) fn mapped_collection(
 }
 
 /// What declares a selected collection member, by the declaration owner's OWN identity: a face of
-/// a mapped collection interface its provider published a role on, or one of the standard
-/// implementations the runtime realizes.
+/// a mapped collection interface its provider published a role on, one of the standard
+/// implementations the runtime realizes, or a class one of those extends.
 ///
 /// Unlike [`mapped_collection`], no supertype is consulted. A dependency subtype's own `size` or
 /// `clear()` is ITS declaration, not the interface's, and the runtime's representation is not
@@ -395,6 +410,9 @@ pub(super) fn mapped_collection(
 pub(super) enum CollectionDeclaration {
     Interface(MappedCollection),
     Implementation(StandardCollectionImplementation),
+    /// `AbstractCollection`, which `ArrayList` has its `contains` from, at the collection it
+    /// implements.
+    Superclass(CollectionKind),
 }
 
 impl CollectionDeclaration {
@@ -404,6 +422,7 @@ impl CollectionDeclaration {
             Self::Implementation(StandardCollectionImplementation::List) => CollectionKind::List,
             Self::Implementation(StandardCollectionImplementation::Set) => CollectionKind::Set,
             Self::Implementation(StandardCollectionImplementation::Map) => CollectionKind::Map,
+            Self::Superclass(kind) => kind,
         }
     }
 
@@ -434,7 +453,14 @@ pub(super) fn collection_declaration(
         Some(ClassifierRole::MappedCollection(collection)) => {
             Some(CollectionDeclaration::Interface(collection))
         }
-        _ => standard_collection_implementation(owner).map(CollectionDeclaration::Implementation),
+        _ => standard_collection_implementation(owner)
+            .map(CollectionDeclaration::Implementation)
+            .or_else(|| {
+                has_runtime_collections(classifiers, owner)
+                    .then(|| mapped_collection(classifiers, owner))
+                    .flatten()
+                    .map(|collection| CollectionDeclaration::Superclass(collection.kind))
+            }),
     }
 }
 

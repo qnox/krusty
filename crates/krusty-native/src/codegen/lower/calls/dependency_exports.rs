@@ -114,6 +114,16 @@ impl BodyLowering<'_, '_, '_> {
             let Some(property) = self.file.callables.property(property_target) else {
                 return Some(Err(declined!("a selected dependency property identity")));
             };
+            if let (Some(receiver), false) = (access.receiver, access.writes()) {
+                if let Some(result) = self.inherited_collection_property(
+                    realization,
+                    &property.name,
+                    receiver,
+                    property.result,
+                ) {
+                    return Some(result);
+                }
+            }
             let key = if access.writes() {
                 super::PlanKey::DependencySetter(property.getter)
             } else {
