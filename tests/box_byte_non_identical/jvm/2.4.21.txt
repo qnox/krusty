@@ -82,7 +82,6 @@ casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
-casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classes/comanionObjectFieldVsClassField.kt
