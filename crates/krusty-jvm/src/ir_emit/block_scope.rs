@@ -248,11 +248,8 @@ impl Emitter<'_> {
         // A statement `Unit` lambda already closed on its brace `nop`; the inline body's line
         // still follows its locals, where that body discards the `Unit` result. A copied body's
         // terminal `Unit` that keeps its own mapped line has already written this `nop`.
-        let unit_wrote_body_line = emit_after_frame_close.is_some_and(|unit| {
-            self.has_retained_mapped_inline_unit_line(unit)
-                || (self.transformer_owns_method()
-                    && self.has_retained_inline_unit_without_line(unit))
-        });
+        let unit_wrote_body_line = emit_after_frame_close
+            .is_some_and(|unit| self.has_retained_mapped_inline_unit_line(unit));
         if !self.ir.callable_scopes.contains(&block)
             && !unit_wrote_body_line
             && !frame_closed_before_discard
@@ -683,22 +680,41 @@ impl Emitter<'_> {
         }
         let before = code.stack_height();
         self.emit_value(arg, code);
+        // kotlinc writes the call's line again before the adaptation of an inlined call's result.
+        let restored_line = (self.declared_block == Some(block))
+            .then_some(arg)
+            .filter(|arg| self.ir.inline_call_sites.contains(arg))
+            .and_then(|arg| self.ir.source_line(arg))
+            .map(|line| self.mapped_expression_line(arg, line));
         (code.stack_height() - before == 1).then_some(if physical.is_reference() {
-            PendingResultCast::Call(target)
+            PendingResultCast::Call(target, restored_line)
         } else {
             PendingResultCast::Unboxing {
                 call: arg,
                 target: physical,
+                restored_line,
             }
         })
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
         match cast {
-            PendingResultCast::Call(target) => {
+            PendingResultCast::Call(target, restored_line) => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
             }
-            PendingResultCast::Unboxing { call, target } => {
+            PendingResultCast::Unboxing {
+                call,
+                target,
+                restored_line,
+            } => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
                 self.adapt_physical_operand_for(call, self.value_ty(call), target, code);
             }
             PendingResultCast::Suspension(result) => {
@@ -1502,6 +1518,36 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
+    /// Whether the variable `declaration` is bound straight from a local's read.
+    fn binds_local_read(&self, declaration: u32) -> bool {
+        matches!(
+            self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(init), .. } if self.plain_local_operand(*init)
+        )
+    }
+
+    /// Whether the variable `declaration` is bound straight from a read of an earlier variable of
+    /// `block` itself (the call's receiver operand): the read is the first instruction of its
+    /// store, where the call's line starts. A local read from outside the block keeps the lines
+    /// its own emission writes.
+    fn reads_variable_of_block(&self, block: u32, declaration: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        let IrExpr::Variable {
+            init: Some(init), ..
+        } = self.ir.expr(declaration)
+        else {
+            return false;
+        };
+        let IrExpr::GetValue(read) = self.ir.expr(*init) else {
+            return false;
+        };
+        stmts.iter().take_while(|&&statement| statement != declaration).any(|&statement| {
+            matches!(self.ir.expr(statement), IrExpr::Variable { index, .. } if index == read)
+        })
+    }
+
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
     /// the call's operands. kotlinc's `genValueAndPut` stores each straight into its parameter
     /// slot, with no line of its own, as a same-module call's operands are bound
@@ -1520,13 +1566,37 @@ impl Emitter<'_> {
         if index < opening.marker_index {
             if opening.binds_operands {
                 self.copied_operand_binding = Some(statement);
+            } else if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            ) && !code.is_dead()
+            {
+                // The lambda's parameter takes the call's operand ahead of the frame marker, and
+                // the call's line starts at that store, after the operand's own lines.
+                if let Some(line) = opening.line {
+                    if self.reads_variable_of_block(opening.block, statement) {
+                        self.mark_expression_line(opening.block, line, code);
+                        self.operand_lines.receiver_line_written = Some(statement);
+                    } else if !self.binds_local_read(statement) {
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
+                    }
+                }
+            } else if self.ir.debug_local_provenance(statement).is_none()
+                && self.ir.call_operand_bindings.contains(&statement)
+                && !self.binds_local_read(statement)
+            {
+                // The call's receiver is evaluated first and stored into its parameter slot with
+                // no line of its own.
+                self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
                 // A value class local is stored into the receiver through the box coercion the
                 // inliner erases, so the line starts at that store.
                 if let Some(line) = opening.line {
                     if self.receiver_stores_value_class_local(statement) {
-                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
                     } else {
                         self.mark_expression_line(opening.block, line, code);
                     }
@@ -2930,9 +3000,13 @@ fn jump_to_next(code: &mut CodeBuilder) {
 /// The narrowing of a block's trailing call result that waits for the block's locals to end.
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
-    Call(Ty),
+    Call(Ty, Option<u32>),
     /// An ordinary call's boxed result, unboxed to this primitive.
-    Unboxing { call: u32, target: Ty },
+    Unboxing {
+        call: u32,
+        target: Ty,
+        restored_line: Option<u32>,
+    },
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }

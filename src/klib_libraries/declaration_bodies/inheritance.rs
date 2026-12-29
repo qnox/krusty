@@ -43,6 +43,56 @@ pub(super) type ClassSiteQuestion = (usize, ClassScope, ClassQuery);
 pub(super) type ClassSiteAnswer = Result<Option<(usize, ClassAt)>, ()>;
 
 impl KlibDeclarationBodies {
+    /// The public member the file-local fake override `signature` of `module` stands for: a
+    /// member a class private to its file inherits from a public superclass, which is a call of
+    /// that provider member. `Ok(None)` when `signature` is no fake override, inherits no single
+    /// declaration, or inherits one the library keeps private to its file. A walk that cannot
+    /// read the hierarchy is an error, not one of those answers.
+    pub(crate) fn module_inherited_public_member(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> Result<Option<KlibIrSignature>, &'static str> {
+        let Some(&library) = self.modules.get(module) else {
+            return Ok(None);
+        };
+        // The fake override's id is the one it would have in a public class.
+        if self.libraries[library]
+            .file_private_identity(signature)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        // A member the class declares is its own declaration, which no walk resolves.
+        if self.libraries[library].local_function(signature).is_some() {
+            return Ok(None);
+        }
+        // The walk starts at the call's own file-local signature: it names the file, and so the
+        // class private to it that inherits the member, which its public-form id alone cannot.
+        let KlibIrSignature::FileLocal { file, slot } = *signature else {
+            return Ok(None);
+        };
+        let Ok(inherited) = <[KlibDependencyCallable; 1]>::try_from(self.overridden_declarations(
+            module,
+            &KlibDeclarationSignature::FileLocal { file, slot },
+        )?) else {
+            return Ok(None);
+        };
+        let [inherited] = inherited;
+        let KlibCalleeOrigin::Exact(_) =
+            self.callee_origin(&inherited.module, &inherited.declaration)
+        else {
+            return Ok(None);
+        };
+        Ok(match inherited.declaration {
+            KlibDeclarationSignature::Public(public) => Some(KlibIrSignature::Public(public)),
+            KlibDeclarationSignature::Accessor(accessor) => {
+                Some(KlibIrSignature::Accessor(accessor))
+            }
+            KlibDeclarationSignature::FileLocal { .. } => None,
+        })
+    }
+
     /// The one serialized declaration the fake override `declaration` inherits. Of several
     /// inherited declarations, only one with a body is the implementation it inherits; more than
     /// one is ambiguous. When none has a body, the fake override is abstract and stands for the
@@ -248,8 +298,26 @@ impl KlibDeclarationBodies {
         };
         let mut overridden = Vec::new();
         for symbol in &declaration.overridden {
-            let signature = member_signature(&symbol.signature)
-                .ok_or("an override names a declaration that is not a member")?;
+            let signature = match member_signature(&symbol.signature) {
+                Some(signature) => signature,
+                // A member of a class private to its library file names its overridden
+                // declaration by file-local slot. Only a declaration that supplies a default
+                // could answer here, and a file-local one has no public signature to name.
+                None => {
+                    let KlibIrSignature::FileLocal { .. } = &symbol.signature else {
+                        return Err("an override names a declaration that is not a member");
+                    };
+                    let (_, local) = self
+                        .module_local_function(&identity.module, &symbol.signature)
+                        .ok_or("an override names a declaration that is not a member")?;
+                    if local.declares_default() {
+                        return Err(
+                            "an override of a file-local declaration that declares a default",
+                        );
+                    }
+                    continue;
+                }
+            };
             for found in self.overridden_closure(&identity.module, &signature)? {
                 if !overridden.contains(&found) {
                     overridden.push(found);
@@ -289,13 +357,16 @@ impl KlibDeclarationBodies {
         let mut found = Vec::new();
         // Breadth first, each class's supertypes in their declared order: the order kotlinc's
         // fake-override builder meets the inherited declarations in.
+        // A member a class private to its file inherits is queued with that class's own
+        // file-local signature, which the supertype named: it is resolved once, there.
         let mut pending = std::collections::VecDeque::from([(
             declaration.clone(),
             applied_member::Application::default(),
+            None::<KlibIrSignature>,
         )]);
         let mut visited = HashSet::default();
-        while let Some((declaration, application)) = pending.pop_front() {
-            if !visited.insert(declaration.clone()) {
+        while let Some((declaration, application, private_class)) = pending.pop_front() {
+            if !visited.insert((declaration.clone(), private_class.clone())) {
                 continue;
             }
             // The root is the fake override itself, which no module serializes.
@@ -321,7 +392,13 @@ impl KlibDeclarationBodies {
                 }
                 continue;
             }
-            let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
+            let resolved = match &private_class {
+                Some(local) => self
+                    .module_local_class(body_module, local)
+                    .map(|(arena, class)| (arena, class, declaration.clone())),
+                None => self.member_class(body_module, &declaration)?,
+            };
+            let Some((arena, class, member)) = resolved else {
                 *builtin |= matches!(
                     &declaration,
                     KlibDeclarationSignature::Public(member)
@@ -341,7 +418,7 @@ impl KlibDeclarationBodies {
                     } else {
                         outside_interop_library(&inherited)
                     };
-                    Some((inherited, applied_member::Application::default()))
+                    Some((inherited, applied_member::Application::default(), None))
                 }));
                 continue;
             };
@@ -374,9 +451,12 @@ impl KlibDeclarationBodies {
                     }
                     None => applied_member::Application::default(),
                 };
+                let private_class = private_supertype
+                    .is_some()
+                    .then(|| classifier.signature.clone());
                 pending.extend(
                     as_member_of(&member, supertype_signature)
-                        .map(|inherited| (inherited, applied.clone())),
+                        .map(|inherited| (inherited, applied.clone(), private_class)),
                 );
                 // A fake override's id hashes the parameters as the inheriting class applies the
                 // supertype's arguments, so the supertype's own declaration of the member is the
@@ -384,13 +464,17 @@ impl KlibDeclarationBodies {
                 if let Some((supertype_arena, supertype_class)) =
                     self.declaring_class_of(body_module, supertype_signature)?
                 {
-                    pending.extend(self.declared_with_applied_id(
-                        body_module,
-                        supertype_arena,
-                        supertype_class,
-                        &member,
-                        &applied,
-                    ));
+                    pending.extend(
+                        self.declared_with_applied_id(
+                            body_module,
+                            supertype_arena,
+                            supertype_class,
+                            &member,
+                            &applied,
+                        )
+                        .into_iter()
+                        .map(|(declaration, application)| (declaration, application, None)),
+                    );
                 }
             }
         }
@@ -854,6 +938,26 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
     ) -> Vec<KlibDependencyCallable> {
+        self.declaring_class_functions(identity, |function| function.constructor)
+    }
+
+    /// The members with a body of the class private to its file that declares the member
+    /// `identity`, each linked as its constructors are: the class is lowered whole, so every
+    /// member it carries is emitted with it.
+    pub(crate) fn declaring_class_members(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Vec<KlibDependencyCallable> {
+        self.declaring_class_functions(identity, |function| {
+            !function.constructor && function.body.is_some()
+        })
+    }
+
+    fn declaring_class_functions(
+        &self,
+        identity: &KlibDependencyCallable,
+        wanted: impl Fn(&crate::metadata::klib_ir::tree::KlibIrFunction) -> bool,
+    ) -> Vec<KlibDependencyCallable> {
         // A member of a class private to its file is serialized under a file-local signature, and
         // a public identity of it names the declaration it inherits.
         let signature = ir_signature(&identity.declaration);
@@ -869,38 +973,37 @@ impl KlibDeclarationBodies {
         class
             .members
             .iter()
-            .filter_map(|candidate| match candidate {
-                KlibIrMember::Function(function) => {
-                    Some(arena.function(*function)).filter(|function| function.constructor)
-                }
-                _ => None,
-            })
-            .filter_map(|constructor| match &constructor.base.symbol.signature {
+            .flat_map(
+                |candidate| -> Vec<&crate::metadata::klib_ir::tree::KlibIrFunction> {
+                    match candidate {
+                        KlibIrMember::Function(function) => vec![arena.function(*function)],
+                        KlibIrMember::Property(property) => property
+                            .getter
+                            .iter()
+                            .chain(&property.setter)
+                            .map(|accessor| arena.function(*accessor))
+                            .collect(),
+                        _ => Vec::new(),
+                    }
+                },
+            )
+            .filter(|function| wanted(function))
+            .filter_map(|function| match &function.base.symbol.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
+                }
+                KlibIrSignature::Accessor(signature) => {
+                    Some(KlibDeclarationSignature::Accessor(signature.clone()))
                 }
                 &KlibIrSignature::FileLocal { file, slot } => {
                     Some(KlibDeclarationSignature::FileLocal { file, slot })
                 }
-                KlibIrSignature::Accessor(_) | KlibIrSignature::TypeParameter { .. } => None,
+                KlibIrSignature::TypeParameter { .. } => None,
             })
+            // `wanted` already chose the member functions; the linkage rule is the one shared with
+            // the callee edges.
             .filter_map(|declaration| {
-                match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(constructor) => Some(constructor),
-                    // A public signature of a class private to its library is linked as a
-                    // file-local declaration of the library itself.
-                    KlibCalleeOrigin::Missing
-                        if self
-                            .module_local_function(&identity.module, &ir_signature(&declaration))
-                            .is_some() =>
-                    {
-                        Some(KlibDependencyCallable {
-                            module: identity.module.clone(),
-                            declaration,
-                        })
-                    }
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                }
+                self.reached_callable(&identity.module, &declaration, |_| true)
             })
             .collect()
     }

@@ -49,8 +49,6 @@ import org.jetbrains.kotlin.fir.declarations.builder.buildConstructor
 import org.jetbrains.kotlin.fir.declarations.builder.buildProperty
 import org.jetbrains.kotlin.fir.declarations.builder.buildRegularClass
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
-import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotation
-import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationArgumentMapping
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent
@@ -120,7 +118,8 @@ internal class ClassHeader(
     val kind: ClassKind?,
     val visibility: Visibility,
     val modality: Modality?,
-    val annotations: List<ClassId>,
+    val modifiers: Modifiers,
+    val annotations: List<AnnotationHeader>,
     val typeParameters: List<TypeParameterHeader>,
     /** Those of enclosing declarations, listed after the class's own. */
     val capturedTypeParameters: List<CapturedTypeParameter>,
@@ -147,7 +146,8 @@ internal class MemberHeader(
     val visibility: Visibility,
     val modality: Modality?,
     val isOverride: Boolean,
-    val annotations: List<ClassId>,
+    val modifiers: Modifiers,
+    val annotations: List<AnnotationHeader>,
     val typeParameters: List<TypeParameterHeader>,
     val contextParameters: List<ParameterHeader>,
     val receiver: TypeIdentity?,
@@ -155,6 +155,31 @@ internal class MemberHeader(
     /** Null where the declaration has no type before inference. */
     val type: TypeIdentity?,
 )
+
+/** `krusty_plugin_api::fir::Modifiers`. */
+internal class Modifiers(private val bits: Int) {
+    fun applyTo(status: FirDeclarationStatusImpl) {
+        status.isCompanion = set(0)
+        status.isInner = set(1)
+        status.isData = set(2)
+        status.isValue = set(3)
+        status.isFun = set(4)
+        status.isOperator = set(5)
+        status.isInfix = set(6)
+        status.isInline = set(7)
+        status.isSuspend = set(8)
+        status.isConst = set(9)
+        status.isLateInit = set(10)
+    }
+
+    val companion: Boolean get() = set(0)
+
+    val inner: Boolean get() = set(1)
+
+    private fun set(bit: Int): Boolean = bits and (1 shl bit) != 0
+}
+
+private fun DataInputStream.readModifiers() = Modifiers(readUnsignedShort())
 
 internal class TypeParameterHeader(
     val name: String,
@@ -168,7 +193,7 @@ internal class ParameterHeader(
     val type: TypeIdentity,
     val vararg: Boolean,
     val hasDefault: Boolean,
-    val annotations: List<ClassId>,
+    val annotations: List<AnnotationHeader>,
 )
 
 internal class TopLevelHeader(val packageName: FqName, val callable: MemberHeader)
@@ -184,7 +209,7 @@ private fun DataInputStream.readVisibility(): Visibility = when (val tag = readB
     else -> throw Refused("unknown visibility $tag")
 }
 
-private fun DataInputStream.readClassId(): ClassId {
+internal fun DataInputStream.readClassId(): ClassId {
     val packageName = readString()
     val classes = readList { readString() }
     return ClassId(FqName(packageName), FqName(classes.joinToString(".")), false)
@@ -199,7 +224,7 @@ private fun DataInputStream.readModality(): Modality? = when (val tag = readByte
     else -> throw Refused("unknown modality $tag")
 }
 
-private fun DataOutputStream.writeModality(modality: Modality?) {
+internal fun DataOutputStream.writeModality(modality: Modality?) {
     writeByte(
         when (modality) {
             null -> 0
@@ -231,7 +256,8 @@ private fun DataInputStream.readClassHeaders(): List<ClassHeader> = readList {
         },
         visibility = readVisibility(),
         modality = readModality(),
-        annotations = readList { readClassId() },
+        modifiers = readModifiers(),
+        annotations = readList { readAnnotation() },
         typeParameters = readList { readTypeParameter() },
         capturedTypeParameters = readList { readCapturedTypeParameter() },
         supertypes = readList { readType() },
@@ -252,7 +278,8 @@ private fun DataInputStream.readMemberHeader() = MemberHeader(
     visibility = readVisibility(),
     modality = readModality(),
     isOverride = readBoolean(),
-    annotations = readList { readClassId() },
+    modifiers = readModifiers(),
+    annotations = readList { readAnnotation() },
     typeParameters = readList { readTypeParameter() },
     contextParameters = readList { readParameter() },
     receiver = if (readBoolean()) readType() else null,
@@ -284,7 +311,7 @@ private fun DataInputStream.readParameter() = ParameterHeader(
     type = readType(),
     vararg = readBoolean(),
     hasDefault = readBoolean(),
-    annotations = readList { readClassId() },
+    annotations = readList { readAnnotation() },
 )
 
 /** A krusty session: a FirSession whose services answer from the headers krusty sent. */
@@ -355,7 +382,7 @@ private class KrustyPredicateProvider(
 
     override fun matches(predicate: AbstractPredicate<*>, declaration: FirDeclaration): Boolean {
         val own = when (declaration) {
-            is FirRegularClass -> sent[declaration.symbol]?.annotations ?: return false
+            is FirRegularClass -> sent[declaration.symbol]?.annotations?.map { it.classId } ?: return false
             is FirNamedFunction, is FirProperty, is FirConstructor -> declaration.annotations.map {
                 it.annotationTypeRef.coneType.classId ?: throw Refused("an annotation with no class")
             }
@@ -371,7 +398,7 @@ private class KrustyPredicateProvider(
         is AbstractPredicate.AnnotatedWith<*> -> annotations.any { it.asSingleFqName() in predicate.annotations }
         is AbstractPredicate.MetaAnnotatedWith<*> -> annotations.any { annotation ->
             (predicate.includeItself && annotation.asSingleFqName() in predicate.metaAnnotations) ||
-                headers[annotation]?.annotations?.any { it.asSingleFqName() in predicate.metaAnnotations } == true
+                headers[annotation]?.annotations?.any { it.classId.asSingleFqName() in predicate.metaAnnotations } == true
         }
         else -> throw Refused("the host does not evaluate the ${predicate::class.simpleName} predicate yet")
     }
@@ -394,20 +421,20 @@ private class SpanTree(private val root: LighterASTNode) : FlyweightCapableTreeS
     override fun getEndOffset(node: LighterASTNode): Int = node.endOffset
 }
 
-private fun krustySource(start: Int, end: Int): KtLightSourceElement {
+internal fun krustySource(start: Int, end: Int): KtLightSourceElement {
     val node = SpanNode(start, end)
     return KtLightSourceElement(node, start, end, SpanTree(node), KtRealSourceElementKind)
 }
 
 private fun coneType(id: ClassId) = id.constructClassLikeType(ConeTypeProjection.EMPTY_ARRAY, false)
 
-private val EXTENSION_FUNCTION_TYPE = ClassId(FqName("kotlin"), Name.identifier("ExtensionFunctionType"))
+internal val EXTENSION_FUNCTION_TYPE = ClassId(FqName("kotlin"), Name.identifier("ExtensionFunctionType"))
 
 /**
  * Builds the types of one request's headers. A type parameter is found by the declaration that owns
  * it: a class by its header's id, the callable being built by the symbols passed to [of].
  */
-private class Types(
+internal class Types(
     private val classType: (ClassId, Array<ConeTypeProjection>, Boolean, ConeAttributes) -> ConeKotlinType,
     private val classParameters: Map<ClassId, List<FirTypeParameterSymbol>>,
 ) {
@@ -478,7 +505,7 @@ private fun typeParameters(
 private val NULLABLE_ANY = ClassType(ClassName("kotlin", listOf("Any")), emptyList(), true, emptyList())
 
 /** The classes of one request: the symbol each header stands for, and the declaration built on it. */
-private class Classes(headers: List<ClassHeader>, private val module: FirModuleData) {
+internal class Classes(headers: List<ClassHeader>, private val module: FirModuleData) {
     val symbols: Map<ClassId, FirClassSymbol<*>> = headers.associate { header ->
         header.id to when {
             header.kind == null -> FirAnonymousObjectSymbol(header.id.packageFqName)
@@ -503,7 +530,27 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
         typeParameterSymbols,
     )
 
-    val declarations: Map<ClassId, FirClass> = headers.associate { it.id to build(it) }
+    private val byId = headers.associateBy { it.id }
+    private val nested = headers.filter { it.localName == null }.groupBy { it.id.outerClassId }
+    private val built = LinkedHashMap<ClassId, FirClass>()
+    val declarations: Map<ClassId, FirClass> = headers.associate { it.id to declaration(it) }
+
+    private val sentIds: Map<ClassId, ClassId> = symbols.entries.associate { (id, symbol) -> symbol.classId to id }
+
+    /** The id krusty sent the class with the id [classId] under, when it sent it. */
+    fun headerId(classId: ClassId): ClassId? = sentIds[classId]
+
+    /** A sent class's type parameters as its header indexes them. */
+    fun parameterSymbols(owner: FirClassSymbol<*>): List<FirTypeParameterSymbol>? =
+        headerId(owner.classId)?.takeIf { symbols[it] === owner }?.let { typeParameterSymbols.getValue(it) }
+
+    /** Built once, after the classes nested in it, which it declares. */
+    private fun declaration(header: ClassHeader): FirClass =
+        built[header.id] ?: build(header).also { built[header.id] = it }
+
+    private fun nestedIn(header: ClassHeader): List<FirDeclaration> =
+        if (header.localName != null) emptyList()
+        else nested[header.id].orEmpty().map { declaration(byId.getValue(it.id)) }
 
     /** The class's type parameters as kotlinc lists them: its own, then those it captures. */
     private fun parametersOf(header: ClassHeader): List<FirTypeParameterSymbol> {
@@ -530,9 +577,12 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
     private fun members(header: ClassHeader): List<FirCallableDeclaration> {
         val owner = symbols.getValue(header.id)
         return header.members.map {
-            firCallable(header.id.packageFqName, Owner(owner.classId, type(header)), it, module, types)
+            firCallable(header.id.packageFqName, Owner(owner.classId, type(header), header.modifiers.inner), it, module, types)
         }
     }
+
+    private fun statusOf(header: ClassHeader) =
+        FirDeclarationStatusImpl(header.visibility, header.modality).also { header.modifiers.applyTo(it) }
 
     private fun build(header: ClassHeader): FirClass {
         val supertypes = header.supertypes.map { types.ref(it) }
@@ -556,7 +606,7 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
                 origin = FirDeclarationOrigin.Source
                 source = krustySource(0, 0)
                 resolvePhase = FirResolvePhase.BODY_RESOLVE
-                status = FirDeclarationStatusImpl(header.visibility, header.modality)
+                status = statusOf(header)
                 classKind = ClassKind.CLASS
                 this.symbol = symbol
                 scopeProvider = FirKotlinScopeProvider()
@@ -570,13 +620,17 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
             origin = FirDeclarationOrigin.Source
             source = krustySource(0, 0)
             resolvePhase = FirResolvePhase.BODY_RESOLVE
-            status = FirDeclarationStatusImpl(header.visibility, header.modality)
+            status = statusOf(header)
+            companionObjectSymbol = nested[header.id].orEmpty()
+                .singleOrNull { it.modifiers.companion }
+                ?.let { symbols.getValue(it.id) as FirRegularClassSymbol }
             classKind = header.kind ?: throw Refused("the class ${header.id} has no kind")
             name = symbol.classId.shortClassName
             this.symbol = symbol as FirRegularClassSymbol
             scopeProvider = FirKotlinScopeProvider()
             superTypeRefs += supertypes
             declarations += members(header)
+            declarations += nestedIn(header)
             typeParameters += typeParameters(
                 header.typeParameters,
                 all.take(header.typeParameters.size),
@@ -591,26 +645,31 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
     }
 }
 
-private fun firAnnotation(annotation: ClassId) = buildAnnotation {
-    annotationTypeRef = buildResolvedTypeRef { coneType = coneType(annotation) }
-    argumentMapping = buildAnnotationArgumentMapping()
-}
-
 /** The class a member is declared in, as its callable id and receiver type name it. */
-private class Owner(val id: ClassId, val type: ConeClassLikeType)
+internal class Owner(
+    val id: ClassId,
+    val type: ConeClassLikeType,
+    /** Whether the class is an `inner` one, which its constructors say too. */
+    val inner: Boolean,
+)
 
 /**
  * A callable as its header declares it: a member of [owner], or else top-level in [packageName].
  * A function or property the source gives no type has an implicit one, as in kotlinc.
  */
-private fun firCallable(
+internal fun firCallable(
     packageName: FqName,
     owner: Owner?,
     member: MemberHeader,
     module: FirModuleData,
     types: Types,
 ): FirCallableDeclaration {
-    val declared = FirDeclarationStatusImpl(member.visibility, member.modality).apply { isOverride = member.isOverride }
+    val declared = FirDeclarationStatusImpl(member.visibility, member.modality).apply {
+        isOverride = member.isOverride
+        member.modifiers.applyTo(this)
+        val constructs = member.kind == MemberKind.PRIMARY_CONSTRUCTOR || member.kind == MemberKind.SECONDARY_CONSTRUCTOR
+        if (constructs && owner?.inner == true) isInner = true
+    }
     fun id(): CallableId {
         val name = Name.identifier(member.name)
         return if (owner == null) CallableId(packageName, name) else CallableId(owner.id, name)
