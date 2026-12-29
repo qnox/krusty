@@ -1649,6 +1649,10 @@ impl Emitter<'_> {
     /// cast or smart cast).
     fn gen_or_get_local_operand(&self, mut current: u32) -> bool {
         loop {
+            if let Some(operand) = self.unwritten_smart_cast_operand(current) {
+                current = operand;
+                continue;
+            }
             match self.ir.expr(current) {
                 IrExpr::GetValue(value) => return self.slots.contains_key(value),
                 IrExpr::Block {
@@ -1723,6 +1727,27 @@ impl Emitter<'_> {
         }
     }
 
+    /// The operand of a smart cast the flow proved that leaves the JVM representation as it is
+    /// (a nullability-only narrowing): it writes no bytecode, as kotlinc's implicit cast.
+    fn unwritten_smart_cast_operand(&self, cast: u32) -> Option<u32> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::Cast,
+            arg,
+            type_operand,
+            flow_proven: true,
+            ..
+        } = *self.ir.expr(cast)
+        else {
+            return None;
+        };
+        (!self.ir.written_casts.contains(&cast)
+            && krusty::jvm::names::same_type_descriptor(
+                self.value_ty(arg),
+                ir_ty_to_jvm(&type_operand),
+            ))
+        .then_some(arg)
+    }
+
     /// The caller local an argument reads, through coercions that keep the reference as it is.
     ///
     /// `println(message)` widens `String` to `Any?`. That coercion writes no bytecode, so kotlinc's
@@ -1731,6 +1756,10 @@ impl Emitter<'_> {
     fn reference_local_operand(&self, argument: u32) -> Option<u32> {
         let mut current = argument;
         loop {
+            if let Some(operand) = self.unwritten_smart_cast_operand(current) {
+                current = operand;
+                continue;
+            }
             match self.ir.expr(current) {
                 IrExpr::GetValue(value) if self.slots.contains_key(value) => return Some(current),
                 IrExpr::TypeOp {
