@@ -17,11 +17,11 @@ use krusty::backend::fragment_actualization::SeparateActualization;
 use krusty::compilation_target::CompilationTarget;
 use krusty::diag::DiagSink;
 use krusty::features::LangFeatures;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::{
     write_entries_archive, write_entries_directory, KlibPlatform, KlibStamp,
 };
 use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
+use krusty::klib_writer::backend::KlibBackend;
 use krusty::kotlin_version::Quirk;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
