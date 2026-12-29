@@ -1189,7 +1189,11 @@ impl IrPlugin for SerializationPlugin {
             let Some(implementation) = call.implementation else {
                 continue;
             };
-            if implementation.plugin != "serialization" || implementation.operation != "serializer"
+            // Another file's `serializer()` is an ordinary call of a declared member, which every
+            // target links to the file that declares it.
+            if implementation.plugin != "serialization"
+                || implementation.operation != "serializer"
+                || call.declared_in_another_file
             {
                 continue;
             }
@@ -1575,6 +1579,7 @@ mod tests {
                     plugin: "serialization",
                     operation: "serializer",
                 }),
+                declared_in_another_file: false,
                 type_arguments: vec![Some(inner)],
                 argument_slots: vec![Some(argument)],
             }],
@@ -1624,6 +1629,7 @@ mod tests {
             }),
             inline: InlineKind::MustInline,
             implementation: None,
+            declared_in_another_file: false,
             type_arguments: vec![Some(element)],
             argument_slots: vec![Some(name), None, Some(optional)],
         };
