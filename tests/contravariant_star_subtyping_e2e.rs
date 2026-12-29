@@ -39,23 +39,55 @@ fn a_range_of_unrelated_operands_is_rejected() {
 }
 "#;
     let result = common::compiler_diagnostics_with_reference_args(&[("Main.kt", source)], &[], &[]);
-    assert_ne!(result.reference_code, 0, "kotlinc rejects the program");
-    let mut krusty = errors(&result.krusty_stderr);
-    krusty.extend(errors(&result.krusty_stdout));
-    // The wording is the builtin-operator one; kotlinc reports ARGUMENT_TYPE_MISMATCH at the
-    // operand, which is the separate naming work.
-    assert_eq!(
-        krusty
+    let observed = |output: &str| {
+        errors(output)
             .iter()
-            .map(|error| (error.line, error.column, error.message.as_str()))
-            .collect::<Vec<_>>(),
+            .map(|error| (error.file.clone(), error.line, error.column, error.message.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mismatch = |line, column, actual: &str, expected: &str| {
+        (
+            "Main.kt".to_string(),
+            line,
+            column,
+            format!(
+                "argument type mismatch: actual type is '{actual}', but '{expected}' was expected."
+            ),
+        )
+    };
+    assert_eq!(
+        observed(&result.reference_stderr),
         [
-            (2, 13, "operator 'rangeTo' cannot be applied to 'Int' and 'String'"),
-            (3, 13, "operator 'rangeUntil' cannot be applied to 'Int' and 'String'"),
-            (4, 13, "operator 'rangeTo' cannot be applied to 'Char' and 'Int'"),
-            (5, 13, "operator 'rangeTo' cannot be applied to 'Double' and 'Int'"),
-            (6, 13, "operator 'rangeTo' cannot be applied to 'Long' and 'String'"),
-            (7, 13, "operator 'rangeTo' cannot be applied to 'String' and 'Int'"),
+            mismatch(2, 16, "String", "Int"),
+            mismatch(3, 17, "String", "Int"),
+            mismatch(4, 16, "Int", "Char"),
+            mismatch(5, 16, "Int", "Double"),
+            mismatch(6, 16, "String", "Int"),
+            mismatch(7, 16, "Int", "String"),
+        ],
+        "kotlinc's complete diagnostics"
+    );
+    // krusty rejects every form, at the whole expression and with the builtin-operator wording;
+    // kotlinc's ARGUMENT_TYPE_MISMATCH at the operand is the separate naming work.
+    let operator = |line, operator: &str, left: &str, right: &str| {
+        (
+            "Main.kt".to_string(),
+            line,
+            13,
+            format!("operator '{operator}' cannot be applied to '{left}' and '{right}'"),
+        )
+    };
+    let mut krusty = observed(&result.krusty_stderr);
+    krusty.extend(observed(&result.krusty_stdout));
+    assert_eq!(
+        krusty,
+        [
+            operator(2, "rangeTo", "Int", "String"),
+            operator(3, "rangeUntil", "Int", "String"),
+            operator(4, "rangeTo", "Char", "Int"),
+            operator(5, "rangeTo", "Double", "Int"),
+            operator(6, "rangeTo", "Long", "String"),
+            operator(7, "rangeTo", "String", "Int"),
         ]
     );
 }
