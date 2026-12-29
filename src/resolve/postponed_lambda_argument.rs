@@ -177,6 +177,12 @@ impl Checker<'_> {
             if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
                 return if fixed == expected {
                     {
+                        // The call's own variable is this lambda's result: the tail is typed on
+                        // its own and converted to the solution once.
+                        if let Expr::Lambda { body, .. } = c.file.expr(argument) {
+                            let body = *body;
+                            c.variable_result_bodies.insert(body);
+                        }
                         let result_constraint =
                             c.lambda_result_constraint(scope, argument, signature.ret, bounded);
                         c.check_lambda_with_function_type_and_params_mode_labeled(
