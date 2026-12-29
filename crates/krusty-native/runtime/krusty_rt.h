@@ -1217,6 +1217,7 @@ kt_boolean kt_set_retain_all(KRef self, KRef elements);
    structurally since the entry was handed out. */
 KRef kt_map_entry_key(KRef entry);
 KRef kt_map_entry_value(KRef entry);
+KRef kt_map_entry_set_value(KRef entry, KRef value);
 
 /* ---- exceptions ---------------------------------------------------------------------------- */
 

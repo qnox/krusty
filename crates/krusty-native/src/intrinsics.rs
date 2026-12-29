@@ -2053,6 +2053,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
         return match (signature.name, signature.params) {
             ("key", []) => Some("kt_map_entry_key"),
             ("value", []) => Some("kt_map_entry_value"),
+            ("setValue", [_]) => Some("kt_map_entry_set_value"),
             _ => None,
         };
     }

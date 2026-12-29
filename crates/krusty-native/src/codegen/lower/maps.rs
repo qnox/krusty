@@ -298,6 +298,9 @@ fn map_entry_symbol(
         ("value" | "getValue", [], ret) if reads && ret.is_reference() => {
             ("kt_map_entry_value", vec![any()], any())
         }
+        ("setValue", [_], ret) if reads && ret.is_reference() => {
+            ("kt_map_entry_set_value", vec![any(), any()], any())
+        }
         _ => return None,
     })
 }

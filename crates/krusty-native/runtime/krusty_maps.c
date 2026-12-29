@@ -1232,6 +1232,20 @@ KRef kt_map_entry_value(KRef entry) {
     return kt_entry_current(self) ? kt_refs(((const KMap *)self->map)->values)[self->index] : NULL;
 }
 
+/* `EntryRef.setValue`: writes the map's value at this entry's index and answers the one that was
+   there. It changes no key, so it is no structural modification. */
+KRef kt_map_entry_set_value(KRef entry, KRef value) {
+    const KMapEntry *self = (const KMapEntry *)entry;
+    KMap *map = (KMap *)self->map;
+    if (!kt_entry_current(self) || !kt_map_check_mutable(map)) {
+        return NULL;
+    }
+    KRef *values = kt_values_of(map);
+    KRef previous = values[self->index];
+    values[self->index] = value;
+    return previous;
+}
+
 /* `EntryRef.equals`: an entry whose key equals this one's and whose value equals this one's, each
    asked of the OTHER entry's half -- `other.key == key` -- and stopping at a call that throws. */
 static kt_boolean kt_entry_equals(KRef self, KRef other) {
