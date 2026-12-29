@@ -13,3 +13,14 @@ fn scalar_compare_to_in_a_generic_lambda_matches_kotlinc() {
         &["BoxedScalarCompareToKt"],
     );
 }
+
+#[test]
+fn compare_to_on_a_type_parameter_bounded_by_a_scalar_matches_kotlinc() {
+    let source = include_str!("box_regressions/scalarBoundedTypeParameterCompareTo.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    common::assert_classes_identical_to_kotlinc(
+        "ScalarBoundedCompareTo",
+        &source,
+        &["ScalarBoundedCompareToKt", "Wrapped"],
+    );
+}

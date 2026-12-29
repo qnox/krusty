@@ -1,0 +1,14 @@
+# Kotlin 2.4.21 noarg box cases that pass and are part of the corpus on jvm, relative to
+# the upstream corpus directory. Later releases with no file of their own read this one.
+# Regenerate with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local run.
+constructorCallFromJava.kt
+initializersWithoutInvokeInitializers.kt
+javaAnnotationWithInnerEnum.kt
+kt18245.kt
+kt18667.kt
+kt18668.kt
+kt53122.kt
+nestedClass.kt
+sealedClassWithExistingNoargCtor.kt
+simple.kt
+subclass.kt

@@ -564,6 +564,23 @@ impl BodyLowering<'_> {
         })?;
         let boundary_defaults = defaults.clone();
         let boundary_parameters = parameter_types.clone();
+        // A dependency inline call stores an operand into the callee's own parameter, which a
+        // type parameter erases to its bound. The staging local of such an operand keeps that
+        // declared type too, so the call-site class is cast to only where the inlined body uses it.
+        if inline.can_inline() && defaults.is_empty() {
+            if let Some(declared) =
+                declared_parameters.filter(|declared| declared.len() == args.len())
+            {
+                for (&argument, declared) in args.iter().zip(declared.iter()) {
+                    let declared = declared.get();
+                    if declared.non_null().is_ty_param() {
+                        if let IrExpr::GetValue(slot) = *self.ir.expr(argument) {
+                            self.record_inlined_type_parameter_slot(&statements, slot, declared);
+                        }
+                    }
+                }
+            }
+        }
         // The external FIR target temporarily inserts a MEMBER EXTENSION receiver into its parameter
         // vector so every operand has one checked slot. It is still a receiver, not a source value
         // parameter, and Kotlin default-mask ordinals count only value parameters. Publish the
@@ -747,15 +764,15 @@ impl BodyLowering<'_> {
         let mut capture_declarations = Vec::with_capacity(captures.len());
         let mut formal_slots = Vec::with_capacity(captures.len() + 1);
         for (capture_ordinal, capture) in captures.into_iter().enumerate() {
+            // A shared capture is handed its cell: a caller's local, or the field of the class
+            // whose member splices the lambda, bound to a local of its own below.
             if self.ir.shared_capture_parameters.contains_key(&(
                 implementation,
                 u32::try_from(capture_ordinal).expect("too many inline captures"),
-            )) {
-                let IrExpr::GetValue(slot) = self.ir.expr(capture) else {
-                    return None;
-                };
-                formal_slots.push(*slot);
-                continue;
+            )) && !matches!(self.ir.expr(capture), IrExpr::GetValue(_))
+                && self.ir.shared_cell_element(capture).is_none()
+            {
+                return None;
             }
             // A capture that is already a plain local READ needs no copy: the spliced body can read
             // that local directly, exactly as kotlinc's inlining does. Copying it would put a second
@@ -1481,10 +1498,9 @@ impl BodyLowering<'_> {
                     .iter()
                     .map(|element| self.lower_annotation_default(element))
                     .collect::<Option<Vec<_>>>()?;
-                let spreads = vec![false; elements.len()];
                 Some(self.ir.add_expr(IrExpr::Vararg {
                     array_type: *array_type,
-                    spreads,
+                    spreads: vec![false; elements.len()],
                     elements,
                     spreads_read_when_filled: Default::default(),
                 }))

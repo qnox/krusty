@@ -23,9 +23,24 @@ pub(super) enum Placement {
     },
 }
 
+/// What of a function body lives in its frame.
+#[derive(Default)]
+pub(super) struct FrameFacts {
+    /// The constructions whose object lives in this frame, each with the local it initializes.
+    pub(super) objects: HashMap<ExprId, u32>,
+    /// The field variables of each local that holds a frame object.
+    pub(super) fields: HashMap<u32, Vec<Variable>>,
+    /// The `iterator()` calls whose iterator may live in this frame.
+    pub(super) iterators: HashSet<ExprId>,
+    /// Whether the interface call being lowered is an `iterator()` call of `iterators`: the runtime
+    /// arm of that call builds its iterator in the frame, the arm of a program's own class answers
+    /// through its stub as before.
+    pub(super) iterator_site: bool,
+}
+
 /// What one walk over a function body learns about its locals: every declaration, every read with
 /// the node that reads it, and which locals are assigned after they are declared.
-pub(super) struct LocalUses {
+struct LocalUses {
     declarations: HashMap<u32, Vec<Option<ExprId>>>,
     uses: HashMap<u32, Vec<(ExprId, ExprId)>>,
     assigned: HashSet<u32>,
@@ -33,7 +48,7 @@ pub(super) struct LocalUses {
 }
 
 impl LocalUses {
-    pub(super) fn of(ir: &krusty::ir::IrFile, body: ExprId) -> Self {
+    fn of(ir: &krusty::ir::IrFile, body: ExprId) -> Self {
         let mut declarations: HashMap<u32, Vec<Option<ExprId>>> = HashMap::default();
         let mut uses: HashMap<u32, Vec<(ExprId, ExprId)>> = HashMap::default();
         let mut assigned: HashSet<u32> = HashSet::default();
@@ -90,13 +105,19 @@ impl LocalUses {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// The objects and iterators of `body` that live in its frame.
+    pub(super) fn frame_facts(&self, body: ExprId) -> FrameFacts {
+        let locals = LocalUses::of(self.file.ir, body);
+        FrameFacts {
+            objects: self.frame_constructions(body, &locals),
+            iterators: self.frame_iterator_calls(&locals),
+            ..FrameFacts::default()
+        }
+    }
+
     /// The constructions in `body` whose object may live in this frame, each with the local it
     /// initializes.
-    pub(super) fn frame_constructions(
-        &self,
-        body: ExprId,
-        locals: &LocalUses,
-    ) -> HashMap<ExprId, u32> {
+    fn frame_constructions(&self, body: ExprId, locals: &LocalUses) -> HashMap<ExprId, u32> {
         let mut constructions = HashMap::default();
         for (&slot, inits) in &locals.declarations {
             let [Some(construction)] = inits[..] else {
@@ -124,7 +145,7 @@ impl BodyLowering<'_, '_, '_> {
     /// local of an iterator type that is never assigned again and is only ever the receiver of a
     /// member call, so no member can let it out. A `for` loop's own iterator is one, and so is the
     /// `val iterator = iterator()` a library function writes by hand.
-    pub(super) fn frame_iterator_calls(&self, locals: &LocalUses) -> HashSet<ExprId> {
+    fn frame_iterator_calls(&self, locals: &LocalUses) -> HashSet<ExprId> {
         let ir = self.file.ir;
         let mut calls = HashSet::default();
         for (&slot, inits) in &locals.declarations {
@@ -264,7 +285,7 @@ impl BodyLowering<'_, '_, '_> {
             };
             self.builder.def_var(fields[field as usize], value);
         }
-        self.frame_fields.insert(local, fields);
+        self.frame.fields.insert(local, fields);
         Ok(Some(self.builder.ins().iconst(types::I64, 0)))
     }
 
@@ -280,7 +301,7 @@ impl BodyLowering<'_, '_, '_> {
         let IrExpr::GetValue(local) = self.file.ir.expr(receiver) else {
             return Ok(None);
         };
-        let Some(fields) = self.frame_fields.get(local) else {
+        let Some(fields) = self.frame.fields.get(local) else {
             return Ok(None);
         };
         let value = self.builder.use_var(fields[index as usize]);
