@@ -3,15 +3,20 @@
 // casts/castToDefinitelyNotNullType.kt ignores WASM_JS and WASM_WASI).
 
 @Suppress("UNCHECKED_CAST")
-fun <T> castUnbounded(t: T): Any = t as (T & Any)
+fun <T> castUnbounded(t: T) = t as (T & Any)
 
 @Suppress("UNCHECKED_CAST")
-fun <T : CharSequence?> castNullableBound(t: T): CharSequence = t as (T & Any)
+fun <T : CharSequence?> castNullableBound(t: T) = t as (T & Any)
 
 fun <T : Any> castNonNullBound(t: Any?) = t as T
 
 @Suppress("UNCHECKED_CAST")
-fun <T> castListOfDnn(x: Any?): List<T> = x as List<T & Any>
+fun <T> castListOfDnn(x: Any?) = x as List<T & Any>
+
+class Holder<T> {
+    @Suppress("UNCHECKED_CAST")
+    fun cast(t: T) = t as (T & Any)
+}
 
 fun expectNpe(block: () -> Unit): Boolean =
     try {
@@ -30,5 +35,8 @@ fun box(): String {
     if (!expectNpe { castNonNullBound<String>(null) }) return "fail 6"
     if (castListOfDnn<String>(listOf("x")) != listOf("x")) return "fail 7"
     if (!expectNpe { castListOfDnn<String>(null) }) return "fail 8"
+    val holder = Holder<String?>()
+    if (holder.cast("h") != "h") return "fail 9"
+    if (!expectNpe { holder.cast(null) }) return "fail 10"
     return "OK"
 }

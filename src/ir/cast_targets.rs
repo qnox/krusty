@@ -396,7 +396,7 @@ impl IrFile {
 
     /// Whether the declaration that owns the type parameter `identity` bounds it by a type that
     /// admits null (the implicit `Any?` included).
-    fn declared_type_parameter_admits_null(&self, identity: &str) -> bool {
+    pub fn declared_type_parameter_admits_null(&self, identity: &str) -> bool {
         let declared = self
             .signatures
             .values()

@@ -98,9 +98,15 @@ pub struct StringTable<'a> {
     /// alias's semantic identity is a `/` child; its metadata class id joins the owner's segments
     /// with `$`, which only the declaration name can say.
     pub(crate) declaration_names: Option<DeclarationNameLookup<'a>>,
+    /// Whether the declaration owning a type parameter bounds it by a type that admits `null`.
+    /// An occurrence whose own bound excludes `null` is then the definitely-non-null `T & Any`,
+    /// which the checker keeps compact; `Type.flags` records it.
+    pub(crate) declared_nullable_parameters: Option<DeclaredNullableParameterLookup<'a>>,
 }
 
 /// Own name evidence for a classifier or type alias already bound in this compilation.
+pub type DeclaredNullableParameterLookup<'a> = &'a dyn Fn(&str) -> bool;
+
 pub type DeclarationNameLookup<'a> =
     &'a dyn Fn(
         crate::libraries::ClassifierDeclarationKey,
@@ -169,6 +175,7 @@ fn direct_classifier_application(_: TypeName) -> Result<ClassifierApplication, T
 #[derive(Clone)]
 pub struct MetadataTypeLookups<'a> {
     pub declaration_names: Option<DeclarationNameLookup<'a>>,
+    pub declared_nullable_parameters: Option<DeclaredNullableParameterLookup<'a>>,
     pub intersection_approximation: Option<&'a dyn Fn(Ty) -> Option<Ty>>,
     pub classifier_applications: ClassifierApplications<'a>,
     pub local_classifiers: crate::fx_hash::HashSet<TypeName>,
@@ -180,6 +187,7 @@ impl Default for MetadataTypeLookups<'_> {
     fn default() -> Self {
         Self {
             declaration_names: None,
+            declared_nullable_parameters: None,
             intersection_approximation: None,
             // Standalone metadata-builder tests declare no inner classifiers. Production emitters
             // replace this with their frozen checked classifier view.
@@ -206,6 +214,7 @@ impl Default for StringTable<'_> {
             classifier_applications: &direct_classifier_application,
             klib: None,
             declaration_names: None,
+            declared_nullable_parameters: None,
         }
     }
 }
@@ -1190,14 +1199,18 @@ fn encode_type_with_parameter(
                 expansion,
             );
         }
-        TyKind::TyParam(name, _) => {
+        TyKind::TyParam(name, bound) => {
             let reference = type_parameters.get(name.as_str()).ok_or_else(|| {
                 TypeEncodeError::MissingTypeParameter(name.to_owned().to_string())
             })?;
             if nullable {
                 message.field_varint(3, 1);
             }
-            if spelled.definitely_non_null {
+            let compact_definitely_non_null = !bound.upper_bound_admits_null()
+                && strings
+                    .declared_nullable_parameters
+                    .is_some_and(|declared_nullable| declared_nullable(name.as_str()));
+            if spelled.definitely_non_null || compact_definitely_non_null {
                 message.field_varint(1, 2); // Type.flags: DEFINITELY_NOT_NULL_TYPE
             }
             match reference {

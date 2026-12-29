@@ -395,6 +395,7 @@ pub(crate) fn class_message<'a>(
     if tail.declaration_names.is_some() {
         st.declaration_names = tail.declaration_names;
     }
+    st.declared_nullable_parameters = tail.declared_nullable_parameters;
     // A KLIB class keeps its types in its own `TypeTable`, referenced by id.
     st.open_type_table();
 

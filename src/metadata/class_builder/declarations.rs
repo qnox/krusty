@@ -322,6 +322,9 @@ pub struct ClassTail<'a> {
     /// Declaration names used to encode a nested type alias as `LOwner$Alias;` rather than the
     /// slash identity metadata would otherwise render.
     pub declaration_names: Option<crate::metadata::type_encoder::DeclarationNameLookup<'a>>,
+    /// Which declared type parameters bound themselves by a type that admits `null`.
+    pub declared_nullable_parameters:
+        Option<crate::metadata::type_encoder::DeclaredNullableParameterLookup<'a>>,
 }
 
 static NO_LOCAL_CLASSIFIERS: std::sync::LazyLock<crate::fx_hash::HashSet<TypeName>> =
@@ -367,6 +370,7 @@ impl Default for ClassTail<'_> {
             is_script: false,
             annotations_in_metadata: true,
             declaration_names: None,
+            declared_nullable_parameters: None,
         }
     }
 }

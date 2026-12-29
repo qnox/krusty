@@ -2058,6 +2058,7 @@ pub fn facade_package_metadata_from_ir(
         krusty::metadata::classifier_applications::classifier_application(ir, symbols, classifier)
     };
     let declaration_names = |key| symbols.classifier_declaration_name(key);
+    let declared_nullable_parameters = |name: &str| ir.declared_type_parameter_admits_null(name);
     build_facade_metadata(
         FacadeMembers {
             functions,
@@ -2068,6 +2069,7 @@ pub fn facade_package_metadata_from_ir(
         param_assertions,
         krusty::metadata::MetadataTypeLookups {
             declaration_names: Some(&declaration_names),
+            declared_nullable_parameters: Some(&declared_nullable_parameters),
             intersection_approximation: Some(&approximate),
             classifier_applications: &classifier_application,
             local_classifiers,

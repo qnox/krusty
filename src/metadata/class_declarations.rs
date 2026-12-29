@@ -395,6 +395,9 @@ pub struct ClassTailOptions<'a> {
     pub primary_ctor_annotations: Option<&'a MetadataAnnotations>,
     /// Declaration names of the classifiers and type aliases this class's metadata may abbreviate.
     pub declaration_names: Option<crate::metadata::type_encoder::DeclarationNameLookup<'a>>,
+    /// Which declared type parameters bound themselves by a type that admits `null`.
+    pub declared_nullable_parameters:
+        Option<crate::metadata::type_encoder::DeclaredNullableParameterLookup<'a>>,
 }
 
 impl ClassDeclarationRecord {
@@ -471,6 +474,7 @@ impl ClassDeclarationRecord {
             is_script: self.is_script,
             annotations_in_metadata: options.annotations_in_metadata,
             declaration_names: options.declaration_names,
+            declared_nullable_parameters: options.declared_nullable_parameters,
         }
     }
 
