@@ -1239,7 +1239,8 @@ mod tests {
     #[test]
     fn a_plugin_function_type_kind_is_unrelated_to_other_function_types() {
         let regular = Ty::fun(Vec::new(), Ty::Unit);
-        let kinded = regular.with_function_kind(crate::types::type_name("app/KindedFunction"));
+        let kinded =
+            regular.with_function_kind(Some(crate::types::type_name("app/KindedFunction")));
         assert_ne!(regular, kinded);
         assert!(ok(kinded, kinded));
         assert!(!ok(kinded, regular));

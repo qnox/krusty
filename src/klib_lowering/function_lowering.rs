@@ -1441,7 +1441,8 @@ pub(super) fn plain_function_type(ty: Ty) -> Ty {
             0,
             false,
             signature.suspend,
-        ),
+        )
+        .with_function_kind(signature.kind),
         TyKind::Nullable(inner) => Ty::nullable(plain_function_type(inner)),
         _ => ty,
     }

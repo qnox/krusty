@@ -35583,15 +35583,7 @@ impl<'a> Checker<'a> {
                     self.span(receiver),
                     "extension-function receiver",
                 );
-                let mut parameters = signature.params.clone();
-                parameters.remove(signature.context_count);
-                let result = Ty::fun_with_shape(
-                    parameters,
-                    signature.ret,
-                    signature.context_count,
-                    false,
-                    signature.suspend,
-                );
+                let result = signature.bound_to_receiver();
                 self.expr_lowers.insert(
                     e,
                     ExprLowering::ExtensionFunctionBinding {

@@ -188,6 +188,17 @@ pub struct FnSig {
     pub kind: Option<TypeName>,
 }
 
+impl FnSig {
+    /// The type of an extension function value of this signature bound to its receiver: the same
+    /// parameters without the receiver.
+    pub fn bound_to_receiver(&self) -> Ty {
+        let mut params = self.params.clone();
+        params.remove(self.context_count);
+        Ty::fun_with_shape(params, self.ret, self.context_count, false, self.suspend)
+            .with_function_kind(self.kind)
+    }
+}
+
 /// One type-use annotation of a function type: where it was written and the annotation classifier.
 #[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct FnAnnotation {
@@ -1240,11 +1251,14 @@ impl Ty {
         })))
     }
 
-    /// This function type, of the plugin-registered function type `kind`. Any other type unchanged.
-    pub fn with_function_kind(self, kind: TypeName) -> Ty {
+    /// This function type, of the function type `kind`: a plugin-registered one, or `None` for
+    /// Kotlin's own. Any other type unchanged.
+    ///
+    /// A function type rebuilt from another's signature takes that signature's kind through here.
+    pub fn with_function_kind(self, kind: Option<TypeName>) -> Ty {
         match self.kind() {
             TyKind::Fun(signature) => Ty::intern(TyKind::Fun(intern_fnsig(FnSig {
-                kind: Some(kind),
+                kind,
                 ..signature.clone()
             }))),
             _ => self,

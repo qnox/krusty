@@ -544,7 +544,8 @@ pub fn ty_without_type_use_annotations(ty: Ty) -> Ty {
             signature.context_count,
             signature.has_receiver,
             signature.suspend,
-        ),
+        )
+        .with_function_kind(signature.kind),
         TyKind::Nullable(inner) => Ty::nullable(strip(inner)),
         TyKind::PlatformNullable(inner) => Ty::platform_nullable(strip(inner)),
         TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(strip(inner)),

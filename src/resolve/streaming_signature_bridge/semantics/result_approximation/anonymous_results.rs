@@ -324,7 +324,8 @@ impl Projection<'_> {
                 signature.context_count,
                 signature.has_receiver,
                 signature.suspend,
-            )),
+            )
+            .with_function_kind(signature.kind)),
             TyKind::Nullable(inner) => {
                 Ok(Ty::nullable(self.approximate(inner, position, bindings)?))
             }

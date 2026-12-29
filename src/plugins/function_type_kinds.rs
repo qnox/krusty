@@ -36,6 +36,8 @@ impl FunctionTypeKinds {
                     .iter()
                     .find(|kind| kind.annotation == written.annotation)
             })
-            .map_or(ty, |kind| ty.with_function_kind(kind.classifier_prefix))
+            .map_or(ty, |kind| {
+                ty.with_function_kind(Some(kind.classifier_prefix))
+            })
     }
 }

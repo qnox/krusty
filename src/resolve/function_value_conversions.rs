@@ -337,17 +337,20 @@ impl Checker<'_> {
                     return false;
                 }
                 // A nullable value converts only where the target admits `null` too.
-                let converted_target = expected.rewrap_nullability(Ty::fun_with_shape(
-                    target.params.clone(),
-                    if converts_result {
-                        source.ret
-                    } else {
-                        target.ret
-                    },
-                    target.context_count,
-                    target.has_receiver,
-                    source.suspend,
-                ));
+                let converted_target = expected.rewrap_nullability(
+                    Ty::fun_with_shape(
+                        target.params.clone(),
+                        if converts_result {
+                            source.ret
+                        } else {
+                            target.ret
+                        },
+                        target.context_count,
+                        target.has_receiver,
+                        source.suspend,
+                    )
+                    .with_function_kind(target.kind),
+                );
                 self.receiver_is_assignable(*candidate, converted_target)
             })
             .map(|candidate| {

@@ -780,7 +780,8 @@ fn without_type_annotations(ty: Ty) -> Ty {
             0,
             false,
             signature.suspend,
-        ),
+        )
+        .with_function_kind(signature.kind),
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             classifier,
             &arguments

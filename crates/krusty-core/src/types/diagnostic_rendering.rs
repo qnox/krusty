@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn a_plugin_function_type_kind_is_named_by_its_classifier() {
         let kinded = Ty::fun_with_shape(vec![Ty::Int], Ty::String, 0, true, false)
-            .with_function_kind(crate::types::type_name("app/KindedFunction"));
+            .with_function_kind(Some(crate::types::type_name("app/KindedFunction")));
         assert_eq!(kinded.source_name(), "KindedFunction1<Int, String>");
         assert_eq!(
             Ty::nullable(kinded).source_name(),

@@ -243,7 +243,8 @@ pub(crate) fn open_type_parameters(ty: Ty) -> Ty {
             signature.context_count,
             signature.has_receiver,
             signature.suspend,
-        ),
+        )
+        .with_function_kind(signature.kind),
         TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
             name,
             &arguments

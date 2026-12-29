@@ -339,3 +339,35 @@ class Holder(val held: @Marked () -> Unit) {
         ]
     );
 }
+
+/// The kind is part of the type: it keeps two overloads apart, and it survives the approximation of
+/// a captured type argument.
+#[test]
+fn a_rebuilt_function_type_keeps_its_kind() {
+    const PROGRAM: &str = "\
+package p
+
+@Target(AnnotationTarget.TYPE)
+annotation class Marked
+
+fun over(block: () -> Unit) {}
+fun over(block: @Marked () -> Unit) {}
+
+class Holder<T> {
+    fun get(): @Marked () -> T = TODO()
+}
+
+fun captured(holder: Holder<*>) {
+    val plain: Int = holder.get()
+    val block = holder.get()
+    val approximated: Int = block
+}
+";
+    assert_eq!(
+        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
+        [
+            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<CapturedType(*)>'.",
+            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Any?>'.",
+        ]
+    );
+}
