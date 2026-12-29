@@ -210,6 +210,7 @@ impl MethodNode {
             dead_arrival_labels: self.dead_arrival_labels.clone(),
             labels_without_dropped_dead_code: self.labels_without_dropped_dead_code.clone(),
             unnamed_labels: self.unnamed_labels.clone(),
+            flow_ended_labels: self.flow_ended_labels.clone(),
             max_stack: self.max_stack,
             max_locals: self.max_locals,
             label_count: self.label_count,
