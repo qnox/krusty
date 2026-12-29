@@ -145,6 +145,47 @@ impl FirQueryPlugin for AskedAlterations {
     }
 }
 
+/// The frontend's diagnostics for `src` over the stdlib and the JDK, with `plugin` answering as the
+/// hosted FIR extensions.
+fn front_end_diagnostics_with_query_plugin(
+    src: &str,
+    plugin: std::sync::Arc<dyn krusty_plugin_api::fir::FirQueryPlugin>,
+) -> Vec<String> {
+    let cp = [common::stdlib_jar()];
+    let jdk = common::jdk_modules();
+    common::on_compiler_thread(|| {
+        let cp = common::fresh_classpath(&cp, Some(jdk.as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let provider = krusty::frontend::PlatformProvider::new(
+            krusty::compilation_target::CompilationTarget::Jvm,
+            platform,
+        )
+        .with_native_plugins(
+            krusty::plugins::registry::NativePlugins::default().with_query_plugin(plugin),
+        );
+        let inputs = [krusty::frontend::SourceInput::kotlin(src)];
+        let mut diags = krusty::diag::DiagSink::new();
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            provider,
+            &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+            |_, _| {},
+            &mut diags,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+        diags
+            .diags
+            .iter()
+            .map(|d| {
+                d.message(krusty::diag::DiagnosticNames::Hidden)
+                    .into_owned()
+            })
+            .collect()
+    })
+}
+
 /// kotlinc offers its assignment alterers a `var` as it does a `val`, so krusty asks about every
 /// kind of property write; an alterer's change of a `var` is then refused, not passed over.
 #[test]
@@ -190,7 +231,7 @@ fun test(holder: Holder) {
 ";
     let asked = std::sync::Arc::new(AskedAlterations::default());
     let plugin: std::sync::Arc<dyn FirQueryPlugin> = asked.clone();
-    let diagnostics = common::front_end_diagnostics_with_query_plugin(PROGRAM, plugin);
+    let diagnostics = front_end_diagnostics_with_query_plugin(PROGRAM, plugin);
     assert_eq!(diagnostics, ["'val' cannot be reassigned."]);
     let mut questions = asked
         .0

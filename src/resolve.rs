@@ -13512,9 +13512,7 @@ impl<'a> Checker<'a> {
                 self.report_val_reassignment(self.assignment_target_span(s));
                 return;
             }
-            if scoped.is_some_and(|local| local.is_var) {
-                self.resolver().offer_var_assignment(ty);
-            }
+            self.offer_var_write(ty, scoped.is_some_and(|local| local.is_var));
             if let Some(ReceiverFnValueOrigin::DispatchProperty {
                 receiver_identity, ..
             }) = scoped.map(|binding| binding.origin)
@@ -13551,8 +13549,7 @@ impl<'a> Checker<'a> {
         // `field = …` inside a setter writes the backing field.
         if name == "field" && local.is_none() && self.field_ty.is_some() {
             let fty = self.field_ty.unwrap();
-            // Only a `var` property has a setter to write its backing field from.
-            self.resolver().offer_var_assignment(fty);
+            self.offer_var_write(fty, true);
             self.expect_assignable(fty, vt, self.value_diagnostic_span(value, vt), "assignment");
             let receiver = self.field_receiver(scope);
             if let Some(receiver) = receiver {
@@ -13683,11 +13680,7 @@ impl<'a> Checker<'a> {
                             );
                         }
                         PropertyWriteSelection::Receiverless(property) => {
-                            self.admit_assignment(
-                                target_span,
-                                property.property.ty,
-                                property.property.setter.is_some(),
-                            );
+                            self.admit_property_write(target_span, &property.property);
                             self.expect_assignable(
                                 property.property.ty,
                                 vt,
@@ -13819,7 +13812,7 @@ impl<'a> Checker<'a> {
                     self.report_val_reassignment(self.assignment_target_span(s));
                     return;
                 };
-                self.resolver().offer_var_assignment(property.ty);
+                self.offer_var_write(property.ty, true);
                 let value_ty = self.expr_expected(scope, value, property.ty);
                 let value_ty =
                     self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);

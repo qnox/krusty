@@ -738,45 +738,6 @@ where
     })
 }
 
-/// The frontend's diagnostics for `src` over the stdlib and the JDK, with `plugin` answering as the
-/// hosted FIR extensions.
-#[allow(dead_code)]
-pub fn front_end_diagnostics_with_query_plugin(
-    src: &str,
-    plugin: std::sync::Arc<dyn krusty_plugin_api::fir::FirQueryPlugin>,
-) -> Vec<String> {
-    let cp = [stdlib_jar()];
-    let jdk = jdk_modules();
-    on_compiler_thread(|| {
-        let cp = fresh_classpath(&cp, Some(jdk.as_path()));
-        let platform = Box::new(
-            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-        );
-        let provider = krusty::frontend::PlatformProvider::new(CompilationTarget::Jvm, platform)
-            .with_native_plugins(
-                krusty::plugins::registry::NativePlugins::default().with_query_plugin(plugin),
-            );
-        let inputs = [krusty::frontend::SourceInput::kotlin(src)];
-        let mut diags = krusty::diag::DiagSink::new();
-        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-            &inputs,
-            provider,
-            &Session::from(krusty::features::LangFeatures::from_environment()),
-            |_, _| {},
-            &mut diags,
-        );
-        let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
-        diags
-            .diags
-            .iter()
-            .map(|d| {
-                d.message(krusty::diag::DiagnosticNames::Hidden)
-                    .into_owned()
-            })
-            .collect()
-    })
-}
-
 fn front_end_diagnostics_files_with_classpath<F>(
     sources: &[&str],
     cp: std::sync::Arc<Classpath>,
