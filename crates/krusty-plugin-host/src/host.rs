@@ -11,7 +11,7 @@ use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 
 use crate::adapter;
 use crate::environment::Environment;
-use crate::fir::{ModuleHeaders, ModuleStatuses};
+use crate::fir::{GeneratedDeclarations, ModuleHeaders, ModuleStatuses};
 use crate::process::{HostProcess, EXIT_GRACE};
 use crate::protocol::{self, LoadedPlugin, Reply, Request, PROTOCOL};
 use crate::provision::HostRuntime;
@@ -264,6 +264,21 @@ impl Host {
             Reply::FirStatuses(statuses) => Ok(statuses),
             Reply::Failed(message) => Err(HostError::Plugin { message }),
             _ => Err(unexpected("fir-status")),
+        }
+    }
+
+    /// Runs the loaded plugins' FIR declaration generators over the declarations in `headers`, as
+    /// sources of a kotlinc session over the open session's classpath, and returns every
+    /// declaration they generated. A generated declaration krusty cannot carry refuses the request
+    /// by name.
+    pub fn fir_generate(
+        &mut self,
+        headers: &ModuleHeaders,
+    ) -> Result<GeneratedDeclarations, HostError> {
+        match self.exchange(&Request::FirGenerate(headers))? {
+            Reply::FirGenerated(generated) => Ok(generated),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-generate")),
         }
     }
 

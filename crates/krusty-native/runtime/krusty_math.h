@@ -1,8 +1,8 @@
 /* The `kotlin.math` functions Kotlin/Native declares `external` and answers from the platform's
- * libm: `exp`, `pow`, `atan` and `atan2`, over `Double` and `Float`. This runtime links no libm,
+ * libm: `exp`, `pow`, `atan`, `atan2` and `ln`, over `Double` and `Float`. This runtime links no libm,
  * so it carries them.
  *
- * `exp`, `pow`, `expf` and `powf` are the routines of Arm's optimized-routines (Szabolcs Nagy),
+ * `exp`, `pow`, `ln`, `expf` and `powf` are the routines of Arm's optimized-routines (Szabolcs Nagy),
  * which glibc 2.28 and musl both carry, so a program gets the answers a Kotlin/Native program
  * linked against either gets: results within 0.52 ulp, almost always the correctly rounded one.
  * Copyright (c) 2017-2018, Arm Limited. SPDX-License-Identifier: MIT.
@@ -85,6 +85,46 @@ extern const struct exp_data {
 	double exp2_poly[EXP2_POLY_ORDER];
 	uint64_t tab[2*(1 << EXP_TABLE_BITS)];
 } __exp_data;
+
+/*
+ * Copyright (c) 2018, Arm Limited.
+ * SPDX-License-Identifier: MIT
+ */
+
+
+#define LOGF_TABLE_BITS 4
+#define LOGF_POLY_ORDER 4
+extern const struct logf_data {
+	struct {
+		double invc, logc;
+	} tab[1 << LOGF_TABLE_BITS];
+	double ln2;
+	double poly[LOGF_POLY_ORDER - 1];
+} __logf_data;
+
+/*
+ * Copyright (c) 2017-2018, Arm Limited.
+ * SPDX-License-Identifier: MIT
+ */
+
+
+#define LOG_TABLE_BITS 7
+#define LOG_POLY_ORDER 6
+#define LOG_POLY1_ORDER 12
+extern const struct log_data {
+	double ln2hi;
+	double ln2lo;
+	double poly[LOG_POLY_ORDER - 1]; /* First coefficient is 1.  */
+	double poly1[LOG_POLY1_ORDER - 1];
+	struct {
+		double invc, logc;
+	} tab[1 << LOG_TABLE_BITS];
+#if !__FP_FAST_FMA
+	struct {
+		double chi, clo;
+	} tab2[1 << LOG_TABLE_BITS];
+#endif
+} __log_data;
 
 /*
  * Copyright (c) 2018, Arm Limited.

@@ -437,6 +437,31 @@ fun use(other: Scope) {
         onPlain()
     }
 }
+
+context(scope: Scope) suspend fun shadowed(other: Scope) {
+    scope.member()
+    val scope = other
+    scope.member()
+}
+
+@RestrictsSuspension
+class Other {
+    suspend fun only() {}
+}
+
+context(outer: Scope) suspend fun nested() {
+    context(outer: Other) suspend fun inner() {
+        outer.only()
+        takesScope()
+    }
+}
+
+context(scope: Scope) suspend fun takesScope() {}
+
+suspend fun <T : Scope> T.bounded() {
+    member()
+    top()
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -445,5 +470,5 @@ fun use(other: Scope) {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 13);
+    assert_eq!(krusty_errors.len(), 16);
 }

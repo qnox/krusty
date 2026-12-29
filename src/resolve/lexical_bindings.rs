@@ -115,6 +115,31 @@ pub(super) enum LexicalValueRole {
 }
 
 impl Checker<'_> {
+    /// The span of the parameter declaration of this file whose value `binding` holds.
+    pub(super) fn parameter_declaration(&self, binding: &Local) -> Option<Span> {
+        match binding.lexical_declaration? {
+            LexicalValueDeclaration {
+                file,
+                role: LexicalValueRole::Parameter(span),
+            } if file == self.file_index => Some(span),
+            _ => None,
+        }
+    }
+
+    /// The type of the parameter declared at `declaration`, while its binding is visible.
+    pub(super) fn context_parameter_type(
+        &self,
+        scope: &CheckerScope<'_>,
+        declaration: Span,
+    ) -> Option<Ty> {
+        let declaration = LexicalValueDeclaration {
+            file: self.file_index,
+            role: LexicalValueRole::Parameter(declaration),
+        };
+        self.lexical_binding_by_declaration(scope, declaration)
+            .map(|(_, local, _)| local.ty)
+    }
+
     pub(super) fn lexical_binding_by_declaration(
         &self,
         scope: &CheckerScope<'_>,

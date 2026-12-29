@@ -1001,6 +1001,26 @@ fun a(b: Boolean, x: Int, l: List<Int>) {
                 "UsedAsExpression.kt:8:13: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
             ],
         },
+        // kotlinc parses a missing then-branch (`else` or `;` right after the condition) and a
+        // missing else-branch (`;` right after `else`); used as a value, either is invalid.
+        Case {
+            file: "EmptyIfBranches.kt",
+            source: "\
+fun a(b: Boolean, x: Int?) {
+    if (x != null) else println()
+    if (b);
+    val p = if (b) else 1
+    val q = if (b) 1 else;
+    val r = if (b);
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "EmptyIfBranches.kt:4:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:5:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:6:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+            ],
+        },
         // The grammar takes any modifier list before `get`/`set`; a getter or setter may carry
         // only a visibility, `inline` and `external`.
         Case {
