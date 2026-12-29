@@ -574,7 +574,7 @@ impl CraneliftBackend {
         };
         // The slot of an object another file reads is linked under the name of the entry that
         // answers it, which the declaring and the reading file both derive from the one link.
-        let singleton_slot_exports: krusty::fx_hash::HashMap<krusty::types::TypeName, String> =
+        let singleton_slot_exports: krusty::fx_hash::HashMap<TypeName, String> =
             file.dependency_exports
                 .instance_entries()
                 .iter()
