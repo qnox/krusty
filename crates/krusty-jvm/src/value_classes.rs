@@ -71,7 +71,7 @@ use crate::operation_relocation::clone_below_representation_wrapper;
 pub(super) use adapter_realization::box_callee;
 use body_scopes::{append_inline_body_scopes, collect_reachable, collect_reachable_scoped};
 use boxing_rewrites::{
-    box_wrap, box_wrap_nullable, to_string_wrap, to_string_wrap_nullable, BoxOp,
+    box_wrap, box_wrap_nullable, rejoin, to_string_wrap, to_string_wrap_nullable, BoxOp,
 };
 use call_results::CallTypes;
 pub(crate) use class_annotations::class_file_annotations;
@@ -3245,15 +3245,7 @@ pub(crate) fn lower_value_classes(
             "value_classes",
             "apply representation op expr {id} {:?} op={}",
             &ir.exprs[id as usize],
-            match op {
-                BoxOp::Box(_) => "Box",
-                BoxOp::BoxNull(_) => "BoxNull",
-                BoxOp::Unbox(_) => "Unbox",
-                BoxOp::UnboxNull(_) => "UnboxNull",
-                BoxOp::Narrow(_) => "Narrow",
-                BoxOp::StringOf(..) => "StringOf",
-                BoxOp::StringOfNull(_) => "StringOfNull",
-            }
+            op.name()
         );
         // Box/unbox a value class at a boundary uniformly — a classpath value class (`kotlin/Result`) has
         // `box-impl`/`unbox-impl` on the classpath and is boxed in reference slots and unboxed at its
@@ -3281,6 +3273,7 @@ pub(crate) fn lower_value_classes(
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
+            BoxOp::Rejoin(x) => rejoin(ir, id, x),
             BoxOp::StringOf(x, concat) => to_string_wrap(ir, id, concat, x, &under),
             BoxOp::StringOfNull(x) => {
                 to_string_wrap_nullable(ir, id, x, &under, fresh);
