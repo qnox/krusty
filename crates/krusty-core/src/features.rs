@@ -16,6 +16,10 @@ pub mod deprecation_cycle_messages;
 const LANGUAGE_DIRECTIVE: &str = "// LANGUAGE:";
 const ASSERTIONS_MODE_DIRECTIVE: &str = "// ASSERTIONS_MODE:";
 const EXPLICIT_API_MODE_DIRECTIVE: &str = "// EXPLICIT_API_MODE:";
+/// kotlinc's `-Xheader-mode`, for a source compiled to its declarations alone. A pseudo-feature
+/// like the other analysis modes.
+const HEADER_MODE_DIRECTIVE: &str = "// HEADER_MODE";
+pub const HEADER_MODE: &str = "HeaderMode";
 const RETURN_VALUE_CHECKER_MODE_DIRECTIVE: &str = "// RETURN_VALUE_CHECKER_MODE:";
 const OPT_IN_DIRECTIVE: &str = "// OPT_IN:";
 const RETURN_VALUE_CHECKER_DISABLED: &str = "ReturnValueCheckerModeDisabled";
@@ -37,8 +41,9 @@ pub enum ReturnValueCheckerMode {
     Full,
 }
 /// Every line prefix [`LangFeatures::apply_source_directives`] reads.
-const SOURCE_DIRECTIVES: [&str; 5] = [
+const SOURCE_DIRECTIVES: [&str; 6] = [
     LANGUAGE_DIRECTIVE,
+    HEADER_MODE_DIRECTIVE,
     ASSERTIONS_MODE_DIRECTIVE,
     EXPLICIT_API_MODE_DIRECTIVE,
     RETURN_VALUE_CHECKER_MODE_DIRECTIVE,
@@ -573,6 +578,10 @@ impl LangFeatures {
             // carried the same way.
             if let Some(rest) = l.strip_prefix(EXPLICIT_API_MODE_DIRECTIVE) {
                 self.apply_explicit_api_mode(&rest.trim().to_ascii_lowercase());
+            }
+            // `// HEADER_MODE` — kotlinc's `-Xheader-mode`.
+            if l.trim_end() == HEADER_MODE_DIRECTIVE {
+                self.enable(HEADER_MODE);
             }
             // `// RETURN_VALUE_CHECKER_MODE: FULL|CHECKER|DISABLED` — the test infrastructure's
             // spelling of `-Xreturn-value-checker`, which names kotlinc's enum constants.

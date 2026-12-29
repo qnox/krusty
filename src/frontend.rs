@@ -16,6 +16,7 @@ use crate::script_definitions::ScriptDefinition;
 mod declaration_outline;
 mod explicit_api;
 mod external_modifier_targets;
+pub(crate) mod header_mode;
 mod header_validation;
 mod inline_preparation;
 mod library_classifiers;
@@ -1299,6 +1300,9 @@ where
     for (index, source) in sources.iter().enumerate() {
         diags.set_file(index as u32);
         let features = project_features.for_source(source.text);
+        if features.has(crate::features::HEADER_MODE) {
+            diags.enter_header_mode(index as u32);
+        }
         // Only a script has a definition, and resolving it asks the classpath for its template.
         let script_definition = (source.kind == SourceKind::KotlinScript).then(|| {
             source

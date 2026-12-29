@@ -231,6 +231,9 @@ pub struct DiagSink {
     /// Pass-1 retained-fragment preparation uses this while traversing lexical containers whose
     /// ordinary expressions are authoritative only in Pass 2.
     authoritative_ranges: Option<Vec<Span>>,
+    /// The files compiled in kotlinc's header mode, where no checker runs and only the
+    /// diagnostics resolution reports survive (see [`crate::frontend::header_mode`]).
+    header_mode_files: Vec<u32>,
     /// Diagnostics about the compilation's configuration rather than a source position, such as
     /// an unresolved `-opt-in` marker. Each message is kept once, in first-report order.
     pub module_diagnostics: Vec<ModuleDiagnostic>,
@@ -259,6 +262,7 @@ impl DiagSink {
             diags: Vec::new(),
             current_file: 0,
             authoritative_ranges: None,
+            header_mode_files: Vec::new(),
             module_diagnostics: Vec::new(),
             module_errors: Vec::new(),
             earlier_errors: false,
@@ -272,6 +276,7 @@ impl DiagSink {
     pub(crate) fn for_source(&self, file: u32) -> DiagSink {
         DiagSink {
             current_file: file,
+            header_mode_files: self.header_mode_files.clone(),
             earlier_errors: self.has_errors(),
             ..DiagSink::new()
         }
@@ -355,6 +360,20 @@ impl DiagSink {
             + self.module_errors.len()
     }
 
+    /// Compile `file` in kotlinc's header mode from now on.
+    pub(crate) fn enter_header_mode(&mut self, file: u32) {
+        if !self.header_mode_files.contains(&file) {
+            self.header_mode_files.push(file);
+        }
+    }
+
+    /// Header mode runs no checker: a diagnostic of the current file survives only when
+    /// resolution reports it. A diagnostic without a name has not been classified, so it stays.
+    fn hidden_by_header_mode(&self, name: Option<DiagnosticName>) -> bool {
+        self.header_mode_files.contains(&self.current_file)
+            && name.is_some_and(|name| !crate::frontend::header_mode::reported_by_resolution(name))
+    }
+
     fn accepts(&self, span: Span) -> bool {
         self.authoritative_ranges.as_ref().is_none_or(|ranges| {
             ranges
@@ -432,7 +451,7 @@ impl DiagSink {
     }
 
     fn push_warning(&mut self, span: Span, name: Option<DiagnosticName>, msg: String) {
-        if !self.accepts(span) {
+        if !self.accepts(span) || self.hidden_by_header_mode(name) {
             return;
         }
         self.diags.push(Diagnostic {
@@ -463,7 +482,7 @@ impl DiagSink {
 
     /// Report an error under its kotlinc name. `msg` is kotlinc's `renderMessage()`.
     pub fn error_named(&mut self, span: Span, name: DiagnosticName, msg: impl Into<String>) {
-        if !self.accepts(span) {
+        if !self.accepts(span) || self.hidden_by_header_mode(Some(name)) {
             return;
         }
         self.diags.push(Diagnostic {
@@ -531,7 +550,7 @@ impl DiagSink {
         name: Option<DiagnosticName>,
         msg: String,
     ) {
-        if !self.accepts(span) {
+        if !self.accepts(span) || self.hidden_by_header_mode(name) {
             return;
         }
         crate::trace_compiler!(
@@ -594,7 +613,7 @@ impl DiagSink {
         identity: Option<DiagnosticIdentity>,
         msg: impl Into<String>,
     ) {
-        if !self.accepts(span) {
+        if !self.accepts(span) || self.hidden_by_header_mode(name) {
             return;
         }
         let msg = msg.into();
@@ -623,10 +642,10 @@ impl DiagSink {
         editor_span: Span,
         finding: impl Into<Finding>,
     ) {
-        if !self.accepts(span) {
+        let Finding { name, message: msg } = finding.into();
+        if !self.accepts(span) || self.hidden_by_header_mode(name) {
             return;
         }
-        let Finding { name, message: msg } = finding.into();
         crate::trace_compiler!(
             "diagnostic",
             "file={} span={span:?} editor_span={editor_span:?} kind={:?} name={name:?} message={msg}",
