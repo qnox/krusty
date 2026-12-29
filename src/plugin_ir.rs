@@ -10,7 +10,8 @@ mod call_spans;
 mod encoder;
 mod function;
 mod operators;
-mod types;
+mod property;
+pub(crate) mod types;
 
 pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};
 pub(crate) use function::{external_callable_identity, Layout};

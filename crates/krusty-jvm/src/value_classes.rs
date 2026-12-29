@@ -718,7 +718,7 @@ pub(crate) fn lower_value_classes(
                 declared_sigs.push((
                     fid as u32,
                     source_name.clone(),
-                    declared_params[fid].clone(),
+                    realized_members.source_parameters(fid as u32, &declared_params[fid]),
                     orig_rets[fid],
                 ));
             }
@@ -868,16 +868,11 @@ pub(crate) fn lower_value_classes(
                     k.checked_sub(usize::from(lowered_value_members.contains(&(fid as u32))));
                 let declared_drops_guard = source_index
                     .and_then(|index| orig_params[fid].get(index))
-                    .is_some_and(|t| {
-                        is_vc_ty(t) && !parameter_guards::carrier_keeps_guard(&t.non_null(), &under)
-                    });
+                    .is_some_and(|t| parameter_guards::declared_drops_guard(t, &under));
                 let physical_is_ref = f
                     .params
                     .get(k)
-                    .and_then(|parameter| {
-                        jvm_tys(std::slice::from_ref(parameter)).into_iter().next()
-                    })
-                    .is_some_and(|parameter| is_ref(&parameter));
+                    .is_some_and(parameter_guards::holds_reference);
                 if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
                     *chk = None;
                 }
@@ -2404,10 +2399,9 @@ pub(crate) fn lower_value_classes(
                 rhs,
                 owner,
                 carrier,
-            }) => {
-                let call = equality::compare(ir, owner, &carrier, true, lhs, rhs);
-                Some(equality::negated_if(ir, call, ne))
-            }
+            }) => Some(equality::same_class_comparison(
+                ir, id, owner, &carrier, lhs, rhs, ne,
+            )),
             None => None,
         };
         if let Some(r) = rewrite {

@@ -252,6 +252,9 @@ pub(super) enum MacroValue {
     /// C type: a macro such as `errno` reads one. Direct calls have no C expression to
     /// evaluate, but they can call the function and read what it returns the address of.
     Dereference { function: Rc<str>, ty: TypeId },
+    /// An integer constant cast to a pointer type, `((__sighandler_t) 1)` or `((void *) -1)`: the
+    /// address itself, with the pointer's C type.
+    Address { value: i128, ty: TypeId },
 }
 
 /// An object-like macro a header defines, with its value when it has one cinterop reads.

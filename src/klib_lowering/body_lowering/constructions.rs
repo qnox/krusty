@@ -134,10 +134,7 @@ impl BodyLowering<'_> {
                         linked.declaration,
                         None,
                         None,
-                        Some(super::super::same_library_class::construction_target(
-                            linked.access,
-                            linked.ordinal,
-                        )),
+                        Some(linked.target),
                         None,
                         None,
                     )
@@ -216,17 +213,17 @@ impl BodyLowering<'_> {
         })
     }
 
-    /// `Array<T>(size, init)` as kotlinc's array-constructor lowering writes it: the allocation,
-    /// then a loop storing `init(index)` into each slot.
+    /// `Array<T>(size, init)` or `IntArray(size, init)` as kotlinc's array-constructor lowering
+    /// writes it: the allocation, then a loop storing `init(index)` into each slot.
     fn array_initialization(
         &mut self,
         array_type: Ty,
+        element: Ty,
         size: ExprId,
         initializer: ExprId,
         initializer_type: Ty,
     ) -> Lowered<ExprId> {
         use crate::ir::{Callee, IrBinOp, IrConst, IrIntrinsic};
-        let element = array_type.type_args()[0];
         let mut statements = Vec::new();
         let hold = |this: &mut Self, value: ExprId, ty: Ty, statements: &mut Vec<ExprId>| {
             let slot = this.locals.anonymous_slot();
@@ -443,14 +440,20 @@ impl BodyLowering<'_> {
             Some(_) => return unsupported("an unmodelled constructor semantic role"),
             None => {}
         }
-        if declaration.is_reference_array_initializer() {
+        if let Some(declared) = declaration.array_initializer_element() {
+            // A reference array stores the instantiated element; a primitive array's is fixed.
+            let element = if ty.is_reference_array() {
+                ty.type_args()[0]
+            } else {
+                declared
+            };
             let ([_, initializer_type], [size, initializer]) = (params.as_slice(), args.as_slice())
             else {
                 return Err(mismatch(
                     "an array initialization does not supply its size and initializer",
                 ));
             };
-            return self.array_initialization(ty, *size, *initializer, *initializer_type);
+            return self.array_initialization(ty, element, *size, *initializer, *initializer_type);
         }
         // An allocating entry runs the selected constructor in this unit.
         if let Some(function) = body {

@@ -8,12 +8,14 @@
 
 use std::collections::BTreeMap;
 
-use super::checkers::{self, ConflictGroup, ConflictSpace, GroupedDeclaration, Reporter};
+use super::checkers::{
+    self, ConflictGroup, ConflictSpace, GroupListing, GroupedDeclaration, Reporter,
+};
 use super::declaration_rendering;
 use super::scope::ScopeFrame;
 use super::Checker;
 use crate::diag::Span;
-use crate::types::Ty;
+use crate::types::{Ty, TypeName};
 
 /// What a declaration is rendered from. The rendering needs symbol queries, so it waits until a
 /// group is known to conflict.
@@ -27,6 +29,10 @@ enum DeclarationShape {
         ty: Ty,
         vararg: bool,
         defaulted: bool,
+    },
+    TypeParameter,
+    EnumEntry {
+        enum_class: TypeName,
     },
 }
 
@@ -141,6 +147,49 @@ impl Checker<'_> {
         );
     }
 
+    /// Record the type parameters the declaration starting at `declaration_start` declares.
+    pub(super) fn record_type_parameter_declarations(
+        &mut self,
+        declaration_start: u32,
+        names: &[String],
+    ) {
+        let Some(spans) = self.file.type_parameter_name_spans.get(&declaration_start) else {
+            return;
+        };
+        let list = ScopeFrame::next();
+        for (name, name_span) in names.iter().zip(spans) {
+            self.declaration_conflicts.record(
+                list,
+                ConflictSpace::TypeParameters,
+                name,
+                RecordedDeclaration {
+                    name_span: *name_span,
+                    shape: DeclarationShape::TypeParameter,
+                },
+            );
+        }
+    }
+
+    /// Record the entries of the enum class `enum_class`.
+    pub(super) fn record_enum_entry_declarations(
+        &mut self,
+        enum_class: TypeName,
+        entries: &[crate::ast::AstEnumEntry],
+    ) {
+        let list = ScopeFrame::next();
+        for entry in entries {
+            self.declaration_conflicts.record(
+                list,
+                ConflictSpace::EnumEntries,
+                &entry.name,
+                RecordedDeclaration {
+                    name_span: entry.span,
+                    shape: DeclarationShape::EnumEntry { enum_class },
+                },
+            );
+        }
+    }
+
     /// Report every group of declarations that share a name, once the file is checked.
     pub(super) fn report_declaration_conflicts(&mut self) {
         let recorded = std::mem::take(&mut self.declaration_conflicts.groups);
@@ -149,7 +198,7 @@ impl Checker<'_> {
             recorded
                 .into_iter()
                 .filter(|(_, declarations)| declarations.len() > 1)
-                .map(|((_, _, name), mut declarations)| {
+                .map(|((_, space, name), mut declarations)| {
                     declarations.sort_by_key(|declaration| declaration.name_span.lo);
                     ConflictGroup {
                         declarations: declarations
@@ -169,9 +218,19 @@ impl Checker<'_> {
                                     } => declaration_rendering::value_parameter(
                                         &source, &name, ty, vararg, defaulted,
                                     ),
+                                    DeclarationShape::TypeParameter => name.clone(),
+                                    DeclarationShape::EnumEntry { enum_class } => {
+                                        declaration_rendering::enum_entry(
+                                            &source, &name, enum_class,
+                                        )
+                                    }
                                 },
                             })
                             .collect(),
+                        listing: match space {
+                            ConflictSpace::EnumEntries => GroupListing::OtherMembers,
+                            _ => GroupListing::EveryMember,
+                        },
                     }
                 })
                 .collect::<Vec<_>>()

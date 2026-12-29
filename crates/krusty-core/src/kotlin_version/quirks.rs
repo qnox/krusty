@@ -12,8 +12,10 @@
 //!
 //! - **A new quirk** is one entry in that table and one `has` test at the place that implements
 //!   the old behavior, read from the compilation's profile. Adding a release to the `kotlin-versions` manifest needs no edit here.
-//! - **Every quirk has a [`QuirkKind`].** krusty reproduces every quirk by default, because kotlinc
-//!   is the specification, and a compilation fixes only the quirks its [`QuirkFixes`] name:
+//! - **Every quirk has a [`QuirkKind`].** The JVM reproduces every quirk by default, because kotlinc
+//!   is its specification, and a compilation fixes only the quirks its [`QuirkFixes`] name.
+//!   Kotlin/Native and Kotlin/Wasm follow the language by default ([`QuirkFixes::contract`]):
+//!   `-Xkotlinc-compatible` reproduces their kotlinc, and the keys then fix the quirks they name:
 //!   - **An output detail** (metadata stamps, debug names, diagnostic positions and wording) stays
 //!     as the release has it in every mode.
 //!   - **A defect** makes kotlinc compile a program wrongly: it rejects valid code, computes a
@@ -130,6 +132,11 @@ pub const JVM_PLATFORM_BEHAVIOR: &str = "-Xjvm-platform-behavior";
 /// The argument that reproduces kotlinc-native's runtime where krusty's own differs from it
 /// ([`QuirkKind::NativeRuntime`]).
 pub const KOTLINC_NATIVE_RUNTIME: &str = "-Xkotlinc-native-runtime";
+
+/// The argument that makes a Kotlin/Native compilation reproduce kotlinc's defects and platform
+/// behaviors, which it fixes by default ([`QuirkFixes::contract`]). The JVM reproduces kotlinc by
+/// default, so the argument changes nothing there.
+pub const KOTLINC_COMPATIBLE: &str = "-Xkotlinc-compatible";
 
 /// Declares every [`Quirk`] with the releases that have it and its [`QuirkKind`]. Each entry
 /// documents the behavior the affected releases show, which is what a `has` test selects.
@@ -316,6 +323,16 @@ quirks! {
         kind: Output,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// A constructor a compiler plugin generates from a class's initializers, such as the
+    /// serialization plugin's deserialization constructor, does not evaluate the receiver of a
+    /// bound property reference delegate kept in `x$receiver` (`val x by make()::y`). The field
+    /// stays null and reading the property throws a `NullPointerException`.
+    CopiedBoundReferenceDelegateStoreIsDropped {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
     /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
     NullAssertionErrorObjectMessageIsAbsent {
@@ -329,6 +346,25 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `String.encodeToByteArray` writes a lone surrogate as U+FFFD (`EF BF BD`),
+    /// where the JVM writes `?`. A library quirk, which only the Native backend tests.
+    NativeEncodesALoneSurrogateAsTheReplacementCharacter {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// `cinterop -Xccall-mode direct` marks every function a header defines with a body as having
+    /// no callable symbol ("defined in a header file"), `extern inline` ones included. Only
+    /// internal linkage leaves a function without a symbol: an `extern inline` function (glibc's
+    /// `stat`) is still defined by the C library the program links, and a program calls it by that
+    /// symbol, as it does through the stock platform libraries.
+    NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
         platforms: [Native],
     }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
@@ -413,6 +449,16 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A callable reference to an `inline` function that is passed as an inline lambda argument
+    /// is inlined as an adapter lambda. From 2.5 kotlinc opens a frame of its own for that adapter,
+    /// `$i$f$<enclosing function>$<target>`, ahead of the lambda's `$i$a$` marker, which moves up one
+    /// slot.
+    InlineReferenceTargetOpensItsOwnFrame {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
     BoxedValueClassEqualsSuggestsTypedOverload {
@@ -445,6 +491,15 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// The `remove(Object)` bridge of a collection over `Int` tests its null-accepting boxed
+    /// argument as `null || is Integer`: the null arm pushes `true` and both arms reach the one
+    /// branch. From 2.5.0 a null argument branches straight past the type test.
+    BoxedIntRemoveBridgeJoinsNullTest {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// `-jvm-target` accepts `1.8` and `9` through `26`; `27` and `28` are unknown targets. From
     /// 2.5 kotlinc also accepts `27` and `28`.
     JvmTargetsEndAt26 {
@@ -467,6 +522,16 @@ quirks! {
     /// internal error, and a single context compiles. From 2.5 the carrier records bound contexts
     /// in an array.
     JvmContextualReferenceBindingSeveralValuesCrashes {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// The JVM backend of kotlinc 2.4 cannot lower a use of a dependency's written
+    /// `companion fun/val/var C.name`: `SyntheticAccessorLowering` fails with an internal error
+    /// (an `IndexOutOfBoundsException`) on any call, read or write of one from another module, while
+    /// the same use in the declaring module compiles. From 2.5 it lowers.
+    JvmCompanionExtensionUseFromDependencyFailsToLower {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
@@ -844,6 +909,49 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
+    /// Kotlin/Native boxes a scalar again each time one is stored into a generic position, even
+    /// when the scalar was just read out of a box: an element read from a list and written back
+    /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
+    /// Native runtime hands the box it read back instead of allocating a second one.
+    NativeUnboxedScalarIsReboxed {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `ArrayList.addAll(elements)` asks a collection of the program's own for its
+    /// `size`, then for its `iterator()`, and reads that many elements without asking `hasNext`;
+    /// `ArrayList(elements)` and `toMutableList()` ask the size once more, for the capacity.
+    /// krusty's Native runtime walks the collection until its iterator ends, and the copying
+    /// constructor asks the size once.
+    ArrayListAddAllAsksItsArgumentsSize {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native keeps the box a boxed `Int` came in when it is added to a list, so reading it
+    /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
+    /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
+    /// that was added is not the box that comes back. Kotlin promises nothing about the identity
+    /// of a boxed number.
+    NativeListKeepsBoxedInts {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native runs an expanded library loop such as `filter` over the boxes its receiver
+    /// holds: the element it stores into the destination is the object it read (`===`). krusty's
+    /// Native runtime reads the element as its number, hands the number to the loop's body, and
+    /// boxes it where the destination wants a reference, so the destination holds a second box.
+    /// Kotlin promises nothing about the identity of a boxed number.
+    NativeLibraryLoopHandsOnTheBoxItRead {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
     /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
     /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm
@@ -878,6 +986,16 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm 2.4 never initializes a value class's companion object when the class is
+    /// constructed: the construction is the stored value and no constructor runs, so the
+    /// companion's initializer first runs when something else uses the class. Kotlin/Wasm 2.5
+    /// initializes it at the first use of the class, as the JVM and Kotlin/Native do.
+    WasmValueClassConstructionSkipsItsCompanion {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
     /// Kotlin/Wasm 2.4 skips a default-member superinterface that has a companion object but
@@ -1441,6 +1559,18 @@ impl QuirkFixes {
         }
     }
 
+    /// What a Kotlin/Native or Kotlin/Wasm compilation asks for unless it asks to be
+    /// kotlinc-compatible ([`KOTLINC_COMPATIBLE`]): every defect and platform behavior fixed, so
+    /// the program compiles as the language and the declared library contracts say. Only the JVM
+    /// reproduces kotlinc by default.
+    pub const fn contract() -> Self {
+        Self {
+            fixed: Quirks::of_kind(QuirkKind::Defect)
+                .union(Quirks::of_kind(QuirkKind::PlatformBehavior)),
+            reproduced: Quirks::EMPTY,
+        }
+    }
+
     /// Whether this compilation fixes `quirk`.
     pub const fn fixes(self, quirk: Quirk) -> bool {
         self.fixed.has(quirk)
@@ -1641,12 +1771,20 @@ mod tests {
                 assert!(released.under(asked.union(fixed)).has(quirk), "{argument}");
             }
         }
+        let known = Quirk::ALL
+            .iter()
+            .filter(|quirk| quirk.kind() == QuirkKind::NativeRuntime)
+            .map(|quirk| quirk.name())
+            .collect::<Vec<_>>()
+            .join(", ");
         assert_eq!(
             QuirkFixes::from_argument("-Xkotlinc-native-runtime=NullReceiverIsNotChecked")
                 .unwrap()
                 .unwrap_err(),
-            "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
-             reproduces: SingleElementListIsArrayList"
+            format!(
+                "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
+                 reproduces: {known}"
+            )
         );
         assert!(
             QuirkFixes::from_argument(&format!("{FIX_KOTLINC_DEFECTS}={}", quirk.name()))

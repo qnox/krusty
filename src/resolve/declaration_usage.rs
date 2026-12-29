@@ -11,8 +11,9 @@ impl Checker<'_> {
         self.check_expression_deprecation(expression);
         self.check_expression_module_export(expression);
         self.check_expression_dsl_scope(expression);
+        self.check_expression_unavailable_instance(expression);
         self.check_reserved_underscore_reference(expression);
-        self.record_suspension_point(expression);
+        self.record_suspension_point(scope, expression);
     }
 
     /// Report a resolved reference or call whose written name is underscores only and not
@@ -37,10 +38,9 @@ impl Checker<'_> {
                 .unescaped_underscore_names
                 .contains_reference(name)
         {
-            self.diags.error_named(
+            self.diags.report_error(
                 self.span(name),
-                crate::diag::names::UNDERSCORE_USAGE_WITHOUT_BACKTICKS,
-                "names _, __, ___, ... can only be used in back-ticks (`_`, `__`, `___`, ...).",
+                crate::diagnostic_wording::underscore_usage_without_backticks(),
             );
         }
     }

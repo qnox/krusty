@@ -55,6 +55,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::RadixToString { .. }
         | CompilerIntrinsic::StringRangeEquals
         | CompilerIntrinsic::StringIndexOf { .. }
+        | CompilerIntrinsic::StringReplaceChar
         | CompilerIntrinsic::ArrayCopy { .. }
         | CompilerIntrinsic::UncheckedArrayGet { .. }
         | CompilerIntrinsic::UncheckedArraySet { .. }
@@ -67,6 +68,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::StringGet
         | CompilerIntrinsic::StringPlus
         | CompilerIntrinsic::StringCompare
+        | CompilerIntrinsic::CompareValues
         | CompilerIntrinsic::StringSubSequence
         | CompilerIntrinsic::CharArrayToString(_)
         | CompilerIntrinsic::NullableAnyToString
