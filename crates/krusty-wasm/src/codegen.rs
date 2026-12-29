@@ -159,6 +159,7 @@ impl Backend for WasmBackend {
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
                 realize: krusty::backend::ktype_objects::realize,
                 bound_objects: None,
+                added_constructors: None,
             }),
         })
     }
@@ -303,9 +304,10 @@ impl Backend for WasmBackend {
         let Some(started) = state.started.as_mut() else {
             return false;
         };
-        let Ok(Some((owner, _, signature))) = started
-            .classes
-            .published_initializer(&declaration.constructor, &started.module)
+        let Ok(Some((owner, _, signature))) =
+            started
+                .classes
+                .published_initializer(&declaration.constructor, false, &started.module)
         else {
             return false;
         };
@@ -671,7 +673,7 @@ mod tests {
         let mut diags = DiagSink::new();
         backend.report_common_ir_preparation_error(
             &CommonIrPreparationError::Suspend(
-                krusty::backend::coroutines::ContinuationDecline::Suspends,
+                krusty::backend::coroutines::ContinuationDecline::Suspends { function: None },
             ),
             &mut diags,
         );
@@ -683,6 +685,30 @@ mod tests {
         assert_eq!(
             messages,
             ["krusty: the wasm backend does not support a suspend function that suspends yet"]
+        );
+    }
+
+    /// A decline that names its function reports it after the construct.
+    #[test]
+    fn a_suspend_decline_names_its_function() {
+        let backend = WasmBackend::new(WasmTarget::Js);
+        let mut diags = DiagSink::new();
+        backend.report_common_ir_preparation_error(
+            &CommonIrPreparationError::Suspend(
+                krusty::backend::coroutines::ContinuationDecline::Suspends {
+                    function: Some("query".to_owned()),
+                },
+            ),
+            &mut diags,
+        );
+        let messages = diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            ["krusty: the wasm backend does not support a suspend function that suspends yet, in the function `query`"]
         );
     }
 

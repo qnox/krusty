@@ -586,6 +586,10 @@ impl PackageInventory {
             .declaring_merged(classifier)
             .and_then(|merged| merged.classifier(classifier))
             .and_then(|class| self.struct_type(class));
+        contract.struct_layout = self
+            .declaring_merged(classifier)
+            .and_then(|merged| merged.classifier(classifier))
+            .and_then(|class| self.struct_layout(class));
         Some(contract)
     }
 
@@ -608,6 +612,53 @@ impl PackageInventory {
                 ),
             },
         })
+    }
+
+    /// The layout a C call passes the interop struct `class` by value by: the size its companion's
+    /// qualified `@CStruct.VarType` states and every scalar its members hold at the offset their
+    /// qualified `@CStruct.MemberAt` states, nested structs flattened. `None` for a struct this
+    /// does not model: an array or bitfield member, an enum, or any member of another type.
+    pub(super) fn struct_layout(
+        &self,
+        class: &LoadedClassifier,
+    ) -> Option<crate::libraries::CStructLayout> {
+        let (_, companion) = class.shape.companion_object.as_ref()?;
+        let companion = self.declaring_merged(*companion)?.classifier(*companion)?;
+        let (size, _align) = crate::libraries::c_struct_var_type(&companion.shape.annotations)?;
+        let mut scalars = Vec::new();
+        self.struct_scalars(class, 0, &mut scalars)?;
+        Some(crate::libraries::CStructLayout {
+            size: u32::try_from(size).ok()?,
+            scalars: scalars.into_boxed_slice(),
+        })
+    }
+
+    fn struct_scalars(
+        &self,
+        class: &LoadedClassifier,
+        base: u32,
+        scalars: &mut Vec<crate::libraries::CStructScalar>,
+    ) -> Option<()> {
+        for property in &class.properties {
+            let offset = base.checked_add(u32::try_from(property.getter_member?.offset()).ok()?)?;
+            let crate::metadata::semantic::KotlinType::Class { internal, .. } =
+                &property.declaration.ty
+            else {
+                return None;
+            };
+            if let Some((size, float)) = c_scalar(internal) {
+                scalars.push(crate::libraries::CStructScalar {
+                    offset,
+                    size,
+                    float,
+                });
+                continue;
+            }
+            let name = crate::types::type_name(internal);
+            let nested = self.declaring_merged(name)?.classifier(name)?;
+            self.struct_scalars(nested, offset, scalars)?;
+        }
+        Some(())
     }
 
     /// The actual declaration container, joined by exact callable identity, not a classifier
@@ -803,4 +854,17 @@ fn declare_package(namespaces: &mut HashSet<TypeName>, segments: &[String]) {
         namespaces.insert(package);
         package
     });
+}
+
+/// The width and floating-point-ness of the Kotlin class a C scalar or pointer member is bound as.
+fn c_scalar(internal: &str) -> Option<(u32, bool)> {
+    Some(match internal {
+        "kotlin/Byte" | "kotlin/UByte" => (1, false),
+        "kotlin/Short" | "kotlin/UShort" => (2, false),
+        "kotlin/Int" | "kotlin/UInt" => (4, false),
+        "kotlin/Long" | "kotlin/ULong" | "kotlinx/cinterop/CPointer" => (8, false),
+        "kotlin/Float" => (4, true),
+        "kotlin/Double" => (8, true),
+        _ => return None,
+    })
 }

@@ -37,16 +37,16 @@ fn body(desc: &str, max_locals: u16, nodes: &[N]) -> (MethodNode, Vec<LabelId>) 
             }),
             Cast(class) => Node::Insn(Insn::Type {
                 op: CHECKCAST,
-                class: class.to_string(),
+                class: class.to_string().into(),
             }),
             Ldc(text) => Node::Insn(Insn::Ldc(crate::jvm::method_node::Constant::String(
                 text.into(),
             ))),
             Marker => Node::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: "kotlin/jvm/internal/Intrinsics".to_string(),
-                name: "reifiedOperationMarker".to_string(),
-                desc: "(ILjava/lang/String;)V".to_string(),
+                owner: "kotlin/jvm/internal/Intrinsics".to_string().into(),
+                name: "reifiedOperationMarker".to_string().into(),
+                desc: "(ILjava/lang/String;)V".to_string().into(),
                 interface: false,
             }),
         })

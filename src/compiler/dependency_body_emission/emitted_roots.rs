@@ -486,8 +486,21 @@ pub(super) fn declarations(
             // A private class's constructor delegates to a public superclass constructor, which
             // no call of its body names.
             state.pending.extend(
-                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                crate::klib_lowering::delegated_constructor_chain(bodies, &identity)
+                    .into_iter()
                     .map(|superclass| (superclass, None)),
+            );
+            // A member of a class private to its library is lowered with the class's constructors.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_constructors(bodies, &identity)
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
             );
             read_values(
                 platform,
@@ -737,6 +750,11 @@ pub(super) fn declarations(
         let callable = facts
             .target_callable(&identity, bodies, capabilities.target_realizes_callable)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        // Body lowering realizes a read of `coroutineContext` as the context intrinsic, so the
+        // getter's own body (it throws) is neither emitted nor a dependency.
+        let coroutine_context = facts
+            .coroutine_context(&identity)
+            .map_err(|reason| format!("an invalid coroutine context declaration: {reason:?}"))?;
         let getter = !externals.contains_key(&identity)
             && primitive.is_none()
             && target.is_none()
@@ -782,10 +800,12 @@ pub(super) fn declarations(
         }
         // A final member of a class the target lays out is emitted from its body as a function of
         // its receiver; the target realizes only what has no body of its own to emit.
-        let represented_final_member = member
-            && selected.class_contract().is_some_and(|class| {
-                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
-            });
+        let represented_final_member = facts
+            .left_member(&identity, capabilities.target_represents_classifier)
+            || (member
+                && selected.class_contract().is_some_and(|class| {
+                    crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+                }));
         let emits_body = !externals.contains_key(&identity)
             && (!member || represented_final_member)
             && (!external_member || object_default || represented_final_member)
@@ -797,6 +817,7 @@ pub(super) fn declarations(
             && target.is_none()
             && !callable
             && !getter
+            && !coroutine_context
             && intrinsics.get(&identity).is_none()
             && bodies.function_has_body(&identity) == Some(true);
         if requires_ordinary
@@ -1237,9 +1258,14 @@ fn next_pending(
         let (released, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.inherited_defaults)
             .into_iter()
             .partition(|(default, _)| {
-                default.implemented.iter().any(|callee| {
-                    visited.contains(callee) || state.dispatched_calls.contains(callee)
-                })
+                // A call of the default's own declaration reaches it as well: `implemented` lists
+                // the declarations it overrides, and an instance whose class inherits it answers
+                // a call named by the declaring interface from its record.
+                std::iter::once(&default.body)
+                    .chain(&default.implemented)
+                    .any(|callee| {
+                        visited.contains(callee) || state.dispatched_calls.contains(callee)
+                    })
             });
         state.inherited_defaults = waiting;
         if released.is_empty() {
@@ -1479,9 +1505,10 @@ pub(super) fn ordinary_roots<'a>(
         // one the target lays out itself (an array's `IntIterator`), which only a class the target
         // represents has; every instance of any other class is built by a constructor of the
         // program.
-        let represented_final = selected.class_contract().is_some_and(|class| {
-            crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
-        });
+        let represented_final = callees.leaves_member(selected)
+            || selected.class_contract().is_some_and(|class| {
+                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+            });
         if !callable.is_top_level()
             && !represented_final
             && selected.class_contract().is_some_and(|class| {
@@ -2132,6 +2159,39 @@ fn walk_value_class_overrides(
         }
     }
     Ok(())
+}
+
+/// Whether a body reachable from `roots` makes a call the target rewrites into a construction of
+/// the constructors it adds. The rewrite introduces them after the body's serialized edges were
+/// read, so the unit roots them like any other constructor, which lays out their superclasses
+/// beside them.
+pub(super) fn reads_rewritten_call(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    roots: &[KlibBodyCallable<'_>],
+    rewrites: &dyn Fn(&ExternalCallableRealization) -> bool,
+) -> bool {
+    let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
+    let mut pending: Vec<KlibDependencyCallable> =
+        roots.iter().map(|root| root.identity().clone()).collect();
+    while let Some(identity) = pending.pop() {
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        let Ok(body) = crate::klib_lowering::emitted_body(bodies, &identity) else {
+            continue;
+        };
+        for callee in &body.callables {
+            if platform
+                .external_callable_by_dependency(callee)
+                .is_some_and(|(_, realization)| rewrites(&realization))
+            {
+                return true;
+            }
+        }
+        pending.extend(body.callables.iter().cloned());
+    }
+    false
 }
 
 /// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and

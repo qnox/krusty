@@ -127,9 +127,19 @@ fn reference_declarations(
         );
         if let Some(declaration) = libraries.external_callable_by_dependency(&identity) {
             declarations.push(declaration);
-        } else {
-            assert!(DependencyBodyUnit::default()
-                .folds_common_builtin(&identity, &KlibCalleeFacts::default()));
+        } else if libraries
+            .declaration_bodies()
+            .file_local_function(&identity)
+            .is_none()
+        {
+            // Every callee that is no provider declaration is a folded builtin, or a file-local
+            // function of its own library (a private class's member, a local function), which is
+            // lowered with the library's own bodies.
+            assert!(
+                DependencyBodyUnit::default()
+                    .folds_common_builtin(&identity, &KlibCalleeFacts::default()),
+                "{identity:?} is neither a provider declaration, a file-local function, nor a folded builtin"
+            );
         }
     }
     declarations
@@ -209,6 +219,8 @@ fn official_references_preserve_raw_prepared_identity_and_refusal_rollback() {
     assert_raw_and_prepared(&libraries, &declarations);
     assert_refusals_and_reuse(&libraries, &declarations);
     assert_adapted_reference_lowers(&libraries, &declarations);
+    let generic = reference_declarations(&libraries, &["specializedReference"]);
+    assert_generic_reference_lowers(&libraries, &generic);
     assert_ambiguous_identity(&libraries);
 }
 
@@ -278,7 +290,7 @@ fn assert_refusals_and_reuse(
     {
         let (name, reason) = (
             "specializedReference",
-            "a bound or reflective rich function reference",
+            "a callable reference has no unique provider declaration",
         );
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
@@ -302,7 +314,7 @@ fn assert_refusals_and_reuse(
             .unwrap_err();
         assert_eq!(
             decline.reason(),
-            &KlibBodyDeclineReason::UnsupportedOperation(reason)
+            &KlibBodyDeclineReason::SignatureMismatch(reason.to_owned())
         );
         super::demo_package::assert_unit_is_empty(&unit);
         assert!(unit.ir().callable_reference_adapter_results.is_empty());
@@ -327,6 +339,35 @@ fn assert_refusals_and_reuse(
         .unwrap();
         assert_reference(unit.ir(), step.0);
     }
+}
+
+/// A reference to a public generic function lowers to the declaration reference, whose forwarding
+/// call binds the function's type argument.
+fn assert_generic_reference_lowers(
+    libraries: &KlibLibraries,
+    declarations: &[(ExternalCallableId, ExternalCallableRealization)],
+) {
+    let externals = reference_externals(libraries, declarations);
+    let (_, declaration) = selected(libraries, "specializedReference");
+    let callable = declaration.klib_body_callable().unwrap();
+    let facts = KlibCalleeFacts::with_reference_declarations(
+        [callable],
+        declarations.iter().filter_map(|(target, declaration)| {
+            declaration
+                .klib_body_callable()
+                .map(|callable| (*target, callable))
+        }),
+    );
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function_with_intrinsics_and_externals(
+        callable,
+        libraries.declaration_bodies(),
+        &facts,
+        libraries.intrinsic_facts(),
+        &externals,
+    )
+    .unwrap();
+    validated(unit.ir());
 }
 
 /// A reference whose invocation drops the declaration's result for `Unit` lowers to the closure
