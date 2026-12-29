@@ -1348,7 +1348,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             values.push(value);
         }
-        let object = if self.stack_objects.contains(&site) {
+        let object = if self.frame.stacked.contains(&site) {
             self.allocate_in_frame(descriptor, instance_size)
         } else {
             self.allocate(descriptor, instance_size)?
@@ -1479,7 +1479,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        let holder = if self.stack_objects.contains(&id) {
+        let holder = if self.frame.stacked.contains(&id) {
             self.allocate_in_frame(descriptor, instance_size)
         } else if let Some(offset) = self.embedded_machine_object(id) {
             self.embedded_object(descriptor, instance_size, offset)?
