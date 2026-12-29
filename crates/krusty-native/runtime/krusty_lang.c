@@ -1197,10 +1197,10 @@ void Kotlin_processUnhandledException(KRef thrown) {
 /* An exception left a function that C called: no Kotlin frame stands above it to catch the raise,
    so the process ends with the report Kotlin/Native writes for it and the abort status. */
 void kt_end_on_uncaught_callback(void) {
-    if (kt_pending == NULL) {
+    if (KT_PENDING == NULL) {
         return;
     }
-    KRef uncaught = kt_pending;
+    KRef uncaught = KT_PENDING;
     kt_clear_pending();
     kt_sys_write(2, "Uncaught Kotlin exception: ", 27);
     kt_write_uncaught_exception(uncaught, "main", 4);

@@ -674,7 +674,10 @@ KThread *kt_native_release(void) {
     }
 #if defined(__linux__)
     thread->pending = KT_PENDING;
-    KT_PENDING = NULL;
+    /* As in `kt_release`: a thread's own slot keeps what is in flight. */
+    if (!kt_parallel) {
+        KT_PENDING = NULL;
+    }
     thread->released = true;
     kt_running = NULL;
     kt_hold_away();
@@ -773,6 +776,9 @@ __attribute__((noinline, disable_tail_calls)) void kt_window_poll(KThread *threa
 __attribute__((noinline)) static void kt_window_leave(KThread *thread) {
     volatile uintptr_t marker = 0;
     thread->saved_sp = (uintptr_t)&marker;
+    /* The thread's own slot is no root: an exception raised in the window has to be in the record
+       before a collection may start. */
+    thread->pending = KT_PENDING;
     kt_window_end_count();
     kt_acquire(thread);
     kt_gc_count_allocated(thread->window_bytes);

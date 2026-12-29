@@ -1,13 +1,13 @@
 //! Programs compiled with `-Xnative-parallel` behave as they do without it: the exception in
 //! flight lives in each thread's own block instead of one global, and nothing else shows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::common;
 
-/// Compile `source` with `krusty kotlinc-native` and the given extra arguments, run the program,
-/// and return its standard output. `None` where Kotlin/Native or a linkable host is missing.
-fn run(source: &str, arguments: &[&str]) -> Option<String> {
+/// Compile `source` with `krusty kotlinc-native` and the given extra arguments, and answer the
+/// program. `None` where Kotlin/Native or a linkable host is missing.
+fn compile(source: &str, arguments: &[&str]) -> Option<PathBuf> {
     let target = krusty_native::NativeTarget::host()?;
     if !krusty_native::can_link(target) || target.konan_name() != Some("linux_x64") {
         return None;
@@ -29,7 +29,12 @@ fn run(source: &str, arguments: &[&str]) -> Option<String> {
         "krusty rejected the program: {}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    Some(execute(&work.join("program.kexe")))
+    Some(work.join("program.kexe"))
+}
+
+/// [`compile`], then run the program and return its standard output.
+fn run(source: &str, arguments: &[&str]) -> Option<String> {
+    compile(source, arguments).map(|program| execute(&program))
 }
 
 fn execute(program: &Path) -> String {
@@ -996,6 +1001,176 @@ fun main(args: Array<String>) {
 
 /// The best of five runs: other tests share the machine, and a run that one of them slowed says
 /// nothing about whether the workers overlap.
+/// Several workers throw, catch, initialize and allocate while others collect without pause. An
+/// exception that escapes a job is in flight while the job's thread takes the lock back, so it has
+/// to be a root there, and everything else a thread holds has to survive the same collections.
+#[test]
+fn workers_keep_what_they_hold_while_other_workers_collect() {
+    expect_the_same_as_kotlinc_native(
+        r##"@file:OptIn(
+    kotlin.native.runtime.NativeRuntimeApi::class,
+    kotlin.native.concurrent.ObsoleteWorkersApi::class,
+    kotlin.experimental.ExperimentalNativeApi::class,
+)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.TransferMode
+import kotlin.native.concurrent.Worker
+import kotlin.native.runtime.GC
+
+class Failure(val payload: String) : RuntimeException(payload)
+
+class Node(val text: String, val next: Node?)
+
+object Names {
+    val all = Array(64) { "name-$it" }
+}
+
+val matched = AtomicInt(0)
+val mismatched = AtomicInt(0)
+
+fun chain(seed: Int): Node {
+    var head: Node? = null
+    for (i in 0 until 40) head = Node("node-$seed-$i", head)
+    return head!!
+}
+
+fun intact(node: Node, seed: Int): Boolean {
+    var at: Node? = node
+    var i = 39
+    while (at != null) {
+        if (at.text != "node-$seed-$i") return false
+        at = at.next
+        i--
+    }
+    return i == -1
+}
+
+fun raise(seed: Int): Int = throw Failure("job-$seed")
+
+fun catches(seed: Int): Int {
+    var sum = 0
+    for (round in 0 until 40) {
+        val kept = chain(round)
+        try {
+            raise(seed * 100 + round)
+        } catch (e: Failure) {
+            if (e.payload == "job-${seed * 100 + round}") sum++
+        } finally {
+            if (Names.all[round % 64] == "name-${round % 64}") sum++
+        }
+        if (round % 7 == 0) GC.collect()
+        if (intact(kept, round)) sum++
+    }
+    return sum
+}
+
+fun main() {
+    setUnhandledExceptionHook { e ->
+        chain(1)
+        GC.collect()
+        chain(2)
+        if (e.message?.startsWith("job-") == true && (e as Failure).payload == e.message) {
+            matched.incrementAndGet()
+        } else {
+            mismatched.incrementAndGet()
+        }
+    }
+    val collectors = List(2) { Worker.start() }
+    val throwers = List(4) { Worker.start() }
+    val collecting = collectors.map { worker ->
+        worker.execute(TransferMode.SAFE, { 0 }) { _ ->
+            var done = 0
+            for (i in 0 until 400) {
+                val kept = chain(i)
+                GC.collect()
+                if (intact(kept, i)) done++
+            }
+            done
+        }
+    }
+    for (i in 0 until 100) {
+        for ((w, worker) in throwers.withIndex()) {
+            val seed = i * 4 + w
+            worker.executeAfter(0L) {
+                chain(seed)
+                raise(seed)
+            }
+        }
+    }
+    val results = List(40) { i ->
+        throwers[i % 4].execute(TransferMode.SAFE, { i }) { seed ->
+            val kept = chain(seed)
+            val caught = catches(seed)
+            if (intact(kept, seed)) Pair("result-$seed", caught) else Pair("broken", 0)
+        }
+    }
+    var good = 0
+    for ((i, future) in results.withIndex()) {
+        val (name, caught) = future.result
+        if (name == "result-$i" && caught == 120) good++
+    }
+    val collected = collecting.sumOf { it.result }
+    for (worker in throwers + collectors) worker.requestTermination().result
+    println("results $good collected $collected matched ${matched.value} mismatched ${mismatched.value}")
+}
+"##,
+        &[&[], &["-Xnative-parallel"]],
+        "results 40 collected 800 matched 400 mismatched 0\n",
+    );
+}
+
+/// An exception that leaves a `staticCFunction` ends the process with Kotlin/Native's report, with
+/// and without the switch: it is read from the slot of the thread that raised it.
+#[test]
+fn an_exception_that_leaves_a_callback_is_reported_under_the_parallel_switch() {
+    let Some(libraries) = platform_library_arguments() else {
+        eprintln!("skipping: no Kotlin/Native distribution with platform libraries");
+        return;
+    };
+    for extra in [&[][..], &["-Xnative-parallel"]] {
+        let mut arguments: Vec<&str> = vec!["-target", "linux_x64"];
+        arguments.extend(libraries.iter().map(String::as_str));
+        arguments.extend_from_slice(extra);
+        let Some(program) = compile(
+            r##"@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun main() {
+    val values = intArrayOf(3, 1, 2)
+    values.usePinned {
+        qsort(it.addressOf(0), 3u, 4u, staticCFunction { _: COpaquePointer?, _: COpaquePointer? ->
+            val leaked: Int = error("leaked")
+            leaked
+        })
+    }
+    println("not reached")
+}
+"##,
+            &arguments,
+        ) else {
+            eprintln!("skipping: no linkable linux_x64 host");
+            return;
+        };
+        let run = std::process::Command::new(program)
+            .output()
+            .expect("run the program");
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stderr).as_ref()
+            ),
+            (
+                Some(134),
+                "Uncaught Kotlin exception: kotlin.IllegalStateException: leaked\n"
+            ),
+            "krusty {extra:?}"
+        );
+    }
+}
+
 fn seconds_for(program: &Path, workers: usize) -> f64 {
     (0..5)
         .map(|_| {
