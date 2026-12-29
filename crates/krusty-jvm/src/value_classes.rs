@@ -3180,7 +3180,7 @@ pub(crate) fn lower_value_classes(
         match op {
             BoxOp::Box(x) => box_wrap(ir, id, x),
             BoxOp::BoxNull(x) => {
-                box_wrap_nullable(ir, id, x, &under, fresh);
+                box_wrap_nullable(ir, id, x, &callable_under, fresh);
                 fresh += 1;
             }
             BoxOp::Unbox(x) => {
@@ -3702,11 +3702,15 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
         // of `String` for `S`, of `I` for `I`); `I?` stays the box.
         IrExpr::GetStatic(i) => match types.erased_static_value_class(*i) {
             Some(classifier) => Repr::Unboxed(classifier),
-            None => types
-                .get(&id)
-                .and_then(|ty| ty.non_null().obj_internal())
-                .filter(|classifier| under.contains_key(classifier))
-                .map_or(Repr::NotVc, Repr::Boxed),
+            // An unsigned static is stored as it is declared, so its type says which form it is.
+            None => match types.static_unsigned(*i) {
+                Some(declared) => repr_of_ty(&declared, under),
+                None => types
+                    .get(&id)
+                    .and_then(|ty| ty.non_null().obj_internal())
+                    .filter(|classifier| under.contains_key(classifier))
+                    .map_or(Repr::NotVc, Repr::Boxed),
+            },
         },
         // A field read whose declared (pre-erasure) type is a value class is the unboxed underlying
         // (a data class stores a value-class property as its erased `U`). Boxing at any reference

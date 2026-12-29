@@ -67,6 +67,12 @@ impl<'a> CallTypes<'a> {
             .obj_internal()
     }
 
+    /// The declared type of the static at `index` when it is a built-in unsigned one.
+    pub(super) fn static_unsigned(&self, index: u32) -> Option<Ty> {
+        let declared = self.statics.get(index as usize)?.ty;
+        declared.non_null().is_unsigned().then_some(declared)
+    }
+
     /// Whether the lowering recorded the call at `id` as a value-class construction.
     pub(super) fn is_value_construction(&self, id: ExprId) -> bool {
         self.constructions.erased_value_construction(id).is_some()
@@ -81,7 +87,8 @@ impl<'a> CallTypes<'a> {
             let declared = self
                 .statics
                 .get(*index as usize)
-                .and_then(|s| s.erased_declared_ty);
+                .and_then(|s| s.erased_declared_ty)
+                .or_else(|| self.static_unsigned(*index));
             if declared.is_some_and(|declared| !declared.is_nullable()) {
                 return true;
             }
