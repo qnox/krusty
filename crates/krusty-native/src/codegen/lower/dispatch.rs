@@ -685,29 +685,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
     }
 
-    /// `super.p` and `super.p = v` — the named class's own realization of a PROPERTY.
-    ///
-    /// Returns `None` when the class declares no such property, so the caller keeps its decline.
+    /// `super.p` and `super.p = v` — the selected declaration's own realization of a PROPERTY: the
+    /// nearest one above the access, in the named class or in a class or interface it inherits from.
     ///
     /// Nothing here may dispatch. `super.p` is written inside the override of `p`, and reaching the
     /// slot would reach that override — which is the accessor doing the asking. So a source-written
-    /// accessor of the named class is called directly, and a default one is the field that class
+    /// accessor of that declaration is called directly, and a default one is the field that class
     /// contributes: a distinct field from the override's, because an overriding `var` declares
     /// storage of its own and `super.b` is the reason a program can tell.
     fn direct_property(
         &mut self,
-        class: ClassId,
         target: krusty::fir::PropertyId,
         setter: bool,
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
-        let CheckedProperty::Member(property_class, index) = self.checked_property(&target)? else {
+        let CheckedProperty::Member(class, index) = self.checked_property(&target)? else {
             return Err("a `super` access to a top-level property".into());
         };
-        if property_class != class {
-            return Err("a `super` property target owned by another class".into());
-        }
         let name = self.file.ir.classes[class as usize].properties[index]
             .name
             .clone();
@@ -849,7 +844,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             return self.runtime_call(symbol, &params, ret, &arguments);
         }
-        let Some(class) = self.file.ir.class_id_by_name(implementer) else {
+        if self.file.ir.class_id_by_name(implementer).is_none() {
             return self.laid_out_direct_call(
                 SuperTarget {
                     site,
@@ -863,7 +858,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 receiver,
                 args,
             );
-        };
+        }
         match kind {
             krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
                 return match self.inherited_accessor(
@@ -872,7 +867,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     model::AccessorRole::Getter,
                 )? {
                     Some(method) => self.enter_method(method, receiver, args),
-                    None => self.direct_property(class, property, false, receiver, args),
+                    None => self.direct_property(property, false, receiver, args),
                 };
             }
             krusty::ir::IrSuperCallKind::PropertySetter(property) => {
@@ -882,7 +877,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     model::AccessorRole::Setter,
                 )? {
                     Some(method) => self.enter_method(method, receiver, args),
-                    None => self.direct_property(class, property, true, receiver, args),
+                    None => self.direct_property(property, true, receiver, args),
                 };
             }
             krusty::ir::IrSuperCallKind::Function => {}
