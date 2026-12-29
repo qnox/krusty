@@ -110,7 +110,8 @@ impl Emitter<'_> {
                 let held_builder = self.spill_pushed_operands(&[builder_ty], code);
                 let result = self.spill_erased_invoke_result(part, code);
                 load(builder_ty, held_builder[0].0, code);
-                self.load_unboxed_invoke_result(part, result, scalar, code);
+                let semantic = self.value_ty(part);
+                self.load_unboxed_invoke_result(semantic, result, scalar, code);
                 self.release_operand_spills(&[held_builder[0], result]);
                 self.append_top(scalar, code);
             }

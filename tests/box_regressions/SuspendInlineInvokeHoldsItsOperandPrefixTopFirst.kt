@@ -5,9 +5,10 @@
 fun three(a: Int, b: Int, c: Int) = a + b + c
 
 class Cell(var v: Int)
-@JvmInline value class Wrapped(val x: Int)
+inline class Wrapped(val x: Int)
 fun mix(a: Long, b: String, c: Wrapped) = "$a$b${c.x}"
 class Triple3(val a: Int, val b: Int, val c: Int)
+class P { var u: UInt = 0u; var b: UByte = 1u }
 
 suspend inline fun second(n: Int, crossinline op: suspend (Int) -> Int): Int = n + op(n)
 suspend inline fun third(a: Int, b: Int, crossinline op: suspend (Int) -> Int): Int = three(a, b, op(a))
@@ -23,5 +24,7 @@ suspend inline fun mixed(a: Long, s: String, crossinline op: suspend (String) ->
 suspend inline fun unitAfterInt(a: Int, crossinline op: suspend (Int) -> Int, crossinline u: suspend (Int) -> Unit): Int { val r = a + op(a); u(a); return r }
 suspend inline fun intAfterUnit(a: Int, crossinline u: suspend (Int) -> Unit, crossinline op: suspend (Int) -> Int): Int { u(a); return op(a) }
 suspend inline fun unitAfterUnit(a: Int, crossinline p: suspend (Int) -> Unit, crossinline q: suspend (Int) -> Unit) { p(a); q(a) }
+suspend inline fun w3(p: P, crossinline op: suspend () -> UInt) { p.u = op() }
+suspend inline fun w5(p: P, crossinline op: suspend () -> UByte) { p.b = op() }
 
 fun box(): String = "OK"

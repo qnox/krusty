@@ -505,7 +505,8 @@ impl Emitter<'_> {
     ) -> Ty {
         match self.inlined_invoke_scalar(value) {
             Some(scalar) => {
-                self.load_unboxed_invoke_result(value, held, scalar, code);
+                let semantic = self.value_ty(value);
+                self.load_unboxed_invoke_result(semantic, held, scalar, code);
                 scalar
             }
             None => {
@@ -520,20 +521,57 @@ impl Emitter<'_> {
     /// Load the erased result held by [`Self::spill_erased_invoke_result`] and unbox it to `scalar`.
     pub(super) fn load_unboxed_invoke_result(
         &mut self,
-        value: u32,
+        semantic: Ty,
         held: (u16, Ty, TemporaryLease),
         scalar: Ty,
         code: &mut CodeBuilder,
     ) {
         load(held.1, held.0, code);
         // The semantic result picks the accessor: an unsigned box is not a `Number`.
-        let semantic = self.value_ty(value);
         unbox_prim_from(
             self.cw,
             code,
             held.1,
             semantic_scalar_adapter(semantic, scalar),
         );
+    }
+
+    /// Decide how a property write holds its receiver and value, and save what must be saved.
+    ///
+    /// A value that cannot carry the operand stack (a handler, suspension, or loop transfer) spills
+    /// BOTH operands in source order (receiver, then value) and reloads them: spilling only the
+    /// value would reverse observable side effects. An ordinary branchy value keeps the receiver on
+    /// the stack, as kotlinc does. A value whose operands are pushed across an inlined invoke leaves
+    /// the receiver beneath them: it is saved with them as the invoke is reached. An inlined invoke
+    /// as the value is held as the `Object` it returns, unboxed once the receiver is loaded back.
+    pub(super) fn plan_property_write_operands(
+        &mut self,
+        receiver: Option<u32>,
+        takes_receiver: bool,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) -> PropertyWriteOperands {
+        let erased_scalar = self.inlined_invoke_scalar(value);
+        let receiver_below = takes_receiver
+            && erased_scalar.is_none()
+            && self.binary_operands_cross_inlined_invoke(value);
+        let spilled = if takes_receiver && !receiver_below && self.spills_operand_prefix(value) {
+            let receiver = receiver.expect("instance property writes have a dispatch receiver");
+            Some(if erased_scalar.is_some() {
+                let mut temps = self.spill_to_temps(&[receiver], code);
+                temps.push(self.spill_erased_invoke_result(value, code));
+                temps
+            } else {
+                self.spill_to_temps(&[receiver, value], code)
+            })
+        } else {
+            None
+        };
+        PropertyWriteOperands {
+            erased_scalar,
+            receiver_below,
+            spilled,
+        }
     }
 
     /// Sequence operands whose last spilled one invokes an inline lambda the caller replaces. The
@@ -758,4 +796,15 @@ impl Emitter<'_> {
             self.emit_operands(&[lhs, rhs], code);
         }
     }
+}
+
+/// How a property write holds its receiver and value, from
+/// [`Emitter::plan_property_write_operands`].
+pub(super) struct PropertyWriteOperands {
+    /// The scalar type of a value that is an inlined invoke, held as an `Object`.
+    pub(super) erased_scalar: Option<Ty>,
+    /// The receiver stays on the stack beneath the operands pushed across an inlined invoke.
+    pub(super) receiver_below: bool,
+    /// The receiver (and value) saved in temporaries, when the value cannot carry the stack.
+    pub(super) spilled: Option<Vec<(u16, Ty, TemporaryLease)>>,
 }
