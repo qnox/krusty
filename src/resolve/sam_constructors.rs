@@ -25,6 +25,30 @@ pub(super) enum FixedSamTarget {
     Expected(Ty),
     /// An expected type whose `out` or star projections leave some arguments to the operand.
     Partial(ExpectedSamApplication),
+    /// A `typealias` expansion that leaves some of the alias's formals to the operand.
+    Alias(SamAliasApplication),
+}
+
+/// The interface a `typealias` constructor call applies, over the alias's own formals.
+#[derive(Clone)]
+pub(super) struct SamAliasApplication {
+    pub application: Ty,
+    /// The alias formals neither written arguments nor an expected type fixed.
+    pub open: Vec<crate::types::TyParamName>,
+}
+
+impl SamAliasApplication {
+    pub(super) fn new(application: Ty, formals: &[crate::types::TyParamName]) -> Self {
+        let open = formals
+            .iter()
+            .copied()
+            .filter(|formal| {
+                let bound = std::iter::once((*formal, Ty::Unit)).collect::<GSigBinds>();
+                crate::types::ty_subst_formals(application, &[*formal], &bound) != application
+            })
+            .collect();
+        Self { application, open }
+    }
 }
 
 /// What an enclosing expected type says about a SAM constructor's type arguments.
@@ -198,8 +222,50 @@ pub(super) fn select_sam_constructor(
         Some(FixedSamTarget::Partial(expected)) => {
             complete_expected_application(source, signature, expected, actual)
         }
+        Some(FixedSamTarget::Alias(alias)) => infer_alias_application(source, alias, actual),
         None => infer_application(source, signature, actual),
     }
+}
+
+/// Infer the open formals of a `typealias` from the operand. They are the call's inference
+/// variables, wherever the alias places them in the interface's arguments.
+fn infer_alias_application(
+    source: &dyn SymbolSource,
+    alias: SamAliasApplication,
+    actual: Ty,
+) -> Option<SelectedSamConstructor> {
+    let signature = crate::symbol_resolver::semantic_sam_signature(source, alias.application)?
+        .for_constructor_application(false);
+    let callable =
+        crate::symbol_resolver::classifier_callable_signature(source, actual.non_null())?;
+    let TyKind::Fun(function) = callable.kind() else {
+        return None;
+    };
+    let declared = Ty::fun_with_shape(
+        signature.params.clone(),
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+        signature.suspend,
+    );
+    let operand = Ty::fun_with_shape(
+        function.params.clone(),
+        function.ret,
+        signature.context_count,
+        signature.has_receiver,
+        function.suspend,
+    );
+    let mut bindings = GSigBinds::default();
+    unify_ty_from_symbols(source, declared, operand, &mut bindings);
+    for &formal in &alias.open {
+        bindings
+            .entry(formal)
+            .or_insert_with(|| Ty::nullable(Ty::obj("kotlin/Any")));
+    }
+    let result = crate::types::ty_subst_formals(alias.application, &alias.open, &bindings);
+    let applied = crate::symbol_resolver::semantic_sam_signature(source, result)?
+        .for_constructor_application(false);
+    validate_fixed_application(source, applied, result, actual)
 }
 
 /// Validate a SAM operand against an application already fixed by explicit type arguments or an

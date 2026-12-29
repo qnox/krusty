@@ -84,12 +84,21 @@ impl ProductionSignatureSemantics<'_> {
     pub(super) fn constructor_call_argument_expectations(
         &self,
         scope: crate::fir::SignatureScope,
-        internal: crate::types::TypeName,
+        // The constructed classifier and the call spelling that selected it.
+        (internal, spelling): (crate::types::TypeName, &str),
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         type_arguments: &[Ty],
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
     ) -> Result<Box<[crate::fir::SigCallArgumentExpectation]>, crate::fir::DiagnosticId> {
+        // A `typealias` spelling carries the classifier's arguments in its expansion.
+        let alias = self
+            .bound_or_scoped_classifier(scope, spelling, None)
+            .and_then(|selected| {
+                AppliedSourceAlias::selected(selected.alias.as_ref(), type_arguments)
+            })
+            .map(|alias| alias.constructor_type_arguments());
+        let type_arguments = alias.as_deref().unwrap_or(type_arguments);
         let (parameters, slots) = self.with_resolver(scope, |resolver| {
             let source_probes = arguments
                 .iter()

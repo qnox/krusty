@@ -976,6 +976,23 @@ pub(super) struct AppliedSourceAlias {
 }
 
 impl AppliedSourceAlias {
+    /// The type arguments the expansion gives its classifier. One that still mentions an alias
+    /// formal is left to this call, which `Ty::Error` states as an `_` placeholder does.
+    pub(super) fn constructor_type_arguments(&self) -> Vec<Ty> {
+        let formals = crate::types::TyParamName::all(&self.formals);
+        self.expansion
+            .type_args()
+            .iter()
+            .map(|&argument| {
+                let bound = formals.iter().map(|&formal| (formal, Ty::Unit)).collect();
+                match crate::types::ty_subst_formals(argument, &formals, &bound) == argument {
+                    true => argument,
+                    false => Ty::Error,
+                }
+            })
+            .collect()
+    }
+
     /// The alias a scope-tower selection carried, applied to the call's explicit type arguments.
     pub(super) fn selected(
         alias: Option<&crate::libraries::AliasExpansion>,

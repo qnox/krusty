@@ -97,6 +97,22 @@ impl Checker<'_> {
         applied.ty
     }
 
+    /// The type arguments that shape a call's lambdas before its candidate is selected. A call
+    /// spelling a `typealias` carries them in the alias's expansion, not in its own argument list.
+    pub(super) fn lambda_shape_type_args(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        name: &str,
+        alias: Option<Ty>,
+    ) -> Vec<Ty> {
+        let alias = alias.filter(|_| self.resolver().top_level_candidates(name).is_empty());
+        match self.alias_constructor_fixed_application(call, alias) {
+            Some(applied) => applied.type_args().to_vec(),
+            None => self.resolved_explicit_type_args(scope, call),
+        }
+    }
+
     /// The facet of an alias constructor application that constructor selection may treat as
     /// written type arguments. Every target argument that still mentions one of the alias's open
     /// formals is an inference position of this call and is reported as `Ty::Error`, the marker an

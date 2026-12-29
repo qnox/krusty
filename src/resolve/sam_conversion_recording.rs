@@ -60,19 +60,38 @@ impl Checker<'_> {
         arguments: &[ExprId],
         label: Option<&str>,
         expected: Option<Ty>,
+        // The expansion of the `typealias` the call spells, when it spells one.
+        alias: Option<Ty>,
     ) -> Result<Option<Ty>, ()> {
         let [argument] = arguments else {
             return Ok(None);
         };
+        // An alias call's arguments and expected type are already applied to its expansion.
+        let alias = alias.map(|application| {
+            let formals = self
+                .contextual_constructor_signatures
+                .get(&call)
+                .map(|signature| signature.formals.as_slice())
+                .unwrap_or_default();
+            sam_constructors::SamAliasApplication::new(application, formals)
+        });
         let contextual = expected
+            .filter(|_| alias.is_none())
             .map(Ty::non_null)
             .filter(|target| target.obj_internal() == Some(internal))
             .map(|target| sam_constructors::expected_sam_application(&self.fed_source(), target));
         let contextual_target = contextual.as_ref().map(|expected| expected.application);
-        let explicit_arguments = self.resolved_explicit_type_args(scope, call);
+        let explicit_arguments = match &alias {
+            None => self.resolved_explicit_type_args(scope, call),
+            Some(alias) if alias.open.is_empty() => alias.application.type_args().to_vec(),
+            Some(_) => Vec::new(),
+        };
+        let alias = alias.filter(|alias| !alias.open.is_empty());
         let explicit_target = (!explicit_arguments.is_empty())
             .then(|| Ty::obj_args_name(internal, &explicit_arguments));
-        let fixed_target = explicit_target.or(contextual_target);
+        let fixed_target = explicit_target
+            .or(contextual_target)
+            .or_else(|| alias.as_ref().map(|alias| alias.application));
         let target = fixed_target.unwrap_or_else(|| Ty::obj_name(internal));
         let Some(signature) = self.semantic_sam_signature(target) else {
             if self
@@ -158,9 +177,10 @@ impl Checker<'_> {
             && contextual
                 .as_ref()
                 .is_some_and(sam_constructors::ExpectedSamApplication::has_open_slots);
-        let fixed = match explicit_target {
-            Some(result) => Some(sam_constructors::FixedSamTarget::Explicit(result)),
-            None => contextual.map(|mut expected| {
+        let fixed = match (explicit_target, alias) {
+            (Some(result), _) => Some(sam_constructors::FixedSamTarget::Explicit(result)),
+            (None, Some(alias)) => Some(sam_constructors::FixedSamTarget::Alias(alias)),
+            (None, None) => contextual.map(|mut expected| {
                 expected.rechecked_lambda =
                     matches!(self.file.expr(*argument), Expr::Lambda { .. })
                         && !postpone_lambda_body;
@@ -781,6 +801,7 @@ mod tests {
                 expression,
                 internal,
                 &[expression],
+                None,
                 None,
                 None,
             ),

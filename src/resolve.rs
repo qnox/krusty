@@ -7480,13 +7480,14 @@ impl<'a> Checker<'a> {
                     if self.report_inner_constructor_through_qualifier(callee, &name, *internal) {
                         return Ty::Error;
                     }
-                    match self.check_sam_constructor_call(
+                    match self.check_selected_sam_constructor(
                         scope,
                         call,
                         *internal,
                         args,
                         call_fn_name.as_deref(),
                         expected,
+                        None,
                     ) {
                         Ok(Some(result)) => return result,
                         Ok(None) => {}
@@ -10072,7 +10073,8 @@ impl<'a> Checker<'a> {
                 }
                 // EXPLICIT type arguments (`build<C> { … }`) bind the callee's formals ahead of any
                 // argument unification: the lambda shape substitutes the written types, not bounds.
-                let explicit_type_args = self.resolved_explicit_type_args(scope, call);
+                let explicit_type_args =
+                    self.lambda_shape_type_args(scope, call, &fname, bare_alias_target);
                 let untyped_lambda_call = |partial| UntypedLambdaCall {
                     args,
                     partial,
@@ -12444,13 +12446,14 @@ impl<'a> Checker<'a> {
                 // SAM classifier cannot preempt an applicable declaration (`Metric(4)` must select
                 // `fun Metric(Int)`, not reinterpret `4` as a function value).
                 if let Some(internal) = bare_classifier {
-                    match self.check_sam_constructor_call(
+                    match self.check_selected_sam_constructor(
                         scope,
                         call,
                         internal,
                         args,
                         call_fn_name.as_deref(),
                         expected,
+                        bare_alias_target,
                     ) {
                         Ok(Some(result)) => return result,
                         Ok(None) => {}
@@ -32540,21 +32543,6 @@ impl<'a> Checker<'a> {
     fn functional_parameter_shape(&self, parameter: Ty) -> Option<Ty> {
         let parameter = self.declared_function_semantic_type(parameter);
         crate::symbol_resolver::function_shape(&self.fed_source(), parameter)
-    }
-
-    /// Check the language-defined single-argument construction of a functional interface. The
-    /// classifier has already been selected by the surrounding scope-tower rung; whether its source
-    /// spelling was bare or qualified does not affect SAM applicability or the FIR handoff.
-    fn check_sam_constructor_call(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        internal: TypeName,
-        arguments: &[ExprId],
-        label: Option<&str>,
-        expected: Option<Ty>,
-    ) -> Result<Option<Ty>, ()> {
-        self.check_selected_sam_constructor(scope, call, internal, arguments, label, expected)
     }
 
     /// A nested SAM constructor whose sole argument is a lambda is a contextual producer: its

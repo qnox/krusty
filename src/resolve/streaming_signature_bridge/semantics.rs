@@ -4,7 +4,7 @@ use super::super::callable_reference_selection as reference_selection;
 use super::super::receiver_capture::projection_capture as projected;
 use super::callable_references::AppliedSourceAlias;
 use super::classifier_associated::ClassifierCallee;
-use super::constructor_results::selected_sam_constructor_result;
+use super::constructor_results::SamConstructorCall;
 use super::postponed_argument_mapping::CallExpectationMatch as Expectation;
 use super::top_level_call::SelectedTopLevelCall;
 use super::*;
@@ -844,21 +844,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             if let Some(selected) = self.bound_or_scoped_classifier(scope, spelling, None) {
                 let (internal, alias) = (selected.classifier, selected.alias);
                 if let [argument] = argument_types.as_slice() {
-                    if let Some(result) = selected_sam_constructor_result(
-                        self,
+                    let sam = SamConstructorCall {
                         scope,
+                        origin,
                         internal,
-                        *argument,
-                        &resolved_type_arguments,
-                    ) {
-                        return self.named_construction_result(
-                            scope,
-                            origin,
-                            AppliedSourceAlias::selected(alias.as_ref(), &resolved_type_arguments),
-                            result,
-                            Some(*argument),
-                            expected,
-                        );
+                        actual: *argument,
+                        type_arguments: &resolved_type_arguments,
+                        alias: alias.as_ref(),
+                        expected,
+                    };
+                    if let Some(result) = self.sam_construction_result(sam) {
+                        return result;
                     }
                 }
                 if let Ok((declaration, selected_argument_types)) =
@@ -1657,22 +1653,16 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     .first()
                     .copied()
                     .ok_or_else(Self::failure)?;
-                let result = selected_sam_constructor_result(
-                    self,
-                    scope,
-                    internal,
-                    actual,
-                    &resolved_type_arguments,
-                )
-                .ok_or_else(Self::failure)?;
-                self.named_construction_result(
+                self.sam_construction_result(SamConstructorCall {
                     scope,
                     origin,
-                    AppliedSourceAlias::selected(alias.as_deref(), &resolved_type_arguments),
-                    result,
-                    Some(actual),
+                    internal,
+                    actual,
+                    type_arguments: &resolved_type_arguments,
+                    alias: alias.as_deref(),
                     expected,
-                )
+                })
+                .ok_or_else(Self::failure)?
             }
             SelectedTopLevelCall::Constructor {
                 declaration: member,
@@ -1963,7 +1953,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 if let Some(internal) = constructor {
                     if let Ok(expectations) = self.constructor_call_argument_expectations(
                         scope,
-                        internal,
+                        (internal, spelling),
                         arguments,
                         &resolved_type_arguments,
                         trailing_lambda,
