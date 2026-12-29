@@ -92,7 +92,7 @@ pub(crate) fn capture(
 }
 
 /// The facts of the target's own C library, read from the pinned `sysroot` the library's headers
-/// are read from, or `None` for a target whose C library is not a shared object krusty reads.
+/// are read from, or none for a target whose C library is not a shared object krusty reads.
 ///
 /// Every interop library carries them, because every C function it declares is one of the
 /// runtime's, one of a library it names, or one the target's C library provides, and only the link
@@ -103,9 +103,9 @@ pub(crate) fn capture(
 pub(crate) fn target_c_library(
     sysroot: &Path,
     target: NativeTarget,
-) -> Result<Option<ImportLibrary>, CinteropError> {
+) -> Result<Vec<ImportLibrary>, CinteropError> {
     if target.os != Os::Linux {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let multiarch = format!("{}-linux-gnu", target.arch.triple_name());
     let directories = [
@@ -114,17 +114,24 @@ pub(crate) fn target_c_library(
         Path::new("lib").join(&multiarch),
         Path::new("usr/lib").join(&multiarch),
     ];
-    let Some(path) = directories
-        .iter()
-        .map(|directory| sysroot.join(directory).join("libc.so.6"))
-        .find(|path| path.is_file())
-    else {
-        return Err(CinteropError(format!(
-            "cannot find the target's `libc.so.6` below the sysroot {}",
-            sysroot.display()
-        )));
-    };
-    read(&path, target.arch).map(Some)
+    // `libpthread` too: before glibc 2.34 it holds `pthread_create`, which the runtime starts its
+    // threads with when the C library is loaded. Later releases keep it as an empty stub.
+    ["libc.so.6", "libpthread.so.0"]
+        .into_iter()
+        .map(|name| {
+            let Some(path) = directories
+                .iter()
+                .map(|directory| sysroot.join(directory).join(name))
+                .find(|path| path.is_file())
+            else {
+                return Err(CinteropError(format!(
+                    "cannot find the target's `{name}` below the sysroot {}",
+                    sysroot.display()
+                )));
+            };
+            read(&path, target.arch)
+        })
+        .collect()
 }
 
 /// Where the libraries a link names are found.

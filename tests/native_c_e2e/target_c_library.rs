@@ -104,7 +104,7 @@ fn posix_def_linker_options_name_the_target_c_library_and_its_program_stays_stat
             .iter()
             .map(|library| library.soname().to_owned())
             .collect::<Vec<_>>(),
-        ["libc.so.6"],
+        ["libc.so.6", "libpthread.so.0"],
         "the target C library is offered, and a program is dynamic only when it needs a name from it"
     );
 
