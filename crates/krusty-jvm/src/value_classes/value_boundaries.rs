@@ -189,7 +189,7 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
         for branch in krusty::ir::selected_values(&exprs[tail as usize]) {
             merge_tails(exprs, repr_ctx, branch, &mut branches);
         }
-        if one_value_class(exprs, repr_ctx, &branches) {
+        if one_value_class(repr_ctx, &branches) {
             out.push(tail);
         } else {
             out.append(&mut branches);
@@ -199,13 +199,15 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
 
 /// Whether `tails` merge on one value class's carrier: every one that completes with a value other
 /// than `null` is an unboxed value of the same class, and a `null` among them fits that carrier.
-fn one_value_class(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
-    let mut classes = tails
+fn one_value_class(repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
+    let completing = tails
         .iter()
-        .filter(|&&tail| {
-            !repr_ctx.operand_null_only(tail)
-                && !matches!(exprs[tail as usize], IrExpr::Throw { .. })
-        })
+        .copied()
+        .filter(|&tail| !repr_ctx.types.never_completes(tail))
+        .collect::<Vec<_>>();
+    let mut classes = completing
+        .iter()
+        .filter(|&&tail| !repr_ctx.operand_null_only(tail))
         .map(|&tail| match repr_ctx.repr(tail) {
             Repr::Unboxed(value_class) => Some(value_class),
             _ => None,
@@ -213,7 +215,9 @@ fn one_value_class(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -
     let Some(first) = classes.next() else {
         return true;
     };
-    let null_needs_box = tails.iter().any(|&tail| repr_ctx.operand_null_only(tail))
+    let null_needs_box = completing
+        .iter()
+        .any(|&tail| repr_ctx.operand_null_only(tail))
         && first.is_some_and(|value_class| super::nullable_is_boxed(value_class, repr_ctx.under));
     first.is_some() && !null_needs_box && classes.all(|class| class == first)
 }
@@ -222,6 +226,7 @@ fn one_value_class(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -
 /// branch (a safe call `x?.id` included) yields that carrier or `null`, the merge holds the carrier,
 /// so boxing a branch tail would only be unboxed again there. Like kotlinc, box the joined value
 /// once; a nullable `X?` keeps its `null` (`dup; ifnull`), a non-null `X` takes plain `box-impl`.
+/// A branch that never completes brings no value to the merge.
 /// A join realized on the box itself (`X?` over a primitive carrier), or one with any other branch,
 /// returns `None`: its branches are boxed individually.
 fn carrier_join_box(
@@ -245,6 +250,10 @@ fn carrier_join_box(
     merge_tails(exprs, repr_ctx, join, &mut tails);
     let mut nullable = false;
     for tail in tails {
+        // A branch that never completes brings no value to the merge.
+        if repr_ctx.types.never_completes(tail) {
+            continue;
+        }
         if repr_ctx.operand_null_only(tail) {
             nullable = true;
         } else if matches!(repr_ctx.repr(tail), Repr::Unboxed(tail_class) if tail_class == value_class)
