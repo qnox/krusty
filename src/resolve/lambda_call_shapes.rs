@@ -599,8 +599,20 @@ impl Checker<'_> {
         // expectation for this call, whichever caller asked. A destructuring parameter is ONE
         // written parameter: the parser gives it a single synthetic name and destructures it in the
         // body.
+        let postponed = provider_postponed_shape(
+            &candidate,
+            &semantic,
+            &binds,
+            bounded_formals,
+            argument_parameters,
+            &expectations,
+            &(0..args.len())
+                .map(|index| is_packed(index, argument_parameters[index]))
+                .collect::<Vec<_>>(),
+        );
         self.member_expectations_fit_written_lambdas(args, &expectations)
             .then_some(ProviderLambdaShape {
+                postponed,
                 expectations,
                 selected_parameters,
                 references,
@@ -2535,6 +2547,10 @@ pub(super) fn unfixed_parameter(
 
 /// The shape a provider member family gives a call's functional arguments.
 pub(super) struct ProviderLambdaShape {
+    /// The same shape as the candidate's open generic formals see it, so its lambdas are analysed
+    /// under the call's own inference variables: a lambda whose input another lambda's result
+    /// solves is checked once that result is known.
+    pub(super) postponed: Option<crate::symbol_resolver::LambdaCallShape>,
     pub(super) references: Option<super::lambda_expectation::MemberReferenceShape>,
     pub(super) expectations: Vec<Option<FunctionalArgumentExpectation>>,
     /// Per source argument, the selected candidate's parameter for a lambda literal, with the
@@ -2567,6 +2583,9 @@ pub(super) struct CallLambdaShaping {
     pub(super) extension: Option<crate::symbol_resolver::LambdaCallShape>,
     /// A semantic provider's, consulted only when nothing above answered.
     pub(super) provider: Option<Vec<Option<FunctionalArgumentExpectation>>>,
+    /// The provider candidate's shape over its open generic formals, beside
+    /// [`Self::provider`].
+    pub(super) provider_postponed: Option<crate::symbol_resolver::LambdaCallShape>,
     /// The parameters the provider's applicable candidate selects for the call's lambda literals,
     /// when no member or extension shaped the call. A lambda whose parameter is a bare type
     /// variable has no expectation above and is analysed as a standalone literal.
@@ -2671,8 +2690,12 @@ impl Checker<'_> {
         let provider_references = provider_candidate
             .as_mut()
             .and_then(|shape| shape.references.take());
-        let provider_shape =
+        let mut provider_shape =
             provider_candidate.filter(|shape| shape.expectations.iter().any(Option::is_some));
+        let provider_postponed = provider_shape
+            .as_mut()
+            .filter(|shape| shape.accepted)
+            .and_then(|shape| shape.postponed.take());
         let (provider, reported_against) = match provider_shape {
             Some(shape) if shape.accepted => (Some(shape.expectations), None),
             Some(shape) => (None, Some(shape.expectations)),
@@ -2756,6 +2779,8 @@ impl Checker<'_> {
         let provider_parameters = (module.is_none() && extension.is_none() && !extension_claimed)
             .then_some(provider_parameters)
             .flatten();
+        let provider_postponed =
+            provider_postponed.filter(|_| provider.is_some() && extension.is_none());
         let references = module
             .as_mut()
             .and_then(|module| module.references.take())
@@ -2771,9 +2796,93 @@ impl Checker<'_> {
             module,
             extension,
             provider,
+            provider_postponed,
             provider_parameters,
         }
     }
+}
+
+/// The provider candidate's lambda shape over the generic formals its bindings leave open, or
+/// `None` for a candidate with none.
+fn provider_postponed_shape(
+    candidate: &crate::libraries::FunctionInfo,
+    semantic: &crate::libraries::GenericSig,
+    bindings: &crate::symbol_resolver::GSigBinds,
+    expected_only_formals: Vec<crate::types::TyParamName>,
+    argument_parameters: &[usize],
+    expectations: &[Option<FunctionalArgumentExpectation>],
+    packed: &[bool],
+) -> Option<crate::symbol_resolver::LambdaCallShape> {
+    let generic_formals = semantic
+        .formals
+        .iter()
+        .filter(|formal| !bindings.contains_key(formal.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    if generic_formals.is_empty() {
+        return None;
+    }
+    let declared = argument_parameters
+        .iter()
+        .zip(packed)
+        .map(|(&parameter, &packed)| {
+            semantic
+                .params
+                .get(parameter)
+                .map(|&declared| packed_vararg_element(declared, packed))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // Only a function-typed parameter is analysed this way; a SAM keeps its own expectation.
+    let expected_types = declared
+        .iter()
+        .map(|&declared| {
+            declared
+                .non_null()
+                .is_fun()
+                .then(|| crate::symbol_resolver::ty_subst_keep_unbound(declared, bindings))
+        })
+        .collect::<Vec<_>>();
+    let param_types = expected_types
+        .iter()
+        .map(|expected| match expected.map(|ty| ty.non_null().kind()) {
+            Some(TyKind::Fun(function)) => function.params.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let receivers = expected_types
+        .iter()
+        .map(|expected| match expected.map(|ty| ty.non_null().kind()) {
+            Some(TyKind::Fun(function)) if function.has_receiver => {
+                function.params.get(function.context_count).copied()
+            }
+            _ => None,
+        })
+        .collect();
+    let context_counts = expected_types
+        .iter()
+        .map(|expected| match expected.map(|ty| ty.non_null().kind()) {
+            Some(TyKind::Fun(function)) => function.context_count,
+            _ => 0,
+        })
+        .collect();
+    let inlined = expectations
+        .iter()
+        .map(|expectation| expectation.as_ref().is_some_and(|it| it.inlined))
+        .collect::<Vec<_>>();
+    Some(crate::symbol_resolver::LambdaCallShape {
+        generic_formals,
+        fixed_input_bindings: bindings.clone(),
+        argument_parameters: declared,
+        param_types: Some(param_types),
+        expected_types: Some(expected_types),
+        fixed_expected_types: None,
+        expected_only_formals,
+        bounded_results: None,
+        receivers: Some(receivers),
+        context_counts: Some(context_counts),
+        boxes_captures: Some(inlined.iter().map(|inlined| Some(!inlined)).collect()),
+        inline: candidate.flags.inline.can_inline(),
+    })
 }
 
 /// The shape's lambda inputs of the call's flexible formals as the flexible `T!` they are.

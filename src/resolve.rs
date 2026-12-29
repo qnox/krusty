@@ -8347,10 +8347,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .map(|argument| self.type_ref_ty(scope, argument))
                     .collect::<Vec<_>>();
-                // One decision for the whole call — see `Checker::call_lambda_shaping`. What this
-                // replaced was this path's own copy of that decision: a selected member, then a
-                // classpath member's expectations, then the two extension carriers, each gating the
-                // next by hand.
+                // One decision for the whole call, see `Checker::call_lambda_shaping`.
                 let shaping = self.call_lambda_shaping(
                     scope,
                     call,
@@ -8377,6 +8374,7 @@ impl<'a> Checker<'a> {
                     module: module_lambda_shape,
                     extension: ext_lambda_shape,
                     provider: provider_member_lambda_pts,
+                    provider_postponed,
                     provider_parameters,
                 } = shaping;
                 // When call syntax reads a property and invokes its value, select that invoke
@@ -8434,7 +8432,8 @@ impl<'a> Checker<'a> {
                         module_lambda_shape
                             .as_ref()
                             .and_then(|module| module.postponed.as_ref())
-                            .or(argument_lambda_shape),
+                            .or(argument_lambda_shape)
+                            .or(provider_postponed.as_ref()),
                         member_reference_shape.as_ref(),
                         call_fn_name.as_deref(),
                     );
