@@ -912,6 +912,39 @@ impl Emitter<'_> {
         Some(slot)
     }
 
+    /// An inlined body with statements that ends in a function value's invocation leaves the
+    /// erased result to the coercion over the body, so the cast follows the body and takes the
+    /// call's line.
+    fn emit_invocation_block_result(
+        &mut self,
+        block: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let IrExpr::Block {
+            stmts,
+            value: Some(result),
+        } = self.ir.expr(block)
+        else {
+            return None;
+        };
+        let result = *result;
+        if stmts.is_empty()
+            || !self.block_ends_in_invocation(block)
+            || !matches!(
+                self.erased_reference_result(result),
+                Some(super::operand_representation::ErasedResult::Invocation)
+            )
+        {
+            return None;
+        }
+        let inserted = self.erased_results.insert(result);
+        self.emit_value(block, code);
+        if inserted {
+            self.erased_results.remove(&result);
+        }
+        Some(Ty::obj("java/lang/Object"))
+    }
+
     /// A reference target's operand, as [`Self::emit_implicit_coercion_operand`] emits it.
     fn emit_implicit_coercion_reference_operand(
         &mut self,
@@ -928,6 +961,9 @@ impl Emitter<'_> {
             // A reference target materializes an erased result at its own type, so the result's
             // narrowing to the substituted type is not written first.
             let source = self.emit_consumed_operand(arg, code);
+            return (source, source);
+        }
+        if let Some(source) = self.emit_invocation_block_result(arg, code) {
             return (source, source);
         }
         if !self.is_elvis_safe_call_selector(arg) {
