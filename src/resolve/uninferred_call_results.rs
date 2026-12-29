@@ -208,7 +208,12 @@ impl Checker<'_> {
             }
             lambda_results += 1;
         }
+        // An anonymous function states its own result, which constrains the formal: it is no lambda
+        // for the unit coercion to take over.
         lambda_results > 0
+            && arguments
+                .iter()
+                .all(|argument| !self.file.anon_fun_ret.contains_key(&argument.0))
             && arguments
                 .iter()
                 .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
