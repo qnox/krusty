@@ -179,6 +179,9 @@ pub struct FieldSig {
     /// The deprecation the declaration states: Kotlin's `@Deprecated`, or a Java field's
     /// `Deprecated` attribute.
     pub deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
+    /// A nullable qualifier on the field read at kotlinc's `warn` level. Written by the
+    /// qualifier pass.
+    pub warns_nullable: bool,
     /// The classes of the field's declaration annotations other than the nullability qualifiers.
     pub annotations: Box<[crate::types::TypeName]>,
 }
@@ -1194,7 +1197,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
 
     let read_members = |r: &mut Reader| -> Result<Vec<RawMember>, ReadError> {
         let n = r.u2()?;
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity(usize::from(n));
         for _ in 0..n {
             let access = r.u2()?;
             let name = utf8(r.u2()?);
@@ -1240,6 +1243,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             signature: member.attributes.signature,
             nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
+            warns_nullable: false,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             annotations: member.attributes.annotations.identities.into_boxed_slice(),
         })

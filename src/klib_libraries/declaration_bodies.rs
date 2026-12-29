@@ -27,11 +27,16 @@ use crate::types::{type_name_child, TypeName};
 pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 mod body_facts;
+mod callee_reach;
 mod direct_member_slots;
+mod file_local_members;
 mod inheritance;
 mod js_external_members;
 mod signature_links;
+mod stable_property_getter;
 mod stock_only;
+
+pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
@@ -203,13 +208,6 @@ impl KlibBodyLibrary {
             is_wasm_js: false,
         }
     }
-}
-
-/// Exact origin of a serialized body call in the producer's dependency graph.
-pub(crate) enum KlibCalleeOrigin {
-    Exact(KlibDependencyCallable),
-    Missing,
-    Ambiguous,
 }
 
 /// Two library inputs claim one module identity, or duplicate one declaration inside it.
@@ -1065,7 +1063,7 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            let (arena, function) = trees.file_private_function(&signature)?;
+            let (arena, function) = trees.file_local_declared_function(&signature)?;
             return Some((trees, arena, function));
         }
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
@@ -1486,36 +1484,6 @@ impl KlibDeclarationBodies {
         found
     }
 
-    /// Whether `signature` is the getter of a property its class declares `val` with the default
-    /// accessor and no override, in `module` itself. kotlinc smart casts a read of such a property
-    /// after a `null` test, as it does a local `val`, because nothing can change what the getter
-    /// answers; a property another module declares, a `var`, a custom or delegated getter, and an
-    /// overridable property do not qualify.
-    pub(crate) fn module_stable_property_getter(
-        &self,
-        module: &str,
-        signature: &KlibIrSignature,
-    ) -> bool {
-        let Some((arena, class)) = self.module_class_declaring(module, signature) else {
-            return false;
-        };
-        class.members.iter().any(|member| {
-            let KlibIrMember::Property(property) = member else {
-                return false;
-            };
-            let Some(getter) = property.getter.map(|getter| arena.function(getter)) else {
-                return false;
-            };
-            getter.base.symbol.signature == *signature
-                && getter.base.origin == DEFAULT_PROPERTY_ACCESSOR
-                && getter.dispatch_receiver.is_some()
-                && crate::metadata::semantic::declaration_modality(getter.base.flags)
-                    == crate::metadata::semantic::KotlinModality::Final
-                && property.setter.is_none()
-                && property.backing_field.is_some()
-        })
-    }
-
     /// Whether the one public class `signature` serialized for `module` declares an enum's
     /// synthetic `entries` body.
     pub(crate) fn declares_synthetic_enum_entries(
@@ -1822,12 +1790,7 @@ impl KlibDeclarationBodies {
         arena
             .call_symbols_in_body(function)
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callee(&identity.module, &declaration))
             .collect()
     }
 
@@ -1861,8 +1824,7 @@ impl KlibDeclarationBodies {
         let mut supertypes = self
             .libraries
             .iter()
-            .flat_map(|library| library.local_classes())
-            .flat_map(|(arena, class)| public_supertypes(arena, class))
+            .flat_map(|library| library.local_class_supertypes())
             .collect::<Vec<_>>();
         // Stable across processes: ordered by the serialized identity, not by interning order.
         supertypes.sort_by(|left, right| {
@@ -2517,17 +2479,10 @@ fn public_supertypes<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
 ) -> impl Iterator<Item = &'a KlibPublicIdSignature> {
-    class.supertypes.iter().filter_map(|&supertype| {
-        let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
-            return None;
-        };
-        match &classifier.signature {
-            KlibIrSignature::Public(signature) if classifier.kind == KlibIrSymbolKind::Class => {
-                Some(signature)
-            }
-            _ => None,
-        }
-    })
+    class
+        .supertypes
+        .iter()
+        .filter_map(|&supertype| arena.public_class(supertype))
 }
 
 fn class_identity(signature: &KlibIrSignature) -> Option<TypeName> {
@@ -2654,6 +2609,7 @@ mod tests {
     mod inherited_implementations;
     mod metadata_class_inheritance;
     mod parameter_default_errors;
+    mod stable_property_getter;
 
     use super::*;
     use crate::metadata::id_signature::{

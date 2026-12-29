@@ -9,6 +9,7 @@ pub mod compilation_target;
 pub mod context_parameters;
 pub mod enhanced_nullability;
 pub mod features;
+pub mod file_digests;
 pub mod fx_hash;
 pub mod inline_parameter_modifier;
 pub mod kotlin_version;

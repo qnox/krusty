@@ -1061,20 +1061,22 @@ impl BuiltinsFile {
                 .into_iter()
                 .map(|m| {
                     let bounds = builtin_bounds(&m.formals, &class_bounds);
+                    let generic_sig = GenericSig {
+                        formals: m.formals.iter().map(|p| (&p.name).into()).collect(),
+                        formal_bounds: m
+                            .formals
+                            .iter()
+                            .map(|p| p.bounds.iter().map(|b| builtin_ty(b, &bounds)).collect())
+                            .collect(),
+                        receiver: None,
+                        params: m.params.iter().map(|p| builtin_ty(p, &bounds)).collect(),
+                        ret: builtin_ty(&m.ret, &bounds),
+                        return_policy: Default::default(),
+                    };
                     BuiltinMember {
                         name: m.name,
-                        generic_sig: GenericSig {
-                            formals: m.formals.iter().map(|p| (&p.name).into()).collect(),
-                            formal_bounds: m
-                                .formals
-                                .iter()
-                                .map(|p| p.bounds.iter().map(|b| builtin_ty(b, &bounds)).collect())
-                                .collect(),
-                            receiver: None,
-                            params: m.params.iter().map(|p| builtin_ty(p, &bounds)).collect(),
-                            ret: builtin_ty(&m.ret, &bounds),
-                            return_policy: Default::default(),
-                        },
+                        descriptor: builtin_descriptor(&generic_sig),
+                        generic_sig,
                         is_property: m.is_property,
                         is_var: m.is_var,
                         is_operator: m.is_operator,

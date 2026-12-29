@@ -12,12 +12,13 @@ use super::builder::{FnMeta, PropMeta, TypeAliasMeta};
 /// A package function's record, without any target signature.
 pub fn package_function(ir: &IrFile, declaration: &crate::ir::IrPackageFunction) -> FnMeta {
     let declared = ir.declared_parameters(declaration.function);
+    let has_physical_receiver = ir.extension_receiver_fns.contains(&declaration.function);
     let mut param_annotations = declared.annotations.clone();
-    if declaration.receiver.is_some() && declaration.context_count < param_annotations.len() {
+    if has_physical_receiver && declaration.context_count < param_annotations.len() {
         param_annotations.remove(declaration.context_count);
     }
     let mut no_infer_params = declared.no_infer.clone();
-    if declaration.receiver.is_some() && declaration.context_count < no_infer_params.len() {
+    if has_physical_receiver && declaration.context_count < no_infer_params.len() {
         no_infer_params.remove(declaration.context_count);
     }
     let context_parameter_kinds = ir
