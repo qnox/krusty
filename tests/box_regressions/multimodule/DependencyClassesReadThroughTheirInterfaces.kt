@@ -19,6 +19,15 @@ class Collected : CharSequence {
     }
 }
 
+// Its `subSequence` answers text no cut of its characters gives, so a read that skips it shows.
+class Marked(private val s: String) : CharSequence {
+    override val length: Int get() = s.length
+    override fun get(index: Int): Char = s[index]
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+        Marked("<" + s.substring(startIndex, endIndex) + ">")
+    override fun toString(): String = "Marked($s)"
+}
+
 class Version(val major: Int) : Comparable<Version> {
     override fun compareTo(other: Version): Int = major.compareTo(other.major)
 }
@@ -55,6 +64,18 @@ class Registry : AbstractMap<String, Int>() {
 fun text(value: CharSequence): String =
     "empty=" + value.isEmpty() + " length=" + value.length + " first=" + value[0] + " sub=" + value.subSequence(0, 2) + " all=" + value
 
+class Local(private val s: String) : CharSequence {
+    override val length: Int get() = s.length
+    override fun get(index: Int): Char = s[index]
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+        Local("[" + s.substring(startIndex, endIndex) + "]")
+    override fun toString(): String = "Local($s)"
+}
+
+fun cuts(value: CharSequence): String =
+    "" + value.subSequence(0, 2) + " " + value.drop(3) + " " + value.take(3) + " " + value.trim() +
+        " " + value.substring(1..3) + " " + value.removePrefix("h")
+
 fun order(left: Comparable<Version>, right: Version): Int = left.compareTo(right)
 
 fun drain(iterator: Iterator<Int>): Int {
@@ -82,6 +103,16 @@ fun box(): String {
     collected.add('i')
     val read = text(collected)
     if (read != "empty=false length=2 first=H sub=Hi all=Hi") return "FAIL: CharSequence: $read"
+    val runtime = cuts(StringBuilder(" hi "))
+    if (runtime != " h    hi hi hi   hi ") return "FAIL: StringBuilder: $runtime"
+    val marked = cuts(Marked("hello"))
+    if (marked != "Marked(<he>) Marked(<lo>) Marked(<hel>) Marked(<hello>) Marked(<ell>) Marked(<ello>)") {
+        return "FAIL: Marked: $marked"
+    }
+    val local = cuts(Local("hello"))
+    if (local != "Local([he]) Local([lo]) Local([hel]) Local([hello]) Local([ell]) Local([ello])") {
+        return "FAIL: Local: $local"
+    }
     if (order(Version(1), Version(2)) >= 0) return "FAIL: Comparable"
     if (drain(Countdown(3)) != 6) return "FAIL: Iterator"
     if (total(Bag(4)) != 10) return "FAIL: Iterable"

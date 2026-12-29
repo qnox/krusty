@@ -936,6 +936,9 @@ KRef kt_string_plus(KRef a, KRef b);
 /* `String.length` — a count of UTF-16 CODE UNITS, which a UTF-8 string does not store. */
 kt_int kt_string_length(KRef self);
 
+/* Whether this is the runtime's own string or builder. */
+kt_boolean kt_has_text_storage(KRef object);
+
 /* Whether the runtime can index this text through its storage or an installed thunk. */
 kt_boolean kt_has_text_index(KRef object);
 

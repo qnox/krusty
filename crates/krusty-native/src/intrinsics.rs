@@ -1481,12 +1481,10 @@ pub(super) fn scalar_member(
             ("get" | "charAt", [Ty::Int]) if !owner.classifier_matches("kotlin/String") => {
                 return Some(("kt_string_get", vec![reference, Ty::Int], Ty::Char));
             }
-            // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
-            // result, which the call site already knows.
-            ("subSequence", [Ty::Int, Ty::Int])
-                if owner.classifier_matches("kotlin/String")
-                    || owner.classifier_matches("kotlin/CharSequence") =>
-            {
+            // `s.subSequence(a, b)` of a `String` is `s.substring(a, b)`; the return type only says
+            // less about the result. A `CharSequence`'s is a member of whatever object stands
+            // behind it, and is dispatched.
+            ("subSequence", [Ty::Int, Ty::Int]) if owner.classifier_matches("kotlin/String") => {
                 return Some((
                     "kt_string_substring",
                     vec![reference, Ty::Int, Ty::Int],

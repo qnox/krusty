@@ -409,14 +409,19 @@ kt_int kt_string_length(KRef self) {
     return units;
 }
 
-/* A string or builder has built-in text storage. An emitted class may install a thunk. */
-kt_boolean kt_has_text_index(KRef object) {
+/* A string or builder has built-in text storage. */
+kt_boolean kt_has_text_storage(KRef object) {
     if (object == NULL) {
         return false;
     }
     const KType *type = object->header.type;
-    return type == &kt_type_string || type == &kt_type_string_builder
-           || KT_WALK(type, walk_char_at) != NULL;
+    return type == &kt_type_string || type == &kt_type_string_builder;
+}
+
+/* Built-in storage, or the thunk an emitted class may install. */
+kt_boolean kt_has_text_index(KRef object) {
+    return kt_has_text_storage(object)
+           || (object != NULL && KT_WALK(object->header.type, walk_char_at) != NULL);
 }
 
 /* `s[index]` — the UTF-16 code unit at `index`.
@@ -839,14 +844,6 @@ static KRef kt_string_cut(KRef self, kt_int from, kt_boolean from_split, kt_int 
    before it reads the answer, and a slice cut from bounds that were refused would be text of
    negative length. */
 KRef kt_string_substring(KRef self, kt_int start, kt_int end) {
-    /* A `CharSequence` the program or a library implements holds no bytes: its text is read as the
-       answers of its own `length` and `get`. */
-    if (self != NULL && KT_WALK(self->header.type, walk_length) != NULL) {
-        self = kt_string_builder_with_text(self);
-        if (self == NULL) {
-            return NULL;
-        }
-    }
     /* Kotlin/Native's type, as `kt_text_index_out_of_bounds` has it, and the JVM's wording,
        `Range [-1, 2) out of bounds for length 3`. */
     kt_int length = kt_string_length(self);

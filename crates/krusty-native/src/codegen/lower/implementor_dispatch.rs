@@ -641,9 +641,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 },
             }]);
         }
-        // `CharSequence.subSequence` cuts that same text: a string, a builder, or an object read
-        // through its walk thunk. The runtime answers a `String`, which is the declared
-        // `CharSequence`.
+        // `CharSequence.subSequence` of a string or a builder is the runtime's cut, a `String`,
+        // which is the declared `CharSequence`. Every other object runs its own member.
         if signature.name == "subSequence"
             && signature.params == [Ty::Int, Ty::Int]
             && signature
@@ -652,7 +651,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .is_some_and(|owner| owner == krusty::types::type_name("kotlin/CharSequence"))
         {
             return Ok(vec![RuntimeImplementation {
-                receiver: RuntimeReceiver::Predicate("kt_has_text_index"),
+                receiver: RuntimeReceiver::Predicate("kt_has_text_storage"),
                 call: RuntimeCall::Function {
                     symbol: "kt_string_substring",
                     parameters: vec![any(), Ty::Int, Ty::Int],
