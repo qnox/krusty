@@ -1763,9 +1763,12 @@ fn member_bridges(
     }];
 
     // A superclass specialized over its own type parameter may already publish the erased
-    // barrier as final (`final Object get(Object)` of `H<V> : HashMap<String, V>`).
+    // barrier as final (`final Object get(Object)` of `H<V> : HashMap<String, V>`). One whose own
+    // view of the member is already narrowed (`K<K1> : HashMap<K1, String>` returns `String`)
+    // leaves no erased slot for a subclass to guard, whether or not it wrote a bridge itself.
     let needs_erased_barrier = specification.policy.is_some()
         && member.method.descriptor != substituted_descriptor
+        && !narrowed_by_superclass(ir, classpath, facts, &member.method, specification)
         && !inherits_final(
             facts,
             classpath,
@@ -1856,6 +1859,39 @@ fn member_bridges(
             .collect(),
         before_ordinary: Vec::new(),
     }
+}
+
+/// Whether a superclass compiled in this session already sees the dependency member `method` under
+/// a descriptor other than the declared one, at its own type arguments.
+fn narrowed_by_superclass(
+    ir: &IrFile,
+    classpath: &Classpath,
+    facts: &SuperclassFacts<'_, '_>,
+    method: &InheritedMethod,
+    specification: &BridgeMember,
+) -> bool {
+    let Some(dependency) = facts.sources.last().map(|last| last.class.superclass) else {
+        return false;
+    };
+    facts.sources.iter().any(|source| {
+        let Some(applied) = applied_superclass(ir, source.class, dependency) else {
+            return false;
+        };
+        let chain = java_superclass_chain(classpath, applied);
+        let defaults = interface_chain(classpath, dependency_interface_seeds(&chain));
+        chain
+            .iter()
+            .chain(&defaults)
+            .find(|node| {
+                node.info.methods.iter().any(|declared| {
+                    declared.name == method.name && declared.descriptor == method.descriptor
+                })
+            })
+            .and_then(|node| substituted_method(method, &node.bindings, specification))
+            .is_some_and(|(parameters, result)| {
+                descriptor(&parameters, result) != method.descriptor
+            })
+    })
 }
 
 fn substituted_method(
