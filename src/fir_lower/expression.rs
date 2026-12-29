@@ -1942,6 +1942,10 @@ impl BodyLowering<'_> {
                             to.get(),
                         ))
                     } else {
+                        // What the check leaves is the value's non-null face, whatever flexible
+                        // type the consumer commits it to.
+                        self.ir
+                            .set_logical_type_if_absent(asserted, source_type.non_null());
                         asserted
                     }
                 }

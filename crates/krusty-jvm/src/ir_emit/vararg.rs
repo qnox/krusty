@@ -76,15 +76,7 @@ pub(super) fn emit(
     }
 
     let element_type = array_jvm_element(array_type);
-    // A sole spread of an array built for this argument is that array. Every other sole spread is
-    // `Arrays.copyOf(array, array.length)`, so the caller's array is not aliased.
-    if elements.len() == 1
-        && spreads[0]
-        && matches!(
-            ir.expr(elements[0]),
-            IrExpr::Vararg { .. } | IrExpr::NewArray { .. }
-        )
-    {
+    if is_kept_spread(ir, elements, spreads) {
         emitter.emit_value(elements[0], code);
         return;
     }
@@ -201,8 +193,8 @@ fn flatten_spread_inputs(
 
 /// kotlinc's `VarargLowering` does not copy an array literal spread into a vararg
 /// (`g(*arrayOf(a, b), c)`): the literal's elements join the enclosing array in place, under the
-/// enclosing vararg's line. An empty literal keeps its own array, which is all an empty
-/// `arrayOf()` and an `emptyArray()` have in common at this point.
+/// enclosing vararg's line, so an empty `arrayOf()` adds nothing. `emptyArray()` is no literal
+/// and stays a spread.
 fn flatten_spread_literals(
     ir: &IrFile,
     elements: &[u32],
@@ -217,7 +209,10 @@ fn flatten_spread_literals(
                 elements: literal,
                 spreads: literal_spreads,
                 ..
-            } if spread && !literal.is_empty() && literal.len() == literal_spreads.len() => {
+            } if spread
+                && (!literal.is_empty() || ir.factory_line(element).is_some())
+                && literal.len() == literal_spreads.len() =>
+            {
                 let literal_component = Some(array_jvm_element(array_type));
                 flatten_spread_literals(ir, literal, literal_spreads, literal_component, flat);
             }
@@ -280,12 +275,38 @@ pub(super) fn produces_erased_reference_spread(
     if !flat_spreads.iter().any(|&spread| spread) {
         return false;
     }
-    !(values.len() == 1
-        && flat_spreads[0]
-        && matches!(
-            ir.expr(values[0]),
-            IrExpr::Vararg { .. } | IrExpr::NewArray { .. }
-        ))
+    !is_kept_spread(ir, &values, &flat_spreads)
+}
+
+/// A sole spread of an array constructed for this argument is that array. Every other sole spread
+/// is `Arrays.copyOf(array, array.length)`, so the caller's array is not aliased; that includes
+/// `emptyArray()`, which kotlinc's `VarargLowering` does not count as a construction.
+fn is_kept_spread(ir: &IrFile, elements: &[u32], spreads: &[bool]) -> bool {
+    elements.len() == 1 && spreads[0] && constructs_array(ir, elements[0])
+}
+
+/// Whether `expression` is an array constructor or `arrayOfNulls`: the allocation itself, or the
+/// block that allocates an array into a temporary, fills it in a loop that marks no line, and reads
+/// it back.
+fn constructs_array(ir: &IrFile, expression: u32) -> bool {
+    match ir.expr(expression) {
+        IrExpr::NewArray { .. } => true,
+        IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } => {
+            let IrExpr::GetValue(array) = ir.expr(*value) else {
+                return false;
+            };
+            stmts.last().is_some_and(|&fill| {
+                matches!(ir.expr(fill), IrExpr::While { .. }) && ir.is_positionless(fill)
+            }) && stmts.iter().any(|&statement| {
+                matches!(ir.expr(statement), IrExpr::Variable { index, init: Some(init), .. }
+                    if index == array && matches!(ir.expr(*init), IrExpr::NewArray { .. }))
+            })
+        }
+        _ => false,
+    }
 }
 
 fn emit_primitive_spread(
