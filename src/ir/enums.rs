@@ -48,3 +48,16 @@ pub struct IrEnumEntry {
     /// Synthesized anonymous subclass for an entry with a body.
     pub subclass: Option<TypeName>,
 }
+
+impl crate::ir::IrClass {
+    /// An enum class whose every entry has a body: each instance is an entry's own subclass, so no
+    /// object of the class itself is ever made.
+    pub fn is_instantiated_only_by_enum_entries(&self) -> bool {
+        self.superclass == crate::types::wk::kotlin_enum()
+            && !self.enum_entries.is_empty()
+            && self
+                .enum_entries
+                .iter()
+                .all(|entry| entry.subclass.is_some())
+    }
+}
