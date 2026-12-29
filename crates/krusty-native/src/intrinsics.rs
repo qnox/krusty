@@ -1483,7 +1483,10 @@ pub(super) fn scalar_member(
             }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.
-            ("subSequence", [Ty::Int, Ty::Int]) => {
+            ("subSequence", [Ty::Int, Ty::Int])
+                if owner.classifier_matches("kotlin/String")
+                    || owner.classifier_matches("kotlin/CharSequence") =>
+            {
                 return Some((
                     "kt_string_substring",
                     vec![reference, Ty::Int, Ty::Int],
@@ -1965,12 +1968,8 @@ pub(super) fn runtime_implementation(
 ) -> Option<(&'static str, Vec<Ty>, Ty)> {
     let owner = DeclarationOwner::classifier(class);
     let scalar = scalar_member(owner, signature.name, signature.params);
-    // A runtime function answering a reference serves any declared reference result: the builder's
-    // `subSequence` answers a `String` where the interface declares a `CharSequence`.
     if let Some(entry) = scalar.filter(|(_, _, result)| {
-        (*result == signature.ret || (result.is_reference() && signature.ret.is_reference()))
-            && signature.receiver.is_none()
-            && signature.context_count == 0
+        *result == signature.ret && signature.receiver.is_none() && signature.context_count == 0
     }) {
         return Some(entry);
     }
