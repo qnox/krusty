@@ -184,6 +184,7 @@ mod tests {
             bound_contexts: 0,
             field_capture_count: 0,
             capture_fields: Vec::new(),
+            capture_parameters: Vec::new(),
             arity: 1,
             is_suspend: false,
             declaration_suspend: false,

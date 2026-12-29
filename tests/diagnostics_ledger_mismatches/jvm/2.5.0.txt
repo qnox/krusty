@@ -2013,7 +2013,6 @@ compiler/testData/diagnostics/tests/extraCheckers/unused/localVariable.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/manyLocalVariables.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/valueIsNeverRead.kt
 compiler/testData/diagnostics/tests/fakeExpression.kt
-compiler/testData/diagnostics/tests/fakeRecursiveTypealias.kt
 compiler/testData/diagnostics/tests/falseAlwaysTrueIsCheck.kt
 compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues1.kt
 compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues1_error.kt
@@ -2111,9 +2110,7 @@ compiler/testData/diagnostics/tests/functionLiterals/return/IfWithoutElseWithExp
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnNoCoercionToUnit.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnSecondUnit.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnUnitAndDontCareType.kt
-compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnsWithExplicitReturnType.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66277.kt
-compiler/testData/diagnostics/tests/functionLiterals/return/kt66279.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66512.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66534.kt
 compiler/testData/diagnostics/tests/functionLiterals/underscopeParameters.kt
@@ -3649,7 +3646,6 @@ compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAna
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsInComplexModuleStructure.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsIncorrectExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsIncorrectNonExpect.kt
-compiler/testData/diagnostics/tests/multiplatform/hmpp/recursiveActualTypealiasExpansion_1.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/actualWithoutExpect.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/defaultParameters.kt
 compiler/testData/diagnostics/tests/multiplatform/hmppRefinement/doubleActuals.kt
@@ -4299,7 +4295,6 @@ compiler/testData/diagnostics/tests/resolve/constructorVsCompanion.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/annotatedFunctionType.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/annotatedTypeArgument.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/behaviorIfApplicabilityIsResolveWithError.kt
-compiler/testData/diagnostics/tests/resolve/dslMarker/dslMarkerWithTypealiasRecursion.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/insideTopLevelExtensionAnnotatedType.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/markersIntersection.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/properties.kt
@@ -4647,7 +4642,6 @@ compiler/testData/diagnostics/tests/smartCasts/kt2865.kt
 compiler/testData/diagnostics/tests/smartCasts/kt30826.kt
 compiler/testData/diagnostics/tests/smartCasts/kt3224.kt
 compiler/testData/diagnostics/tests/smartCasts/kt32358_2.kt
-compiler/testData/diagnostics/tests/smartCasts/kt39000.kt
 compiler/testData/diagnostics/tests/smartCasts/kt45814.kt
 compiler/testData/diagnostics/tests/smartCasts/kt50875.kt
 compiler/testData/diagnostics/tests/smartCasts/kt5455.kt
@@ -5604,7 +5598,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuilt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/operators.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/callableReference.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/complicatedTypes.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/outerYield.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendConflictsWithNoSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendExternalFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/inline.kt

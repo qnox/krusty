@@ -21,12 +21,15 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod foreign_struct_calls;
 mod interop_type_of;
 mod ktype_arguments;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
 mod reference_identity;
+mod struct_abi;
+mod target_call_rewrites;
 
 use reference_identity::ReferenceDeclaration;
 
@@ -272,7 +275,7 @@ impl Backend for CraneliftBackend {
             property_reference_values: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
-                realize: ktype_arguments::realize_target_calls,
+                realize: target_call_rewrites::realize_target_calls,
                 bound_objects: Some(interop_type_of::companions),
             }),
         })
@@ -314,6 +317,7 @@ impl Backend for CraneliftBackend {
             // only throws, so no unit emits it.
             || declaration.is_cvariable_type_of()
             || declaration.is_static_c_function()
+            || declaration.is_associated_object_lookup()
     }
 
     fn realizes_dependency_getter(
@@ -425,6 +429,9 @@ impl Backend for CraneliftBackend {
         }
         // An object a function only reads and writes through its fields becomes locals.
         file.ir.replace_allocations_by_fields();
+        // Every body now says which accesses it makes; record how each function uses its
+        // parameters for the lowering to read.
+        file.ir.compute_function_flows();
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();

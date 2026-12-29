@@ -893,6 +893,18 @@ impl Body {
         )
     }
 
+    /// The declarations of a destructuring declaration: a composite serialized with the
+    /// `DESTRUCTURING_DECLARATION` origin, as older compilers wrote it.
+    pub(super) fn destructuring(&mut self, statements: Vec<KlibIrStatement>) -> KlibIrExprId {
+        self.expr(
+            T::Unit,
+            KlibIrExprKind::Composite {
+                statements,
+                origin: Some("DESTRUCTURING_DECLARATION".to_owned()),
+            },
+        )
+    }
+
     /// `value` coerced to `Unit`, as a KLIB states a discarded value of another type.
     pub(super) fn coerced(&mut self, value: KlibIrExprId) -> KlibIrExprId {
         self.type_operator(KlibIrTypeOperator::ImplicitCoercionToUnit, value, T::Unit)

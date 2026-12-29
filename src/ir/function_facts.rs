@@ -24,6 +24,10 @@ pub struct IrVersionWrapper {
 
 #[derive(Clone, Debug, Default)]
 pub struct FunctionFacts {
+    /// A method a suspend function's machine class runs for itself, recorded where the machine is
+    /// built. The machine's code is all of such methods, so an analysis of what it does with a
+    /// parameter it stores reads exactly these bodies and never a spelling.
+    pub machine_method: bool,
     /// Source parameter names and, when present, default-value expressions.
     pub params: Option<FnParamInfo>,
     /// How SOURCE spelled a member's declared types — see [`crate::spelling`].
@@ -88,6 +92,10 @@ pub struct FunctionFacts {
     /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
     /// with the receiver ahead of the arguments.
     pub forwards_receiver: bool,
+    /// How the body uses each parameter, from `IrFile::compute_function_flows`. `None` reads as
+    /// unknown: a consumer then assumes every parameter escapes and is written. A copy of the function
+    /// does not inherit it: the copy's body may differ, so the pass runs again over it.
+    pub flow: Option<super::FunctionFlow>,
 }
 
 impl FunctionFacts {

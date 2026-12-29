@@ -248,11 +248,8 @@ impl Emitter<'_> {
         // A statement `Unit` lambda already closed on its brace `nop`; the inline body's line
         // still follows its locals, where that body discards the `Unit` result. A copied body's
         // terminal `Unit` that keeps its own mapped line has already written this `nop`.
-        let unit_wrote_body_line = emit_after_frame_close.is_some_and(|unit| {
-            self.has_retained_mapped_inline_unit_line(unit)
-                || (self.transformer_owns_method()
-                    && self.has_retained_inline_unit_without_line(unit))
-        });
+        let unit_wrote_body_line = emit_after_frame_close
+            .is_some_and(|unit| self.has_retained_mapped_inline_unit_line(unit));
         if !self.ir.callable_scopes.contains(&block)
             && !unit_wrote_body_line
             && !frame_closed_before_discard

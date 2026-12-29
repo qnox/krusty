@@ -458,9 +458,9 @@ mod tests {
         let mut lookup = PoolLookup::new(&writer.cp, &writer.bootstrap_methods);
         let bootstrap = Handle {
             kind: 6,
-            owner: "B".to_string(),
-            name: "bootstrap".to_string(),
-            desc: "()V".to_string(),
+            owner: "B".to_string().into(),
+            name: "bootstrap".to_string().into(),
+            desc: "()V".to_string().into(),
             interface: false,
         };
         assert_eq!(lookup.invoke_dynamic("run", "()V", &bootstrap, &[]), 0);
