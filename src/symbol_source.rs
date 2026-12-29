@@ -342,10 +342,22 @@ pub trait SymbolSource {
     /// Core projection of the classifier half of [`Self::symbols`]. Providers must not override this;
     /// they answer identity queries through [`Self::declared_classifier`].
     fn classifier(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
-        if let Some(target) = self.actualized_expect(internal) {
-            return self.classifier(target);
+        let mut current = internal;
+        let mut passed = Vec::new();
+        while let Some(target) = self.actualized_expect(current) {
+            // A recursive actual typealias names itself: there is no classifier to find.
+            if target == current {
+                return None;
+            }
+            // Actual typealiases of sibling fragments can name each other's `expect` class. A
+            // source that sees both keeps the declaration it asked about.
+            if passed.contains(&target) {
+                return self.declared_classifier(internal);
+            }
+            passed.push(current);
+            current = target;
         }
-        self.declared_classifier(internal)
+        self.declared_classifier(current)
     }
 
     /// The classifier declared at an already-resolved identity. A typealias occupies its source key
@@ -1212,6 +1224,34 @@ impl SymbolSource for CachedCompositeSource<'_> {
     }
 }
 
+/// A dependency declaration's own parameters and result, as the provider that assigned
+/// `identity` normalized them, or `None` when it cannot realize `identity`.
+pub(crate) fn realized_declaration_signature(
+    source: &dyn SymbolSource,
+    identity: crate::fir::ExternalCallableId,
+) -> Option<(Box<[Ty]>, Ty)> {
+    let realization = source.external_callable(identity)?;
+    let callable = &realization.callable;
+    let parameters = callable
+        .declared_params
+        .clone()
+        .or_else(|| {
+            callable.generic_sig.as_ref().map(|signature| {
+                if realization.kind == crate::libraries::ExternalCallableKind::Extension {
+                    signature.parameters_with_receiver(callable.context_count)
+                } else {
+                    signature.params.clone().into_boxed_slice()
+                }
+            })
+        })
+        .unwrap_or_else(|| callable.params.clone().into_boxed_slice());
+    let result = callable
+        .declared_ret
+        .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))
+        .unwrap_or(callable.ret);
+    Some((parameters, result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1394,6 +1434,7 @@ mod tests {
                     supertype_templates: vec![Ty::obj(&self.owner)],
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
+                    hidden_constructors: Vec::new(),
                     hidden_deprecated_callables: Default::default(),
                     declared_callables: declared_callables.into(),
                     declared_callable_order: Vec::new(),

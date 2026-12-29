@@ -50,7 +50,7 @@ fn collect_classes(root: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-fn stdlib_jar(runtime: &krusty_plugin_host::HostRuntime) -> PathBuf {
+pub(super) fn stdlib_jar(runtime: &krusty_plugin_host::HostRuntime) -> PathBuf {
     runtime
         .compiler_classpath
         .iter()
@@ -64,7 +64,7 @@ fn stdlib_jar(runtime: &krusty_plugin_host::HostRuntime) -> PathBuf {
         .clone()
 }
 
-fn write_jar_from_dir(dir: &Path, jar_path: &Path) {
+pub(super) fn write_jar_from_dir(dir: &Path, jar_path: &Path) {
     let file = std::fs::File::create(jar_path).expect("create jar");
     let mut zip = zip::ZipWriter::new(file);
     let options =
@@ -101,13 +101,13 @@ fn strip_plugin_host_provisioning_line(stderr: &str, version: &str) -> String {
     stderr.replacen(&provisioning, "", 1)
 }
 
-#[test]
-#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
-fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
+/// The `box()` result of `source`, whose facade is `class`, compiled by kotlinc and by the krusty
+/// CLI with power-assert over `require` and `powerassert.myAssert`, both asserted equal.
+fn assert_power_assert_box_matches_kotlinc(name: &str, source: &str, class: &str) {
     let (runtime, env) = support::runtime();
     let power_assert_jar = power_assert_support::power_assert(&env);
     let version = support::kotlin_version();
-    let root = temp_dir("power-assert");
+    let root = temp_dir(name);
     let kotlinc_out = root.join("kotlinc");
     let krusty_out = root.join("krusty");
     std::fs::create_dir_all(&kotlinc_out).unwrap();
@@ -120,7 +120,7 @@ fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
         &runtime,
         &[stdlib_jar(&runtime)],
         &kotlinc_out,
-        &[Path::new(power_assert_arithmetic_source_path())],
+        &[Path::new(source)],
         &[
             OsStr::new(&plugin_flag),
             OsStr::new("-P"),
@@ -131,7 +131,7 @@ fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
     );
     let expected = crate::common::run_box(
         &collect_classes(&kotlinc_out),
-        "powerassert.PowerAssertArithmeticKt",
+        class,
         &[stdlib_jar(&runtime)],
     )
     .expect("kotlinc PowerAssert box() result");
@@ -148,7 +148,7 @@ fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
             &stdlib_jar(&runtime).display().to_string(),
             "-d",
             &krusty_out.display().to_string(),
-            power_assert_arithmetic_source_path(),
+            source,
         ])
         .output()
         .expect("run krusty CLI");
@@ -161,11 +161,37 @@ fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
     );
     let actual = crate::common::run_box(
         &collect_classes(&krusty_out),
-        "powerassert.PowerAssertArithmeticKt",
+        class,
         &[stdlib_jar(&runtime)],
     )
     .expect("krusty CLI PowerAssert box() result");
     assert_eq!(actual, expected);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
+    assert_power_assert_box_matches_kotlinc(
+        "power-assert",
+        power_assert_arithmetic_source_path(),
+        "powerassert.PowerAssertArithmeticKt",
+    );
+}
+
+/// The module IR carries the file's properties to the plugin, and their initializers still run.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn krusty_cli_runs_power_assert_over_a_file_with_properties_as_kotlinc_does() {
+    let source = format!(
+        "{}{}",
+        krusty::toolchain::checkout_root(),
+        "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertProperties.kt"
+    );
+    assert_power_assert_box_matches_kotlinc(
+        "power-assert-properties",
+        &source,
+        "powerassert.PowerAssertPropertiesKt",
+    );
 }
 
 #[test]
@@ -346,13 +372,14 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.name.FqName
 
 private val OPEN = DeclarationPredicate.create { annotated(FqName("demo.Open")) }
+private val OVERRIDING = DeclarationPredicate.create { annotated(FqName("demo.Overriding")) }
 
 private fun open(status: FirDeclarationStatus) =
     FirDeclarationStatusImpl(status.visibility, Modality.OPEN).apply { isOverride = status.isOverride }
 
 class Opening(session: FirSession) : FirStatusTransformerExtension(session) {
     override fun FirDeclarationPredicateRegistrar.registerPredicates() {
-        register(OPEN)
+        register(OPEN, OVERRIDING)
     }
 
     // A member asks through its class, which the transformer is given.
@@ -372,8 +399,12 @@ class Opening(session: FirSession) : FirStatusTransformerExtension(session) {
         function: FirNamedFunction,
         containingClass: FirClassLikeSymbol<*>?,
         isLocal: Boolean,
-    ): FirDeclarationStatus =
-        if (session.predicateBasedProvider.matches(OPEN, function)) open(status) else status
+    ): FirDeclarationStatus = when {
+        session.predicateBasedProvider.matches(OPEN, function) -> open(status)
+        session.predicateBasedProvider.matches(OVERRIDING, function) ->
+            FirDeclarationStatusImpl(status.visibility, status.modality).apply { isOverride = true }
+        else -> status
+    }
 
     override fun transformStatus(
         status: FirDeclarationStatus,
@@ -403,6 +434,11 @@ class OpeningRegistrar : CompilerPluginRegistrar() {
 const OPENED_SOURCE: &str = r#"package demo
 
 annotation class Open
+annotation class Overriding
+
+interface Suffixed {
+    fun suffix(): String
+}
 
 @Open
 class Service {
@@ -417,11 +453,52 @@ class Child : Service() {
     override val name: String get() = "K"
 }
 
+enum class Mode : Suffixed {
+    On {
+        override fun suffix(): String = ""
+    }
+}
+
+/** Local classes: kotlinc matches a predicate on the class and not on its members. */
+fun local(): String {
+    @Open
+    class Base {
+        @Overriding
+        fun unmatched(): String = ""
+    }
+    class Derived : Base()
+    val anonymous = object : Suffixed {
+        override fun suffix(): String = ""
+    }
+    val entry: Suffixed = Mode.On
+    return Derived().unmatched() + anonymous.suffix() + entry.suffix()
+}
+
 fun box(): String {
     val service: Service = Child()
-    return service.run() + service.name
+    return service.run() + service.name + local()
 }
 "#;
+
+/// The plugin makes this function an `override` of nothing.
+const ORPHAN_SOURCE: &str = r#"package demo
+
+annotation class Overriding
+
+class Alone {
+    @Overriding
+    fun suffix(): String = ""
+}
+"#;
+
+/// The errors in `stderr`, each with its file named without the directory.
+fn errors(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| line.contains(": error: "))
+        .map(|line| line[line.rfind('/').map_or(0, |slash| slash + 1)..].to_string())
+        .collect()
+}
 
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
@@ -493,4 +570,31 @@ fn krusty_cli_applies_a_hosted_status_transformer_as_kotlinc_does() {
     };
     assert_eq!(run(&kotlinc_out), "OK");
     assert_eq!(run(&krusty_out), "OK");
+
+    let orphan = root.join("Orphan.kt");
+    std::fs::write(&orphan, ORPHAN_SOURCE).unwrap();
+    let kotlinc = support::kotlinc_output(
+        &runtime,
+        &[stdlib_jar(&runtime)],
+        &kotlinc_out,
+        &[&orphan],
+        &[OsStr::new(&plugin_flag)],
+    );
+    let krusty = Command::new(crate::common::krusty_binary())
+        .args([
+            &plugin_flag,
+            &format!("-Xkotlin-reference-version={version}"),
+            "-cp",
+            &stdlib_jar(&runtime).display().to_string(),
+            "-d",
+            &krusty_out.display().to_string(),
+            &orphan.display().to_string(),
+        ])
+        .output()
+        .expect("run krusty CLI with a status plugin");
+    assert_eq!(kotlinc.status.code(), Some(1));
+    assert_eq!(krusty.status.code(), Some(1));
+    let expected = ["Orphan.kt:7:9: error: 'suffix' overrides nothing."];
+    assert_eq!(errors(&kotlinc.stderr), expected);
+    assert_eq!(errors(&krusty.stderr), expected);
 }

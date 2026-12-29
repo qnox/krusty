@@ -40,6 +40,7 @@ pub(crate) mod module_descriptor;
 use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
 };
+mod ext_candidate_record;
 pub mod mapped_builtin_realizations;
 mod metadata_alignment;
 mod metadata_indexes;
@@ -52,6 +53,7 @@ mod process_caches;
 mod property_access;
 mod property_identity;
 mod stub_overlay;
+use ext_candidate_record::ExtCandidateRecord;
 pub(super) use stub_overlay::StubOverlayGuard;
 #[cfg(test)]
 mod alias_declaration_names_tests;
@@ -75,7 +77,6 @@ use self::method_body_cache::{
     global_entry_body_cache, global_entry_class_bodies_cache, BodyCache, ClassBodiesCache,
 };
 pub use self::process_caches::forget_entries;
-pub(in crate::jvm) use self::process_caches::track as track_process_cache;
 use self::process_caches::EntryCache;
 use self::property_access::*;
 use self::value_class_erasure::metadata_value_class_underlying;
@@ -602,43 +603,6 @@ impl ExtByName {
     }
 }
 
-#[derive(Clone, Debug)]
-struct ExtCandidateRecord {
-    owner: NameId,
-    name: String,
-    descriptor: String,
-    ret_desc: String,
-    signature: Option<String>,
-    public: bool,
-    paired_common: bool,
-}
-
-impl ExtCandidateRecord {
-    fn from_candidate(owner: NameId, cand: &ExtCandidate) -> Self {
-        ExtCandidateRecord {
-            owner,
-            name: cand.name.clone(),
-            descriptor: cand.descriptor.clone(),
-            ret_desc: cand.ret_desc.clone(),
-            signature: cand.signature.clone(),
-            public: cand.public,
-            paired_common: cand.paired_common,
-        }
-    }
-
-    fn render(&self, owner_names: &NameTree) -> ExtCandidate {
-        ExtCandidate {
-            owner: type_name_from(owner_names, self.owner),
-            name: self.name.clone(),
-            descriptor: self.descriptor.clone(),
-            ret_desc: self.ret_desc.clone(),
-            signature: self.signature.clone(),
-            public: self.public,
-            paired_common: self.paired_common,
-        }
-    }
-}
-
 /// Process-global memoization of the lazy ext index's REBUILT candidates (method name → grouped
 /// candidates), keyed by classpath and SHARED across worker threads. The rebuild (super-walk of a name's
 /// facades) then runs once per name for the whole process, not once per thread; grouping by receiver keeps
@@ -823,10 +787,13 @@ pub struct ExtCandidate {
     /// the bytecode inliner can splice it, but the resolver admits it only for inline-only selection,
     /// never as a callable (an `invokestatic` to a package-private method would `IllegalAccessError`).
     pub public: bool,
-    /// This physical callable comes from the JVM library paired with the selected common KLIB.
-    /// Only that pairing may actualize a common declaration identity; another jar with the same
-    /// owner or method shape remains unrelated.
-    pub(super) paired_common: bool,
+    /// This physical callable comes from the compiler's stdlib. Only its declarations are compiler
+    /// operations; another jar with the same owner or method shape remains unrelated.
+    pub(super) compiler_stdlib: bool,
+    /// The public multifile facade a non-public candidate's part names in its own Kotlin metadata
+    /// (`@Metadata.xs`), where kotlinc reflects the function. `None` for a public candidate, whose
+    /// owner is the facade already.
+    pub facade: Option<TypeName>,
 }
 
 /// ONE classpath entry's contribution to the extension/top-level-function index, built once per
@@ -1096,20 +1063,22 @@ impl BuiltinsFile {
                 .into_iter()
                 .map(|m| {
                     let bounds = builtin_bounds(&m.formals, &class_bounds);
+                    let generic_sig = GenericSig {
+                        formals: m.formals.iter().map(|p| (&p.name).into()).collect(),
+                        formal_bounds: m
+                            .formals
+                            .iter()
+                            .map(|p| p.bounds.iter().map(|b| builtin_ty(b, &bounds)).collect())
+                            .collect(),
+                        receiver: None,
+                        params: m.params.iter().map(|p| builtin_ty(p, &bounds)).collect(),
+                        ret: builtin_ty(&m.ret, &bounds),
+                        return_policy: Default::default(),
+                    };
                     BuiltinMember {
                         name: m.name,
-                        generic_sig: GenericSig {
-                            formals: m.formals.iter().map(|p| (&p.name).into()).collect(),
-                            formal_bounds: m
-                                .formals
-                                .iter()
-                                .map(|p| p.bounds.iter().map(|b| builtin_ty(b, &bounds)).collect())
-                                .collect(),
-                            receiver: None,
-                            params: m.params.iter().map(|p| builtin_ty(p, &bounds)).collect(),
-                            ret: builtin_ty(&m.ret, &bounds),
-                            return_policy: Default::default(),
-                        },
+                        descriptor: builtin_descriptor(&generic_sig),
+                        generic_sig,
                         is_property: m.is_property,
                         is_var: m.is_var,
                         is_operator: m.is_operator,
@@ -1372,11 +1341,11 @@ impl Classpath {
         self.common_expectation_klib.clone()
     }
 
-    /// Whether `internal` is supplied by the JVM stdlib entry whose sibling common KLIB was selected
-    /// for this classpath. This is dependency provenance, not an owner-name test: a copied or
-    /// shadowing jar cannot actualize identities from a different library's KLIB.
-    pub(super) fn common_metadata_owns(&self, internal: TypeName) -> bool {
-        let Some(expected) = self.paired_stdlib_entry() else {
+    /// Whether `internal` is supplied by the entry whose declarations are the compiler's stdlib.
+    /// This is dependency provenance, not an owner-name test: a copied or shadowing jar cannot
+    /// claim the compiler operations or common identities of the selected stdlib.
+    pub(super) fn compiler_stdlib_owns(&self, internal: TypeName) -> bool {
+        let Some(expected) = self.builtins_stdlib_entry() else {
             return false;
         };
         let physical = super::jvm_class_map::to_jvm_type_name(internal);
@@ -1392,11 +1361,11 @@ impl Classpath {
 
     /// Declaration evidence from the selected stdlib itself, independent of ordinary alias lookup
     /// priority. A shadowing dependency's same-named alias cannot change a compiler realization.
-    pub(super) fn paired_stdlib_type_alias_expansion(
+    pub(super) fn stdlib_type_alias_expansion(
         &self,
         identity: TypeName,
     ) -> Option<crate::libraries::AliasExpansion> {
-        let entry = self.paired_stdlib_entry()?;
+        let entry = self.builtins_stdlib_entry()?;
         let aliases = self.entry_package_types(entry, identity.namespace());
         if self.class_load_error.borrow().is_some() {
             return None;
@@ -1995,6 +1964,7 @@ impl Classpath {
     fn rebuild_ext_candidate_records(
         &self,
         owner: NameId,
+        owner_names: &NameTree,
         root: TypeName,
         name: &str,
     ) -> Vec<ExtCandidateRecord> {
@@ -2007,7 +1977,7 @@ impl Classpath {
         let mut visited = crate::fx_hash::HashSet::default();
         visited.insert(root);
         while let Some((current, ci)) = cur.take() {
-            let paired_common = self.common_metadata_owns(current);
+            let compiler_stdlib = self.compiler_stdlib_owns(current);
             for m in &ci.methods {
                 // Static methods of this name only — never `<init>`/`<clinit>` (the eager scan excluded
                 // `<`-prefixed names; a real call name never starts with `<`, so this only hardens the path).
@@ -2027,7 +1997,14 @@ impl Classpath {
                     ret_desc,
                     signature: m.signature.clone(),
                     public: root_public && m.is_public(),
-                    paired_common,
+                    compiler_stdlib,
+                    facade: if root_public && m.is_public() {
+                        None
+                    } else {
+                        ci.meta.multifile_facade.as_deref().map(|facade| {
+                            crate::types::insert_type_name_in(owner_names, type_name(facade))
+                        })
+                    },
                 });
             }
             cur = ci.super_class.and_then(|next| {
@@ -3084,7 +3061,7 @@ impl Classpath {
                 break;
             }
             let Some(ci) = self.find_name(cn) else { break };
-            let paired_common = self.common_metadata_owns(cn);
+            let compiler_stdlib = self.compiler_stdlib_owns(cn);
             for m in &ci.methods {
                 if !m.is_static() || m.name.starts_with('<') {
                     continue;
@@ -3106,7 +3083,12 @@ impl Classpath {
                     ret_desc,
                     signature: m.signature.clone(),
                     public,
-                    paired_common,
+                    compiler_stdlib,
+                    facade: if public {
+                        None
+                    } else {
+                        ci.meta.multifile_facade.as_deref().map(type_name)
+                    },
                 });
             }
             cur = ci.super_class;
@@ -3198,8 +3180,14 @@ impl Classpath {
                     }
                     let jvm_name = cand.name.clone();
                     let idx = m.candidates.len();
-                    m.candidates
-                        .push(ExtCandidateRecord::from_candidate(candidate_owner, cand));
+                    let candidate_facade = cand
+                        .facade
+                        .map(|facade| crate::types::insert_type_name_in(&m.owner_names, facade));
+                    m.candidates.push(ExtCandidateRecord::from_candidate(
+                        candidate_owner,
+                        candidate_facade,
+                        cand,
+                    ));
                     m.by_jvm.entry(jvm_name).or_default().push(idx);
                     m.by_source.entry(source).or_default().push(idx);
                 }
@@ -3349,7 +3337,12 @@ impl Classpath {
                     continue;
                 }
                 let owner = grouped.owner_names.insert_from(&p.owner_names, owner_id);
-                for cand in self.rebuild_ext_candidate_records(owner, root, method_name) {
+                for cand in self.rebuild_ext_candidate_records(
+                    owner,
+                    &grouped.owner_names,
+                    root,
+                    method_name,
+                ) {
                     let cand_idx = grouped.all.len();
                     if let Some(recv) = descriptor_parts(&cand.descriptor).and_then(|(fp, _)| fp) {
                         grouped.by_recv.entry(recv).or_default().push(cand_idx);
@@ -4153,7 +4146,8 @@ mod fq_tests {
             ret_desc: "Ljava/util/List;".to_string(),
             signature: None,
             public: true,
-            paired_common: false,
+            compiler_stdlib: false,
+            facade: None,
         };
 
         cached.all.push(record);
@@ -4181,7 +4175,8 @@ mod fq_tests {
             ret_desc: "I".to_string(),
             signature: None,
             public: true,
-            paired_common: false,
+            compiler_stdlib: false,
+            facade: None,
         });
         members
             .by_source

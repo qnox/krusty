@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod value_use;
+
 impl Parser<'_> {
     /// The source range of a `super` reference through its `<Type>` and `@label` qualifiers, as
     /// kotlinc's `KtSuperExpression` covers them. Every other name keeps its own token.
@@ -32,17 +34,15 @@ impl Parser<'_> {
     /// followed by a call-like token (`(`, `{`, `.`)? Used to distinguish `a<B>(c)` (generic call)
     /// from `a < b > c` (two comparisons). Returns true without advancing `self.i`.
     fn lookahead_is_type_args_call(&self) -> bool {
-        // After `>`, must be followed by `(`, `{`, `.`, or `::` to be a generic call / a callable
-        // reference on a generic type (`A<String>::foo` — the type arguments erase, so it references
-        // `A::foo`). Anything else means the `<` was a less-than operator.
+        // After `>`, must be followed by `(`, a trailing lambda (`{` or `label@{`), `.`, or `::` to
+        // be a generic call or a callable reference on a generic type (`A<String>::foo` — the type
+        // arguments erase, so it references `A::foo`). Anything else means the `<` was a less-than
+        // operator.
         self.lookahead_type_argument_list_end().is_some_and(|j| {
             matches!(
                 self.t.get(j).map(|t| t.kind),
-                Some(TokenKind::LParen)
-                    | Some(TokenKind::LBrace)
-                    | Some(TokenKind::Dot)
-                    | Some(TokenKind::ColonColon)
-            )
+                Some(TokenKind::LParen) | Some(TokenKind::Dot) | Some(TokenKind::ColonColon)
+            ) || self.at_lambda_or_labelled_lambda_at(j)
         })
     }
 
@@ -53,10 +53,10 @@ impl Parser<'_> {
         self.lookahead_type_argument_list_end().is_some_and(|j| {
             let continuation = self.t.get(j).map(|token| token.kind);
             self.newline_before_at(j)
+                || self.at_lambda_or_labelled_lambda_at(j)
                 || matches!(
                     continuation,
                     None | Some(TokenKind::LParen)
-                        | Some(TokenKind::LBrace)
                         | Some(TokenKind::Dot)
                         | Some(TokenKind::ColonColon)
                         | Some(TokenKind::Semicolon)
@@ -1262,14 +1262,18 @@ impl Parser<'_> {
                 self.file.add_expr(Expr::ULongLit(v), span)
             }
             TokenKind::DoubleLit => {
-                let v = self.text().parse::<f64>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(self.text())
+                    .parse::<f64>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::DoubleLit(v), span)
             }
             TokenKind::FloatLit => {
                 // strip the trailing `f`/`F` suffix
                 let t = self.text();
-                let v = t[..t.len() - 1].parse::<f32>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(&t[..t.len() - 1])
+                    .parse::<f32>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::FloatLit(v), span)
             }
@@ -1446,8 +1450,14 @@ impl Parser<'_> {
         let start = self.tok().span;
         self.bump(); // 'if'
         let cond = self.parse_parenthesized_condition();
-        self.skip_semicolons();
-        let then_branch = self.parse_branch(true);
+        // kotlinc's `parseIf`: the then-branch is missing at `else` or an explicit `;`
+        // (`if (c) else x`, `if (c);`).
+        let then_is_missing = self.at(TokenKind::KwElse) || self.at(TokenKind::Semicolon);
+        let then_branch = if then_is_missing {
+            self.empty_branch()
+        } else {
+            self.parse_branch(true)
+        };
         // optional else (may be on the next line)
         let save = self.i;
         self.skip_semicolons();
@@ -1466,8 +1476,12 @@ impl Parser<'_> {
             self.t.get(j).is_some_and(|t| t.kind == TokenKind::Arrow)
         };
         let else_branch = if !else_is_when_entry && self.eat(TokenKind::KwElse) {
-            self.skip_semicolons();
-            Some(self.parse_branch(true))
+            // A `;` right after `else` leaves the else-branch missing, as no `else` at all.
+            if self.at(TokenKind::Semicolon) {
+                None
+            } else {
+                Some(self.parse_branch(true))
+            }
         } else {
             self.i = save;
             None
@@ -1478,6 +1492,8 @@ impl Parser<'_> {
                 cond,
                 then_branch,
                 else_branch,
+                then_is_missing,
+                used_as_expression: true,
             },
             Span::new(start.lo, end.hi),
         )
@@ -1681,6 +1697,7 @@ impl Parser<'_> {
                 subject,
                 arms,
                 keyword_span: start,
+                used_as_expression: true,
             },
             span,
         );
@@ -1977,49 +1994,28 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether a top-level `->` (a lambda's parameter arrow) precedes the matching `}`, scanning from
-    /// token index `from`. Distinguishes a lambda `{ p -> … }` from a statement block. A lambda's
-    /// parameter list (everything before its arrow) is only names, `:`, commas, destructuring parens,
-    /// and parameter TYPES — never a `val`/`var`/`=`/statement keyword. Hitting one at depth 0 before
-    /// any arrow means the arrow belongs to a nested function TYPE inside a statement
-    /// (`{ val u: (Int) -> Unit = … }`), so this is a BLOCK, not a lambda.
-    pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
-        let mut j = from;
-        let mut depth = 0i32;
-        loop {
-            match self.t.get(j).map(|t| t.kind) {
-                None => return false,
-                Some(
-                    TokenKind::KwVal
-                    | TokenKind::KwVar
-                    | TokenKind::KwReturn
-                    | TokenKind::KwWhile
-                    | TokenKind::KwFor
-                    | TokenKind::KwDo
-                    | TokenKind::KwIf
-                    | TokenKind::KwWhen
-                    | TokenKind::KwClass
-                    | TokenKind::KwFun
-                    | TokenKind::KwPackage
-                    | TokenKind::Eq,
-                ) if depth == 0 => return false,
-                // An `object` expression (`{ object : () -> Unit { … } }`): `object` is a hard keyword,
-                // never a lambda parameter name, so a `->` reached inside its supertype/body belongs to a
-                // function-type supertype — the brace is a BLOCK, not a lambda.
-                Some(TokenKind::Ident) if depth == 0 && self.t[j].text(self.src) == "object" => {
-                    return false;
-                }
-                Some(TokenKind::Arrow) if depth == 0 => return true,
-                Some(TokenKind::RBrace) if depth == 0 => return false,
-                Some(TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace) => depth += 1,
-                Some(TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace) => depth -= 1,
-                _ => {}
-            }
-            j += 1;
-        }
+    /// The empty block standing for a control-structure branch kotlinc's parser leaves missing.
+    fn empty_branch(&mut self) -> ExprId {
+        let at = self.tok().span.lo;
+        self.file.add_expr(
+            Expr::Block {
+                stmts: Vec::new(),
+                trailing: None,
+            },
+            Span::new(at, at),
+        )
     }
 
     pub(super) fn parse_branch(&mut self, trailing_is_value: bool) -> ExprId {
+        let branch = self.parse_branch_value(trailing_is_value);
+        if !trailing_is_value {
+            // A loop body evaluates for effect.
+            self.mark_value_unused(branch);
+        }
+        branch
+    }
+
+    fn parse_branch_value(&mut self, trailing_is_value: bool) -> ExprId {
         if self.at(TokenKind::LBrace) {
             // A branch body `{ … }` is a BLOCK — unless it is a LAMBDA (`when (x) { … -> { _ -> body } }`
             // returning a function type), detected by a top-level `->` before the closing `}`.

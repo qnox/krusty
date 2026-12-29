@@ -192,7 +192,9 @@ impl BodyLowering<'_> {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
     }
@@ -253,6 +255,7 @@ impl BodyLowering<'_> {
                 scope,
                 container,
                 order,
+                added_member: None,
             },
         );
         let mut path = parent_path;

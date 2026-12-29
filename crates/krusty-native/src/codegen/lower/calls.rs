@@ -7,6 +7,7 @@
 mod c_calls;
 mod default_entries;
 mod dependency_exports;
+mod foreign_struct;
 
 use super::*;
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -232,7 +233,10 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, through, params, ret, &arguments)
+        match self.file.ir.class_id_by_name(owner) {
+            Some(class) => self.dispatch_in_class(class, object, through, params, ret, &arguments),
+            None => self.dispatch_through(object, through, params, ret, &arguments),
+        }
     }
 
     /// The slot the module plan gives `target` in the table of `owner`, a class of another file.
@@ -297,11 +301,15 @@ impl BodyLowering<'_, '_, '_> {
                 params,
                 ret,
                 dispatch_receiver_ty,
+                continuation,
             } if dispatch_receiver.is_none() => self.module_default_entry_call(
                 *provider,
                 *target,
-                *dispatch_receiver_ty,
-                params,
+                default_entries::DefaultEntryFrame {
+                    dispatch_receiver_ty: *dispatch_receiver_ty,
+                    params,
+                    continuation: *continuation,
+                },
                 *ret,
                 args,
             ),
@@ -789,13 +797,31 @@ impl BodyLowering<'_, '_, '_> {
                                     signature,
                                 )
                             {
-                                if let Some(realized) = self.implemented_member(
-                                    internal, *target, signature, receiver, args, *ret,
-                                ) {
+                                self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
+                                let realized = self.implemented_member(
+                                    internal,
+                                    *target,
+                                    signature,
+                                    super::lists::MemberOperands {
+                                        receiver,
+                                        args,
+                                        ret: *ret,
+                                    },
+                                    realization
+                                        .owner_is_interface
+                                        .then(|| realization.member_slot_identity())
+                                        .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
+                                        .map(|identity| (identity, params.as_slice())),
+                                );
+                                self.frame.iterator_site = false;
+                                if let Some(realized) = realized {
                                     return realized;
                                 }
                                 if let Some(realized) =
-                                    self.iteration_member(signature, receiver, args, *ret)
+                                    self.iteration_member(site, signature, receiver, args, *ret)
                                 {
                                     return realized;
                                 }
@@ -892,7 +918,7 @@ impl BodyLowering<'_, '_, '_> {
                             return realized;
                         }
                         if let Some(realized) =
-                            self.iteration_member(signature, receiver, args, *ret)
+                            self.iteration_member(site, signature, receiver, args, *ret)
                         {
                             return realized;
                         }
@@ -1366,6 +1392,7 @@ mod tests {
             singleton_extension_receiver: None,
             default_entry: None,
             dispatch_entry: None,
+            forwards_receiver: false,
         };
         assert_eq!(
             direct_dependency_export(Some(&export), Some(&export), &[])

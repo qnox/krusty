@@ -35,6 +35,28 @@ pub(super) fn member_sites(
             .enumerate()
             .map(|(slot, declaration)| (*declaration, slot))
             .collect::<crate::fx_hash::HashMap<_, _>>();
+        // A nested classifier is hoisted into `file.decls` under its owner's path, and an owed member
+        // can be one: it is named at the name it wrote.
+        for (slot, declaration) in file.decls.iter().enumerate() {
+            let Decl::Class(class) = file.decl(*declaration) else {
+                continue;
+            };
+            let (Some((owner_path, member)), Some(&nested)) =
+                (class.name.rsplit_once('.'), identities.get(slot))
+            else {
+                continue;
+            };
+            sites.insert(
+                nested,
+                MemberSite {
+                    file: source.raw(),
+                    name: class.name_span,
+                    owner: Some(owner_path.to_string()),
+                    package,
+                    member: member.to_string(),
+                },
+            );
+        }
         for expectation in &file.expect_decls {
             let Some(owner) = slots
                 .get(&expectation.declaration)

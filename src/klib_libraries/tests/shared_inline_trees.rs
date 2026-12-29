@@ -25,18 +25,24 @@ fn prepared_inline_trees_are_shared_per_generation() {
     let shared = SharedTrees::new(super::super::resident_budget::cache_budget());
     let first = shared
         .inline_declaration_trees(&archive)
-        .expect("decode the component");
+        .expect("open the component");
+    assert!(first.tree_count() > 1);
+    assert_eq!(
+        first.decoded_tree_count(),
+        0,
+        "a tree is decoded when something asks for it"
+    );
     let reopened = KlibArchive::open(&path).expect("reopen the Native stdlib");
     let again = shared
         .inline_declaration_trees(&reopened)
         .expect("the component again");
     assert!(Arc::ptr_eq(&first, &again));
 
-    let decoded = first
+    let declared = first
         .function_signatures()
         .filter(|signature| matches!(signature, KlibIrSignature::Public(_)))
         .count();
-    assert!(decoded > 1, "the component serializes inline functions");
+    assert!(declared > 1, "the component serializes inline functions");
     assert!(
         first
             .function_signatures()

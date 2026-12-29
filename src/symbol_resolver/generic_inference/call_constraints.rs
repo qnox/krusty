@@ -577,6 +577,15 @@ impl CallInferenceConstraints {
         if actual.mentions_error() {
             return false;
         }
+        // A variable of a nested call that nothing in that call fixes is solved by this call's
+        // parameter, so relating it to `name` constrains that nested variable, not `name`:
+        // `lc(S(), L())` for `lc(t: T, d: L<T>)` fixes `T` from `S()` alone.
+        if matches!(
+            actual.non_null().kind(),
+            TyKind::TyParam(nested, _) if crate::types::is_nested_result_type_variable(nested.as_str())
+        ) {
+            return false;
+        }
         let actual = inference_actual(actual);
         if matches!(actual.kind(), TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _) if actual_name == name)
         {
@@ -899,8 +908,12 @@ impl CallInferenceConstraints {
             // an unconstrained/default-nullable constructor variable must remain the caller's exact
             // parameter in its invariant result. This is a bound-proven reduction of the recorded
             // provenance, not a representation fallback; `R : Any` still requires the wrapper.
+            // An argument that fixes the formal exactly (`Box<T & Any>` at `Box<R>`) wrote the
+            // intersection itself, so there is nothing to reduce.
+            let fixed_invariantly = self.invariant_arguments.contains_key(formal.as_str());
             if let TyKind::DefinitelyNotNull(original) = current.kind() {
-                let original_fits = bounds.len() == declared_bounds.len()
+                let original_fits = !fixed_invariantly
+                    && bounds.len() == declared_bounds.len()
                     && bounds.iter().all(|bound| {
                         resolution_subtype(
                             source,
@@ -932,7 +945,6 @@ impl CallInferenceConstraints {
                     )
                 })
             };
-            let fixed_invariantly = self.invariant_arguments.contains_key(formal.as_str());
             if bounds.is_empty()
                 || (contributed_fits(current)
                     && lowers.iter().all(|(actual, _)| contributed_fits(*actual)))

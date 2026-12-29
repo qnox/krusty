@@ -121,6 +121,51 @@ pub(super) fn authenticate_dereference(
     Ok(Some(DirectCFunction::dereferenced(function)))
 }
 
+/// The constant address a top-level interop property's getter is, from the `@CCall.Direct` whose
+/// name is `#address`: the form cinterop writes for a macro that casts an integer to a pointer
+/// type (`SIG_IGN`). A property without that application has none.
+pub(super) fn authenticate_address(
+    package: &[String],
+    native_interop_library: bool,
+    declaration: &KotlinProperty,
+) -> Result<Option<DirectCFunction>, KlibLibraryError> {
+    let identity = type_name(CCALL_DIRECT);
+    let mut matches = declaration
+        .getter_modifiers
+        .annotation_applications
+        .iter()
+        .filter(|annotation| annotation.identity == identity);
+    let Some(annotation) = matches.next() else {
+        return Ok(None);
+    };
+    let Some(text) = exact_name(annotation).and_then(|name| name.strip_prefix('#')) else {
+        return Ok(None);
+    };
+    let fail = |detail: &str| unsignable(package, &declaration.name, detail);
+    let Ok(address) = text.parse::<i64>() else {
+        return Err(fail("`@CCall.Direct` names an address that is no integer"));
+    };
+    if matches.next().is_some() {
+        return Err(fail("duplicate `@CCall.Direct` applications"));
+    }
+    if !native_interop_library {
+        return Err(fail(
+            "`@CCall.Direct` is present outside a Native interop KLIB",
+        ));
+    }
+    if !declaration.getter_modifiers.is_external
+        || declaration.is_var
+        || declaration.receiver.is_some()
+        || declaration.context_count != 0
+        || declaration.is_static
+    {
+        return Err(fail(
+            "`@CCall.Direct` names an address for something other than a read-only top-level property",
+        ));
+    }
+    Ok(Some(DirectCFunction::address(address)))
+}
+
 /// The C variable a top-level interop property's getter reads, from the `@CGlobalAccess` cinterop
 /// writes for `extern T name`. A getter that returns the variable's address (`@CGlobalAccess.Pointer`,
 /// an aggregate or array global) is not a value read and has none.
