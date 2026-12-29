@@ -166,3 +166,69 @@ pub struct MemberStatus {
     pub modality: Option<Modality>,
     pub is_override: bool,
 }
+
+/// What a generated declaration's status sets besides visibility, modality and `override`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub companion: bool,
+    pub inner: bool,
+    pub data: bool,
+    pub value: bool,
+    /// A `fun interface`.
+    pub fun_interface: bool,
+    pub operator: bool,
+    pub infix: bool,
+    pub inline: bool,
+    pub suspend: bool,
+    pub const_val: bool,
+    pub lateinit: bool,
+}
+
+/// A callable a FIR declaration generator made. Its header's type is always present.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratedCallable {
+    pub header: MemberHeader,
+    pub modifiers: Modifiers,
+    /// The class of the plugin's declaration key, which marks what the declaration is generated for.
+    pub generated_by: String,
+}
+
+/// A classifier a FIR declaration generator made. Its name says what it is nested in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratedClass {
+    pub name: ClassName,
+    pub kind: ClassKind,
+    pub visibility: Visibility,
+    pub modality: Option<Modality>,
+    pub modifiers: Modifiers,
+    pub annotations: Vec<ClassName>,
+    pub type_parameters: Vec<TypeParameterHeader>,
+    pub captured_type_parameters: Vec<CapturedTypeParameter>,
+    pub supertypes: Vec<TypeIdentity>,
+    pub members: Vec<GeneratedCallable>,
+    /// As [`GeneratedCallable::generated_by`].
+    pub generated_by: String,
+}
+
+/// A callable generated into a class krusty sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratedMember {
+    pub owner: ClassName,
+    pub callable: GeneratedCallable,
+}
+
+/// A generated top-level callable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratedTopLevel {
+    pub package: String,
+    pub callable: GeneratedCallable,
+}
+
+/// Everything the FIR declaration generators added to a module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GeneratedDeclarations {
+    /// An outer class comes before those nested in it.
+    pub classes: Vec<GeneratedClass>,
+    pub members: Vec<GeneratedMember>,
+    pub callables: Vec<GeneratedTopLevel>,
+}

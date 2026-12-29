@@ -58,7 +58,6 @@ pub(super) fn emit(
     array: NewArray<'_>,
     elements: &[u32],
     spreads: &[bool],
-    built_spreads: &[bool],
     code: &mut CodeBuilder,
 ) {
     let array_type = array.ty;
@@ -69,21 +68,15 @@ pub(super) fn emit(
         return;
     }
     let ir = emitter.ir;
-    let flat = flatten_spread_inputs(ir, elements, spreads, built_spreads);
-    let sole_built = is_sole_built_spread(ir, &flat);
-    let values: Vec<u32> = flat.iter().map(|element| element.value).collect();
-    let spreads: Vec<bool> = flat.iter().map(|element| element.spread).collect();
-    let components: Vec<Option<Ty>> = flat.iter().map(|element| element.component).collect();
-    let (elements, spreads) = (values.as_slice(), spreads.as_slice());
+    let (elements, spreads, components) = flatten_spread_inputs(ir, elements, spreads);
+    let (elements, spreads) = (elements.as_slice(), spreads.as_slice());
     if !spreads.iter().any(|&spread| spread) {
         emit_packed_array(emitter, array, elements, &components, code);
         return;
     }
 
     let element_type = array_jvm_element(array_type);
-    // A sole spread of an array built for this argument is that array. Every other sole spread is
-    // `Arrays.copyOf(array, array.length)`, so the caller's array is not aliased.
-    if sole_built {
+    if is_kept_spread(ir, elements, spreads) {
         emitter.emit_value(elements[0], code);
         return;
     }
@@ -119,10 +112,18 @@ pub(super) fn emit(
         });
     if elements.len() == 1 && spreads[0] {
         if element_type.is_jvm_scalar() {
-            emit_primitive_copy(emitter, element_type, elements[0], temps.as_deref(), code);
+            emit_primitive_copy(
+                emitter,
+                array,
+                element_type,
+                elements[0],
+                temps.as_deref(),
+                code,
+            );
         } else {
             emit_reference_copy(
                 emitter,
+                array,
                 array_type,
                 elements[0],
                 temps.as_deref(),
@@ -168,8 +169,6 @@ struct FlatElement {
     /// adapted to that type, as the literal's own array would have stored it: an `Int` from
     /// `*arrayOf<Int>(1)` is boxed to `Integer` before it joins an `Object[]`.
     component: Option<Ty>,
-    /// The spread array is built by an array constructor where it is spread.
-    built: bool,
 }
 
 /// The elements of a reference vararg array, with the type each one is adapted to.
@@ -183,68 +182,44 @@ fn flatten_spread_inputs(
     ir: &IrFile,
     elements: &[u32],
     spreads: &[bool],
-    built_spreads: &[bool],
-) -> Vec<FlatElement> {
+) -> (Vec<u32>, Vec<bool>, Vec<Option<Ty>>) {
     let mut flat = Vec::with_capacity(elements.len());
-    flatten_spread_literals(ir, elements, spreads, built_spreads, None, &mut flat);
-    flat
-}
-
-/// Whether the vararg is one spread of an array built for it, which is passed on without a copy.
-fn is_sole_built_spread(ir: &IrFile, flat: &[FlatElement]) -> bool {
-    matches!(flat, [sole] if sole.spread && (sole.built || is_built_for_spread(ir, sole.value)))
-}
-
-/// Whether `expression` is an array kotlinc's `VarargLowering` sees built where it is spread on
-/// its own: an array literal or factory. An array constructor is recorded on the spread instead,
-/// and `emptyArray()` is an ordinary call there.
-fn is_built_for_spread(ir: &IrFile, expression: ExprId) -> bool {
-    match ir.expr(expression) {
-        IrExpr::Vararg { elements, .. } => {
-            !elements.is_empty()
-                || crate::line_numbers::is_offsetless_empty_factory_array(ir, expression)
-        }
-        IrExpr::NewArray { .. } => true,
-        _ => false,
-    }
+    flatten_spread_literals(ir, elements, spreads, None, &mut flat);
+    let values = flat.iter().map(|element| element.value).collect();
+    let flat_spreads = flat.iter().map(|element| element.spread).collect();
+    let components = flat.iter().map(|element| element.component).collect();
+    (values, flat_spreads, components)
 }
 
 /// kotlinc's `VarargLowering` does not copy an array literal spread into a vararg
 /// (`g(*arrayOf(a, b), c)`): the literal's elements join the enclosing array in place, under the
-/// enclosing vararg's line. An empty literal keeps its own array, which is all an empty
-/// `arrayOf()` and an `emptyArray()` have in common at this point.
+/// enclosing vararg's line, so an empty `arrayOf()` adds nothing. `emptyArray()` is no literal
+/// and stays a spread.
 fn flatten_spread_literals(
     ir: &IrFile,
     elements: &[u32],
     spreads: &[bool],
-    built_spreads: &[bool],
     component: Option<Ty>,
     flat: &mut Vec<FlatElement>,
 ) {
-    for (index, (&element, &spread)) in elements.iter().zip(spreads).enumerate() {
+    for (&element, &spread) in elements.iter().zip(spreads) {
         match ir.expr(element) {
             IrExpr::Vararg {
                 array_type,
                 elements: literal,
                 spreads: literal_spreads,
-                built_spreads: literal_built,
                 ..
-            } if spread && !literal.is_empty() && literal.len() == literal_spreads.len() => {
+            } if spread
+                && (!literal.is_empty() || ir.factory_line(element).is_some())
+                && literal.len() == literal_spreads.len() =>
+            {
                 let literal_component = Some(array_jvm_element(array_type));
-                flatten_spread_literals(
-                    ir,
-                    literal,
-                    literal_spreads,
-                    literal_built,
-                    literal_component,
-                    flat,
-                );
+                flatten_spread_literals(ir, literal, literal_spreads, literal_component, flat);
             }
             _ => flat.push(FlatElement {
                 value: element,
                 spread,
                 component,
-                built: built_spreads.get(index).copied().unwrap_or(false),
             }),
         }
     }
@@ -262,13 +237,14 @@ fn element_box_adapter(components: &[Option<Ty>], index: usize, element_type: Ty
 /// stack array.
 fn emit_reference_copy(
     emitter: &mut Emitter<'_>,
+    array: NewArray<'_>,
     array_type: &Ty,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
     narrow: bool,
     code: &mut CodeBuilder,
 ) {
-    place_array_and_length(emitter, element, temps, !narrow, code);
+    place_array_and_length(emitter, array, element, temps, !narrow, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -291,13 +267,46 @@ pub(super) fn produces_erased_reference_spread(
     array_type: &Ty,
     elements: &[u32],
     spreads: &[bool],
-    built_spreads: &[bool],
 ) -> bool {
     if spreads.len() != elements.len() || array_jvm_element(array_type).is_jvm_scalar() {
         return false;
     }
-    let flat = flatten_spread_inputs(ir, elements, spreads, built_spreads);
-    flat.iter().any(|element| element.spread) && !is_sole_built_spread(ir, &flat)
+    let (values, flat_spreads, _) = flatten_spread_inputs(ir, elements, spreads);
+    if !flat_spreads.iter().any(|&spread| spread) {
+        return false;
+    }
+    !is_kept_spread(ir, &values, &flat_spreads)
+}
+
+/// A sole spread of an array constructed for this argument is that array. Every other sole spread
+/// is `Arrays.copyOf(array, array.length)`, so the caller's array is not aliased; that includes
+/// `emptyArray()`, which kotlinc's `VarargLowering` does not count as a construction.
+fn is_kept_spread(ir: &IrFile, elements: &[u32], spreads: &[bool]) -> bool {
+    elements.len() == 1 && spreads[0] && constructs_array(ir, elements[0])
+}
+
+/// Whether `expression` is an array constructor or `arrayOfNulls`: the allocation itself, or the
+/// block that allocates an array into a temporary, fills it in a loop that marks no line, and reads
+/// it back.
+fn constructs_array(ir: &IrFile, expression: u32) -> bool {
+    match ir.expr(expression) {
+        IrExpr::NewArray { .. } => true,
+        IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } => {
+            let IrExpr::GetValue(array) = ir.expr(*value) else {
+                return false;
+            };
+            stmts.last().is_some_and(|&fill| {
+                matches!(ir.expr(fill), IrExpr::While { .. }) && ir.is_positionless(fill)
+            }) && stmts.iter().any(|&statement| {
+                matches!(ir.expr(statement), IrExpr::Variable { index, init: Some(init), .. }
+                    if index == array && matches!(ir.expr(*init), IrExpr::NewArray { .. }))
+            })
+        }
+        _ => false,
+    }
 }
 
 fn emit_primitive_spread(
@@ -360,6 +369,7 @@ fn emit_primitive_spread(
 /// any other producer is stored once and then loaded twice.
 fn emit_primitive_copy(
     emitter: &mut Emitter<'_>,
+    array: NewArray<'_>,
     element_type: Ty,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
@@ -371,7 +381,7 @@ fn emit_primitive_copy(
             .set_emit_error("primitive vararg spread has no platform copy".to_string());
         return;
     };
-    place_array_and_length(emitter, element, temps, false, code);
+    place_array_and_length(emitter, array, element, temps, false, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -413,8 +423,21 @@ fn is_nested_array_invoke_parameter(emitter: &Emitter<'_>, local: ExprId) -> boo
             })
 }
 
+/// The bytecode-inlined call that `element` narrows, when it is a coercion of one.
+fn narrowed_inlined_call(ir: &krusty::ir::IrFile, element: u32) -> Option<u32> {
+    match ir.expr(element) {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if crate::line_numbers::is_bytecode_inlined_call(ir, *arg) => Some(*arg),
+        _ => None,
+    }
+}
+
 fn place_array_and_length(
     emitter: &mut Emitter<'_>,
+    array: NewArray<'_>,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
     consumed_reference_copy: bool,
@@ -460,7 +483,15 @@ fn place_array_and_length(
     let ty = emitter.value_ty(element);
     let held = emitter.frame.enter_temp(TempRole::VarargArray, ty);
     let slot = held.slot();
+    let enclosing = std::mem::replace(
+        &mut emitter.operand_lines.array_temporary_initializer,
+        narrowed_inlined_call(emitter.ir, element),
+    );
     emitter.emit_value(element, code);
+    emitter.operand_lines.array_temporary_initializer = enclosing;
+    // The temporary is a variable declaration at the vararg's offsets: kotlinc marks its line at
+    // the store.
+    mark_array_line(emitter, array, code);
     store(ty, slot, code);
     let lease = emitter.lease_frame_temporary(held, ty);
     load(ty, slot, code);
@@ -716,7 +747,6 @@ mod tests {
             spreads: vec![false],
             elements: vec![element],
             spreads_read_when_filled: IrKlibChecks::default(),
-            built_spreads: Default::default(),
         });
         let returned = ir.add_expr(IrExpr::Return(Some(array)));
         ir.add_fun(IrFunction {

@@ -92,7 +92,6 @@ impl BodyLowering<'_> {
                             spreads: Vec::new(),
                             elements: Vec::new(),
                             spreads_read_when_filled: Default::default(),
-                            built_spreads: Default::default(),
                         }))
                     }
                     [FirAdaptedReferenceArgument::Value(source)] if nullable_factory => {
@@ -140,7 +139,6 @@ impl BodyLowering<'_> {
                             spreads: vec![false; elements.len()],
                             elements,
                             spreads_read_when_filled: Default::default(),
-                            built_spreads: Default::default(),
                         }))
                     }
                     _ => Err(FirLoweringFailure::UnsupportedIntrinsicCall),
@@ -167,7 +165,6 @@ impl BodyLowering<'_> {
                         spreads: Vec::new(),
                         elements: Vec::new(),
                         spreads_read_when_filled: Default::default(),
-                        built_spreads: Default::default(),
                     }))
                 }
             }
@@ -217,14 +214,7 @@ impl BodyLowering<'_> {
 fn whole_reference_array(ir: &mut crate::ir::IrFile, source: u32, array_type: Ty) -> ExprId {
     let value = ir.add_expr(IrExpr::GetValue(source));
     if ir.callable_reference_spreads_whole_vararg_input() {
-        super::checked_arguments::vararg_value(
-            ir,
-            array_type,
-            vec![value],
-            vec![true],
-            Vec::new(),
-            0,
-        )
+        super::checked_arguments::vararg_value(ir, array_type, vec![value], vec![true], 0)
     } else {
         value
     }

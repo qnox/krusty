@@ -135,7 +135,6 @@ impl<'a> TypeParameterSerializers<'a> {
             spreads: vec![false; elements.len()],
             elements,
             spreads_read_when_filled: Default::default(),
-            built_spreads: Default::default(),
         });
         let returned = ir.add_expr(IrExpr::Return(Some(array)));
         let body = ir.add_expr(IrExpr::Block {

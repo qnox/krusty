@@ -564,6 +564,23 @@ impl BodyLowering<'_> {
         })?;
         let boundary_defaults = defaults.clone();
         let boundary_parameters = parameter_types.clone();
+        // A dependency inline call stores an operand into the callee's own parameter, which a
+        // type parameter erases to its bound. The staging local of such an operand keeps that
+        // declared type too, so the call-site class is cast to only where the inlined body uses it.
+        if inline.can_inline() && defaults.is_empty() {
+            if let Some(declared) =
+                declared_parameters.filter(|declared| declared.len() == args.len())
+            {
+                for (&argument, declared) in args.iter().zip(declared.iter()) {
+                    let declared = declared.get();
+                    if declared.non_null().is_ty_param() {
+                        if let IrExpr::GetValue(slot) = *self.ir.expr(argument) {
+                            self.record_inlined_type_parameter_slot(&statements, slot, declared);
+                        }
+                    }
+                }
+            }
+        }
         // The external FIR target temporarily inserts a MEMBER EXTENSION receiver into its parameter
         // vector so every operand has one checked slot. It is still a receiver, not a source value
         // parameter, and Kotlin default-mask ordinals count only value parameters. Publish the
@@ -1487,7 +1504,6 @@ impl BodyLowering<'_> {
                     spreads,
                     elements,
                     spreads_read_when_filled: Default::default(),
-                    built_spreads: Default::default(),
                 }))
             }
             FirAnnotationDefaultValue::Annotation {
@@ -2293,14 +2309,12 @@ impl BodyLowering<'_> {
                     array_type,
                     elements,
                     spreads,
-                    built_spreads,
                     source_line,
                 } => Some(Some(super::checked_arguments::vararg_value(
                     self.ir,
                     array_type,
                     elements,
                     spreads,
-                    built_spreads,
                     source_line,
                 ))),
             })

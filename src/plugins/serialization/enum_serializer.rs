@@ -176,7 +176,6 @@ fn factory_call_with_names(
         spreads: vec![false; names.len()],
         elements: names,
         spreads_read_when_filled: Default::default(),
-        built_spreads: Default::default(),
     });
     // Other entry/class annotations are a separate retained-annotation materialization gap. Keep
     // their array slots explicit rather than fabricating values from source spellings.
@@ -195,7 +194,6 @@ fn factory_call_with_names(
         spreads: vec![false; entry_annotations.len()],
         elements: entry_annotations,
         spreads_read_when_filled: Default::default(),
-        built_spreads: Default::default(),
     });
     let class_annotations = ir.add_expr(IrExpr::Const(IrConst::Null));
     let runtime = SerializationRuntime::of(ir);

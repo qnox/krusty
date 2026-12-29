@@ -580,13 +580,10 @@ impl BodyLowering<'_, '_, '_> {
         // Each operand once, at whatever type it already has; every arm converts from there.
         let mut operands = Vec::with_capacity(args.len());
         for argument in args {
-            let Some(value) = self.expression(*argument)? else {
+            let Some(operand) = self.operand(*argument)? else {
                 return Ok(None);
             };
-            if self.terminated {
-                return Ok(None);
-            }
-            operands.push((value, self.physical_type(*argument)));
+            operands.push(operand);
         }
         let produced = self.dispatch_by_implementor_with(
             implementors,
@@ -1320,13 +1317,10 @@ impl BodyLowering<'_, '_, '_> {
         // from that to the one it wants. Evaluating per arm would run a side effect twice.
         let mut operands = Vec::with_capacity(args.len());
         for argument in args {
-            let Some(value) = self.expression(*argument)? else {
+            let Some(operand) = self.operand(*argument)? else {
                 return Ok(None);
             };
-            if self.terminated {
-                return Ok(None);
-            }
-            operands.push((value, self.physical_type(*argument)));
+            operands.push(operand);
         }
         let runtime_params: Vec<Ty> = carried.to_vec();
         let runtime_operands = operands.clone();
