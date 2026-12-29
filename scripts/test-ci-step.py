@@ -127,6 +127,11 @@ class Run(unittest.TestCase):
         self.assertEqual(self.step("sleep 20 &\necho started\n", timeout=15).stdout, "started\n")
         self.assertLess(time.monotonic() - started, 10)
 
+    def test_a_background_process_that_never_stops_writing_does_not_hold_the_step(self):
+        got = self.step("(while :; do echo progress; done) &\nsleep 0.3\necho last\nexit 3\n", timeout=15)
+        self.assertEqual(got.returncode, 3)
+        self.assertIn("last\n", got.stdout)
+
     def test_output_written_through_dev_stderr_or_after_a_closed_stdout_is_kept(self):
         self.assertEqual(self.step("echo one\necho two > /dev/stderr\necho three\n").stdout, "one\ntwo\nthree\n")
         got = self.step("echo one\nexec >&- 2>&-\nsleep 0.3\nexit 7\n")

@@ -15,13 +15,16 @@ and one last line for the step itself:
 See docs/CI_ERRORS.md for the fields. The lines go to the log, not to a file or an artifact, because
 GitHub masks secrets only in logs. The complete output stays above them, unchanged.
 """
+import fcntl
 import json
 import os
 import re
 import select
 import signal
+import struct
 import subprocess
 import sys
+import termios
 
 PREFIX = "ci-error: "
 MAX_ERRORS = 20
@@ -186,21 +189,25 @@ def run(script):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda number, _: child.send_signal(number))
     pipe = child.stdout.fileno()
-    chunks, ended = [], False
-    while True:
-        # Once the shell has ended, everything it wrote is in the pipe: read on until it is empty.
-        ready, _, _ = select.select([pipe], [], [], 0 if ended else 0.1)
-        if ready:
-            chunk = os.read(pipe, 1 << 16)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            out.write(chunk)
-            out.flush()
-        elif ended:
-            break
-        else:
-            ended = child.poll() is not None
+    chunks = []
+
+    def copy(limit):
+        chunk = os.read(pipe, limit)
+        chunks.append(chunk)
+        out.write(chunk)
+        out.flush()
+        return len(chunk)
+
+    is_open = True
+    while child.poll() is None:
+        if not is_open:
+            child.wait()
+        elif select.select([pipe], [], [], 0.1)[0]:
+            is_open = copy(1 << 16) > 0
+    # All that the shell wrote is in the pipe now; a process it left behind may never stop adding.
+    left = struct.unpack("i", fcntl.ioctl(pipe, termios.FIONREAD, b"\0" * 4))[0]
+    while left > 0:
+        left -= copy(left)
     status = child.wait()
     if status > 0:
         text = b"".join(chunks)
