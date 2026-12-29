@@ -962,6 +962,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 value: None,
                 type_argument: true,
             });
+            ir.set_logical_type(class, Ty::obj_args("kotlin/reflect/KClass", &[element]));
             let serializer = emit_narrowed_argument(ir, *serializer);
             let class_name = type_name(super::runtime_bindings::REFERENCE_ARRAY_SERIALIZER);
             let runtime = super::runtime_bindings::SerializationRuntime::of(ir);

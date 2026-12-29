@@ -65,3 +65,11 @@ fun box(): String {\n\
 }\n";
     assert_eq!(both_compilers_box(MAIN, "reference_array_elements"), "OK");
 }
+
+/// The shared regression program, which every lane runs: the element's serializer is built over its
+/// class literal, which each target must be able to type.
+#[test]
+fn the_shared_reference_array_program_runs_on_the_jvm() {
+    const MAIN: &str = include_str!("box_regressions/serialization/referenceArrayElement.kt");
+    assert_eq!(both_compilers_box(MAIN, "reference_array_element"), "OK");
+}
