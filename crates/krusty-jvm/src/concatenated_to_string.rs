@@ -5,31 +5,43 @@
 //! On the JVM, kotlinc runs this after `JvmInlineClassLowering`, so a value-class `toString()`
 //! has already become a static `toString-impl` call and keeps its call. This pass runs after the
 //! value-class pass for the same reason; a static call has no dispatch receiver and is left alone.
+//!
+//! One `toString()` call stays: the receiver of a `+` whose result is a platform `String!`, a Java
+//! method's. kotlinc wraps such a receiver in an implicit not-null cast, which its flattening does
+//! not look through. An appended value is `Any?` and takes no cast.
 
 use krusty::backend::class_tables::{any_member_of_declaration, AnyMember};
 use krusty::backend::CheckedBackendCallables;
 use krusty::fir::{CallableId, ResolvedFunctionOverrideTarget};
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrVirtualTarget};
+use krusty::ir::{
+    Callee, ExprId, FunId, IrConcatForm, IrConcatStep, IrExpr, IrFile, IrVirtualTarget,
+};
 use krusty::types::{wk, Ty, TypeName};
 
 pub(crate) fn flatten_to_string_operands(ir: &mut IrFile, callables: &CheckedBackendCallables) {
     let calls = AnyToStringCalls::new(ir);
     let mut rewrites = Vec::new();
     for (index, expression) in ir.exprs.iter().enumerate() {
-        let IrExpr::StringConcat(parts, ..) = expression else {
+        let IrExpr::StringConcat(parts, form) = expression else {
             continue;
         };
-        if !parts
-            .iter()
-            .any(|&part| calls.to_string_receiver(ir, callables, part).is_some())
-        {
+        let plus_receivers = plus_receiver_parts(form);
+        // The call `part` contributes its receiver in place of, unless it is kept.
+        let replaced = |part: ExprId| {
+            let kept = plus_receivers.iter().any(|&index| parts[index] == part)
+                && calls.returns_platform_type(ir, callables, part);
+            calls
+                .to_string_receiver(ir, callables, part)
+                .filter(|_| !kept)
+        };
+        if !parts.iter().any(|&part| replaced(part).is_some()) {
             continue;
         }
         let mut pending = parts.iter().rev().copied().collect::<Vec<_>>();
         let mut flattened = Vec::with_capacity(pending.len());
         while let Some(part) = pending.pop() {
-            match calls.to_string_receiver(ir, callables, part) {
+            match replaced(part) {
                 Some(receiver) => match ir.expr(receiver) {
                     // A concatenation receiver contributes its own parts, as kotlinc collects them.
                     IrExpr::StringConcat(inner, ..) => pending.extend(inner.iter().rev().copied()),
@@ -43,6 +55,36 @@ pub(crate) fn flatten_to_string_operands(ir: &mut IrFile, callables: &CheckedBac
     for (index, parts) in rewrites {
         ir.exprs[index] = IrExpr::StringConcat(parts, krusty::ir::IrConcatForm::Template);
     }
+}
+
+/// The indices of the parts that are the receiver of a `+` as the source wrote it.
+fn plus_receiver_parts(form: &IrConcatForm) -> Vec<usize> {
+    let IrConcatForm::Source(steps) = form else {
+        return Vec::new();
+    };
+    // Each value the steps so far produce: the part it is, when it is one.
+    let mut values = Vec::new();
+    let mut receivers = Vec::new();
+    for step in steps {
+        match step {
+            IrConcatStep::Part(index) => values.push(Some(*index as usize)),
+            IrConcatStep::Constant(_) => values.push(None),
+            IrConcatStep::Template(count) => {
+                values.truncate(values.len().saturating_sub(*count as usize));
+                values.push(None);
+            }
+            IrConcatStep::Plus { .. } => {
+                values.pop();
+                receivers.extend(values.pop().flatten());
+                values.push(None);
+            }
+            IrConcatStep::NullableToString { .. } => {
+                values.pop();
+                values.push(None);
+            }
+        }
+    }
+    receivers
 }
 
 /// Exact signature recognizer for virtual `kotlin/Any.toString(): String` and its overrides.
@@ -157,6 +199,37 @@ impl AnyToStringCalls {
             }
             _ => None,
         }
+    }
+
+    /// Whether the call `expression` results in a platform type, as the selected declaration
+    /// states it.
+    fn returns_platform_type(
+        &self,
+        ir: &IrFile,
+        callables: &CheckedBackendCallables,
+        expression: ExprId,
+    ) -> bool {
+        let result = match ir.expr(expression) {
+            IrExpr::Call { callee, .. } => match &**callee {
+                Callee::Virtual {
+                    target:
+                        Some(IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(
+                            external,
+                        ))),
+                    ..
+                } => callables.callable(*external).map(|fact| fact.ret),
+                Callee::Virtual {
+                    module_target: Some(module),
+                    ..
+                } => ir
+                    .referenced_module_callables
+                    .get(module)
+                    .map(|record| record.result),
+                _ => None,
+            },
+            _ => None,
+        };
+        result.is_some_and(|result| result.platform_lower_bound() != result)
     }
 
     fn module_is_any_to_string(
