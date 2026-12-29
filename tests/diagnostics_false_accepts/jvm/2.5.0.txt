@@ -1005,11 +1005,9 @@ compiler/testData/diagnostics/testsWithStdLib/comparingPlatformTypes.kt
 compiler/testData/diagnostics/testsWithStdLib/comparingTripleWithPair.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/initialization/exactlyOnce/valDefiniteInitialization.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/accessorsErrorsInK2.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/booleanComparisons.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/callInContractDescription.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/emptyContract.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/illegalConstructionInContractBlock.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/illegalEqualsCondition.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/recursiveContract.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/errors/unlabeledReceiver.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/fromSource/good/returnsImplies/safeCall.kt
