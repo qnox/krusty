@@ -112,6 +112,13 @@ pub(super) fn realize(
         .collect::<Vec<_>>();
     sites.sort_unstable_by_key(|(node, ..)| *node);
     let mut wrappers: HashMap<(TypeName, bool, usize), TypeName> = HashMap::default();
+    let replaced = sites
+        .iter()
+        .filter_map(|(node, ..)| match ir.expr(*node) {
+            IrExpr::Lambda { impl_fn, .. } => Some(*impl_fn),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     for (node, value, target, arity, public_inline, foreign_facade, source_line) in sites {
         let function_arity = wrapped_function_arity(ir, value, &target, arity);
         let wrapper = match foreign_facade {
@@ -186,7 +193,28 @@ pub(super) fn realize(
         ir.mark_positionless(node);
         ir.mark_positionless(construction);
     }
+    drop_replaced_forwarders(ir, &replaced);
     realizations
+}
+
+/// Remove from the program each forwarding method no conversion realizes anymore: a class took
+/// over its interface method, so it has no body to emit and no state machine.
+pub(super) fn drop_replaced_forwarders(ir: &mut IrFile, replaced: &[FunId]) {
+    if replaced.is_empty() {
+        return;
+    }
+    let mut forwarders = replaced
+        .iter()
+        .copied()
+        .collect::<krusty::fx_hash::HashSet<_>>();
+    for expression in &ir.exprs {
+        if let IrExpr::Lambda { impl_fn, .. } = expression {
+            forwarders.remove(impl_fn);
+        }
+    }
+    ir.suspend_funs
+        .retain(|function| !forwarders.contains(function));
+    ir.inline_only_fns.extend(forwarders);
 }
 
 fn wrapper_construction(

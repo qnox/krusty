@@ -340,6 +340,30 @@ size_t fwrite(const void *from, size_t size, size_t count, KFile *file) {
     return written / size;
 }
 
+/* `whence` of `fseek` that counts from where the caller is, which is behind the descriptor by what
+   the read buffer holds ahead of it. */
+#define KT_SEEK_CUR 1
+
+/* Where the caller is: the descriptor's offset less the bytes already read into the buffer but not
+   yet handed out. */
+long ftell(KFile *file) {
+    long at = lseek(file->fd, 0, KT_SEEK_CUR);
+    return at < 0 ? -1 : at - (long)(file->filled - file->at);
+}
+
+int fseek(KFile *file, long offset, int whence) {
+    if (whence == KT_SEEK_CUR) {
+        offset -= (long)(file->filled - file->at);
+    }
+    if (lseek(file->fd, offset, whence) < 0) {
+        return -1;
+    }
+    file->at = 0;
+    file->filled = 0;
+    file->end = false;
+    return 0;
+}
+
 int fputs(const char *text, KFile *file) {
     size_t length = 0;
     while (text[length] != '\0') {

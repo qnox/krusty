@@ -1237,6 +1237,44 @@ impl Emitter<'_> {
             .and_then(|parameters| parameters.get(parameter_index))
             .copied();
         self.adapt_physical_operand(source, semantic, destination_semantic, physical, code);
+        self.cast_asserted_array(expression, source, physical, code);
+    }
+
+    /// kotlinc casts an array its implicit not-null cast checked to the erasure of the parameter
+    /// receiving it (`T[]` is `Object[]`), although the verifier accepts the narrower array.
+    /// Every other widening to `Object` elements stays uncast.
+    pub(super) fn cast_asserted_array(
+        &mut self,
+        expression: krusty::ir::ExprId,
+        source: Ty,
+        physical: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        let mut asserted = expression;
+        while let krusty::ir::IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(asserted)
+        {
+            asserted = *arg;
+        }
+        let implicit = matches!(
+            self.ir.expr(asserted),
+            krusty::ir::IrExpr::NotNullAssert { check, .. } if check.is_implicit()
+        );
+        let (source, physical) = (ir_ty_to_jvm(&source), ir_ty_to_jvm(&physical));
+        if implicit
+            && is_array_widening_to_object_elements(
+                &type_descriptor(source),
+                &type_descriptor(physical),
+            )
+            && !krusty::jvm::names::same_type_descriptor(source, physical)
+        {
+            let class = krusty::jvm::names::instanceof_internal_name(physical);
+            let class = self.cw.class_ref(&class);
+            code.checkcast(class);
+        }
     }
 
     pub(super) fn adapt_physical_constructor_operand_for(
