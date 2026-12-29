@@ -40,6 +40,12 @@ impl Entry {
         }
     }
 
+    /// Whether `ir` would start this kind of program in a `suspend` function.
+    pub fn selects_suspend_function(self, ir: &crate::ir::IrFile) -> bool {
+        self.selected(ir)
+            .is_some_and(|(function, _)| ir.suspend_funs.contains(&function))
+    }
+
     /// How a diagnostic names this entry.
     pub fn declaration(self) -> &'static str {
         match self {

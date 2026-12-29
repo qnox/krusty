@@ -756,7 +756,7 @@ impl Backend for CraneliftBackend {
         );
         let program_entry = self.entry.for_module(file.module_name);
         if file.kind == krusty::backend::CheckedIrUnitKind::Source
-            && starts_suspended(program_entry, &file.ir)
+            && program_entry.is_some_and(|entry| entry.selects_suspend_function(&file.ir))
         {
             // kotlinc-native has no launcher that could start a coroutine for the program.
             diags.module_error("entry point can not be a suspend function.");
@@ -961,13 +961,6 @@ impl Backend for CraneliftBackend {
 /// Report a decline at the source span of the node it was declined at: in the file that node was
 /// written in, which an inlined body can make another file of the module. A decline no checked node
 /// claimed is a fact about the whole file and is reported at its start.
-/// Whether the program `ir` belongs to would start in a `suspend fun main`.
-fn starts_suspended(entry: Option<Entry>, ir: &krusty::ir::IrFile) -> bool {
-    entry
-        .and_then(|entry| entry.selected(ir))
-        .is_some_and(|(function, _)| ir.suspend_funs.contains(&function))
-}
-
 fn report_decline(declined: &lower::Unsupported, file: &CheckedIrFile<'_>, diags: &mut DiagSink) {
     let message = format!(
         "krusty: the native backend does not support {} yet",
