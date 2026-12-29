@@ -436,6 +436,9 @@ impl FileLowering<'_> {
                 BridgeEntry::Function(function) => {
                     super::object_entries::BridgeTarget::Function(function)
                 }
+                BridgeEntry::Interface(number) => {
+                    super::object_entries::BridgeTarget::Interface(number)
+                }
             },
             checks,
             &format!("bridge of `{}`", self.kotlin_name(class)),
@@ -710,6 +713,28 @@ impl FileLowering<'_> {
                         implemented.push((identity, DependencyImplementation::Interface(number)));
                         continue;
                     }
+                }
+                // A body an interface of another file declares, under carriers or checks its
+                // interface table entry does not have: the bridge forwards to that entry.
+                if let (None, Some(number)) = (implementation_function, interface_number) {
+                    implemented.push((
+                        identity,
+                        DependencyImplementation::Bridge {
+                            target: BridgeEntry::Interface(number),
+                            declared: carried_signature(
+                                &edge.declared_parameters,
+                                edge.declared_result,
+                                edge.suspend,
+                            ),
+                            implemented: carried_signature(
+                                &edge.implementation_parameters,
+                                edge.implementation_result,
+                                edge.suspend,
+                            ),
+                            checks,
+                        },
+                    ));
+                    continue;
                 }
                 let function = implementation_function.ok_or_else(|| {
                     declined!(

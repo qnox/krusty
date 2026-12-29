@@ -158,6 +158,9 @@ pub(crate) enum BridgeEntry {
     Slot(u32),
     /// A final method of the class that holds no slot.
     Function(krusty::ir::FunId),
+    /// The receiver's interface table, at this module-wide member number: a body an interface
+    /// of another file declares.
+    Interface(u32),
 }
 
 /// The symbols of the entry point boxing a value class's value and of the one reading it back,
