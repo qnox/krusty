@@ -261,6 +261,14 @@ impl Checker<'_> {
         }
     }
 
+    /// A `try` typed as the type it is expected to have still gives a variable assigned it the
+    /// type its branches join to: kotlinc converts each branch, and the flow fact stays the join's.
+    pub(super) fn record_widened_try_flow_type(&mut self, expression: ExprId, joined: Ty) {
+        self.unnarrowed_reads
+            .conditional_flow_types
+            .insert(expression, joined);
+    }
+
     /// The type a variable assigned `value` is smart cast to: the conditional's own flow type where
     /// [`Self::record_conditional_flow_type`] kept one, else `value`'s recorded type for `expected`.
     pub(super) fn recorded_assigned_value_type(
