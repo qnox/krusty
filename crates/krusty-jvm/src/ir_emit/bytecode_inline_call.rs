@@ -1660,35 +1660,10 @@ impl Emitter<'_> {
                 {
                     current = *inner;
                 }
-                IrExpr::Call {
-                    callee,
-                    dispatch_receiver: None,
-                    args,
-                } if matches!(callee.as_ref(), Callee::Static { name, .. } if name == "box-impl")
-                    && args.len() == 1
-                    && self.ir.source_line(current).is_none() =>
-                {
-                    current = args[0];
-                }
-                IrExpr::Call {
-                    callee,
-                    dispatch_receiver: Some(receiver),
-                    args,
-                } if matches!(callee.as_ref(), Callee::Virtual { name, .. } if name == "unbox-impl")
-                    && args.is_empty()
-                    && self.ir.source_line(current).is_none() =>
-                {
-                    match self.ir.expr(*receiver) {
-                        IrExpr::TypeOp {
-                            op: IrTypeOp::Cast,
-                            arg,
-                            ..
-                        } if self.ir.source_line(*receiver).is_none() => {
-                            current = *arg;
-                        }
-                        _ => return false,
-                    }
-                }
+                IrExpr::Call { .. } => match self.value_class_wrapper_operand(current) {
+                    Some(operand) => current = operand,
+                    None => return false,
+                },
                 IrExpr::Block {
                     stmts,
                     value: Some(when_id),

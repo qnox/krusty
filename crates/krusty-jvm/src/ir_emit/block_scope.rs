@@ -972,37 +972,6 @@ impl Emitter<'_> {
             && !self.machine_suspensions.contains_key(&value)
     }
 
-    /// An inlined `return this` (`also`, `apply`): the block's value reads a local this block
-    /// declared, and the block opened a spliced lambda frame. A read of an outer capture is the
-    /// lambda's own value and stays inside the frame.
-    fn spliced_lambda_result_read(&self, stmts: &[u32], value: u32) -> bool {
-        let IrExpr::GetValue(slot) = self.ir.expr(value) else {
-            return false;
-        };
-        let Some(marker_pos) = stmts.iter().position(|&statement| {
-            matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
-            )
-        }) else {
-            return false;
-        };
-        // Only temporaries declared ahead of the frame marker (such as `also`/`apply`'s saved
-        // receiver) are outer returned receivers; body locals declared after it stay inside.
-        stmts[..marker_pos].iter().any(|&statement| {
-            matches!(
-                self.ir.expr(statement),
-                IrExpr::Variable { index, .. } if *index == *slot
-            ) && !matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(
-                    krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
-                        | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
-                )
-            )
-        })
-    }
-
     /// Mark a spliced lambda's `}`. A same-file copy keeps the raw line unless a containing frame
     /// maps it. A class regenerated from the inline declaration files the caller as its second
     /// source, so the brace maps with the body; a raw caller line would keep a `nop` the sweep
