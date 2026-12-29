@@ -2515,7 +2515,6 @@ compiler/testData/diagnostics/tests/inference/kt63577.kt
 compiler/testData/diagnostics/tests/inference/kt68570.kt
 compiler/testData/diagnostics/tests/inference/kt79864.kt
 compiler/testData/diagnostics/tests/inference/lambdaInValInitializerWithAnonymousFunctions.kt
-compiler/testData/diagnostics/tests/inference/lambdasReturns.kt
 compiler/testData/diagnostics/tests/inference/lambdasReturnsShareCSFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/lambdasWithExplicitParametersViaReceivers.kt
 compiler/testData/diagnostics/tests/inference/lambdasWithExplicitParametersViaReceiversFeatureDisabled.kt
@@ -2557,7 +2556,6 @@ compiler/testData/diagnostics/tests/inference/pcla/csForks/postponingForksNecess
 compiler/testData/diagnostics/tests/inference/pcla/csForks/relatedToOuter.kt
 compiler/testData/diagnostics/tests/inference/pcla/csForks/relatedToOuterGreen.kt
 compiler/testData/diagnostics/tests/inference/pcla/csForks/simple.kt
-compiler/testData/diagnostics/tests/inference/pcla/elvisWithReturnInLastStatementOfLastLambda.kt
 compiler/testData/diagnostics/tests/inference/pcla/equalityChecksOnIntegerTypesProgressive.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/derivativeTypeVariables/ArgumentForSubtypeOfPCLALambdaTV.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/derivativeTypeVariables/ArgumentForSupertypeOfPCLALambdaTV.kt
@@ -5652,7 +5650,6 @@ compiler/testData/diagnostics/testsWithStdLib/experimental/wasExperimental.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wasExperimentalCombined.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/wrongTargetsWithoutExplicitTarget.kt
 compiler/testData/diagnostics/testsWithStdLib/factoryFunctionOverloads.kt
-compiler/testData/diagnostics/testsWithStdLib/factoryPattern/multipleOverloads_3.kt
 compiler/testData/diagnostics/testsWithStdLib/factoryPattern/overloadByLambdaReturnType_enabled.kt
 compiler/testData/diagnostics/testsWithStdLib/factoryPattern/overloadByLambdaReturnType_enabled_no_annotation.kt
 compiler/testData/diagnostics/testsWithStdLib/flatMapWithReverseOrder.kt

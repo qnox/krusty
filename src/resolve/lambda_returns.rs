@@ -78,6 +78,9 @@ pub(super) struct LambdaReturnScopes {
     function_label: Option<String>,
     inferred_expression_body: bool,
     returned_types: HashMap<ExprId, Ty>,
+    /// The join of only the returned values that state a result of their own: an unconstrained
+    /// producer (`return@x empty()`) states none, so the other values solve its variable.
+    stating_returned_types: HashMap<ExprId, Ty>,
     expected_types: HashMap<ExprId, Ty>,
     bare_target: ReturnTarget,
     active_chain: Vec<ExprId>,
@@ -117,6 +120,7 @@ impl Default for LambdaReturnScopes {
             function_label: None,
             inferred_expression_body: false,
             returned_types: HashMap::default(),
+            stating_returned_types: HashMap::default(),
             expected_types: HashMap::default(),
             bare_target: ReturnTarget::Function,
             active_chain: Vec::new(),
@@ -260,6 +264,7 @@ impl LambdaReturnScopes {
         self.active_constraints.push(constraint);
         self.active_inlined.push(inlined);
         self.returned_types.remove(&lambda);
+        self.stating_returned_types.remove(&lambda);
         frame
     }
 
@@ -343,8 +348,17 @@ impl LambdaReturnScopes {
         self.returned_types.insert(lambda, returned);
     }
 
+    /// Whether the lambda returns values and every one is an unconstrained producer.
+    pub(super) fn returns_only_open_producers(&self, lambda: ExprId) -> bool {
+        self.returned_types.contains_key(&lambda)
+            && !self.stating_returned_types.contains_key(&lambda)
+    }
+
+    /// The join of the lambda's returned values, preferring those that state a result of their own
+    /// over an unconstrained producer's provisional completion when there are any.
     pub(super) fn take_returned_type(&mut self, lambda: ExprId) -> Option<Ty> {
-        self.returned_types.remove(&lambda)
+        let joined = self.returned_types.remove(&lambda);
+        self.stating_returned_types.remove(&lambda).or(joined)
     }
 
     pub(super) fn active_chain(&self) -> &[ExprId] {
@@ -453,13 +467,36 @@ impl Checker<'_> {
 
     /// Join every value-return exit through the semantic source as it is recorded. Waiting until the
     /// tail is known is too late: two related labelled returns would already have collapsed to `Any`.
-    pub(super) fn record_lambda_returned_type(&mut self, lambda: ExprId, returned: Ty) {
+    pub(super) fn record_lambda_returned_type(
+        &mut self,
+        lambda: ExprId,
+        returned: Ty,
+        states_result: bool,
+    ) {
         if let Some((collected, returns)) = &mut self.lambda_returns.collected_returns {
             if *collected == lambda {
                 returns.push(returned);
             }
         }
-        let merged = match self.lambda_returns.returned_type(lambda) {
+        let merged = self.join_returned_type(self.lambda_returns.returned_type(lambda), returned);
+        self.lambda_returns.record_returned_type(lambda, merged);
+        if states_result {
+            let stating = self.join_returned_type(
+                self.lambda_returns
+                    .stating_returned_types
+                    .get(&lambda)
+                    .copied(),
+                returned,
+            );
+            self.lambda_returns
+                .stating_returned_types
+                .insert(lambda, stating);
+        }
+    }
+
+    /// The join of the returned values recorded so far with the next one.
+    fn join_returned_type(&self, current: Option<Ty>, returned: Ty) -> Ty {
+        match current {
             None => returned,
             Some(_) if returned == Ty::Error => Ty::Error,
             Some(Ty::Error) => Ty::Error,
@@ -471,8 +508,12 @@ impl Checker<'_> {
                     returned,
                 )
             }
-        };
-        self.lambda_returns.record_returned_type(lambda, merged);
+        }
+    }
+
+    /// Whether `value` is an unconstrained producer: it states no result of its own.
+    pub(super) fn returns_open_producer(&self, value: ExprId) -> bool {
+        self.unbound_call_result_signature(value).is_some()
     }
 
     /// The RETURN of the function type a lambda expression carries. An anonymous function's declared
@@ -487,6 +528,7 @@ impl Checker<'_> {
         tail: Ty,
         coerce_return_to_unit: bool,
     ) -> Ty {
+        let only_open_returns = self.lambda_returns.returns_only_open_producers(lambda);
         match self.file.anon_fun_ret.get(&lambda.0).cloned() {
             Some(declared) => self.type_ref_ty(scope, &declared),
             None if coerce_return_to_unit => Ty::Unit,
@@ -500,6 +542,13 @@ impl Checker<'_> {
             None => match self.lambda_returns.take_returned_type(lambda) {
                 None => tail,
                 Some(returned) if tail == Ty::Nothing => returned,
+                // Every returned value is an unconstrained producer: the tail states the result
+                // they take (`if (c) return@x empty(); listOf("a")`).
+                Some(_)
+                    if only_open_returns && self.open_producer_formals(body, tail).is_none() =>
+                {
+                    tail
+                }
                 Some(_) if tail == Ty::Error => Ty::Error,
                 Some(Ty::Error) => Ty::Error,
                 // An unconstrained producer as the tail states no result of its own: its variable
