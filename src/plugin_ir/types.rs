@@ -7,7 +7,9 @@ use krusty_plugin_api::ir::{
 use crate::libraries::{
     application_arguments_with_star_bounds, has_placeholder_star, SemanticPlatform,
 };
-use crate::types::{builtin_semantic, type_name_child, Ty, TyKind, TypeName};
+use crate::types::{
+    builtin_semantic, classifier_type_name_of, type_name_child, Ty, TyKind, TypeName,
+};
 
 /// The type parameters a type may name, by their declared names: a callable's own, in declaration
 /// order, plus those of each enclosing class, innermost first, when encoding its member. A module
@@ -171,38 +173,9 @@ pub(crate) fn class_name(name: TypeName) -> ClassName {
     }
 }
 
-/// `package`'s dot-separated segments interned from [`TypeName::ROOT`] without rendering.
-pub(crate) fn package_type_name(package: &str) -> Result<TypeName, String> {
-    if package.is_empty() {
-        return Ok(TypeName::ROOT);
-    }
-    let mut current = TypeName::ROOT;
-    for segment in package.split('.') {
-        if segment.is_empty() || segment.contains('/') {
-            return Err(format!("an invalid package name `{package}`"));
-        }
-        current = type_name_child(current, segment);
-    }
-    Ok(current)
-}
-
 /// `class`'s classifier identity interned via package and nested-class steps without rendering.
 pub(crate) fn classifier_type_name(class: &ClassName) -> Result<TypeName, String> {
-    let package = package_type_name(&class.package)?;
-    let Some((outer, nested)) = class.classes.split_first() else {
-        return Err("a classifier identity without a class name".into());
-    };
-    if outer.is_empty() || outer.contains('/') {
-        return Err(format!("an invalid class name `{outer}`"));
-    }
-    let mut current = type_name_child(package, outer);
-    for segment in nested {
-        if segment.is_empty() || segment.contains('/') {
-            return Err(format!("an invalid nested class name `{segment}`"));
-        }
-        current = current.nested_child(segment);
-    }
-    Ok(current)
+    classifier_type_name_of(&class.package, &class.classes)
 }
 
 /// Decodes `identity` back into a semantic [`Ty`], refusing annotations and unresolved type

@@ -693,6 +693,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
                 has_receiver: false,
                 suspend: false,
                 annotations: Vec::new(),
+                kind: None,
             },
         )))),
         kind: FirExprKind::PropertyReference {
@@ -705,6 +706,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
                     has_receiver: false,
                     suspend: false,
                     annotations: Vec::new(),
+                    kind: None,
                 },
             )))),
             reflective: false,

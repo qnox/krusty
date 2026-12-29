@@ -15,6 +15,7 @@ fn external_unbound_reference_trusts_the_checked_receiver_widening() {
             has_receiver: false,
             suspend: false,
             annotations: Vec::new(),
+            kind: None,
         },
     )));
     let mut body = FirBody::new(BodyOwnerId::from_raw(5));
@@ -96,6 +97,7 @@ fn external_singleton_references_keep_distinct_dispatches_for_one_declaration() 
             has_receiver: false,
             suspend: false,
             annotations: Vec::new(),
+            kind: None,
         },
     )));
     let mut body = FirBody::new(BodyOwnerId::from_raw(7));

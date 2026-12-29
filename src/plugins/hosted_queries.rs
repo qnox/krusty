@@ -5,8 +5,11 @@ use std::sync::{Arc, Mutex};
 
 use krusty_plugin_api::fir::{FirQueryPlugin, ModuleHeaders};
 use krusty_plugin_api::ir::ClassName;
+use krusty_plugin_api::ModuleIrRefusal;
 
+use super::function_type_kinds::{FunctionTypeKind, FunctionTypeKinds};
 use crate::fx_hash::HashMap;
+use crate::types::classifier_type_name_of;
 
 /// The hosted plugins' answers, shared by every phase of one compilation. A question the plugins
 /// refuse is answered as if they had no say, and the refusal is reported after analysis.
@@ -23,6 +26,7 @@ struct Shared {
 struct State {
     sam_receivers: HashMap<ClassName, bool>,
     altered_assignments: HashMap<(ClassName, bool), bool>,
+    function_type_kinds: Option<FunctionTypeKinds>,
     refusal: Option<String>,
 }
 
@@ -51,6 +55,26 @@ impl HostedQueries {
     /// Keeps the first refusal. Later questions are not asked, since the compilation has failed.
     pub(crate) fn refuse(&self, message: String) {
         self.state().refusal.get_or_insert(message);
+    }
+
+    pub(crate) fn function_type_kinds(&self) -> FunctionTypeKinds {
+        let mut state = self.state();
+        if state.refusal.is_some() {
+            return FunctionTypeKinds::default();
+        }
+        if let Some(kinds) = &state.function_type_kinds {
+            return kinds.clone();
+        }
+        match self.0.plugin.function_type_kinds().and_then(interned) {
+            Ok(kinds) => {
+                state.function_type_kinds = Some(kinds.clone());
+                kinds
+            }
+            Err(refusal) => {
+                state.refusal = Some(refusal.message);
+                FunctionTypeKinds::default()
+            }
+        }
     }
 
     pub(crate) fn sam_takes_receiver(&self, converted: &ClassName) -> bool {
@@ -98,6 +122,25 @@ impl HostedQueries {
     pub(crate) fn take_refusal(&self) -> Option<String> {
         self.state().refusal.take()
     }
+}
+
+fn interned(
+    kinds: Vec<krusty_plugin_api::fir::FunctionTypeKind>,
+) -> Result<FunctionTypeKinds, ModuleIrRefusal> {
+    let interned = |class: &ClassName| {
+        classifier_type_name_of(&class.package, &class.classes)
+            .map_err(|message| ModuleIrRefusal { message })
+    };
+    kinds
+        .iter()
+        .map(|kind| {
+            Ok(FunctionTypeKind {
+                annotation: interned(&kind.annotation)?,
+                classifier_prefix: interned(&kind.classifier_prefix)?,
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map(FunctionTypeKinds::new)
 }
 
 /// Two compilations' answers are the same only when they are one.

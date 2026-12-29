@@ -9,7 +9,7 @@ use super::compiler_plugin_reference::{
     classes_in, kotlinc_plugin_jar, plugin_switches, PluginFixture,
 };
 use super::sam_with_receiver_program;
-use krusty_plugin_api::fir::{FirQueryPlugin, ModuleHeaders};
+use krusty_plugin_api::fir::{FirQueryPlugin, FunctionTypeKind, ModuleHeaders};
 use krusty_plugin_api::ir::ClassName;
 use krusty_plugin_api::ModuleIrRefusal;
 use std::path::PathBuf;
@@ -125,6 +125,10 @@ struct AskedAlterations(std::sync::Mutex<Vec<(String, bool)>>);
 impl FirQueryPlugin for AskedAlterations {
     fn sources(&self, _module: &ModuleHeaders) -> Result<(), ModuleIrRefusal> {
         Ok(())
+    }
+
+    fn function_type_kinds(&self) -> Result<Vec<FunctionTypeKind>, ModuleIrRefusal> {
+        Ok(Vec::new())
     }
 
     fn sam_takes_receiver(&self, _converted: &ClassName) -> Result<bool, ModuleIrRefusal> {
@@ -250,4 +254,88 @@ fun test(holder: Holder) {
     ]
     .map(|(class, writable)| (class.to_string(), writable));
     assert_eq!(questions, expected);
+}
+
+/// Registers one function type kind: `p.Marked` makes a function type a `p.internal.MarkedFunction`.
+#[derive(Debug)]
+struct MarkedKind;
+
+impl FirQueryPlugin for MarkedKind {
+    fn sources(&self, _module: &ModuleHeaders) -> Result<(), ModuleIrRefusal> {
+        Ok(())
+    }
+
+    fn function_type_kinds(&self) -> Result<Vec<FunctionTypeKind>, ModuleIrRefusal> {
+        let class = |package: &str, name: &str| ClassName {
+            package: package.to_string(),
+            classes: vec![name.to_string()],
+        };
+        Ok(vec![FunctionTypeKind {
+            annotation: class("p", "Marked"),
+            classifier_prefix: class("p.internal", "MarkedFunction"),
+        }])
+    }
+
+    fn sam_takes_receiver(&self, _converted: &ClassName) -> Result<bool, ModuleIrRefusal> {
+        Ok(false)
+    }
+
+    fn alters_assignment(
+        &self,
+        _target: &ClassName,
+        _writable: bool,
+    ) -> Result<bool, ModuleIrRefusal> {
+        Ok(false)
+    }
+}
+
+/// A function type written with a registered kind's annotation is a type of that kind, unrelated to
+/// other function types: kotlinc with the Compose plugin reports these for `@Composable`.
+#[test]
+fn a_written_function_type_takes_the_kind_its_annotation_names() {
+    const PROGRAM: &str = "\
+package p
+
+@Target(AnnotationTarget.TYPE)
+annotation class Marked
+
+typealias Block = @Marked () -> Unit
+
+fun parameter(c: @Marked () -> Unit) {
+    val plain: () -> Unit = c
+}
+
+fun receiver(c: @Marked Int.(String) -> Unit) {
+    val plain: Int = c
+}
+
+fun aliased(c: Block) {
+    val plain: Int = c
+}
+
+fun nullable(c: (@Marked () -> Unit)?) {
+    val plain: Int = c
+}
+
+fun local(c: @Marked () -> Unit) {
+    val same: @Marked () -> Unit = c
+    val function: Function<Unit> = same
+    val any: Any = same
+    same()
+}
+
+class Holder(val held: @Marked () -> Unit) {
+    fun read(): Int = held
+}
+";
+    assert_eq!(
+        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
+        [
+            "initializer type mismatch: expected '() -> Unit', actual 'MarkedFunction0<Unit>'.",
+            "initializer type mismatch: expected 'Int', actual 'MarkedFunction2<Int, String, Unit>'.",
+            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
+            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>?'.",
+            "return type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
+        ]
+    );
 }

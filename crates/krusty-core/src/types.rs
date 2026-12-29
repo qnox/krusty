@@ -69,12 +69,12 @@ mod thin_handles;
 mod ty_kind;
 mod ty_table;
 pub use crate::{
-    existing_type_name, existing_type_name_child, existing_type_name_in,
-    existing_type_name_nested_child, insert_type_name_in, same, type_name, type_name_child,
-    type_name_from, type_name_from_multifile_facade, type_name_nested_child, InternalName,
-    TypeName, KOTLIN_ARRAY, KOTLIN_BOOLEAN, KOTLIN_BYTE, KOTLIN_CHAR, KOTLIN_DOUBLE, KOTLIN_FLOAT,
-    KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING, KOTLIN_UBYTE,
-    KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
+    classifier_type_name_of, existing_type_name, existing_type_name_child, existing_type_name_in,
+    existing_type_name_nested_child, insert_type_name_in, package_type_name, same, type_name,
+    type_name_child, type_name_from, type_name_from_multifile_facade, type_name_nested_child,
+    InternalName, TypeName, KOTLIN_ARRAY, KOTLIN_BOOLEAN, KOTLIN_BYTE, KOTLIN_CHAR, KOTLIN_DOUBLE,
+    KOTLIN_FLOAT, KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING,
+    KOTLIN_UBYTE, KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
 };
 pub use primitive_arrays::{prim_array_element, prim_array_name, primitive_array_creator_element};
 use std::fmt;
@@ -182,6 +182,10 @@ pub struct FnSig {
     /// Type-use annotations written on the function type or on one of its components, as resolved
     /// classifier identities in source order. Empty for the common unannotated type.
     pub annotations: Vec<FnAnnotation>,
+    /// The plugin-registered kind of this function type, as the classifier name its arities extend
+    /// (`androidx/compose/runtime/internal/ComposableFunction`). `None` for Kotlin's own function
+    /// types. Types of different kinds are unrelated, apart from their `kotlin/Function` supertype.
+    pub kind: Option<TypeName>,
 }
 
 /// One type-use annotation of a function type: where it was written and the annotation classifier.
@@ -293,6 +297,7 @@ impl FnSig {
             has_receiver: self.has_receiver,
             suspend: self.suspend,
             annotations,
+            kind: self.kind,
         })))
     }
 
@@ -1231,7 +1236,19 @@ impl Ty {
             has_receiver,
             suspend,
             annotations,
+            kind: None,
         })))
+    }
+
+    /// This function type, of the plugin-registered function type `kind`. Any other type unchanged.
+    pub fn with_function_kind(self, kind: TypeName) -> Ty {
+        match self.kind() {
+            TyKind::Fun(signature) => Ty::intern(TyKind::Fun(intern_fnsig(FnSig {
+                kind: Some(kind),
+                ..signature.clone()
+            }))),
+            _ => self,
+        }
     }
 
     pub fn fun_with_shape(
@@ -1248,6 +1265,7 @@ impl Ty {
             has_receiver,
             suspend,
             annotations: Vec::new(),
+            kind: None,
         })))
     }
 

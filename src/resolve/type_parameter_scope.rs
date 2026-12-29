@@ -624,6 +624,7 @@ fn tparam_bound_semantic_with(
                 b,
                 &mut |component| tparam_bound_semantic_with(component, resolve, parameter),
                 Vec::new(),
+                &Default::default(),
             )
         })
         .or_else(|| {

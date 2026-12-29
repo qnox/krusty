@@ -207,6 +207,7 @@ impl ProductionSignatureSemantics<'_> {
                     }
                 },
                 annotations,
+                self.table.function_type_kinds(),
             );
             let function = function.filter(|_| !unresolved)?;
             let function = self.record_function_alias_receiver_markers(

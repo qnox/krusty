@@ -438,6 +438,14 @@ impl NativePlugins {
         self.hosted_queries.as_ref()
     }
 
+    /// The function type kinds the hosted plugins register.
+    pub(crate) fn function_type_kinds(&self) -> super::function_type_kinds::FunctionTypeKinds {
+        self.hosted_queries
+            .as_ref()
+            .map(super::hosted_queries::HostedQueries::function_type_kinds)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn status_plugin(
         &self,
     ) -> Option<&dyn krusty_plugin_api::fir::DeclarationStatusPlugin> {
@@ -509,6 +517,7 @@ impl NativePlugins {
             reproduced_releases: &[],
         };
         let mut host = PluginHost::new();
+        host.set_function_type_kinds(self.function_type_kinds());
         for native in &self.enabled {
             host.register((native.build)(
                 &activation,

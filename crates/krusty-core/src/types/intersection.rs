@@ -76,7 +76,10 @@ pub(super) fn spell_nullable(
 ) -> String {
     let spell_one = |ty: Ty| {
         let rendered = render(ty);
-        if parenthesize_fun && ty.is_fun() {
+        // A plugin's kind is spelled as a classifier, so it takes no parentheses.
+        if parenthesize_fun
+            && matches!(ty.kind(), TyKind::Fun(signature) if signature.kind.is_none())
+        {
             format!("({rendered})?")
         } else {
             format!("{rendered}?")

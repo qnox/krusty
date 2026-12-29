@@ -592,6 +592,8 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
     match (sub.kind(), sup.kind()) {
         // A nominal function value reaches the declared FunctionN/SuspendFunctionN application
         // of the requested signature through the same applied hierarchy and variance relation.
+        // No class implements a plugin's function type kind, so only a value of that kind fits.
+        (TyKind::Obj(_, _), TyKind::Fun(target)) if target.kind.is_some() => false,
         (TyKind::Obj(_, _), TyKind::Fun(target)) => {
             obj_assignable(
                 cx,
@@ -601,7 +603,7 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
             ) || (
                 // A value of a class that implements a regular function type converts to the
                 // suspend function type at an assignment or call site, as the function type does.
-                cx.allow_suspend_conversion && target.suspend && {
+                cx.allow_suspend_conversion && target.suspend && target.kind.is_none() && {
                     let regular = Ty::fun_with_shape(
                         target.params.clone(),
                         target.ret,
@@ -619,10 +621,12 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
             )
         }
         (TyKind::Fun(a), TyKind::Fun(b)) => {
-            a.params.len() == b.params.len()
+            a.kind == b.kind
+                && a.params.len() == b.params.len()
                 // Suspend conversion can admit a value at an assignment or call site.
                 // It does not make the regular function type a subtype of the suspend type.
-                && (a.suspend == b.suspend || (cx.allow_suspend_conversion && !a.suspend))
+                && (a.suspend == b.suspend
+                    || (cx.allow_suspend_conversion && !a.suspend && a.kind.is_none()))
                 // Parameters are CONTRAVARIANT: the supertype function's parameter must be assignable to
                 // the subtype's (a function taking `Any` is-a function taking `String`). A function
                 // type is `FunctionN<in P…, out R>`, so a projected slot compares what it admits: a
@@ -648,6 +652,12 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
         }
         // A function type projects onto `kotlin/Function<R>` with its own result as the
         // type argument, so the argument check applies: `() -> String` is not a `Function<Int>`.
+        // A function type of a plugin's kind is no `FunctionN`: of Kotlin's function types it has
+        // only `kotlin/Function<R>` above it.
+        (TyKind::Fun(signature), TyKind::Obj(_, _)) if signature.kind.is_some() => {
+            let function = Ty::obj_args("kotlin/Function", &[signature.ret]);
+            obj_assignable(cx, oracle, function, sup)
+        }
         (TyKind::Obj(_, _) | TyKind::Fun(_), TyKind::Obj(_, _)) => {
             obj_assignable(cx, oracle, sub, sup)
         }
@@ -813,7 +823,8 @@ fn same_type_argument_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
             same_flexible_type_with(comparison, bound, other)
         }
         (TyKind::Fun(a), TyKind::Fun(b)) => {
-            a.context_count == b.context_count
+            a.kind == b.kind
+                && a.context_count == b.context_count
                 && a.has_receiver == b.has_receiver
                 && a.suspend == b.suspend
                 && a.params.len() == b.params.len()
@@ -1223,6 +1234,21 @@ mod tests {
         assert!(ok(Ty::Int, Ty::Error));
         assert!(ok(Ty::Nothing, s("app/Dog")));
         assert!(ok(Ty::Nothing, Ty::Int));
+    }
+
+    #[test]
+    fn a_plugin_function_type_kind_is_unrelated_to_other_function_types() {
+        let regular = Ty::fun(Vec::new(), Ty::Unit);
+        let kinded = regular.with_function_kind(crate::types::type_name("app/KindedFunction"));
+        assert_ne!(regular, kinded);
+        assert!(ok(kinded, kinded));
+        assert!(!ok(kinded, regular));
+        assert!(!ok(regular, kinded));
+        assert!(!ok(kinded, Ty::fun_suspend(Vec::new(), Ty::Unit)));
+        assert!(ok(kinded, s("kotlin/Any")));
+        assert!(ok(kinded, g("kotlin/Function", &[Ty::Unit])));
+        assert!(!ok(kinded, g("kotlin/Function0", &[Ty::Unit])));
+        assert!(!ok(s("app/Impl"), kinded));
     }
 
     #[test]

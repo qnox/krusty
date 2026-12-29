@@ -72,6 +72,7 @@ mod tests {
             has_receiver: false,
             suspend,
             annotations: Vec::new(),
+            kind: None,
         }
     }
 

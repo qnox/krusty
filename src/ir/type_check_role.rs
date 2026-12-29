@@ -264,6 +264,7 @@ mod tests {
                 has_receiver: true,
                 suspend,
                 annotations: Vec::new(),
+                kind: None,
             })))
         };
         assert_eq!(
@@ -300,6 +301,7 @@ mod tests {
             has_receiver: false,
             suspend: false,
             annotations: Vec::new(),
+            kind: None,
         })));
         assert_eq!(
             ir.native_continuation_supertype_role(supertype),

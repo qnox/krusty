@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugins::function_type_kinds::FunctionTypeKinds;
 use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 /// Simple type name → JVM internal name, split into a SHARED read-only base (the library/classpath
@@ -30,6 +31,8 @@ pub struct ClassNames {
     /// Resolved type-use annotation classifiers by the start offset of the annotated type
     /// occurrence in this file, in source order.
     type_use_annotations: HashMap<u32, Vec<TypeName>>,
+    /// The kinds the compilation's plugins register, which written function types take.
+    function_type_kinds: FunctionTypeKinds,
     /// The span of each segment of this file's qualified type names, by the type's anchor span.
     type_segment_spans: crate::ast::TypeSegmentSpans,
 }
@@ -40,6 +43,14 @@ pub(super) enum ClassifierBindingError<'a> {
 }
 
 impl ClassNames {
+    pub(super) fn set_function_type_kinds(&mut self, kinds: FunctionTypeKinds) {
+        self.function_type_kinds = kinds;
+    }
+
+    pub(super) fn function_type_kinds(&self) -> &FunctionTypeKinds {
+        &self.function_type_kinds
+    }
+
     /// Record this file's bound type-use annotations; occurrences without one are not kept.
     pub(super) fn record_type_use_annotations(
         &mut self,
@@ -100,6 +111,7 @@ impl ClassNames {
             unresolved_segments: HashMap::default(),
             classifier_segments: HashMap::default(),
             type_use_annotations: HashMap::default(),
+            function_type_kinds: FunctionTypeKinds::default(),
             type_segment_spans: Default::default(),
         }
     }
@@ -230,6 +242,7 @@ impl ClassNames {
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            function_type_kinds,
             type_segment_spans,
         } = self;
         let merged = if base.is_empty() {
@@ -249,6 +262,7 @@ impl ClassNames {
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            function_type_kinds,
             type_segment_spans,
         }
     }

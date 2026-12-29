@@ -25,6 +25,14 @@ pub(super) fn function_type(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // kotlinc names a plugin's kind by its classifier, with every parameter as a type argument.
+    if let Some(kind) = signature.kind {
+        let mut arguments = signature.params.clone();
+        arguments.push(signature.ret);
+        let prefix = kind.render();
+        let name = prefix.rsplit('/').next().unwrap_or(&prefix);
+        return format!("{name}{}<{}>", signature.params.len(), join(&arguments));
+    }
     let contexts = signature.context_count.min(signature.params.len());
     let receiver = signature
         .has_receiver
@@ -235,6 +243,17 @@ mod tests {
         assert_eq!(
             function.source_name_with_type_parameter(&|_| "T (of fun <T> callback)".to_owned()),
             "(T (of fun <T> callback)).() -> String"
+        );
+    }
+
+    #[test]
+    fn a_plugin_function_type_kind_is_named_by_its_classifier() {
+        let kinded = Ty::fun_with_shape(vec![Ty::Int], Ty::String, 0, true, false)
+            .with_function_kind(crate::types::type_name("app/KindedFunction"));
+        assert_eq!(kinded.source_name(), "KindedFunction1<Int, String>");
+        assert_eq!(
+            Ty::nullable(kinded).source_name(),
+            "KindedFunction1<Int, String>?"
         );
     }
 }

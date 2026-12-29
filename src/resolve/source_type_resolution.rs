@@ -7,6 +7,7 @@
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
 use crate::diagnostic_wording::unresolved_type_reference;
+use crate::plugins::function_type_kinds::FunctionTypeKinds;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
 
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
@@ -182,6 +183,7 @@ pub(crate) fn typeref_leaf(
     reference: &TypeRef,
     recurse: &mut dyn FnMut(&TypeRef) -> Ty,
     annotations: Vec<FnAnnotation>,
+    kinds: &FunctionTypeKinds,
 ) -> Option<Ty> {
     if let Some(shape) = function_type_ref_shape(reference) {
         let mut resolve_component = |component: &TypeRef| {
@@ -193,14 +195,14 @@ pub(crate) fn typeref_leaf(
         };
         let params = shape.params.iter().map(&mut resolve_component).collect();
         let ret = shape.ret.map(&mut resolve_component).unwrap_or(Ty::Unit);
-        return Some(Ty::fun_annotated(
+        return Some(kinds.apply(Ty::fun_annotated(
             params,
             ret,
             shape.context_count,
             shape.has_receiver,
             shape.suspend,
             annotations,
-        ));
+        )));
     }
     if let Some(ty) = Ty::from_name(&reference.name) {
         return Some(ty);
@@ -417,6 +419,7 @@ pub(super) fn ty_of_ref_with(
             reference,
             &mut |nested| ty_of_ref_with(nested, classes, tparams, diags),
             declared_function_annotations(reference, classes),
+            classes.function_type_kinds(),
         )
         .expect("function syntax must produce a semantic function type")
     } else if let Some(ty) = scoped {
@@ -425,6 +428,7 @@ pub(super) fn ty_of_ref_with(
         reference,
         &mut |nested| ty_of_ref_with(nested, classes, tparams, diags),
         declared_function_annotations(reference, classes),
+        classes.function_type_kinds(),
     ) {
         ty
     } else if let Some(internal) = resolved_classifier.or_else(|| classes.get(&reference.name)) {
@@ -496,10 +500,12 @@ impl Checker<'_> {
         reference: &TypeRef,
     ) -> Option<Ty> {
         let annotations = self.written_function_annotations(scope, reference);
+        let kinds = self.native_plugins.function_type_kinds();
         typeref_leaf(
             reference,
             &mut |component| self.type_ref_ty(scope, component),
             annotations,
+            &kinds,
         )
     }
 
@@ -510,10 +516,12 @@ impl Checker<'_> {
         reference: &TypeRef,
     ) -> Option<Ty> {
         let annotations = self.written_function_annotations(scope, reference);
+        let kinds = self.native_plugins.function_type_kinds();
         typeref_leaf(
             reference,
             &mut |component| self.type_ref_ty_silent(scope, component),
             annotations,
+            &kinds,
         )
     }
 
