@@ -11,6 +11,7 @@ use crate::libraries::TypeEnhancement;
 use crate::symbol_source::SymbolSource;
 use crate::types::{wk, Ty};
 
+use super::platform_value_narrowing::PlatformNarrowing;
 use super::{
     operator_calls::{range_operator, OperatorCall, SelectedBuiltinOperatorAccess},
     scope::ScopeKind,
@@ -435,6 +436,15 @@ impl Checker<'_> {
                 Err(()) => Ty::Error,
             }
         };
+        // kotlinc checks an unchecked Java source where the loop stores it: an indexed array or
+        // `String`, or the receiver of an extension `iterator()`. A member `iterator()` is a
+        // plain dispatch and is not checked.
+        if iteration_ty.array_read_elem().is_some()
+            || iteration_ty == Ty::String
+            || self.iterates_through_extension(iterable)
+        {
+            self.guard_platform_value(iteration_ty, iterable, PlatformNarrowing::Argument);
+        }
         let variable_ty = self.resolve_loop_variable_type(scope, statement, elem);
         let body_scope = scope.child(ScopeKind::Block);
         let scope = &body_scope;
@@ -642,6 +652,17 @@ impl Checker<'_> {
         let elem = target.elem_ty;
         self.iterator_protocols.insert(iterable, target);
         Ok(Some(elem))
+    }
+
+    fn iterates_through_extension(&self, iterable: ExprId) -> bool {
+        self.iterator_protocols
+            .get(&iterable)
+            .is_some_and(|target| {
+                matches!(
+                    target.iterator.call.as_ref(),
+                    super::ResolvedCall::Extension(_)
+                )
+            })
     }
 
     /// What a `for (… in iterable)` loop may iterate through besides the iterable's own iterator:
