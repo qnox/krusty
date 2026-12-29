@@ -11,7 +11,7 @@
 //! scope, and judged when its outermost statement completes, which is when the enclosing lambdas
 //! have their types.
 
-mod statements;
+mod desugared_calls;
 
 use super::context_argument_selection::selected_context_binding;
 use super::*;
@@ -145,7 +145,6 @@ impl Checker<'_> {
             // The receiver of an operator convention is the operand it is selected on.
             Expr::Binary { lhs: operand, .. }
             | Expr::RangeTo { lo: operand, .. }
-            | Expr::InRange { start: operand, .. }
             | Expr::Unary { operand, .. }
             | Expr::Index { array: operand, .. }
             | Expr::IncDec {

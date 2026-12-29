@@ -1,13 +1,14 @@
-//! The calls a statement form makes without an expression of its own: the `set` of `a[i] = v`, an
-//! in-place `plusAssign`, the `inc` of `a++`, and a loop's iteration. kotlinc judges each against
-//! the value it saved for the statement where it saved one, which no declaration introduces.
+//! The calls a form makes without an expression of their own: the `set` of `a[i] = v`, an
+//! in-place `plusAssign`, the `inc` of `a++`, a loop's iteration and the two calls of
+//! `v in a..b`. kotlinc judges each against the value it saved where it saved one, which no
+//! declaration introduces.
 
 use super::super::critical_section_suspension::increment_operator_span;
 use super::*;
 use crate::diag::Span;
 
-/// One call of a statement: where it is reported, its receiver and its selection.
-type StatementCall<'a> = (Span, Operand, &'a ResolvedCall);
+/// One call of a form: where it is reported, its receiver and its selection.
+type DesugaredCall<'a> = (Span, Operand, &'a ResolvedCall);
 
 impl Checker<'_> {
     /// The receivers of each suspend call `statement` makes itself, with where it is reported.
@@ -46,7 +47,8 @@ impl Checker<'_> {
             }
             Stmt::For { range, .. } => {
                 if let Some(target) = self.for_range_iterator_protocols.get(&statement) {
-                    let span = self.span(range.start);
+                    // Every call of a loop over a range is reported at the range operator.
+                    let span = range.operator_span;
                     calls.push((span, Operand::Written(range.start), &*target.range.call));
                     let iterable = Operand::Held(target.range.call.ret());
                     iteration_calls(span, iterable, &target.protocol, &mut calls);
@@ -54,6 +56,42 @@ impl Checker<'_> {
             }
             _ => {}
         }
+        self.restricted_desugared_calls(scope, calls)
+    }
+
+    /// The receivers of each suspend call `v in a..b` makes: the range operator's on `a`, reported
+    /// at that operator, and `contains` on the range it answers, reported at `in`.
+    pub(in crate::resolve) fn restricted_membership_uses(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) -> Vec<(Span, RestrictedUse)> {
+        let Expr::InRange { start, kind, .. } = self.file.expr(expression) else {
+            return Vec::new();
+        };
+        let convention = range_operator(*kind).key;
+        let Some(range) = self.resolved_operator_calls.get(&(expression, convention)) else {
+            return Vec::new();
+        };
+        let mut calls = Vec::new();
+        if let Some(&span) = self.file.operator_token_spans.get(&expression.0) {
+            calls.push((span, Operand::Written(*start), &*range.call));
+        }
+        let contains = self
+            .resolved_operator_calls
+            .get(&(expression, SyntheticOperatorCall::Contains));
+        let token = self.file.membership_token_spans.get(&expression.0);
+        if let (Some(contains), Some(&span)) = (contains, token) {
+            calls.push((span, Operand::Held(range.call.ret()), &*contains.call));
+        }
+        self.restricted_desugared_calls(scope, calls)
+    }
+
+    fn restricted_desugared_calls(
+        &self,
+        scope: &CheckerScope<'_>,
+        calls: Vec<DesugaredCall<'_>>,
+    ) -> Vec<(Span, RestrictedUse)> {
         calls
             .into_iter()
             .filter_map(|(span, operand, call)| {
@@ -65,7 +103,7 @@ impl Checker<'_> {
     }
 
     /// `a op= v` through `opAssign`, reported at the operator.
-    fn in_place_calls<'a>(&'a self, statement: StmtId, calls: &mut Vec<StatementCall<'a>>) {
+    fn in_place_calls<'a>(&'a self, statement: StmtId, calls: &mut Vec<DesugaredCall<'a>>) {
         let Some(StmtLowering::PlusAssign(selected)) = self.stmt_lowers.get(&statement) else {
             return;
         };
@@ -98,7 +136,7 @@ impl Checker<'_> {
         statement: StmtId,
         array: ExprId,
         value: ExprId,
-        calls: &mut Vec<StatementCall<'a>>,
+        calls: &mut Vec<DesugaredCall<'a>>,
     ) {
         let compound = match self.file.expr(value) {
             Expr::Binary {
@@ -146,7 +184,7 @@ fn iteration_calls<'a>(
     span: Span,
     iterable: Operand,
     protocol: &'a IteratorProtocolTarget,
-    calls: &mut Vec<StatementCall<'a>>,
+    calls: &mut Vec<DesugaredCall<'a>>,
 ) {
     calls.push((span, iterable, &*protocol.iterator.call));
     for call in [&protocol.has_next, &protocol.next] {
