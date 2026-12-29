@@ -1496,6 +1496,21 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
+    /// Whether the statement after `index` of `block` is the inlined lambda's parameter, bound
+    /// straight from the variable the statement at `index` declares.
+    fn lambda_parameter_takes_next(&self, block: u32, index: usize) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        let Some(&next) = stmts.get(index + 1) else {
+            return false;
+        };
+        matches!(
+            self.ir.debug_local_provenance(next),
+            Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+        ) && self.reads_variable_of_block(block, next)
+    }
+
     /// Whether the variable `declaration` is bound straight from a local's read.
     fn binds_local_read(&self, declaration: u32) -> bool {
         matches!(
@@ -1568,6 +1583,8 @@ impl Emitter<'_> {
                 }
             } else if self.ir.debug_local_provenance(statement).is_none()
                 && self.ir.call_operand_bindings.contains(&statement)
+                && (!self.binds_local_read(statement)
+                    || self.lambda_parameter_takes_next(opening.block, index))
             {
                 // The call's receiver is evaluated first and stored into its parameter slot with
                 // no line of its own, a plain local's read included.

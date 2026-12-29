@@ -24,7 +24,25 @@ fun chainWithLet(holder: Holder?): Int? =
 
 fun chainOnOneLine(holder: Holder?): String? = holder?.size?.also { log.append(it) }?.toString()
 
+fun pair(name: String, size: Int): Pair<String, Int>? = if (size > 0) name to size else null
+
+// A call's result taken by the inlined lambda's destructured parameter: the call's line starts at
+// that store, not after it.
+fun destructured(names: List<String>, into: MutableMap<String, Int>) {
+    for (name in names) {
+        if (name.isEmpty()) continue
+        pair(name, name.length)
+            ?.let { (key, size) ->
+                into[key] = size
+            }
+    }
+}
+
 fun box(): String {
+    val collected = mutableMapOf<String, Int>()
+    destructured(listOf("a", "", "bcd"), collected)
+    if (collected != mapOf("a" to 1, "bcd" to 3)) return "destructured: $collected"
+
     if (chain(Holder("abc")) != "3") return "chain"
     if (chain(null) != null) return "chain null"
     if (chainWithLet(Holder("abcd")) != 15) return "chainWithLet"
