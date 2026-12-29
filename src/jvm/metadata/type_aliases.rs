@@ -13,7 +13,7 @@ use crate::types::{type_name, ClassifierDeclarationName, Ty, TypeName};
 use type_annotations::bind_type_annotations;
 
 /// One public `typealias` from a file facade's `Package` metadata.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct MetaTypeAlias {
     /// The alias's declaring identity (`package/Name`, or the classifier owner's path plus
     /// `/Name`). The classpath index keys this identity; it is not a rendered spelling.
