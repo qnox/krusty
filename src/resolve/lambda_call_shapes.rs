@@ -579,9 +579,9 @@ impl Checker<'_> {
                     packed_vararg_element(declared, packed).non_null().kind(),
                     TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &bounded_formals)
                 );
-                expectation.result_is_variable = matches!(
-                    packed_vararg_element(declared, packed).non_null().kind(),
-                    TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &semantic.formals)
+                expectation.result_is_variable = super::lambda_expectation::declares_variable_result(
+                    Some(packed_vararg_element(declared, packed)),
+                    &semantic.formals,
                 );
                 Some(expectation)
             })
