@@ -33,10 +33,14 @@ pub(super) fn add_abstract(
     emit_recorded(ir, cw, function, &declaration.name, &descriptor);
     // An abstract method still carries kotlinc's nullability annotations, in an interface, an
     // abstract class and an enum alike, classified from its declaration as a concrete method's
-    // are: a value-class parameter is `@NotNull` whatever its carrier admits.
+    // are (a HIDDEN-deprecated one carries none, as a concrete synthetic method does): a value-class parameter is `@NotNull` whatever its carrier admits.
     let super::declared_nullability::DeclaredNullability { result, parameters } =
         super::override_result_emission::declared_nullability(ir, env, function);
-    if result.is_some() || parameters.iter().any(Option::is_some) {
+    let annotated = ir
+        .function_annotations
+        .get(&function)
+        .is_none_or(|declared| nullability_annotated(ir, function, declared));
+    if annotated && (result.is_some() || parameters.iter().any(Option::is_some)) {
         cw.set_method_nullability(&declaration.name, &descriptor, result, &parameters);
     }
     descriptor
