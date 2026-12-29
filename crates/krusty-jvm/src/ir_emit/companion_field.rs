@@ -310,7 +310,7 @@ pub(super) fn attach_companion_field_nullability(ir: &IrFile, c: &IrClass, cw: &
         })
         .filter(|(_, s)| !s.is_lateinit)
     {
-        if let Some(annotation) = declared_static_annotation(s) {
+        if let Some(annotation) = declared_static_annotation(ir, s) {
             cw.set_field_nullability(
                 ir.static_field_jvm_name(index as u32),
                 &krusty::jvm::names::type_descriptor(jvm_declared_ty(&s.ty)),

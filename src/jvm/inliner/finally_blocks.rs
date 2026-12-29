@@ -23,6 +23,7 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::jvm::bytecode_passes::coroutines::markers::{
     int_constant, is_finally_marker, INLINE_MARKER_CLASS,
 };
+use crate::jvm::method_node::Operand;
 use crate::jvm::method_node::{Constant, Insn, LabelId, LocalVariable, MethodNode, Node};
 
 use super::preparation::label_positions;
@@ -39,7 +40,7 @@ struct TryBlock {
     start: LabelId,
     end: LabelId,
     handler: LabelId,
-    catch_type: Option<String>,
+    catch_type: Option<Operand>,
     /// The block came from an inlined lambda: it is copied with a `finally`, never searched for one.
     only_copy: bool,
 }

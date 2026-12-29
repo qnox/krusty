@@ -674,11 +674,12 @@ fn single_abbreviation_spelling(
         .argument_path
         .iter()
         .try_fold(
-            (result, Vec::<(usize, crate::types::Ty)>::new()),
+            (result, Vec::<(usize, usize)>::new()),
             |(current, mut parents), &index| {
                 let index = usize::try_from(index).ok()?;
-                let child = *current.non_null().type_args().get(index)?;
-                parents.push((index, current));
+                let children = spelled_children(current);
+                let child = *children.get(index)?;
+                parents.push((index, children.len()));
                 Some((child, parents))
             },
         )
@@ -686,8 +687,8 @@ fn single_abbreviation_spelling(
             parents
                 .into_iter()
                 .rev()
-                .fold(alias, |child, (index, parent)| {
-                    let mut args = vec![Spelled::default(); parent.non_null().type_args().len()];
+                .fold(alias, |child, (index, arity)| {
+                    let mut args = vec![Spelled::default(); arity];
                     args[index] = child;
                     Spelled {
                         args,
@@ -696,6 +697,20 @@ fn single_abbreviation_spelling(
                 })
         })
         .expect("an inferred abbreviation path must belong to its resolved result")
+}
+
+/// The types `ty`'s spelling carries arguments for: a classifier's arguments, or a function type's
+/// parameters followed by its result.
+fn spelled_children(ty: crate::types::Ty) -> Vec<crate::types::Ty> {
+    match ty.non_null().kind() {
+        crate::types::TyKind::Fun(function) if !function.suspend => function
+            .params
+            .iter()
+            .copied()
+            .chain([function.ret])
+            .collect(),
+        _ => ty.non_null().type_args().to_vec(),
+    }
 }
 
 #[cfg(test)]
