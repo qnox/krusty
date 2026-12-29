@@ -762,6 +762,9 @@ pub(super) fn plan(
         .collect::<HashSet<_>>();
     let classes_in_lifted_lambdas = classes_declared_in_lifted_lambdas(ir);
     let mut lifted_uses: HashSet<usize> = HashSet::default();
+    // kotlinc moves a class's initializers into its constructor, and the classes they declare are
+    // lifted after the class's members, so their uses come after every use the members make.
+    let mut initializer_declared_uses: HashSet<usize> = HashSet::default();
     let lifted_order = {
         let mut lifted: Vec<u32> = ir.lifted_functions.keys().copied().collect();
         lifted.sort_unstable();
@@ -821,6 +824,14 @@ pub(super) fn plan(
                         body_exports_private_access(ir, &exporting_private_access, root),
                         &mut uses,
                     );
+                    if context.class.is_some_and(|class| {
+                        matches!(
+                            ir.classes[class].enclosure,
+                            Some(krusty::ir::IrEnclosure::ClassInitializer(_))
+                        )
+                    }) {
+                        initializer_declared_uses.extend(first_use..uses.len());
+                    }
                     if facade_context {
                         facade_functions.extend(first_use..uses.len());
                     } else if lifted_bodies.contains(&root)
@@ -896,6 +907,7 @@ pub(super) fn plan(
         (
             facade_functions.contains(index),
             lifted_uses.contains(index) || lifted_rank.contains_key(index),
+            initializer_declared_uses.contains(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),
