@@ -170,7 +170,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .builder
             .ins()
             .icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
-        self.fail_if(outside, CheckFailure::IndexOutOfBounds, &[index, length])
+        self.fail_if(outside, CheckFailure::IndexOutOfBounds, &[index, length])?;
+        Ok(())
     }
 
     /// `arrayOfNulls<T>(n)` and the sized `Array<T>(n)` constructor before its initializer runs.

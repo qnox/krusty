@@ -587,6 +587,66 @@ fn an_official_library_body_calls_platform_posix_served_by_the_runtime() {
     );
 }
 
+// PLATFORM-SPECIFIC: glibc declares `stat` `extern inline` in its header, a body whose out-of-line
+// definition is the symbol a call names; only a library whose cinterop reads that header sees it.
+const STAT_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.statcall.stat
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+
+fun box(): String = memScoped {
+    val status = alloc<fixture.statcall.stat>()
+    if (stat(\"/\", status.ptr) != 0) return@memScoped \"stat failed\"
+    if ((status.st_mode.toInt() and 0xF000) != 0x4000) return@memScoped \"not a directory: ${status.st_mode}\"
+    if (stat(\"/krusty-no-such-path\", status.ptr) == 0) return@memScoped \"a missing path was found\"
+    \"OK\"
+}
+";
+
+#[test]
+fn a_source_calls_stat_which_the_header_defines_extern_inline() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let klib = scratch.0.join("statcall.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(
+            Path::new(krusty::toolchain::checkout_root())
+                .join("tests/fixtures/native_cinterop/stat_call.def"),
+        )
+        .args(["-Xccall-mode", "direct"])
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the stat KLIB silently"
+    );
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(klib)],
+        STAT_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`stat` reaches the runtime's own definition"
+    );
+}
+
 // PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
 const STRUCT_SIZE_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
