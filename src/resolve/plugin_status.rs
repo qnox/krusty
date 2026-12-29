@@ -130,6 +130,7 @@ fn is_class_kind(flags: DeclarationFlags) -> bool {
         && !flags.has(DeclarationFlags::ANNOTATION_CLASS)
 }
 
-fn is_value(flags: DeclarationFlags) -> bool {
+/// Whether the declaration is written `value`, whatever its representation turns out to be.
+pub(super) fn is_value(flags: DeclarationFlags) -> bool {
     flags.has(DeclarationFlags::VALUE) || flags.has(DeclarationFlags::VALUE_KEYWORD)
 }

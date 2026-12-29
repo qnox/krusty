@@ -35,6 +35,7 @@ use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns,
 mod callable_signature;
 mod class_capture_discovery;
 mod file_check;
+mod inlined_lambda_marking;
 use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
 mod diagnostic_function;
@@ -61,7 +62,9 @@ use symbol_table::{
     TopLevelPropertySelection, VisibilitySuppressions,
 };
 pub use symbol_table::{ExtPropSig, ResolvedPropertyAccess, SourcePropertySig, SymbolTable};
-pub(crate) use symbol_table::{MissingContextParameter, PassTwoSymbols, PluginRuntimeInventory};
+pub(crate) use symbol_table::{
+    MissingContextParameter, MissingContextParameters, PassTwoSymbols, PluginRuntimeInventory,
+};
 mod class_signature;
 use callable_signature::extract_ctor_default;
 pub use callable_signature::{
@@ -82,15 +85,15 @@ use class_signature::{
 pub use class_signature::{ClassFlags, ClassSig, DeclaredPropertySig, GenericMethod, MethodMap};
 mod abstract_obligations;
 mod argument_parameter_mapping;
-mod builtin_implementation;
+pub(crate) mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
-mod enum_entries_factory;
+pub(crate) mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;
 pub mod ktype_selection;
-mod number_runtime;
-mod range_runtime;
+pub(crate) mod number_runtime;
+pub(crate) mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -123,7 +126,6 @@ mod anonymous_extension_functions;
 mod anonymous_object_capture;
 mod backing_field_binding;
 pub(crate) mod dependency_annotation_defaults;
-mod dependency_body_call_edges;
 pub(crate) use anonymous_object_capture::discover_inline_anonymous_object_captures;
 use anonymous_object_capture::AnonymousCaptureCandidate;
 pub use anonymous_object_capture::{
@@ -296,6 +298,7 @@ mod function_declaration_check;
 mod function_exit;
 pub(crate) mod function_type_parameters;
 mod function_value_conversions;
+pub(crate) use function_value_conversions::SamOperandConversion;
 mod generic_argument_bounds;
 mod generic_call_bindings;
 mod if_expression;
@@ -434,6 +437,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
+use receiver_tower::receiver_label_identity;
 mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
 mod receiver_uses;
@@ -573,9 +577,6 @@ pub(crate) use context_capture::{selected_context_values, SelectedContextSources
 use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
     select_delegate_operator, select_delegate_operator_return, DelegateConventionSite,
-};
-pub(crate) use dependency_body_call_edges::{
-    for_checked_klib_bodies, for_checked_klib_bodies_reading,
 };
 pub(crate) use dependency_platform::DependencyPlatform;
 use extension_reference_selection::ExtensionReferenceChoice;
@@ -1287,6 +1288,8 @@ fn delegated_getvalue_ret_for_signature(
 pub(crate) struct ResolvedSamConversion {
     pub signature: crate::symbol_resolver::SamSignature,
     pub source_suspend: bool,
+    /// The function-value conversion the converted value takes before the interface wraps it.
+    pub operand: Option<function_value_conversions::SamOperandConversion>,
 }
 
 /// Result of typechecking a file: the type assigned to every expression node.
@@ -2670,6 +2673,8 @@ pub enum ExprLowering {
         same_erased_upper_bound: bool,
         statically_satisfied: bool,
         parameter_names: Option<Box<crate::ir::CastParameterNames>>,
+        /// The declared type of a smart-cast property operand, which the cast takes it at.
+        declared_operand: Option<Ty>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
@@ -2847,6 +2852,8 @@ pub enum ExprLowering {
     /// selected the classifier and validated the argument against its abstract method; lowering only
     /// realizes that exact interface target.
     SamConstructor {
+        /// The constructor's operand and the function-value conversion it takes first.
+        operand: Option<(ExprId, function_value_conversions::SamOperandConversion)>,
         result: Ty,
         sam: Box<crate::symbol_resolver::SamSignature>,
         /// The operand's own callable view is `suspend`. The interface method's suspension is
@@ -4009,7 +4016,7 @@ fn member_extension_function_shapes_in(
 /// file enables explicit context arguments and how to select implicit ones — so signature solving
 /// uses it without constructing a `Checker`.
 pub(crate) type ContextArgumentSelector<'s> =
-    dyn Fn(&[Ty]) -> Result<Vec<(ResolvedContextArgument, Ty)>, MissingContextParameter> + 's;
+    dyn Fn(&[Ty]) -> Result<Vec<(ResolvedContextArgument, Ty)>, MissingContextParameters> + 's;
 
 fn contextual_call_shape_with(
     explicit_context_arguments: bool,
@@ -4018,12 +4025,12 @@ fn contextual_call_shape_with(
     call_sig: &CallSig,
     context_count: usize,
     arg_names: Option<&[Option<String>]>,
-) -> Result<ContextualCallShape, MissingContextParameter> {
+) -> Result<ContextualCallShape, MissingContextParameters> {
     if context_count > semantic_params.len() {
-        return Err(MissingContextParameter {
+        return Err(MissingContextParameters(vec![MissingContextParameter {
             index: semantic_params.len(),
             ty: Ty::Error,
-        });
+        }]));
     }
     let explicitly_named = |parameter: usize| {
         explicit_context_arguments
@@ -4045,10 +4052,7 @@ fn contextual_call_shape_with(
             .map(|&parameter| semantic_params[parameter])
             .collect::<Vec<_>>(),
     )
-    .map_err(|missing| MissingContextParameter {
-        index: implicit_indices[missing.index],
-        ty: missing.ty,
-    })?;
+    .map_err(|missing| missing.reindexed(&implicit_indices))?;
     let mut context_sources = vec![None; context_count];
     let mut context_actual_types = vec![None; context_count];
     for (parameter, (source, actual)) in implicit_indices.into_iter().zip(implicit_args) {
@@ -5264,9 +5268,10 @@ impl<'a> Checker<'a> {
         let property = match selection {
             TopLevelPropertySelection::Selected(property) => property,
             TopLevelPropertySelection::MissingContext(missing, names) => {
-                self.no_context_argument(
+                self.no_context_arguments(
                     self.member_name_span(expression, name),
-                    missing.display(&names),
+                    &missing,
+                    &names,
                 );
                 return Some(Ty::Error);
             }
@@ -5453,7 +5458,7 @@ impl<'a> Checker<'a> {
         call_sig: &CallSig,
         context_count: usize,
         arg_names: Option<&[Option<String>]>,
-    ) -> Result<ContextualCallShape, MissingContextParameter> {
+    ) -> Result<ContextualCallShape, MissingContextParameters> {
         contextual_call_shape_with(
             self.file.language.explicit_context_arguments,
             &|parameters| self.select_context_arguments_with_types(scope, parameters),
@@ -6994,7 +6999,6 @@ impl<'a> Checker<'a> {
                     let written_here = self.fn_reassigned.contains(name)
                         || anonymous_descendant_writes_name(
                             self.file,
-                            declaration,
                             capture_storage::anonymous_descendants(
                                 declaration,
                                 &self.anonymous_lexical_scope,
@@ -13373,7 +13377,7 @@ impl<'a> Checker<'a> {
                     format!("overload resolution ambiguity for property '{name}'"),
                 ),
                 PropertyWriteSelection::MissingContext(missing, names) => {
-                    self.no_context_argument(target_span, missing.display(&names))
+                    self.no_context_arguments(target_span, &missing, &names)
                 }
                 PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                     self.report_accessor_ambiguity(target_span, candidates)
@@ -17392,6 +17396,7 @@ fun box(): String {
                     supertype_templates,
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
+                    hidden_constructors: Vec::new(),
                     hidden_deprecated_callables: Default::default(),
                     declared_callables: declared_callables.into(),
                     declared_callable_order: if internal == foo {
@@ -17540,6 +17545,7 @@ fun box(): String {
                     supertype_templates: Vec::new(),
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
+                    hidden_constructors: Vec::new(),
                     hidden_deprecated_callables: Default::default(),
                     declared_callables,
                     declared_callable_order: names.iter().map(|name| (*name).to_string()).collect(),
@@ -22716,6 +22722,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_type_tys: HashMap::default(),
         unresolved_type_segments: HashMap::default(),
         active_lexical_policies: Vec::new(),
+        written_lambda_policies: HashMap::default(),
         lexical_policy_facts: HashMap::default(),
         command_line_opt_ins: std::cell::OnceCell::new(),
         call_argument_expressions: std::cell::OnceCell::new(),
@@ -23886,6 +23893,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     );
     let generated_class_names = fragment.settle_generated_class_names(
         file,
+        function_value_conversions::converted_sam_operands(&resolved_sam_conversions, &expr_lowers),
         &selected_function_value_conversions,
         contract_descriptions,
         &expr_lowers,
@@ -24186,17 +24194,9 @@ pub(crate) struct ImplicitReceiver {
     /// A nearer receiver in the tower shares a `@DslMarker` with this one, so binding it
     /// implicitly is a DSL scope violation.
     dsl_shadowed: bool,
-}
-
-/// Stable identity for a semantic receiver supplied by the checker's `this`-label stack rather
-/// than by a live lexical [`CheckerScope`] rung. The label index is preserved while a nested/local
-/// classifier is checked, whereas its nearest-first receiver depth changes when the new class adds
-/// its own `this`. Capture discovery snapshots use counts across exactly that nested check, so this
-/// identity follows the same runtime receiver without comparing its type, label spelling, or shifted
-/// depth. Real scope identities use an address in the first component and cannot collide with the
-/// reserved sentinel.
-fn receiver_label_identity(index: usize) -> (usize, usize) {
-    (usize::MAX, index)
+    /// Flow has a proof on this receiver. A flexible type keeps its spelling under a null check,
+    /// so the type alone does not show it.
+    proven_present: bool,
 }
 
 pub use crate::context_parameters::ContextBindingSource;
@@ -24471,6 +24471,9 @@ struct Checker<'a> {
     /// Lexical policies (`@Suppress`, opt-in acceptance) inherited from annotated enclosing
     /// declarations, statements and expressions.
     active_lexical_policies: Vec<LexicalPolicy>,
+    /// The policies the annotations written on a lambda opened while it was checked, for the
+    /// diagnostics decided once its call is selected.
+    written_lambda_policies: HashMap<ExprId, Vec<LexicalPolicy>>,
     /// Each annotation application's policies, keyed by the application's span, resolved once
     /// from its checked application.
     lexical_policy_facts: HashMap<(u32, u32), std::rc::Rc<[LexicalPolicy]>>,
@@ -27349,37 +27352,6 @@ impl<'a> Checker<'a> {
         update(&mut info);
         self.expr_lowers.insert(e, ExprLowering::Lambda(info));
     }
-    /// Commit inline-lambda capture semantics from one already-selected callable. Candidate probing may
-    /// contextually type a lambda, but only selection may decide whether that lambda is spliced or
-    /// boxes its captures (`crossinline`/`noinline`). The checker-owned slot map supplies the exact parameter
-    /// for named/default/trailing-lambda calls, so lowering never reconstructs this decision from syntax.
-    fn mark_selected_inline_lambdas(
-        &mut self,
-        call: ExprId,
-        inline: crate::libraries::InlineKind,
-        call_sig: &CallSig,
-    ) {
-        let Some(slots) = self.resolved_call_arg_slots.get(&call).cloned() else {
-            return;
-        };
-        for (parameter, argument) in slots.into_iter().enumerate() {
-            let Some(argument) = argument else { continue };
-            if !matches!(self.file.expr(argument), Expr::Lambda { .. }) {
-                continue;
-            }
-            let target = if inline.can_inline()
-                && call_sig
-                    .inline_modifiers
-                    .get(parameter)
-                    .is_some_and(|modifier| modifier.runs_in_caller_frame())
-            {
-                LambdaCapture::InlineSplice
-            } else {
-                LambdaCapture::Closure
-            };
-            self.update_lambda_info(argument, |info| info.capture = target);
-        }
-    }
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
@@ -27552,7 +27524,12 @@ impl<'a> Checker<'a> {
         }
         let reopened_return = self.apply_reopened_call_solutions(call, &mut selected_bindings);
         let reopened_bindings = reopened_return.then(|| selected_bindings.clone());
-        self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            call,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         if let Some(signature) = selected.generic_sig.as_ref() {
             let mut actuals = Vec::new();
             let infer_all_arguments = selected_bindings.is_empty();
@@ -29784,23 +29761,7 @@ impl<'a> Checker<'a> {
         // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
         // branch proves the operand null and narrows it to `Nothing?`.
         if let Expr::Binary { op, lhs, rhs, .. } = self.file.expr(cond).clone() {
-            if matches!(op, BinOp::Ne | BinOp::Eq | BinOp::RefNe | BinOp::RefEq) {
-                let narrows_then = matches!(op, BinOp::Ne | BinOp::RefNe);
-                let operand = match (self.file.expr(lhs), self.file.expr(rhs)) {
-                    (_, Expr::NullLit) => Some(lhs),
-                    (Expr::NullLit, _) => Some(rhs),
-                    _ => None,
-                };
-                if let Some(operand) = operand {
-                    if narrows_then != for_else {
-                        self.null_check_narrowings(scope, operand, &mut out, declined);
-                    } else {
-                        self.null_branch_narrowings(scope, operand, &mut out, declined);
-                    }
-                } else if matches!(op, BinOp::Eq | BinOp::RefEq) != for_else {
-                    self.equality_holds_narrowings(scope, lhs, rhs, &mut out, declined);
-                }
-            }
+            self.comparison_narrowings(scope, op, (lhs, rhs), for_else, &mut out, declined);
             return out;
         }
         if !for_else {
@@ -31481,9 +31442,8 @@ impl<'a> Checker<'a> {
                 body_local_class,
                 &mut props,
             );
-            let methods: Vec<&FunDecl> = cl.methods.iter().collect();
             let mut deferred_results = override_results::DeferredOverrideResults::default();
-            self.check_conflicting_member_overloads(d, current_owner, &methods);
+            self.check_conflicting_member_declarations(d, current_owner, cl);
             if let Some(internal) = current_owner {
                 // An `override` member must match one complete invariant input signature in the
                 // declaration hierarchy. HIDDEN declarations remain eligible here even though the
@@ -32700,10 +32660,10 @@ impl<'a> Checker<'a> {
     fn report_missing_context_parameter(
         &mut self,
         call: ExprId,
-        missing: MissingContextParameter,
+        missing: MissingContextParameters,
         names: &[String],
     ) -> Ty {
-        self.no_context_argument(self.call_callee_name_span(call), missing.display(names));
+        self.no_context_arguments(self.call_callee_name_span(call), &missing, names);
         Ty::Error
     }
 
@@ -33450,7 +33410,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if !enhanced && !receiver_capture::parameter_admits_null(declared) {
-            self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
+            self.narrow_platform_argument(expected, argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
@@ -38124,7 +38084,7 @@ impl<'a> Checker<'a> {
                             Ty::Error
                         }
                         TopLevelPropertySelection::MissingContext(missing, names) => {
-                            self.no_context_argument(self.span(e), missing.display(&names));
+                            self.no_context_arguments(self.span(e), &missing, &names);
                             Ty::Error
                         }
                         TopLevelPropertySelection::None => {
@@ -40728,7 +40688,12 @@ impl<'a> Checker<'a> {
         } else {
             self.clear_selected_generic_call(e);
         }
-        self.mark_selected_inline_lambdas(e, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            e,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         let context_args = shape.context_sources.clone();
         let implicit_context_args = context_args.iter().flatten().cloned().collect::<Vec<_>>();
         self.mark_context_extension_receiver_used(scope, e, &implicit_context_args);
@@ -41594,9 +41559,8 @@ impl<'a> Checker<'a> {
             self.postponed_diagnostics.discard(e);
         }
         let probe_mark = open_input.then_some(self.diags.diags.len());
-        let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
-            scope, e, shape, label, mode,
-        );
+        let checked =
+            self.check_lambda_under_written_annotations(scope, e, shape, label, mode, open_input);
         if let Some(mark) = probe_mark {
             self.postponed_diagnostics
                 .capture_since(e, self.diags, mark);
@@ -41604,7 +41568,7 @@ impl<'a> Checker<'a> {
         checked
     }
 
-    fn check_lambda_with_implicit_receivers_and_return_labeled_now(
+    pub(super) fn check_lambda_with_implicit_receivers_and_return_labeled_now(
         &mut self,
         scope: &CheckerScope<'_>,
         e: ExprId,

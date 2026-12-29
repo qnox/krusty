@@ -13,6 +13,7 @@ impl Checker<'_> {
         expression: ExprId,
         lambda: ExprId,
     ) -> Ty {
+        self.lambda_returns.returned_values.insert(expression);
         let Some(expected) = self.lambda_returns.expected_type(lambda) else {
             let Some(hint) = self.lambda_returns.hint(lambda) else {
                 return self.expr(scope, expression);
