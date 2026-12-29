@@ -111,10 +111,24 @@ pub(crate) fn hides_members(callable: &crate::libraries::LibraryCallable) -> boo
             .contains(&crate::types::type_name("kotlin/internal/HidesMembers"))
 }
 
+/// The receiver distance that orders candidates of one tower rung. An extension is nearer when its
+/// receiver is nearer. Members of every supertype share one scope in Kotlin: overrides are already
+/// collapsed by the hierarchy, so a member inherited from a farther supertype competes on equal
+/// terms with a nearer one (`AbstractDecoder.f(s, previous)` does not hide `Decoder.f(s)`, and an
+/// inherited `h(Int)` is not hidden by a subclass's `h(Long)`). A classifier's static namespace is
+/// ranked by the class that declares it: a subclass's statics come before an inherited one's.
+pub(crate) fn tower_receiver_rank(overload: &FunctionInfo) -> u32 {
+    if overload.kind == FnKind::Member && !overload.classifier_static {
+        0
+    } else {
+        overload.receiver_rank
+    }
+}
+
 /// The [`OverloadTowerRank`] of a candidate whose `receiver_rank` is already recorded.
 pub(crate) fn callable_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank {
     if overload.kind == FnKind::Member {
-        (MEMBER_PRIORITY, (0, 0), overload.receiver_rank)
+        (MEMBER_PRIORITY, (0, 0), tower_receiver_rank(overload))
     } else {
         extension_tower_rank(overload.receiver_rank, overload)
     }

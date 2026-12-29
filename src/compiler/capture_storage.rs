@@ -151,7 +151,6 @@ fn candidates(ir: &IrFile, source_owners: &HashSet<ClassId>) -> Removed {
                 || ir.member_ext_props.get(&class.fq_name).is_some_and(|properties| properties.iter().any(|p| p.delegate_field == Some(field)))
                 || ir.local_property_layouts.values().any(|layout| matches!(layout, IrLocalPropertyLayout::Member { class, backing_field: Some(backing), .. } if *class == id && *backing == field))
                 || ir.checked_interface_delegation_fields.iter().any(|((declaration, _), f)| ir.checked_classifier_classes.get(declaration) == Some(&id) && *f == field)
-                || class.ctor_args.iter().any(|other| matches!(other.provenance, IrCtorParameterProvenance::InterfaceDelegate { field: f, .. } if f == field))
             { continue; }
             removed.entry(id).or_default().insert(field);
         }
@@ -346,11 +345,6 @@ fn physical_indices(ir: &mut IrFile, mut visit: impl FnMut(ClassId, &mut u32, bo
                     field,
                     argument.provenance == IrCtorParameterProvenance::Capture,
                 );
-            }
-            if let IrCtorParameterProvenance::InterfaceDelegate { field, .. } =
-                &mut argument.provenance
-            {
-                visit(id, field, false);
             }
         }
         for (_, field) in &mut class.pre_super_param_fields {

@@ -1602,13 +1602,16 @@ pub(super) fn check_and_dispatch_constructor_body(
                 });
             match resolved.source {
                 crate::fir::ResolvedInterfaceDelegateSource::ConstructorParameter(_)
-                | crate::fir::ResolvedInterfaceDelegateSource::ConstructorProperty(_)
-                | crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(_) => {
-                }
+                | crate::fir::ResolvedInterfaceDelegateSource::ConstructorProperty(_) => {}
                 crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer => {
-                    let value = checker
-                        .value_at_coerced_boundary(delegation.value, resolved.interface)
-                        .map_err(CheckedBodyDriverFailure::Check)?;
+                    // The delegate is evaluated by this constructor, where a captured value
+                    // is its parameter.
+                    let previous_capture_access =
+                        std::mem::replace(&mut checker.constructor_prefix_capture_access, true);
+                    let value =
+                        checker.value_at_coerced_boundary(delegation.value, resolved.interface);
+                    checker.constructor_prefix_capture_access = previous_capture_access;
+                    let value = value.map_err(CheckedBodyDriverFailure::Check)?;
                     let origin = checker
                         .expression_origin(delegation.value)
                         .map_err(CheckedBodyDriverFailure::Check)?;
