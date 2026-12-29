@@ -1171,6 +1171,80 @@ fun main() {
     }
 }
 
+/// An exception that escapes `main` is held by nothing but the thread's exception slot until it is
+/// reported, while `main`'s window closes and other threads collect.
+#[test]
+fn an_exception_that_leaves_main_is_reported_while_workers_collect() {
+    let Some(libraries) = platform_library_arguments() else {
+        eprintln!("skipping: no Kotlin/Native distribution with platform libraries");
+        return;
+    };
+    let mut arguments: Vec<&str> = vec!["-target", "linux_x64", "-Xnative-parallel"];
+    arguments.extend(libraries.iter().map(String::as_str));
+    let Some(program) = compile(
+        r##"@file:OptIn(
+    kotlin.native.runtime.NativeRuntimeApi::class,
+    kotlin.native.concurrent.ObsoleteWorkersApi::class,
+)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.TransferMode
+import kotlin.native.concurrent.Worker
+import kotlin.native.runtime.GC
+
+val collecting = AtomicInt(0)
+
+class Node(val text: String, val next: Node?)
+
+fun chain(): Node {
+    var head: Node? = null
+    for (i in 0 until 200) head = Node("node-$i", head)
+    return head!!
+}
+
+fun raise(depth: Int): Int {
+    if (depth > 0) return raise(depth - 1) + 1
+    val marker = "escaped"
+    throw IllegalStateException("$marker from main")
+}
+
+fun main() {
+    val collectors = List(3) { Worker.start() }
+    for (worker in collectors) {
+        worker.execute(TransferMode.SAFE, { 0 }) { _ ->
+            collecting.incrementAndGet()
+            while (true) {
+                chain()
+                GC.collect()
+            }
+        }
+    }
+    while (collecting.value < 3) {}
+    println(raise(64))
+}
+"##,
+        &arguments,
+    ) else {
+        eprintln!("skipping: no linkable linux_x64 host");
+        return;
+    };
+    for _ in 0..20 {
+        let run = std::process::Command::new(&program)
+            .output()
+            .expect("run the program");
+        assert_eq!(
+            (
+                run.status.code(),
+                String::from_utf8_lossy(&run.stderr).as_ref()
+            ),
+            (
+                Some(134),
+                "Exception in thread \"main\" kotlin.IllegalStateException: escaped from main\n"
+            )
+        );
+    }
+}
+
 fn seconds_for(program: &Path, workers: usize) -> f64 {
     (0..5)
         .map(|_| {
