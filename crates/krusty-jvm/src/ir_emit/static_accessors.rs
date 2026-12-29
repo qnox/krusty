@@ -703,6 +703,19 @@ pub(super) fn plan(
             accessor: StaticAccessor::Constructor { class, ordinal },
         })
         .collect::<Vec<_>>();
+    // The launcher class of a private `suspend fun main` calls it from outside its facade.
+    uses.extend(
+        ir.entry_point
+            .map(|entry| entry.function)
+            .filter(|function| {
+                ir.suspend_funs.contains(function) && ir.method_visibility(*function).is_private()
+            })
+            .map(|function| Use {
+                line: u32::MAX,
+                owner: StaticOwner::Facade,
+                accessor: StaticAccessor::Function(function),
+            }),
+    );
     // An inline declaration exports its private helper even when this module has no caller in
     // another class: compiled clients must have the same public synthetic access boundary.
     uses.extend(

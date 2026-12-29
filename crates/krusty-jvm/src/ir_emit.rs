@@ -113,7 +113,7 @@ mod frame_map;
 mod function_annotations;
 mod function_debug;
 mod function_invocation;
-mod main_bridge;
+pub(crate) mod main_bridge;
 mod static_function_calls;
 use function_invocation::{
     is_high_arity_function, jvm_function_interface, jvm_function_invoke_descriptor,
@@ -988,7 +988,7 @@ fn emit_pass(
         emitted.then_some(i)
     });
     let facade_functions: Vec<u32> = facade_functions.collect();
-    let mut main_bridge = main_bridge::PendingMainBridge::plan(ir, env, &facade_functions);
+    let mut main_bridge = main_bridge::PendingMainBridge::plan(ir, env, facade, &facade_functions);
     let mut overloaded = Vec::new();
     for member in member_schedule::facade_source_ordered_members(ir, facade_functions.into_iter()) {
         let i = match member {
@@ -1095,6 +1095,7 @@ fn emit_pass(
     if facade_has_method || facade_has_static || metadata.is_some() {
         crate::file_facades::write_header(&mut cw, ir, metadata, facade, env.multifile_facade);
         out.push((facade.to_string(), env.run.finish_class(cw)));
+        out.extend(main_bridge.launcher_class(ir, facade, env, opts));
         out.extend(drain_lambda_classes(env, opts));
         out.extend(env.run.machine_classes.borrow_mut().drain(..));
     }

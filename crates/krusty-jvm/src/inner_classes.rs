@@ -313,7 +313,25 @@ impl InnerClasses {
                 Some((class.fq_name_id(), enclosure))
             })
             .collect();
+        // The launcher class of a `suspend fun main` is anonymous, and declared by the facade's
+        // synthetic `main(String[])`.
+        let launcher = crate::ir_emit::main_bridge::SuspendMain::of(ir, facade);
+        if let Some(launcher) = &launcher {
+            specs.push(InnerClassSpec {
+                inner: launcher.class.clone(),
+                outer: None,
+                name: None,
+                access: 0x1000 | 0x0008 | 0x0010,
+            });
+            paths.insert(
+                launcher.class.clone(),
+                format!("{}.main.<no name provided>", facade.replace('/', ".")),
+            );
+        }
         let mut declaring = HashMap::default();
+        if let Some(launcher) = launcher {
+            declaring.insert(launcher.class, facade.to_string());
+        }
         let mut reference_only_declared = HashSet::default();
         for (class_id, class) in ir.classes.iter().enumerate() {
             let class_id = u32::try_from(class_id).expect("too many classes for a packed class id");
