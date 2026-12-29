@@ -161,14 +161,19 @@ pub(super) fn encode_declared_function(
         }
         _ => Modality::Final,
     };
+    let inherited = index
+        .callable_for_declaration(declaration)
+        .map(|callable| index.callable_inherited_status(callable.id))
+        .unwrap_or_default();
     Ok(FunctionIr {
         span,
         annotations,
         name,
         visibility,
         modality,
-        is_operator: syntax.is_operator(),
-        is_infix: syntax.is_infix(),
+        // An override has the modifiers of what it overrides, written or not.
+        is_operator: syntax.is_operator() || inherited.operator,
+        is_infix: syntax.is_infix() || inherited.infix,
         parameters,
         return_type,
         body: None,

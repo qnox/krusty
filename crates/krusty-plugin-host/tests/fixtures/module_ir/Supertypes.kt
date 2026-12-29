@@ -51,3 +51,15 @@ fun inherited(both: Both, silent: Silent, ordered: Ordered): String {
     ordered.run()
     return both.mark() + silent.greeting() + silent.toString() + silent.hashCode()
 }
+
+interface Indexed {
+    operator fun get(index: Int): Int
+
+    infix fun at(index: Int): Int = index
+}
+
+class Squares : Indexed {
+    override fun get(index: Int): Int = index * index
+
+    override fun at(index: Int): Int = index
+}
