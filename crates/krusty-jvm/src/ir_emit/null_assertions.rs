@@ -3,7 +3,7 @@
 use super::frame_map::TempSlot;
 use super::Emitter;
 use super::{load, store};
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
+use krusty::ir::{ExprId, IrDebugLocalProvenance, IrExpr, IrFile, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::types::Ty;
 
@@ -161,6 +161,31 @@ pub(super) struct KeptCheck {
 /// The line of the last cast in `operand`'s evaluation, if it has one.
 fn last_cast_line(ir: &IrFile, operand: ExprId) -> Option<u32> {
     fn visit(ir: &IrFile, e: ExprId, found: &mut Option<u32>) {
+        match ir.expr(e) {
+            IrExpr::Lambda { captures, .. } => {
+                // Do not descend into an inlined lambda's body; only its captures belong to the outer call.
+                for &capture in captures {
+                    visit(ir, capture, found);
+                }
+                return;
+            }
+            IrExpr::Block { stmts, .. } => {
+                if let Some(marker) = stmts.iter().position(|&stmt| {
+                    matches!(
+                        ir.debug_local_provenance(stmt),
+                        Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
+                    )
+                }) {
+                    // Only the parameter-binding statements before the frame marker belong to the
+                    // outer call; the marker through `value` is the spliced lambda body.
+                    for &stmt in &stmts[..marker] {
+                        visit(ir, stmt, found);
+                    }
+                    return;
+                }
+            }
+            _ => {}
+        }
         // A written `as` or a smart cast: the casts kotlinc's call lowering gives a line of its own.
         let cast = match ir.expr(e) {
             IrExpr::TypeOp {

@@ -43,6 +43,17 @@ fun assertedNotCast(s: String?): List<String> =
     java.util.Collections.unmodifiableList(
         listOf(s!!)
     )
+
+fun castInMapLambda(s: Any): String = java.lang.String.valueOf(
+    listOf(1).map {
+        s as String
+    }
+)
+
+fun castInLetLambda(s: Any): String = java.lang.String.valueOf(s
+    .let { it as String }
+    .length
+)
 "#;
     let classes = common::classes_against_kotlinc_module(&[("PlatformCheckCastLine.kt", SRC)]);
     let differences = classes.differences();
