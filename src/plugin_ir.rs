@@ -11,11 +11,9 @@ mod encoder;
 mod function;
 mod operators;
 mod property;
-pub(crate) mod types;
 
 pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};
 pub(crate) use function::{external_callable_identity, Layout};
-pub(crate) use types::{classifier_type_name, package_type_name, ty_from_identity};
 
 use crate::diag::{DiagSink, Span};
 use crate::fir::SourceFileId;

@@ -1,4 +1,5 @@
-//! Checked types as kotlinc's IR spells them in a [`TypeIdentity`].
+//! Checked types as kotlinc's IR spells them in a [`TypeIdentity`]. The checker names a hosted
+//! plugin's declarations with these, so they sit below the stages that build the plugin IR.
 
 use krusty_plugin_api::ir::{
     ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,

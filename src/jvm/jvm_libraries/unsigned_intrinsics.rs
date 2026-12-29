@@ -79,12 +79,15 @@ const fn jdk_carrier(element: UnsignedElement) -> (&'static str, &'static str) {
     }
 }
 
-/// Whether `callable`, a member of `UInt` or `ULong`, is realized as the JDK's own unsigned
-/// operation on its carrier. kotlinc's `IntrinsicMethods` implements exactly those declarations
-/// with an intrinsic method of its own instead of a call of the declaration.
-pub fn realizes_jdk_unsigned_operation(callable: &crate::backend::BackendCallableFact) -> bool {
-    let Some(crate::types::SemanticCallableOwner::Classifier(owner)) = callable.declaration_owner
-    else {
+/// Whether a member of `UInt` or `ULong`, declared by `declaration_owner` and realized on
+/// `physical_owner`, is the JDK's own unsigned operation on its carrier. kotlinc's
+/// `IntrinsicMethods` implements exactly those declarations with an intrinsic method of its own
+/// instead of a call of the declaration.
+pub fn realizes_jdk_unsigned_operation(
+    declaration_owner: Option<crate::types::SemanticCallableOwner>,
+    physical_owner: TypeName,
+) -> bool {
+    let Some(crate::types::SemanticCallableOwner::Classifier(owner)) = declaration_owner else {
         return false;
     };
     let element = if owner == crate::types::wk::uint() {
@@ -94,7 +97,7 @@ pub fn realizes_jdk_unsigned_operation(callable: &crate::backend::BackendCallabl
     } else {
         return false;
     };
-    callable.physical_owner == type_name(jdk_carrier(element).1)
+    physical_owner == type_name(jdk_carrier(element).1)
 }
 
 /// Realizes `member`, classified as `operation` on `element`, as the JDK static method that

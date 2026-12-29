@@ -9,7 +9,7 @@ use crate::fir_lower::{
     SynthesizedLambdaBody, SynthesizedLambdaDeclaration,
 };
 use crate::ir::{ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrParameterIdentity};
-use crate::plugin_ir::ty_from_identity;
+use crate::plugin_types::ty_from_identity;
 use crate::types::{Ty, TyKind};
 
 use super::{BodyDecoder, ScopedLocal};
