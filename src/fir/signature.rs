@@ -49,7 +49,9 @@ pub(crate) use local_type_aliases::{
 };
 pub use postponed_argument_transaction::PostponedArgumentTransaction;
 pub use resolved_types::*;
-pub use selected_result_publication::SelectedResultPublicationSemantics;
+pub use selected_result_publication::{
+    AbbreviatedOperand, CallResultSite, SelectedResultPublicationSemantics,
+};
 pub use selections::*;
 use signature_finalization::finalize_signatures_recovering;
 pub use signature_finalization::{finalize_signatures, SignatureFinalizationError};
@@ -765,7 +767,7 @@ pub trait SignatureSemantics:
         scope: SignatureScope,
         spelling: &str,
         origin: OriginId,
-        expected: Option<ResolvedTy>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
@@ -776,7 +778,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         receiver: ResolvedTy,
         unbound: bool,
-        expected: Option<ResolvedTy>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 

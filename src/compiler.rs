@@ -5,6 +5,7 @@ mod backend_handoff;
 mod builtin_implementations;
 mod capture_storage;
 mod checked_body_observer;
+pub(crate) mod checked_klib_bodies;
 mod declaration_metadata;
 mod dependency_body_emission;
 mod dependency_inline_serialization;
@@ -199,28 +200,14 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
         match mode {
             ModuleTransformMode::None => {}
             ModuleTransformMode::Transform(transform) => {
-                module.transform(
-                    transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    diags,
-                );
+                module.transform(transform, &index, backend, diags);
             }
             ModuleTransformMode::Observing {
                 observer,
                 into_transform,
             } => {
                 let mut transform = into_transform(observer);
-                module.transform(
-                    &mut transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    diags,
-                );
+                module.transform(&mut transform, &index, backend, diags);
             }
         }
         crate::trace_compiler!("phase", "transform the module {:?}", phase_clock.elapsed());
@@ -375,7 +362,7 @@ fn emit_analyzed_into<B: Backend>(
             "fir",
             "production streaming state is unavailable after Pass 1"
         );
-        if !diags.has_errors() {
+        if !diags.has_errors() && !diags.report_unexplained_failures() {
             diags.internal_error(
                 Span::new(0, 0),
                 "internal error: module signatures were not finalized before body lowering",
@@ -764,10 +751,14 @@ fn emit_analyzed_into<B: Backend>(
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
+                index: &index,
                 source_annotation_defaults: source_annotation_defaults.as_ref(),
                 common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
+                added_constructors: common_ir_preparation
+                    .and_then(|preparation| preparation.target_calls)
+                    .and_then(|calls| calls.added_constructors),
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
                 klib_first_stage_inlining: features
                     .has("IrIntraModuleInlinerBeforeKlibSerialization"),

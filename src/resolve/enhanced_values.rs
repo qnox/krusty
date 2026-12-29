@@ -198,6 +198,7 @@ impl Checker<'_> {
     pub(super) fn enhanced_value_heads(&self) -> crate::fx_hash::HashSet<ExprId> {
         self.resolved_calls
             .keys()
+            .chain(self.resolved_super_calls.keys())
             .copied()
             .filter(|&call| self.value_enhancement(call).head())
             .collect()
@@ -222,6 +223,13 @@ impl Checker<'_> {
         }
         if let Some(constructor) = self.resolved_constructors.get(&e) {
             return self.constructor_result_enhancement(e, constructor);
+        }
+        if let Some(call) = self.resolved_super_calls.get(&e) {
+            return if call.enhanced_result {
+                TypeEnhancement::NONE.with_head(true)
+            } else {
+                TypeEnhancement::NONE
+            };
         }
         let Some(call) = self.resolved_calls.get(&e) else {
             // A Java getter read as a property produces the getter's result, marked where the
@@ -637,6 +645,10 @@ impl Checker<'_> {
         receiver: Option<(Ty, ExprId)>,
         arguments: &[(Ty, ExprId)],
     ) -> Vec<crate::types::TyParamName> {
+        let receiver = receiver.map(|(declared, value)| {
+            let actual = self.expr_types[value.0 as usize];
+            (declared, actual, self.value_enhancement(value))
+        });
         let marks = self.operand_parameter_marks(formals, receiver, arguments);
         formals
             .iter()
@@ -650,19 +662,24 @@ impl Checker<'_> {
     }
 
     /// The marks the values of a call that are not lambdas give the callee's `formals`, before
-    /// its lambdas' own types are known.
+    /// its lambdas' own types are known. The receiver is its declared type, its own type and its
+    /// marks, as it need not be written.
     pub(super) fn operand_parameter_marks(
         &self,
         formals: &[crate::types::TyParamName],
-        receiver: Option<(Ty, ExprId)>,
+        receiver: Option<(Ty, Ty, TypeEnhancement)>,
         arguments: &[(Ty, ExprId)],
     ) -> HashMap<String, TypeEnhancement> {
         if formals.is_empty() {
             return HashMap::default();
         }
         let mut constraints: HashMap<String, Vec<TypeEnhancement>> = HashMap::default();
-        let values = receiver.into_iter().chain(arguments.iter().copied());
-        for (declared, value) in values {
+        if let Some((declared, actual, marks)) = receiver {
+            if actual != Ty::Error && !actual.mentions_pending() {
+                constrain(self, formals, declared, actual, &marks, &mut constraints);
+            }
+        }
+        for &(declared, value) in arguments {
             if matches!(self.file.expr(value), crate::ast::Expr::Lambda { .. }) {
                 continue;
             }

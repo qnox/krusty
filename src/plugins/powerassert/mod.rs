@@ -47,6 +47,18 @@ struct Site {
     enclosing: u32,
     package: TypeName,
     name: String,
+    declared: Declared,
+}
+
+/// Where the function a call selected is declared.
+#[derive(Clone, Copy)]
+enum Declared {
+    Dependency,
+    /// In the compiled module.
+    Module {
+        receiver: bool,
+        inline: bool,
+    },
 }
 
 impl IrPlugin for PowerAssertPlugin {
@@ -118,18 +130,31 @@ impl PowerAssertPlugin {
             }
         }
         for call in 0..ir.exprs.len() as ExprId {
-            let IrExpr::Call { callee, .. } = &ir.exprs[call as usize] else {
-                continue;
+            let dependency = match &ir.exprs[call as usize] {
+                IrExpr::Call { callee, .. } => match **callee {
+                    Callee::External { target, .. } => source.checked.dependency_callable(target),
+                    _ => None,
+                },
+                _ => None,
             };
-            let Callee::External { target, .. } = **callee else {
-                continue;
+            let (owner_name, name, declared) = match dependency {
+                Some(declaration) => (declaration.owner, declaration.name, Declared::Dependency),
+                None => {
+                    let Some(callee) = source.checked.module_callee(ir, call) else {
+                        continue;
+                    };
+                    let declared = Declared::Module {
+                        receiver: callee.receiver,
+                        inline: callee.inline,
+                    };
+                    (callee.owner, callee.name, declared)
+                }
             };
-            let Some(declaration) = source.checked.dependency_callable(target) else {
-                continue;
-            };
-            let Some(configured) = self.functions.iter().find(|function| {
-                function.package == declaration.owner && function.name == declaration.name
-            }) else {
+            let Some(configured) = self
+                .functions
+                .iter()
+                .find(|function| function.package == owner_name && function.name == name)
+            else {
                 continue;
             };
             // A node no body reaches is never run.
@@ -141,6 +166,7 @@ impl PowerAssertPlugin {
                 enclosing,
                 package: configured.package,
                 name: configured.name.clone(),
+                declared,
             });
         }
         sites
@@ -181,6 +207,13 @@ fn transform_call(
     site: &Site,
     span: crate::diag::Span,
 ) -> Result<(), String> {
+    match site.declared {
+        Declared::Module { receiver: true, .. } => {
+            return Err("a call with a receiver".to_string());
+        }
+        Declared::Module { inline: true, .. } => return Err(INLINE_MODULE_FUNCTION.to_string()),
+        _ => {}
+    }
     let IrExpr::Call {
         mut callee,
         dispatch_receiver: None,
@@ -189,16 +222,21 @@ fn transform_call(
     else {
         return Err("a call with a receiver".to_string());
     };
-    let Callee::External {
-        ref mut target,
-        ref mut params,
-        ref defaults,
-        ..
-    } = *callee
-    else {
-        return Err("this kind of call".to_string());
+    let params = match &*callee {
+        Callee::External {
+            params, defaults, ..
+        } if defaults.is_empty() => params.clone(),
+        Callee::Local {
+            function,
+            type_arguments,
+        } if type_arguments.is_empty() => ir.functions[*function as usize].params.clone(),
+        Callee::Module { params, .. } => params.clone(),
+        _ => return Err("this signature".to_string()),
     };
-    if !defaults.is_empty() || params.first() != Some(&Ty::Boolean) || args.len() != params.len() {
+    if ir.suspend_calls.contains_key(&site.call) {
+        return Err("a suspending call".to_string());
+    }
+    if params.first() != Some(&Ty::Boolean) || args.len() != params.len() {
         return Err("this signature".to_string());
     }
     let written = match params[..] {
@@ -217,19 +255,10 @@ fn transform_call(
             return Ok(());
         }
     }
-    if written.is_none() {
-        let selected = runtime
-            .overloads(site.package, &site.name)
-            .into_iter()
-            .find(|overload| {
-                matches!(overload.params[..], [condition, message]
-                    if condition == params[0] && is_lazy_message(message))
-            })
-            .ok_or("a function without an overload that takes a message")?;
-        runtime.record_overload_call(&selected);
-        *target = selected.target;
-        *params = selected.params;
-    }
+    let message_type = match written {
+        Some(_) => params[1],
+        None => call_message_overload(ir, runtime, site, &mut callee)?,
+    };
 
     let condition = args[0];
     let next = ir.next_value_slot();
@@ -257,29 +286,34 @@ fn transform_call(
             extraction.next += 1;
             let declaration = extraction.ir.add_expr(IrExpr::Variable {
                 index: local,
-                ty: params[1],
+                ty: message_type,
                 init: Some(message),
                 named: false,
             });
             extraction.statements.push(declaration);
-            Message::Local(local, params[1])
+            Message::Local(local, message_type)
         }
     });
     let hoisted = std::mem::take(&mut extraction.statements);
     let call = site.call;
     let enclosing = site.enclosing;
+    // The call written here states the overload's declared parameters on its own node.
+    let declared_parameters = [Ty::Boolean, message_type];
+    // What invoking a written message answers, which decides how it is appended.
+    let message_result = match message_type.kind() {
+        TyKind::Fun(FnSig { ret, .. }) => *ret,
+        _ => Ty::String,
+    };
     let paths = {
         let mut finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
             let values = extraction.values.clone();
-            let mut captures = values
-                .iter()
-                .enumerate()
-                .map(|(ordinal, &(local, ty))| (local, ty, format!("tmp{ordinal}_Explain")))
-                .collect::<Vec<_>>();
+            let mut captures = values.clone();
             let mut shared = Vec::new();
             let prefix = written
                 .as_mut()
-                .map(|written| written.invocation(extraction.ir, &mut captures, &mut shared))
+                .map(|written| {
+                    written.invocation(extraction.ir, &mut captures, &mut shared, message_result)
+                })
                 .transpose()?;
             let expand = match written {
                 Some(Message::Literal { .. }) => prefix,
@@ -290,7 +324,7 @@ fn transform_call(
                 extraction.ir,
                 PluginLambda {
                     at: call,
-                    enclosing: extraction.ir.functions[enclosing as usize].name.clone(),
+                    enclosing,
                     owner: owning_class(extraction.ir, enclosing),
                     captures,
                     body,
@@ -308,6 +342,10 @@ fn transform_call(
             });
             extraction.ir.copy_types(call, rewritten);
             extraction.ir.copy_position(call, rewritten);
+            extraction
+                .ir
+                .call_declared_params
+                .insert(rewritten, Box::new(declared_parameters));
             Ok(rewritten)
         };
         extraction.paths(condition, &mut finish)?
@@ -317,6 +355,29 @@ fn transform_call(
         value: Some(paths),
     };
     Ok(())
+}
+
+const INLINE_MODULE_FUNCTION: &str = "an inline function of this module";
+
+/// Make `callee` name the overload of the called function that takes a message after the
+/// condition, and answer the message's type.
+fn call_message_overload(
+    ir: &mut IrFile,
+    runtime: &mut dyn PluginRuntime,
+    site: &Site,
+    callee: &mut Callee,
+) -> Result<Ty, String> {
+    let takes_message = |params: &[Ty]| {
+        matches!(*params, [condition, message]
+            if condition == Ty::Boolean && is_lazy_message(message))
+    };
+    let selected = runtime
+        .overloads(site.package, &site.name)
+        .into_iter()
+        .find(|overload| takes_message(&overload.params))
+        .ok_or("a function without an overload that takes a message")?;
+    *callee = runtime.call_overload(ir, &selected)?;
+    Ok(selected.params[1])
 }
 
 fn is_literal(ir: &IrFile, message: ExprId) -> bool {
@@ -348,6 +409,7 @@ impl Message {
         ir: &mut IrFile,
         captures: &mut Vec<(u32, Ty, String)>,
         shared: &mut Vec<(u32, Ty)>,
+        ret: Ty,
     ) -> Result<ExprId, &'static str> {
         let func = match self {
             Message::Local(local, ty) => {
@@ -375,7 +437,7 @@ impl Message {
             func,
             args: Vec::new(),
             params: Vec::new(),
-            ret: Ty::obj("kotlin/Any"),
+            ret,
             owner: None,
         }))
     }
@@ -385,6 +447,8 @@ impl Message {
 /// as the local itself, or a stored capture or enclosing instance reached from `this`.
 struct CapturedRead {
     value: ExprId,
+    /// The captured declaration's source name, if it has one.
+    name: Option<String>,
     local: u32,
     local_ty: Ty,
     /// The type the captured shared cell holds, when the capture is a cell of a reassigned local.
@@ -410,6 +474,10 @@ fn captured_reads(ir: &IrFile, lambda: ExprId) -> Result<Vec<CapturedRead>, &'st
                 read_root(ir, value, ty).ok_or("a message that captures this value")?;
             Ok(CapturedRead {
                 value,
+                name: ir
+                    .function_parameter_identities(impl_fn)
+                    .and_then(|identities| identities.get(parameter))
+                    .and_then(|identity| identity.source_name.clone()),
                 local,
                 local_ty,
                 shared: ir
@@ -469,11 +537,12 @@ fn capture_through_parameters(
         .map(|captured| {
             let parameter = captures.len() as u32;
             shared.extend(captured.shared.map(|element| (parameter, element)));
-            captures.push((
-                captured.local,
-                captured.local_ty,
-                format!("message{parameter}"),
-            ));
+            // The literal's own lambda names what it captured as the source does.
+            let name = captured
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("message{parameter}"));
+            captures.push((captured.local, captured.local_ty, name));
             read_from(ir, captured.value, parameter)
         })
         .collect();
@@ -494,6 +563,9 @@ fn owning_class(ir: &IrFile, function: u32) -> Option<ClassId> {
 /// are not accessible from it.
 fn place_in_owner(ir: &mut IrFile, enclosing: u32, implementation: u32) {
     if let Some(class) = owning_class(ir, enclosing) {
-        ir.classes[class as usize].methods.push(implementation);
+        let methods = &mut ir.classes[class as usize].methods;
+        if !methods.contains(&implementation) {
+            methods.push(implementation);
+        }
     }
 }
