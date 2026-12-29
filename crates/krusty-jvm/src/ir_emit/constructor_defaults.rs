@@ -242,6 +242,9 @@ pub(super) fn emit_constructor_default_stub(
     code.ret_void();
     code.ensure_locals(e.frame.max());
     code.link();
+    if e.run.emission_failed() {
+        return;
+    }
 
     // Once constructor selection recorded that this declaration is reached through a public
     // marker accessor, its default-argument realization is public as well. This is the same exact
@@ -294,14 +297,17 @@ pub(super) fn emit_ctor_marker_accessor(
     stub_params.push(marker);
     let desc = method_descriptor(&stub_params, Ty::Unit);
     match &attributes {
-        Some(attributes) => cw.reserve_method_pool_with_annotations(
-            "<init>",
-            &desc,
-            None,
-            &[],
-            attributes.annotations,
-            &[],
-        ),
+        Some(attributes) => {
+            cw.reserve_method_pool_with_annotations(
+                "<init>",
+                &desc,
+                None,
+                &[],
+                attributes.annotations,
+                &[],
+            );
+            cw.reserve_method_parameter_annotation_pool(None, attributes.parameters, &[], false);
+        }
         None => cw.reserve_descriptor(&desc),
     }
     let mut code = CodeBuilder::new(total);

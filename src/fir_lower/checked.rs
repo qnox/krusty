@@ -1702,8 +1702,15 @@ impl BodyLowering<'_> {
                             ))
                         })
                         .collect::<Result<Vec<_>, FirLoweringFailure>>()?,
+                    // kotlinc's `IrVararg` begins where its first element's text begins, not at the
+                    // line of that element's selector.
                     source_line: elements.first().map_or(0, |element| {
-                        self.body.expression_debug_lines(element.value).source
+                        let lines = self.body.expression_debug_lines(element.value);
+                        if lines.start != 0 {
+                            lines.start
+                        } else {
+                            lines.source
+                        }
                     }),
                 }),
             })

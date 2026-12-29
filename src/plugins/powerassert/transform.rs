@@ -147,7 +147,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
             extraction.forget(drawn);
             let otherwise = match *rest {
                 [(None, otherwise)] => extraction.branch_path(Some(true), otherwise, finish)?,
-                _ => return Err("an `if` or `when` with more than one condition"),
+                // Each later condition is evaluated on the path where the earlier ones failed.
+                _ => extraction.chained_path(rest, finish)?,
             };
             let fork = extraction.ir.add_expr(IrExpr::When {
                 branches: vec![(Some(holds), then), (None, otherwise)],
@@ -171,7 +172,7 @@ impl<'a, 'b> Extraction<'a, 'b> {
             IrExpr::Const(IrConst::Boolean(value))
                 if !matches!(self.constant_as_written(result), Ok(WrittenConstant::Named)) =>
             {
-                self.constant_path(guard, value, finish)
+                self.constant_path(guard, value, result, finish)
             }
             _ => self.nested_path(guard, result, finish),
         }
@@ -187,23 +188,39 @@ impl<'a, 'b> Extraction<'a, 'b> {
     ) -> Result<ExprId, &'static str> {
         let outer = std::mem::take(&mut self.statements);
         if let Some(guard) = guard {
-            self.constant_temporary(guard);
+            self.constant_temporary(guard, condition);
         }
         // The guard and the condition's temporaries share one scope, as in kotlinc's plugin.
-        let value = self
-            .paths(condition, finish)
-            .map(|path| match &self.ir.exprs[path as usize] {
-                IrExpr::Block {
-                    stmts,
-                    value: Some(value),
-                } => {
-                    let value = *value;
-                    self.statements.extend_from_slice(stmts);
-                    value
-                }
-                _ => path,
-            });
+        let path = self.paths(condition, finish);
+        let value = path.map(|path| self.spliced(path));
         self.branch_block(outer, value)
+    }
+
+    /// The path through the conditions of `branches` that follow a failed one.
+    fn chained_path(
+        &mut self,
+        branches: &[(Option<ExprId>, ExprId)],
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let outer = std::mem::take(&mut self.statements);
+        let path = self.fork(branches, finish);
+        let value = path.map(|path| self.spliced(path));
+        self.branch_block(outer, value)
+    }
+
+    /// Continue the current scope with the statements of `path`, answering its value.
+    fn spliced(&mut self, path: ExprId) -> ExprId {
+        match &self.ir.exprs[path as usize] {
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } => {
+                let value = *value;
+                self.statements.extend_from_slice(stmts);
+                value
+            }
+            _ => path,
+        }
     }
 
     /// The path through a branch whose value is the constant `result`.
@@ -211,14 +228,15 @@ impl<'a, 'b> Extraction<'a, 'b> {
         &mut self,
         guard: Option<bool>,
         result: bool,
+        written: ExprId,
         finish: &mut Finish<'_, 'a, 'b>,
     ) -> Result<ExprId, &'static str> {
         let outer = std::mem::take(&mut self.statements);
         if let Some(guard) = guard {
-            self.constant_temporary(guard);
+            self.constant_temporary(guard, written);
         }
         // kotlinc passes the branch's result on as a read of its temporary.
-        let local = self.constant_temporary(result);
+        let local = self.constant_temporary(result, written);
         let read = self.ir.add_expr(IrExpr::GetValue(local));
         self.ir.copy_position(self.call, read);
         let value = finish(self, read);
@@ -239,9 +257,10 @@ impl<'a, 'b> Extraction<'a, 'b> {
         Ok(block)
     }
 
-    fn constant_temporary(&mut self, value: bool) -> u32 {
+    /// Store a constant that stands for the branch written at `written`, on that branch's line.
+    fn constant_temporary(&mut self, value: bool, written: ExprId) -> u32 {
         let constant = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(value)));
-        self.ir.copy_position(self.call, constant);
+        self.ir.copy_position(written, constant);
         let local = self.next;
         self.next += 1;
         self.declare_temporary(local, Ty::Boolean, constant);
@@ -342,26 +361,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
             } if stmts.is_empty() => return self.visit(value),
             // `a?.b` is one operation on `a`: kotlinc's plugin takes the receiver apart, leaves
             // what the guarded selector reads, and draws the result under the selector.
-            IrExpr::Block {
-                ref stmts,
-                value: Some(guarded),
-            } if self.ir.safe_calls.contains(&expression) => {
-                // A comparison folded into the guard is no longer the call that was written.
-                let (
-                    Some(IrExpr::Variable {
-                        init: Some(receiver),
-                        ..
-                    }),
-                    IrExpr::When {
-                        origin: IrWhenOrigin::SafeCallGuard { .. },
-                        ..
-                    },
-                ) = (
-                    stmts.first().map(|&stmt| &self.ir.exprs[stmt as usize]),
-                    &self.ir.exprs[guarded as usize],
-                )
+            IrExpr::Block { ref stmts, .. } if self.ir.safe_calls.contains(&expression) => {
+                let Some(IrExpr::Variable {
+                    init: Some(receiver),
+                    ..
+                }) = stmts.first().map(|&stmt| &self.ir.exprs[stmt as usize])
                 else {
-                    return Err("a safe call compared with a primitive");
+                    return Err("this safe call");
                 };
                 self.extract(*receiver)?;
                 Draw::At(self.selector(expression)?)
