@@ -1616,11 +1616,7 @@ fn vararg_comparison(
     let different = |ir: &mut IrFile, compared: ExprId| {
         let bits = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(DIFFERENT, slot))));
         let none = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-        let state = ir.add_expr(IrExpr::When {
-            branches: vec![(Some(compared), bits), (None, none)],
-            origin: crate::ir::IrWhenOrigin::Synthesized,
-        });
-        ir.whens.exhaustive.insert(state, Ty::Int);
+        let state = state_bits(ir, compared, bits, none);
         or_into(ir, dirty, state)
     };
     let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
