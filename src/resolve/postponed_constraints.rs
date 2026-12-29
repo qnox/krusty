@@ -720,16 +720,12 @@ impl Checker<'_> {
             })
     }
 
+    /// The values a call's lambda arguments produce: each trailing value and each returned one.
     fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
         let mut values = Vec::new();
         for argument in arguments {
             if let Expr::Lambda { body, .. } = self.file.expr(*argument) {
-                super::conditional_branch::terminal_value_expressions(
-                    self.file,
-                    *body,
-                    &|_| false,
-                    &mut values,
-                );
+                self.lambda_return_values(*argument, *body, &mut values);
             }
         }
         values
