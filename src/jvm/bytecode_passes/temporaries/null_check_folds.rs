@@ -99,7 +99,9 @@ fn only_jumps_to(
 ) -> Option<(NodeId, Vec<NodeId>)> {
     let start = body.insn_at(target)?;
     if !body.prev_insn(start).is_some_and(|prev| {
-        ends_flow(body.insn(prev)) || allow_return_termination && is_terminator(body.insn(prev))
+        ends_flow(body.insn(prev))
+            || is_terminator(body.insn(prev))
+                && (allow_return_termination || body.flow_ended_before(target))
     }) {
         return None;
     }

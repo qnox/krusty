@@ -6,6 +6,7 @@ use super::super::{
 use super::streamed_type_alias_header_by_declaration;
 use crate::diag::DiagSink;
 use crate::fir::{DeclarationKind, SourceFileId, StreamedHeaderModule};
+use crate::parser::type_alias_expansion::VisibleTypeAlias;
 
 /// The compact headers of one source file and the lexical names its nested aliases resolve against.
 pub(in crate::resolve) struct CompactAliasFile<'a> {
@@ -18,7 +19,7 @@ pub(in crate::resolve) struct CompactAliasFile<'a> {
 pub(in crate::resolve) fn publish_compact_nested_aliases(
     table: &mut SymbolTable,
     file: CompactAliasFile<'_>,
-    visible_file_aliases: &[(String, Vec<String>, crate::ast::TypeRef)],
+    visible_file_aliases: &[VisibleTypeAlias],
     install_scope: &mut dyn FnMut(&mut ClassNames, crate::types::TypeName, &crate::ast::TypeRef),
     diags: &mut DiagSink,
 ) {
@@ -62,8 +63,11 @@ pub(in crate::resolve) fn publish_compact_nested_aliases(
             aliases
                 .iter()
                 .filter(|(_, candidate_owner, ..)| candidate_owner == owner)
-                .map(|(_, _, name, formals, target)| {
-                    (name.clone(), formals.clone(), target.clone())
+                .map(|(_, _, name, formals, target)| VisibleTypeAlias {
+                    spelling: name.clone(),
+                    declaration: crate::types::type_name_child(owner_identity, name),
+                    formals: formals.clone(),
+                    target: target.clone(),
                 }),
         );
 

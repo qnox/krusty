@@ -63,6 +63,7 @@ pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
 mod host_imports;
+mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{
@@ -128,6 +129,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -164,8 +166,9 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
-    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
+    CallableId, DeclarationId, ExternalCallableId, ExternalPropertyId, PropertyId,
+    ResolvedFunctionOverrideTarget, ResolvedParameterIdentity, ResolvedPropertyOverrideTarget,
+    SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
@@ -1129,7 +1132,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
@@ -1271,6 +1274,10 @@ pub struct IrClass {
     /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
     /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
+    /// Whether that implementation is a declared member of its annotation class, providing its
+    /// accessors alone, rather than the implementation an instantiation constructs, which also
+    /// owes the annotation contract's `equals`, `hashCode`, `toString` and `annotationType`.
+    pub annotation_impl_is_member: bool,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
     /// Direct subclasses known from the whole source module.
@@ -3023,7 +3030,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
+pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
 pub use exported_entries::RuntimeBinding;

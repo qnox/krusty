@@ -42,6 +42,7 @@ use crate::types::TypeName;
 
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
+pub(crate) use declaration_bodies::FileLocalFunctionKind;
 pub(crate) use declaration_bodies::{
     member_signature, EmittedBody, EmittedRootsReach, EmittedTypeArgument, KlibCalleeOrigin,
     LocatedClass, LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
@@ -511,6 +512,7 @@ impl SymbolSource for KlibLibraries {
         if let Some((owner, class)) = self.inventory.dependency_declaring_class(bound) {
             let mut contract = class.body_contract(owner, linked.module.clone());
             contract.struct_type = self.inventory.struct_type(class);
+            contract.struct_layout = self.inventory.struct_layout(class);
             realization.klib_body_class_contract = Some(contract);
         }
         realization.dependency_callable = Some(linked);

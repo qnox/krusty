@@ -166,8 +166,11 @@ fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
 
 /// The primitives `encode<T>Element` and `decode<T>Element` take and return directly, with the
 /// two member names.
-fn element_primitives() -> [(&'static str, &'static str, Ty); 6] {
+fn element_primitives() -> [(&'static str, &'static str, Ty); 9] {
     [
+        ("encodeByteElement", "decodeByteElement", Ty::Byte),
+        ("encodeShortElement", "decodeShortElement", Ty::Short),
+        ("encodeCharElement", "decodeCharElement", Ty::Char),
         ("encodeIntElement", "decodeIntElement", Ty::Int),
         ("encodeLongElement", "decodeLongElement", Ty::Long),
         ("encodeBooleanElement", "decodeBooleanElement", Ty::Boolean),

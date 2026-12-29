@@ -356,6 +356,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// `cinterop -Xccall-mode direct` marks every function a header defines with a body as having
+    /// no callable symbol ("defined in a header file"), `extern inline` ones included. Only
+    /// internal linkage leaves a function without a symbol: an `extern inline` function (glibc's
+    /// `stat`) is still defined by the C library the program links, and a program calls it by that
+    /// symbol, as it does through the stock platform libraries.
+    NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
@@ -475,6 +486,15 @@ quirks! {
     }
     /// Nullable type checks put the non-null instance test before the null arm.
     NullableInstanceOfTestsNonNullFirst {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// The `remove(Object)` bridge of a collection over `Int` tests its null-accepting boxed
+    /// argument as `null || is Integer`: the null arm pushes `true` and both arms reach the one
+    /// branch. From 2.5.0 a null argument branches straight past the type test.
+    BoxedIntRemoveBridgeJoinsNullTest {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
@@ -905,6 +925,17 @@ quirks! {
     /// krusty's Native runtime walks the collection until its iterator ends, and the copying
     /// constructor asks the size once.
     ArrayListAddAllAsksItsArgumentsSize {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native keeps the box a boxed `Int` came in when it is added to a list, so reading it
+    /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
+    /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
+    /// that was added is not the box that comes back. Kotlin promises nothing about the identity
+    /// of a boxed number.
+    NativeListKeepsBoxedInts {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
@@ -1729,12 +1760,20 @@ mod tests {
                 assert!(released.under(asked.union(fixed)).has(quirk), "{argument}");
             }
         }
+        let known = Quirk::ALL
+            .iter()
+            .filter(|quirk| quirk.kind() == QuirkKind::NativeRuntime)
+            .map(|quirk| quirk.name())
+            .collect::<Vec<_>>()
+            .join(", ");
         assert_eq!(
             QuirkFixes::from_argument("-Xkotlinc-native-runtime=NullReceiverIsNotChecked")
                 .unwrap()
                 .unwrap_err(),
-            "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
-             reproduces: SingleElementListIsArrayList"
+            format!(
+                "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
+                 reproduces: {known}"
+            )
         );
         assert!(
             QuirkFixes::from_argument(&format!("{FIX_KOTLINC_DEFECTS}={}", quirk.name()))
