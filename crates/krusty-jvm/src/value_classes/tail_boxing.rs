@@ -31,6 +31,13 @@ pub(super) fn box_tail(ir: &mut IrFile, id: ExprId, x: TypeName) {
                 box_tail(ir, r, x);
             }
         }
+        IrExpr::Try { .. } => {
+            let branches: Vec<ExprId> =
+                krusty::ir::selected_values(&ir.exprs[id as usize]).collect();
+            for branch in branches {
+                box_tail(ir, branch, x);
+            }
+        }
         IrExpr::Block { value: Some(v), .. } => {
             let v = *v;
             box_tail(ir, v, x);

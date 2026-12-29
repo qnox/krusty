@@ -58,6 +58,11 @@ val whole: Any = try { fail(flag); Word("w") } catch (e: Exception) { Word("h") 
 val rethrown: Any = try { Word("r") } catch (e: Exception) { throw e }
 val nested: Any = try { try { fail(flag); Word("x") } finally { fail(!flag) } } catch (e: Exception) { Id(18) }
 
+val orNull: Any? = try { fail(!flag); Id(20) } catch (e: Exception) { null }
+val handledNull: Any? = try { fail(flag); Id(21) } catch (e: Exception) { null }
+val nullFirst: Any? = try { fail(flag); null } catch (e: Exception) { Id(22) }
+val typed: Id? = try { fail(!flag); Id(23) } catch (e: Exception) { null }
+
 class Guarded {
     val held: Any = try { fail(flag); Word("g") } catch (e: Exception) { Id(19) }
 }
@@ -113,5 +118,9 @@ fun box(): String {
     if (rethrown.toString() != "Word(s=r)") return "rethrown: $rethrown"
     if (nested.toString() != "Id(x=18)") return "nested try: $nested"
     if (Guarded().held.toString() != "Id(x=19)") return "class try: ${Guarded().held}"
+    if (orNull.toString() != "Id(x=20)") return "value or null: $orNull"
+    if (handledNull != null) return "handled null: $handledNull"
+    if (nullFirst.toString() != "Id(x=22)") return "null first: $nullFirst"
+    if (typed.toString() != "Id(x=23)") return "nullable static: $typed"
     return "OK"
 }
