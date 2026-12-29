@@ -1227,7 +1227,6 @@ impl Emitter<'_> {
             .ir
             .inline_copy_provenance(call_expression)
             .map_or(0, <[_]>::len);
-        let coroutine_transformed = self.transformer_owns_method();
         let mut lines = CallLines {
             emitter: self,
             body,
@@ -1271,7 +1270,6 @@ impl Emitter<'_> {
                 // A call inside another expansion's copy is inlined once more for each enclosing
                 // expansion; kotlinc suffixes the callee's values with one more `$iv` per level.
                 enclosing_expansions,
-                coroutine_transformed,
             },
         );
         self.inline_scopes = scopes;

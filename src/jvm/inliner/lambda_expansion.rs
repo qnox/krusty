@@ -134,8 +134,6 @@ impl SourceLines for CallerLines {
 
 /// What the body being placed is.
 pub(super) struct Context<'a> {
-    /// The caller's body goes through the coroutine transformer afterwards.
-    pub coroutine_transformed: bool,
     pub parameters: &'a Parameters,
     pub lambdas: &'a [Lambda],
     pub inline_only: bool,
@@ -600,13 +598,7 @@ impl Expansion<'_> {
             }
             None => (&self.lambda.node, None),
         };
-        let mut inlined = inline_lambda(
-            self.lambda,
-            lambda_node,
-            self.context.parameters,
-            slot,
-            self.context.coroutine_transformed,
-        )?;
+        let mut inlined = inline_lambda(self.lambda, lambda_node, self.context.parameters, slot)?;
         if let Some(markers) = nested_markers {
             inline_scopes::map_call_site_lines(&mut inlined, &markers, |line| {
                 self.lambda_line(lines, line)
@@ -682,17 +674,15 @@ fn inline_lambda(
     lambda_node: &MethodNode,
     host: &Parameters,
     value_param_shift: u16,
-    coroutine_transformed: bool,
 ) -> Result<MethodNode, InlineError> {
     let parameters = lambda_parameters(lambda, host);
     let mut node = lambda_node.clone();
     super::try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
-    let mut node = super::preprocess_node_before_inline(node, &parameters, coroutine_transformed)?;
+    let mut node = super::preprocess_lambda_before_inline(node, &parameters)?;
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
     let invokes = super::functional_arguments::mark_places(&mut node, &parameters, &[])?;
     let context = Context {
-        coroutine_transformed,
         parameters: &parameters,
         lambdas: &[],
         inline_only: false,
