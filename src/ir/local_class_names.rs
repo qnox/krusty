@@ -1,5 +1,6 @@
 //! Backend-neutral local-class naming contracts retained by common IR.
 
+mod delegate_reference;
 mod reachable;
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -95,25 +96,6 @@ pub struct IrLocalClassNameProvenance {
     pub ordinal: Option<u32>,
     /// The declarations the classifier is nested in below `lexical_owner`, outermost first.
     pub parents: Box<[EnclosingDeclaration]>,
-}
-
-impl IrLocalClassNameProvenance {
-    /// The position a delegated member property reserves for the property reference its delegate
-    /// is passed, the first of the property's chain. kotlinc names that reference in the member
-    /// initializer.
-    pub(crate) fn delegate_reference(
-        source: super::IrModuleSource,
-        class: super::ClassId,
-        property: &str,
-    ) -> Self {
-        Self {
-            source: IrLocalClassNameRoot::Source(source),
-            lexical_owner: Some(IrLocalClassOwner::Class(class)),
-            segments: Box::new([property.to_owned()]),
-            ordinal: Some(1),
-            parents: Box::new([EnclosingDeclaration::MemberInitializer]),
-        }
-    }
 }
 
 impl crate::ir::IrFile {
