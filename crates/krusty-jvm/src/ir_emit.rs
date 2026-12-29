@@ -4067,9 +4067,8 @@ struct Emitter<'a> {
     /// carries its own line leaves that line in effect; the instruction that CONSUMES the operand
     /// belongs to the statement, and kotlinc marks it back to this line.
     statement_line: Option<u32>,
-    /// The comparison being emitted and its source line. The jump carries that line, mapped when
-    /// the comparison is a copied inline expression.
-    comparison_line: Option<(ExprId, u32)>,
+    /// The comparison being emitted, with the source line its jump carries.
+    comparison: comparison_branches::CurrentComparison,
     /// A `try` a local declaration stores: kotlinc's `visitVariable` marks the initializer's line
     /// before it loads the `try`'s saved value.
     declared_try: Option<ExprId>,
@@ -4241,7 +4240,7 @@ impl<'a> Emitter<'a> {
             inline_lambda_aliases: HashMap::default(),
             block_depth: 0,
             statement_line: None,
-            comparison_line: None,
+            comparison: Default::default(),
             declared_try: None,
             declared_block: None,
             record_locals: false,
