@@ -355,8 +355,11 @@ impl BodyFirChecker<'_> {
                 return Ok(promoted);
             }
             let span = self.file.expr_span(expression);
-            self.resolved_type(span.expect("a checked binary expression has a source span"), scalar)
-                .map(Some)
+            self.resolved_type(
+                span.expect("a checked binary expression has a source span"),
+                scalar,
+            )
+            .map(Some)
         };
         let (lhs_target, rhs_target) = (target(lhs_type)?, target(rhs_type)?);
         self.checked_binary_expression_at_targets(
