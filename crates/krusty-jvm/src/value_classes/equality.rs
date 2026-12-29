@@ -14,7 +14,7 @@
 //! expression. Two boxed operands, or a value class only on the right, keep the boxed `areEqual`.
 
 use super::{desc, erase, is_ieee_fp, BoxOp, Repr, ReprCtx, Under};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrTypeOp};
 use krusty::libraries::InlineKind;
 use krusty::types::{Ty, TypeName};
 
@@ -84,7 +84,7 @@ pub(super) fn decide(ctx: &ReprCtx<'_>, with_unsigned: &Under, id: ExprId) -> Op
         under: with_unsigned,
         ..*ctx
     };
-    let ctx = if unsigned_meets_other(&unsigned, l, r) {
+    let ctx = if unsigned_meets_reference(&unsigned, l, r) {
         &unsigned
     } else {
         ctx
@@ -121,22 +121,41 @@ pub(super) fn decide(ctx: &ReprCtx<'_>, with_unsigned: &Under, id: ExprId) -> Op
     Some(Decision::Box([boxed(l, r), boxed(r, l)]))
 }
 
-/// Whether one operand is a built-in unsigned value and the other is not of its class. Two values
-/// of one unsigned class compare as their primitive carriers, which needs no realization.
-fn unsigned_meets_other(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> bool {
+/// Whether one operand is a built-in unsigned value and the other is a reference that is not of
+/// its class. Two values of one unsigned class compare as their primitive carriers, which needs no
+/// realization. The other operand has to be known to be a reference: an unsigned result that
+/// nothing classifies (`a and b`) must not pass for one.
+fn unsigned_meets_reference(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> bool {
     let class = |id| match ctx.repr(id) {
         Repr::Unboxed(x) | Repr::Boxed(x) => Some(x),
         Repr::NotVc => None,
     };
     let is_null = |id: ExprId| matches!(ctx.exprs[id as usize], IrExpr::Const(IrConst::Null));
-    let (left_class, right_class) = (class(left), class(right));
-    !is_null(left)
-        && !is_null(right)
-        && left_class != right_class
-        && [left_class, right_class]
-            .into_iter()
-            .flatten()
-            .any(is_builtin_unsigned)
+    let meets = |value: ExprId, other: ExprId| {
+        class(value).is_some_and(|x| {
+            is_builtin_unsigned(x)
+                && class(other) != Some(x)
+                && (class(other).is_some() || is_reference_operand(ctx, other))
+        })
+    };
+    !is_null(left) && !is_null(right) && (meets(left, right) || meets(right, left))
+}
+
+/// Whether the declared or recorded type of the value at `id` is a reference.
+fn is_reference_operand(ctx: &ReprCtx<'_>, id: ExprId) -> bool {
+    let ty = match &ctx.exprs[id as usize] {
+        IrExpr::GetValue(slot) => ctx.slots.get(slot).copied(),
+        IrExpr::GetStatic(index) => ctx.types.static_type(*index),
+        IrExpr::RefGet { elem, .. } => Some(*elem),
+        IrExpr::PropertyRead { ty, .. } | IrExpr::InvokeFunction { ret: ty, .. } => Some(*ty),
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull,
+            type_operand,
+            ..
+        } => Some(*type_operand),
+        _ => ctx.types.get(&id),
+    };
+    ty.is_some_and(Ty::is_reference)
 }
 
 fn is_builtin_unsigned(class: TypeName) -> bool {
