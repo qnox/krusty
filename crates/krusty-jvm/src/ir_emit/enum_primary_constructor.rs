@@ -222,7 +222,7 @@ impl<'a> EnumPrimaryConstructor<'a> {
         ctor.ensure_locals(max_locals);
         ctor.link();
         if env.run.emission_failed() {
-            return;
+            return init_locals;
         }
         // An enum's ctor is `private`: an entry subclass reaches it via its marker accessor or `$default`.
         let base_ctor_acc = 0x0002;
