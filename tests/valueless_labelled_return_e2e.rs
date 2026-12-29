@@ -59,7 +59,7 @@ fn open_branches_join_the_valueless_exits_in_the_signature() {
         &[common::stdlib_jar()],
         Some(&common::jdk_modules()),
     )
-        .expect("krusty compiles the program");
+    .expect("krusty compiles the program");
     let (_, bytes) = classes
         .iter()
         .find(|(name, _)| *name == class)
