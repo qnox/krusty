@@ -1498,10 +1498,9 @@ impl BodyLowering<'_> {
                     .iter()
                     .map(|element| self.lower_annotation_default(element))
                     .collect::<Option<Vec<_>>>()?;
-                let spreads = vec![false; elements.len()];
                 Some(self.ir.add_expr(IrExpr::Vararg {
                     array_type: *array_type,
-                    spreads,
+                    spreads: vec![false; elements.len()],
                     elements,
                     spreads_read_when_filled: Default::default(),
                 }))

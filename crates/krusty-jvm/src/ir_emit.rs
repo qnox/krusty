@@ -243,6 +243,7 @@ mod type_parameter_signatures;
 mod unified_lambda_splice;
 mod value_emission;
 mod vararg;
+pub(crate) use vararg::produces_erased_reference_spread;
 mod when;
 mod when_mappings;
 use declared_property_accessor::{
