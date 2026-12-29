@@ -667,6 +667,11 @@ impl BodyLowering<'_, '_, '_> {
                         frame.applied_result,
                     );
                 }
+                if let Some(realized) =
+                    self.builtin_override_call(site, realization, dispatch_receiver, args, *ret)
+                {
+                    return realized;
+                }
                 if let Some(compared) =
                     self.compare_values_of_scalars(realization, dispatch_receiver, args, *ret)
                 {

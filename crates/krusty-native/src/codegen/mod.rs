@@ -286,6 +286,7 @@ impl CraneliftBackend {
             );
             return None;
         }
+        lower::type_inline_locals(&mut file.ir);
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
