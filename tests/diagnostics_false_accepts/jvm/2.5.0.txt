@@ -9,7 +9,6 @@ compiler/testData/diagnostics/tests/ExternalAndAbstract.kt
 compiler/testData/diagnostics/tests/GenericArgumentConsistency.kt
 compiler/testData/diagnostics/tests/NamedFunctionTypeParameterInSupertype.kt
 compiler/testData/diagnostics/tests/OperatorsWithWrongNames.kt
-compiler/testData/diagnostics/tests/OverridenSetterVisibility.kt
 compiler/testData/diagnostics/tests/OverridingVarByVal.kt
 compiler/testData/diagnostics/tests/PrimaryConstructors.kt
 compiler/testData/diagnostics/tests/PrivateSetterForOverridden.kt
@@ -752,7 +751,6 @@ compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/simpl
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/privateInFile/visibility.kt
-compiler/testData/diagnostics/tests/privateSetterSmartcastsToPublicSetter.kt
 compiler/testData/diagnostics/tests/problems/definitelyNotNullAndOriginalType.kt
 compiler/testData/diagnostics/tests/problems/kt14687.kt
 compiler/testData/diagnostics/tests/problems/kt4597.kt
