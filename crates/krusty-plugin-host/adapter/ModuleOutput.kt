@@ -52,6 +52,7 @@ import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
 import org.jetbrains.kotlin.ir.types.IrTypeProjection
 import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
+import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.classId
@@ -700,6 +701,24 @@ internal class ModuleWriter(
     }
 
     private fun DataOutputStream.writeConstant(constant: IrConst, function: IrSimpleFunction?) {
+        // An unsigned constant is its signed carrier's kind with the unsigned type.
+        val unsigned = when (constant.type.classFqName?.asString()) {
+            "kotlin.UByte" -> 10
+            "kotlin.UShort" -> 11
+            "kotlin.UInt" -> 12
+            "kotlin.ULong" -> 13
+            else -> null
+        }
+        if (unsigned != null && constant.kind != IrConstKind.Null) {
+            writeByte(unsigned)
+            when (unsigned) {
+                10 -> writeByte((constant.value as Byte).toInt())
+                11 -> writeShort((constant.value as Short).toInt())
+                12 -> writeInt(constant.value as Int)
+                else -> writeLong(constant.value as Long)
+            }
+            return
+        }
         when (constant.kind) {
             IrConstKind.Boolean -> {
                 writeByte(0)

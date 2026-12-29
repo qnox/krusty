@@ -326,6 +326,10 @@ pub enum Constant {
     DoubleBits(u64),
     /// UTF-16 code unit, preserving lone surrogates.
     Char(u16),
+    UByte(u8),
+    UShort(u16),
+    UInt(u32),
+    ULong(u64),
     String(String),
     Null(TypeIdentity),
 }

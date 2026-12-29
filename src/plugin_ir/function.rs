@@ -1237,6 +1237,20 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             FirConstant::Float(value) => Constant::FloatBits(value.to_bits()),
             FirConstant::Double(value) => Constant::DoubleBits(value.to_bits()),
             FirConstant::Char(value) => Constant::Char(*value),
+            FirConstant::UInt(value) if ty == Ty::UByte => Constant::UByte(
+                u8::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a UByte constant out of range"))?,
+            ),
+            FirConstant::UInt(value) if ty == Ty::UShort => Constant::UShort(
+                u16::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a UShort constant out of range"))?,
+            ),
+            FirConstant::UInt(value) if ty == Ty::UInt => Constant::UInt(
+                u32::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a UInt constant out of range"))?,
+            ),
+            // The frontend carries an unsigned `Long` as its bit pattern.
+            FirConstant::ULong(value) => Constant::ULong(*value as u64),
             FirConstant::String(value) => Constant::String(
                 value
                     .as_str()

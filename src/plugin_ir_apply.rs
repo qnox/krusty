@@ -1172,6 +1172,10 @@ impl BodyDecoder<'_, '_> {
             Constant::FloatBits(bits) => (IrConst::Float(f32::from_bits(*bits)), Ty::Float),
             Constant::DoubleBits(bits) => (IrConst::Double(f64::from_bits(*bits)), Ty::Double),
             Constant::Char(value) => (IrConst::Char(*value), Ty::Char),
+            Constant::UByte(value) => (IrConst::UByte(*value), Ty::UByte),
+            Constant::UShort(value) => (IrConst::UShort(*value), Ty::UShort),
+            Constant::UInt(value) => (IrConst::UInt(*value), Ty::UInt),
+            Constant::ULong(value) => (IrConst::ULong(*value), Ty::ULong),
             Constant::String(value) => {
                 (IrConst::String(KtString::from(value.as_str())), Ty::String)
             }

@@ -36,6 +36,10 @@ fun outsideRange(value: Long) {
     myAssert(value !in 1L..<10L)
 }
 
+fun unsigned(value: UInt) {
+    myAssert(value in 1u..10u)
+}
+
 fun box(): String {
     var result = ""
     try {
@@ -62,6 +66,11 @@ fun box(): String {
         outsideRange(5L)
     } catch (e: Throwable) {
         result = "$result[5:${e.message}]"
+    }
+    try {
+        unsigned(11u)
+    } catch (e: Throwable) {
+        result = "$result[6:${e.message}]"
     }
     return result
 }
