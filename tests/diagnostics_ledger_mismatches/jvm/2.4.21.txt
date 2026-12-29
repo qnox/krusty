@@ -4295,7 +4295,6 @@ compiler/testData/diagnostics/tests/resolve/localObject.kt
 compiler/testData/diagnostics/tests/resolve/missingOuterClassReceiver.kt
 compiler/testData/diagnostics/tests/resolve/nestedCalls/analyzeUnmappedArguments.kt
 compiler/testData/diagnostics/tests/resolve/nestedCalls/completeTypeInferenceForNestedInNoneApplicable.kt
-compiler/testData/diagnostics/tests/resolve/nestedCalls/kt7597.kt
 compiler/testData/diagnostics/tests/resolve/nestedCalls/manyInapplicableCandidatesWithLambdas.kt
 compiler/testData/diagnostics/tests/resolve/newLineLambda.kt
 compiler/testData/diagnostics/tests/resolve/noCandidates/kt2787.kt
