@@ -303,6 +303,14 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> bool {
         self.operand_lines.short_circuit_operand_line = Some(operand);
+        // kotlinc's `==`/`<` call marks its own line before its operands; a call operand marks
+        // its line only once its receiver is evaluated.
+        if matches!(
+            self.ir.expr(operand),
+            IrExpr::PrimitiveBinOp { .. } | IrExpr::Equality { .. }
+        ) {
+            self.mark_line_before_operands(operand, code);
+        }
         let diverges = self.emit_cond_branch(operand, target, jump_when_true, code);
         self.operand_lines.short_circuit_operand_line = None;
         diverges
