@@ -134,6 +134,19 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // A negated `&&`/`||` jumps on its operands with the opposite sense, straight to the two
+        // constants, as kotlinc's `Not` does over a short circuit; its Boolean is never
+        // materialized first.
+        if let Some(operand) = self.ir.negated_operand(expression) {
+            if self.short_circuit_operands(operand).is_some() {
+                self.at_comparison_line(expression, |this| {
+                    let operand_true = code.new_label();
+                    let _ = this.emit_cond_branch(operand, operand_true, true, code);
+                    this.materialize_cmp_bool(operand_true, code);
+                });
+                return;
+            }
+        }
         // A negation in value position is kotlinc's `Not` over its operand's Boolean:
         // `ifne F; iconst_1; goto E; F: iconst_0; E:`. The operand's own jump targets that
         // materialization directly, so the optimizer can thread a constant into the `ifne`.
