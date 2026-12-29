@@ -39,6 +39,15 @@ fun pick(f: () -> Wide): Wide = f()
 
 fun lambdaResultDeclared(a: Narrow.Left?, b: Wide): Wide = pick { a ?: b }
 
+fun neverNull(v: String?): CharSequence = v ?: throw IllegalArgumentException("none")
+
+fun fromMap(m: Map<String, String>, k: String): CharSequence = m[k] ?: throw IllegalStateException("missing")
+
+open class Shape
+class Circle : Shape()
+
+fun smartCastArm(f: Shape, o: Circle?): Shape = if (f is Circle) o ?: f else f
+
 fun box(): String {
     val results = listOf(plain("r"), plain("x"), overSafeCall("r"), overSafeCall("x"), overSafeCall(null))
         .map { it.tag() }
@@ -50,5 +59,14 @@ fun box(): String {
     if (chain(null, null) != "z" || chain(null, "b") != "b" || chain("a", "b") != "a") return "fail chain"
     if (lambdaResultVariable(null, left(5)).tag() != "left 5" || lambdaResultVariable(left(6), left(5)).tag() != "left 6") return "fail variable result"
     if (lambdaResultDeclared(null, left(7)).tag() != "left 7") return "fail declared result"
+    if (neverNull("n") != "n" || fromMap(mapOf("a" to "b"), "a") != "b") return "fail never null"
+    var thrown = 0
+    try { neverNull(null) } catch (e: IllegalArgumentException) { thrown++ }
+    try { fromMap(mapOf(), "a") } catch (e: IllegalStateException) { thrown++ }
+    if (thrown != 2) return "fail throws"
+    val c = Circle()
+    if (smartCastArm(c, null) !== c || smartCastArm(Shape(), null) === c) return "fail smart cast arm"
+    val d = Circle()
+    if (smartCastArm(c, d) !== d) return "fail smart cast arm value"
     return "OK"
 }
