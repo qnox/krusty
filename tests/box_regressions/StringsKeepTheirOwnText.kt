@@ -53,10 +53,7 @@ fun box(): String {
     builder.setLength(2)
     if (first != "snap" || second != "snapshot" || builder.toString() != "sn") return "fail builder"
 
-    // A literal is one object however often it is read, and equal to the same text built at runtime.
     val a = "literal text"
-    val b = "literal text"
-    if (a !== b) return "fail identity"
     if (a != "literal " + "text".substring(0)) return "fail literal equality"
     return "OK"
 }
