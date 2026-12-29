@@ -6,12 +6,10 @@ use super::common;
 
 const PROGRAM: &str = include_str!("box_regressions/discardedMemberPostfixKeepsOldValue.kt");
 
-#[test]
-fn the_discarded_postfix_program_matches_kotlin() {
-    let classes = common::classes_against_kotlinc_module(&[(
-        "discardedMemberPostfixKeepsOldValue.kt",
-        PROGRAM,
-    )]);
+const JVM_FIELD: &str = include_str!("box_regressions/discardedJvmFieldPostfixKeepsOldValue.kt");
+
+fn assert_the_complete_classes_match(file: &str, program: &str) {
+    let classes = common::classes_against_kotlinc_module(&[(file, program)]);
     assert_eq!(
         classes.krusty.keys().collect::<Vec<_>>(),
         classes.reference.keys().collect::<Vec<_>>(),
@@ -29,6 +27,21 @@ fn the_discarded_postfix_program_matches_kotlin() {
 }
 
 #[test]
+fn the_discarded_postfix_program_matches_kotlin() {
+    assert_the_complete_classes_match("discardedMemberPostfixKeepsOldValue.kt", PROGRAM);
+}
+
+#[test]
+fn the_discarded_jvm_field_postfix_program_matches_kotlin() {
+    assert_the_complete_classes_match("discardedJvmFieldPostfixKeepsOldValue.kt", JVM_FIELD);
+}
+
+#[test]
 fn the_discarded_postfix_program_runs_like_kotlin() {
     common::expect_box_same_as_kotlinc(PROGRAM, "DiscardedMemberPostfixKeepsOldValue");
+}
+
+#[test]
+fn the_discarded_jvm_field_postfix_program_runs_like_kotlin() {
+    common::expect_box_same_as_kotlinc(JVM_FIELD, "DiscardedJvmFieldPostfixKeepsOldValue");
 }
