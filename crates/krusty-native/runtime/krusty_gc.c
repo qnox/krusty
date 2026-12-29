@@ -835,10 +835,32 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
     return kt_initialize(object, object_size, type);
 }
 
+/* The allocation of a thread in a window. Compiled code takes the lock back around a runtime call by
+   name, but a virtual call of a method the runtime implements reaches the allocator without it. The
+   thread takes from its own lease, and closes its window around an allocation that needs the heap.
+   Kept out of line: src/runtime_entries.rs names it, since only a thread in a window takes the lock
+   here. */
+__attribute__((noinline)) static void *kt_gc_allocate_from_window(KThread *thread, const KType *type,
+                                                                 uint32_t size) {
+    void *object = kt_gc_allocate_in_window(thread, type, size);
+    if (object == NULL) {
+        kt_window_close(thread);
+        object = kt_gc_allocate(type, size);
+        kt_window_open();
+    }
+    return object;
+}
+
 /* The common case first: a small object, no collection due, and room in the chunk its class last
    allocated from. That chunk is where the slow path would start looking too, so taking from it
    here hands out exactly the slot the slow path would. */
 void *kt_gc_allocate(const KType *type, uint32_t size) {
+    if (kt_parallel) {
+        KThread *windowed = kt_window_of_caller();
+        if (windowed != NULL) {
+            return kt_gc_allocate_from_window(windowed, type, size);
+        }
+    }
     if (size <= kt_size_classes[KT_CLASS_COUNT - 1] &&
         kt_allocated_since_collect < kt_next_collect_at) {
         uint32_t class_index =

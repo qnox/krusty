@@ -600,6 +600,60 @@ fn forty_nested_initializers_run() {
     );
 }
 
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. A call of a method the runtime implements (a
+// map's `equals`, a list's iterator) is a virtual call, which takes no lock back around it, and the
+// method allocates.
+const RUNTIME_METHODS_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+data class Key(val name: String, val index: Int)
+
+fun virtualCalls(n: Int): Int {
+    var hits = 0
+    for (i in 0 until n) {
+        val a = mapOf(Key("k$i", i) to "v$i", Key("x", 0) to "y")
+        val b = mapOf(Key("k$i", i) to "v$i", Key("x", 0) to "y")
+        if (a == b && a.hashCode() == b.hashCode()) hits++
+        val set: Set<Key> = setOf(Key("s", i), Key("t", i))
+        if (Key("t", i) in set) hits++
+        val items: Iterable<Int> = listOf(i, i + 1)
+        for (item in items) hits += item and 1
+        hits += a.toString().length and 1
+        if (i % 1000 == 0) {
+            val spent = items.iterator()
+            spent.next()
+            spent.next()
+            try {
+                spent.next()
+            } catch (e: NoSuchElementException) {
+                hits++
+            }
+        }
+    }
+    return hits
+}
+
+fun main() {
+    println(virtualCalls(20_000))
+    val workers = Array(4) { Worker.start() }
+    val futures = workers.map { it.execute(TransferMode.SAFE, { 100_000 }) { n -> virtualCalls(n) } }
+    println(virtualCalls(100_000))
+    println(futures.map { it.result })
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn runtime_methods_called_virtually_allocate_while_workers_run() {
+    expect_the_same_as_kotlinc_native(
+        RUNTIME_METHODS_PROGRAM,
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "69110\n309190\n[309190, 309190, 309190, 309190]\n",
+    );
+}
+
 /// Four workers that reach each of `count` objects, enums and companions at the same moment. Each
 /// initializer counts itself, and the program prints how many ran and how many declarations two
 /// workers saw as different instances.

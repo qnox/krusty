@@ -69,7 +69,12 @@ fn derived() -> BTreeMap<String, EntryKind> {
             Some("lock" | "world-stopped")
         )
     };
-    let (edges, globals) = call_graph();
+    let (mut edges, globals) = call_graph();
+    // Only a thread in a window takes this path, and it takes the lock there itself, so it says
+    // nothing about what a call of an allocating function does to a thread that holds the lock.
+    for targets in edges.values_mut() {
+        targets.retain(|target| !target.ends_with(WINDOW_ALLOCATOR));
+    }
     // The allocator is a boundary: reaching it is `allocates`, not a use of the state behind it.
     let reach = |seed: &dyn Fn(&str) -> bool, through_allocator: bool| {
         let mut reached = BTreeSet::new();
@@ -178,6 +183,104 @@ fn indirect_callers() -> BTreeSet<String> {
 
 /// The one entry that allocates.
 const ALLOCATOR: &str = "kt_gc_allocate";
+
+/// The allocator's path for a thread in a window.
+const WINDOW_ALLOCATOR: &str = ":kt_gc_allocate_from_window";
+
+/// The functions of the runtime objects a data section points to: the methods of the runtime's
+/// dispatch tables, which compiled code calls without naming them.
+fn table_targets() -> BTreeSet<String> {
+    let mut targets = BTreeSet::new();
+    for target in crate::NativeTarget::ALL {
+        let Some(objects) = runtime_objects(*target) else {
+            continue;
+        };
+        for (file, bytes) in objects {
+            let parsed = object::File::parse(*bytes).expect("a runtime object parses");
+            if parsed.format() != BinaryFormat::Elf {
+                continue;
+            }
+            for section in parsed.sections() {
+                if section.kind() == SectionKind::Text {
+                    continue;
+                }
+                for (_, relocation) in section.relocations() {
+                    let RelocationTarget::Symbol(index) = relocation.target() else {
+                        continue;
+                    };
+                    let symbol = parsed.symbol_by_index(index).expect("a relocation symbol");
+                    let symbol = if symbol.kind() == SymbolKind::Section {
+                        let start = relocation.addend() as u64;
+                        parsed.symbols().find(|candidate| {
+                            candidate.section_index() == symbol.section_index()
+                                && candidate.kind() == SymbolKind::Text
+                                && candidate.address() == start
+                        })
+                    } else {
+                        Some(symbol)
+                    };
+                    let Some(symbol) = symbol else {
+                        continue;
+                    };
+                    let name = symbol.name().expect("a symbol name");
+                    let global = symbol.is_global() || symbol.is_undefined();
+                    if symbol.kind() == SymbolKind::Text || symbol.is_undefined() {
+                        targets.insert(node(file, name, global));
+                    }
+                }
+            }
+        }
+    }
+    targets
+}
+
+/// A dispatch table's method is called with no bracket around it, from a thread that may be in a
+/// window. It may allocate, since the allocator takes the lock itself there; any other shared
+/// state it reached would be touched without the lock.
+#[test]
+fn a_runtime_table_method_reaches_shared_state_only_through_the_allocator() {
+    if !crate::prebuilt_available() {
+        return;
+    }
+    let targets = table_targets();
+    assert!(
+        targets
+            .iter()
+            .any(|target| target.ends_with("kt_map_equals")),
+        "the tables' methods were not found: {targets:?}"
+    );
+    let (mut edges, _) = call_graph();
+    let tags: BTreeSet<&str> = include_str!("../runtime/state.tsv")
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split('\t').skip(1);
+            let name = columns.next()?;
+            (columns.next() == Some("lock")).then_some(name)
+        })
+        .collect();
+    for reached in edges.values_mut() {
+        reached.retain(|target| target != ALLOCATOR);
+    }
+    let mut unsafe_methods = Vec::new();
+    for method in &targets {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![method.clone()];
+        while let Some(function) = pending.pop() {
+            if !seen.insert(function.clone()) {
+                continue;
+            }
+            for target in edges.get(&function).into_iter().flatten() {
+                let name = target.rsplit(':').next().unwrap_or(target);
+                if tags.contains(name) {
+                    unsafe_methods.push(format!("{method} reaches {name}"));
+                } else {
+                    pending.push(target.clone());
+                }
+            }
+        }
+    }
+    assert!(unsafe_methods.is_empty(), "{unsafe_methods:#?}");
+}
 
 /// A function is named by its symbol when global and `object:symbol` when local to its object.
 fn node(object: &str, name: &str, global: bool) -> String {

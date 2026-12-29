@@ -173,6 +173,8 @@ void kt_gc_count_allocated(uint64_t bytes);
 /* How many threads run without the lock. Compiled code under `-Xnative-parallel` reads it before a
    runtime call that needs the lock: at zero no thread is in a window, itself included. */
 extern uint32_t kt_open_windows;
+/* The running thread's record when it is in a window, else NULL. */
+KThread *kt_window_of_caller(void);
 KThread *kt_job_window_open(void);
 void kt_job_window_close(KThread *window);
 void kt_world_stop(void);

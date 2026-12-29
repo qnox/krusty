@@ -28,6 +28,9 @@
      thread the runtime has not seen is attached for the duration; a thread already in a
      `kt_native_enter` (a callback from the C function it called) re-enters as itself. */
 #include "krusty_internal.h"
+#if defined(__linux__)
+#include "krusty_posix.h"
+#endif
 
 #if defined(__APPLE__) || defined(_WIN32)
 static void kt_thread_main(void *start);
@@ -790,6 +793,12 @@ __attribute__((noinline, disable_tail_calls)) void kt_window_close(KThread *thre
    the runtime needs it. Only under `-Xnative-parallel`, whose programs bracket those calls. */
 KThread *kt_job_window_open(void) { return kt_parallel ? kt_window_open() : NULL; }
 
+/* `kt_running` is whoever holds the lock, so a thread asks its own block. */
+KThread *kt_window_of_caller(void) {
+    KThread *thread = kt_os_thread_self()->record;
+    return thread != NULL && thread->released ? thread : NULL;
+}
+
 void kt_job_window_close(KThread *window) {
     /* A call that raised stays locked, so the job may end without its window. */
     if (window != NULL && window->released) {
@@ -818,6 +827,7 @@ void kt_world_resume(void) {
 /* No other platform runs a thread outside the lock yet, so there is no world to stop. */
 void kt_world_stop(void) {}
 void kt_world_resume(void) {}
+KThread *kt_window_of_caller(void) { return NULL; }
 #endif
 
 /* ---- in from foreign code ----------------------------------------------------------------------- */

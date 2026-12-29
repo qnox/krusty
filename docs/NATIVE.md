@@ -87,9 +87,11 @@ either closes the window first. A collection holds the lock, so no thread can op
 it, sets a stop flag and sleeps until every open window has parked at its next poll (or closed). Only a
 poll or a close parks a thread, and neither lies inside an allocation, so every object is complete
 when the world is stopped; the parked thread's stack pointer is recorded and its callee-saved registers
-spilled, which makes its roots those of a thread in a foreign call. Nothing in generated code opens a
-window yet: `tests/native_runtime/unlocked_windows.c` drives it from C threads, since Kotlin code cannot
-run unlocked until the runtime entries it reaches are safe without the lock (`entries.tsv`).
+spilled, which makes its roots those of a thread in a foreign call. Under `-Xnative-parallel` on
+linux_x64, `main` and `Worker` jobs run in a window. Compiled code takes the lock back around a call of
+a runtime function that reaches shared state (`entries.tsv`) and around a declaration's initializer. A
+virtual call of a method the runtime implements has no such bracket, so the allocator closes the window
+itself when it needs the heap, and no such method reaches other shared state.
 
 `crates/krusty-native/runtime/state.tsv` lists every mutable global the runtime defines, read from the
 compiled objects (a test fails on a global without a row and on a row without a global). The tag says
