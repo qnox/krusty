@@ -23,7 +23,6 @@ import org.jetbrains.kotlin.fir.declarations.FirRegularClass
 import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.declarations.FirOuterClassTypeParameterRef
 import org.jetbrains.kotlin.fir.declarations.builder.buildFile
-import org.jetbrains.kotlin.fir.expressions.FirAnnotation
 import org.jetbrains.kotlin.fir.extensions.declarationGenerators
 import org.jetbrains.kotlin.fir.extensions.extensionService
 import org.jetbrains.kotlin.fir.extensions.predicateBasedProvider
@@ -72,8 +71,15 @@ internal fun generateDeclarations(module: ModuleHeaders, session: FirSession): B
     return Generation(module, classes, session).run()
 }
 
-/** Records the sent declarations as the session's source files, one per package. */
-private fun addSources(module: ModuleHeaders, classes: Classes, session: FirSession) {
+/**
+ * Records the sent declarations as the session's source files, one per package, and returns the
+ * top-level callables among them in the order sent.
+ */
+internal fun addSources(
+    module: ModuleHeaders,
+    classes: Classes,
+    session: FirSession,
+): List<FirCallableDeclaration> {
     val data = session.moduleData
     val byPackage = LinkedHashMap<FqName, MutableList<FirDeclaration>>()
     for (header in module.classes) {
@@ -81,9 +87,9 @@ private fun addSources(module: ModuleHeaders, classes: Classes, session: FirSess
         if (header.localName != null || header.id.outerClassId != null) continue
         byPackage.getOrPut(header.id.packageFqName) { mutableListOf() } += classes.declarations.getValue(header.id)
     }
-    for (header in module.callables) {
-        byPackage.getOrPut(header.packageName) { mutableListOf() } +=
-            firCallable(header.packageName, null, header.callable, data, classes.types)
+    val callables = module.callables.map { header ->
+        firCallable(header.packageName, null, header.callable, data, classes.types)
+            .also { byPackage.getOrPut(header.packageName) { mutableListOf() } += it }
     }
     val provider = session.firProvider as? FirProviderImpl
         ?: throw Refused("kotlinc's source session has no file provider")
@@ -100,11 +106,8 @@ private fun addSources(module: ModuleHeaders, classes: Classes, session: FirSess
         provider.recordFile(file)
         for (declaration in declared) register(declaration, persistentList().adding(file), session)
     }
-    // A local class is in no file, and predicates still find its annotations.
-    for (header in module.classes) {
-        if (header.localName == null) continue
-        register(classes.declarations.getValue(header.id), persistentList(), session)
-    }
+    // A local class is in no file, and kotlinc indexes none: a predicate reads its annotations.
+    return callables
 }
 
 /**
@@ -273,6 +276,7 @@ private class Generation(
         writeVisibility(status.visibility, name)
         writeModality(status.modality)
         writeBoolean(status.isOverride)
+        writeModifiers(status, name)
         writeAnnotations(declaration.annotations)
         writeInt(declared.size)
         for (parameter in declared) writeTypeParameter(parameter, declared)
@@ -296,7 +300,6 @@ private class Generation(
                 throw Refused("the plugin gave the setter of $name its own visibility, which krusty does not apply yet")
             }
         }
-        writeModifiers(status, name)
         writeString(generator(declaration))
     }
 
@@ -405,18 +408,6 @@ private class Generation(
     private fun resolved(ref: FirTypeRef, of: String): ConeKotlinType =
         (ref as? FirResolvedTypeRef)?.coneType ?: throw Refused("the plugin left a type of $of unresolved")
 
-    private fun DataOutputStream.writeAnnotations(annotations: List<FirAnnotation>) {
-        writeInt(annotations.size)
-        for (annotation in annotations) {
-            val id = resolved(annotation.annotationTypeRef, "an annotation").classId
-                ?: throw Refused("a generated annotation has no class")
-            if (annotation.argumentMapping.mapping.isNotEmpty()) {
-                throw Refused("the plugin generated the annotation ${id.asFqNameString()} with arguments, which krusty does not take yet")
-            }
-            writeClassId(id)
-        }
-    }
-
     private fun DataOutputStream.writeStatus(status: FirDeclarationStatus, name: String) {
         writeVisibility(status.visibility, name)
         writeModality(status.modality)
@@ -477,7 +468,7 @@ private class Generation(
     }
 }
 
-private fun DataOutputStream.writeClassId(id: ClassId) {
+internal fun DataOutputStream.writeClassId(id: ClassId) {
     writeString(id.packageFqName.asString())
     val names = id.relativeClassName.pathSegments()
     writeInt(names.size)

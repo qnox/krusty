@@ -69,7 +69,7 @@ impl Checker<'_> {
         body: impl FnOnce(&mut Self, Option<Ty>) -> Ty,
     ) -> Ty {
         let expected = self.expected.take();
-        let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
+        let provenance = std::mem::take(&mut self.expected_provenance).when(expected.is_some());
         self.expr_depth += 1;
         if self.expr_depth > crate::wide_stack::MAX_SEMANTIC_EXPR_DEPTH {
             self.expr_depth -= 1;
@@ -77,7 +77,11 @@ impl Checker<'_> {
         }
         self.extension_receiver_expr_uses[expression.0 as usize].clear();
         self.resolved_source_calls.remove(&expression);
-        self.push_expectation_frame(expression, declared);
+        self.conditional_flow
+            .expectation_frames
+            .push(conditional_branch::ExpectationFrame::new(
+                expression, provenance,
+            ));
         let ty = crate::wide_stack::on_wide_stack(|| body(self, expected));
         self.conditional_flow.expectation_frames.pop();
         self.expr_depth -= 1;
@@ -119,7 +123,7 @@ impl Checker<'_> {
             unreachable!("a compound assignment value is a binary expression");
         };
         if let Some(expected) = expected {
-            self.expected_declared |= self.block_forwards_declared_expectation();
+            self.forward_expectation_provenance();
             self.expected = Some(expected);
         }
         self.check_expr_frame(value, |checker, expected| {

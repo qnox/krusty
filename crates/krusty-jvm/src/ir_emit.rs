@@ -243,6 +243,7 @@ mod type_parameter_signatures;
 mod unified_lambda_splice;
 mod value_emission;
 mod vararg;
+pub(crate) use vararg::produces_erased_reference_spread;
 mod when;
 mod when_mappings;
 use declared_property_accessor::{
@@ -2133,7 +2134,7 @@ fn emit_class(
         }
         ctor.ensure_locals(max_slot);
         ctor.link();
-        if byte_parity {
+        if byte_parity && !env.run.emission_failed() {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }
         if env.run.add_method_sig(
@@ -3948,6 +3949,9 @@ struct Emitter<'a> {
     /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
     /// folds its temporaries and each one stays a written `store`/`load` pair.
     keeps_marked_body: bool,
+    /// The marker-stream unit of each expression and the units whose stream is unparseable (see
+    /// [`Emitter::inline_arguments_poisoned`]); computed on first use.
+    inline_argument_units: std::cell::OnceCell<in_place_arguments::InlineArgumentUnits>,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4067,9 +4071,8 @@ struct Emitter<'a> {
     /// carries its own line leaves that line in effect; the instruction that CONSUMES the operand
     /// belongs to the statement, and kotlinc marks it back to this line.
     statement_line: Option<u32>,
-    /// The comparison being emitted and its source line. The jump carries that line, mapped when
-    /// the comparison is a copied inline expression.
-    comparison_line: Option<(ExprId, u32)>,
+    /// The comparison being emitted, with the source line its jump carries.
+    comparison: comparison_branches::CurrentComparison,
     /// A `try` a local declaration stores: kotlinc's `visitVariable` marks the initializer's line
     /// before it loads the `try`'s saved value.
     declared_try: Option<ExprId>,
@@ -4087,8 +4090,8 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
-    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
-    inside_folded_elvis_safe_call: Option<u16>,
+    /// An elvis whose left value is a safe call is being evaluated.
+    inside_folded_elvis_safe_call: bool,
     /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
     /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
     inline_only_operand_cast: bool,
@@ -4193,6 +4196,7 @@ impl<'a> Emitter<'a> {
             method_exports_private_access: false,
             finally_markers: false,
             keeps_marked_body: false,
+            inline_argument_units: std::cell::OnceCell::new(),
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -4241,14 +4245,14 @@ impl<'a> Emitter<'a> {
             inline_lambda_aliases: HashMap::default(),
             block_depth: 0,
             statement_line: None,
-            comparison_line: None,
+            comparison: Default::default(),
             declared_try: None,
             declared_block: None,
             record_locals: false,
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
-            inside_folded_elvis_safe_call: None,
+            inside_folded_elvis_safe_call: false,
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
