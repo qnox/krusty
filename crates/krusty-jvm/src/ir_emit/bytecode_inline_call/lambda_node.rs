@@ -1529,6 +1529,17 @@ impl Emitter<'_> {
                 })
             })
             .collect::<Option<_>>()?;
+        let ranges: Vec<(u16, u16, u16)> = scratch
+            .inline_local_ranges()
+            .iter()
+            .filter_map(|(range, first_local)| {
+                Some((
+                    u16::try_from(range.start).ok()?,
+                    u16::try_from(range.end).ok()?,
+                    *first_local,
+                ))
+            })
+            .collect();
         let code = CodeAttribute {
             max_stack: scratch.max_stack,
             max_locals: scratch.max_locals,
@@ -1537,6 +1548,7 @@ impl Emitter<'_> {
             lines: scratch.line_marks(),
             locals: &locals,
             jumps_after_line: &[],
+            inline_local_ranges: &ranges,
             dead_lines: &[],
         };
         self.cw

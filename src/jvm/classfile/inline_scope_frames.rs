@@ -116,7 +116,7 @@ impl CodeBuilder {
         }
     }
 
-    pub(super) fn inline_local_ranges(&self) -> &[(Range<usize>, u16)] {
+    pub fn inline_local_ranges(&self) -> &[(Range<usize>, u16)] {
         &self.inline_scopes.local_ranges
     }
 

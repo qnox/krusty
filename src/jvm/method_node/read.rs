@@ -86,6 +86,8 @@ pub struct CodeAttribute<'a> {
     /// Offsets whose jump targets stand after the offset's line numbers (see
     /// [`MethodCode::jumps_after_line`]).
     pub jumps_after_line: &'a [(u16, u16)],
+    /// The body's structural splices (see [`MethodCode::inline_local_ranges`]).
+    pub inline_local_ranges: &'a [(u16, u16, u16)],
     /// The body's dead lines (see [`MethodCode::dead_lines`]).
     pub dead_lines: &'a [super::DeadLineEntry],
 }
@@ -100,6 +102,7 @@ impl<'a> From<&'a MethodCode> for CodeAttribute<'a> {
             lines: &body.lines,
             locals: &body.locals,
             jumps_after_line: &body.jumps_after_line,
+            inline_local_ranges: &body.inline_local_ranges,
             dead_lines: &body.dead_lines,
         }
     }
@@ -203,6 +206,15 @@ impl MethodNode {
                 "local variable off an instruction boundary",
             )?;
         }
+        for &(start, stop, _) in body.inline_local_ranges {
+            for offset in [start, stop] {
+                mark(
+                    offset as isize,
+                    start as usize,
+                    "inline range off an instruction boundary",
+                )?;
+            }
+        }
         let labels: BTreeMap<usize, LabelId> = label_offsets
             .into_iter()
             .enumerate()
@@ -302,7 +314,17 @@ impl MethodNode {
             nodes,
             try_catch_blocks,
             local_variables,
-            inline_local_ranges: Vec::new(),
+            inline_local_ranges: body
+                .inline_local_ranges
+                .iter()
+                .map(
+                    |&(start, stop, first_local)| crate::jvm::method_node::InlineLocalRange {
+                        start: label(start as isize),
+                        end: label(stop as isize),
+                        first_local,
+                    },
+                )
+                .collect(),
             marker_ends: Vec::new(),
             dead_arrival_labels: Vec::new(),
             flow_ended_labels: Default::default(),
