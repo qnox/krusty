@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: `@JvmName` is a JVM-only annotation; the overloads share one erased JVM signature and other targets have no equivalent.
+
 // A generic overload whose lambda parameter type is a type variable of its own is less specific
 // than the overload that fixes that parameter at the variable's bound.
 @kotlin.jvm.JvmName("catchItBase")
