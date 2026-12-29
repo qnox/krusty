@@ -92,6 +92,10 @@ pub(super) struct RestartableFunction {
     pub(super) replace_group: bool,
     /// The function has no body, so it takes the composer parameters and nothing else.
     pub(super) bodiless: bool,
+    /// An `inline` function takes the composer parameters and passes them to the composable calls
+    /// of its body, but has no group, trace markers or source information: its body is inlined into
+    /// the caller's group.
+    pub(super) inline: bool,
     /// The durable group key, `DurableFunctionKeyTransformer`'s hash of the function's path.
     pub(super) key: i32,
     /// The declaration's UTF-16 start and end offsets, which `@FunctionKeyMeta` records.
@@ -814,9 +818,10 @@ pub(super) fn record(
         let branches = branched.groups(ir, &placement, &bucketed, span, rejections);
         functions.push(RestartableFunction {
             function: declaration.function,
-            restartable: !plain,
-            replace_group: declaration.overrides,
+            restartable: !plain && !declaration.inline,
+            replace_group: declaration.overrides && !declaration.inline,
             bodiless: false,
+            inline: declaration.inline,
             key: path.key(),
             offsets: (
                 positions.unit(span.lo) as i32,

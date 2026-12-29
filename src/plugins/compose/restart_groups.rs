@@ -133,11 +133,13 @@ impl Slots {
             changed: parameters + 1,
             changed_ints,
             default,
+            // An inline function has no `$dirty`: its body reads `$changed` itself.
             dirty: facts
                 .parameters
                 .iter()
                 .any(|parameter| parameter.used)
-                .then_some(next),
+                .then_some(next)
+                .filter(|_| !facts.inline),
         }
     }
 
@@ -316,7 +318,7 @@ pub(super) fn transform(ir: &mut IrFile) {
         }
         if function.restartable {
             restart_group(ir, &facts.runtime, function);
-        } else {
+        } else if !function.inline {
             traced_result(ir, &facts.runtime, function);
         }
         annotate_key(ir, function);
@@ -2388,6 +2390,7 @@ mod tests {
                 restartable: true,
                 replace_group: false,
                 bodiless: false,
+                inline: false,
                 key: 1,
                 offsets: (0, 0),
                 source_information: None,
@@ -2445,6 +2448,7 @@ mod tests {
                 restartable: true,
                 replace_group: false,
                 bodiless: false,
+                inline: false,
                 key: 2,
                 offsets: (0, 0),
                 source_information: None,
@@ -2527,6 +2531,7 @@ mod tests {
             restartable: true,
             replace_group: false,
             bodiless: false,
+            inline: false,
             key: 0,
             offsets: (0, 0),
             source_information: None,

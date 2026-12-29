@@ -72,6 +72,7 @@ pub(super) fn function(
         restartable: false,
         replace_group: false,
         bodiless: true,
+        inline: false,
         key,
         offsets,
         source_information: None,

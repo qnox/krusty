@@ -255,6 +255,17 @@ import androidx.compose.runtime.Composable
 fun Greet(name: String = \"x\", count: Int = 1) {}
 ";
 
+const INLINE_COMPOSABLES: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+@Composable
+inline fun Twice(content: @Composable () -> Unit) {
+    content()
+    content()
+}
+";
+
 const MEMBER_DEFAULTS: &str = "package lib
 
 import androidx.compose.runtime.Composable
@@ -310,6 +321,11 @@ fn a_composable_member_of_a_class_named_with_a_dollar_keeps_the_class_name() {
 #[test]
 fn a_composable_interface_member_and_its_override_are_declared_as_kotlinc_declares_it() {
     assert_kotlinc_declarations(GENERIC_MEMBER, "compose-klib-generic-member");
+}
+
+#[test]
+fn an_inline_composable_function_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_headers(INLINE_COMPOSABLES, "compose-klib-inline");
 }
 
 #[test]

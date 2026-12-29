@@ -137,8 +137,6 @@ impl Declaration {
             .find(|stability| stability.is_err())
         {
             Some(what)
-        } else if self.inline {
-            Some("an inline composable function")
         } else if self.suspend {
             Some("a suspend composable function")
         } else if self.generic {
