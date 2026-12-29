@@ -939,10 +939,10 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let path =
             current.map(|receiver| NarrowPath::root_only(PathRoot::Receiver(receiver.identity)));
-        current
-            .and_then(|receiver| self.current_receiver_narrowing_of(receiver))
+        // A later proof on the receiver's path (`this as T` after `is S`) is the newer fact.
+        path.and_then(|path| self.lookup_path_narrowing(scope, &path))
+            .or_else(|| current.and_then(|receiver| self.current_receiver_narrowing_of(receiver)))
             .or_else(|| self.local_narrowing(scope, "this"))
-            .or_else(|| self.lookup_path_narrowing(scope, &path?))
             .or_else(|| {
                 let declared = scope.this_ty()?;
                 let shadow = self.lookup(scope, "this")?.ty;
