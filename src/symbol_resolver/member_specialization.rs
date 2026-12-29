@@ -310,7 +310,13 @@ fn specialize_member_type_with_unbound(
                 if bound.upper_bound_admits_null() {
                     binding
                 } else {
-                    let read = crate::types::binding_at_non_null_bound(binding);
+                    // A flexible binding read through a declared non-null bound keeps its mark; an
+                    // occurrence only tightened to `T & Any` (a Java `@NotNull T`) reads non-null.
+                    let read = if bindings.is_declared_non_null(name.as_str()) {
+                        crate::types::binding_at_non_null_bound(binding)
+                    } else {
+                        binding.non_null()
+                    };
                     // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`); a
                     // flexible binding keeps its mark.
                     if read.is_platform_nullable() {
