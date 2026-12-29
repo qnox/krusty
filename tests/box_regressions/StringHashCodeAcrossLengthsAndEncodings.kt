@@ -52,5 +52,18 @@ fun box(): String {
     var collide = 0
     for (a in 'a'..'z') for (b in 'a'..'z') if ("$a$b".hashCode() == reference("$a$b")) collide++
     if (collide != 26 * 26) return "pairs $collide"
+    // Asked again, and around indexing, for non-ASCII text long enough to keep its hash; one of
+    // these hashes to zero.
+    for (unit in listOf("é![}sw.0", "é![}sw.1", "ab\uD83D\uDE00cdefg")) {
+        val long = unit.repeat(64)
+        val expected = reference(long)
+        if (long.hashCode() != expected || long.hashCode() != expected) return "kept hash of $unit"
+        if (long[long.length / 2] != unit.repeat(64)[long.length / 2]) return "lookup after hashing $unit"
+        val indexed = unit.repeat(64)
+        if (indexed[indexed.length / 2] != long[long.length / 2]) return "lookup before hashing $unit"
+        if (indexed.hashCode() != expected || indexed.hashCode() != expected) return "indexed hash of $unit"
+        if (indexed[indexed.length / 4] != long[long.length / 4]) return "second lookup $unit"
+    }
+    if ("é![}sw.0".repeat(64).hashCode() != 0) return "zero hash"
     return "OK"
 }
