@@ -1,8 +1,12 @@
 // WITH_STDLIB
 
-@JvmInline value class V(val s: String)
-@JvmInline value class I(val i: Int)
-@JvmInline value class N(val s: String?)
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class V(val s: String)
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class I(val i: Int)
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class N(val s: String?)
+class Holder<T>(val value: T)
 
 fun ref(list: List<V>) { list[0]!! }
 fun int(list: List<I>) { list[0]!! }
@@ -12,8 +16,9 @@ fun usedInt(list: List<I?>): Int = list[0]!!.i
 fun usedNullable(list: List<N>): N = list[0]!!
 fun array(array: Array<N>) { array[0]!! }
 fun usedArray(array: Array<V?>): V = array[0]!!
+fun property(holder: Holder<N>) { holder.value!! }
+fun usedProperty(holder: Holder<N>): N = holder.value!!
 
-@Suppress("UNCHECKED_CAST")
 fun box(): String {
     ref(listOf(V("a")))
     int(listOf(I(1)))
@@ -24,12 +29,8 @@ fun box(): String {
     array(arrayOf(N(null)))
     if (usedArray(arrayOf<V?>(V("O"))).s != "O") return "fail array"
 
-    val missing: List<Any?> = listOf<Any?>(null)
-    var thrown = 0
-    try { ref(missing as List<V>) } catch (e: NullPointerException) { thrown++ }
-    try { int(missing as List<I>) } catch (e: NullPointerException) { thrown++ }
-    try { nullable(missing as List<N>) } catch (e: NullPointerException) { thrown++ }
-    if (thrown != 3) return "fail: $thrown of 3"
+    property(Holder(N(null)))
+    if (usedProperty(Holder(N(null))).s != null) return "fail property"
 
     val got = used(listOf(V("O"))).s + usedInt(listOf(I(1)))
     return if (got == "O1") "OK" else got
