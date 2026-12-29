@@ -1160,6 +1160,7 @@ impl BodyDecoder<'_, '_> {
                 class,
                 property,
                 setter,
+                inherited_by: _,
             } => self.module_property(call, call_ty, (*file, *class, *property), *setter),
             Callee::ModuleConstructor { file, class } => {
                 self.module_construction(call, call_ty, *file, *class)

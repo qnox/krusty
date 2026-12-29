@@ -48,6 +48,43 @@ pub(super) struct OwnerClass {
     pub(super) modality: Modality,
 }
 
+/// What a member's declaration says about its modality.
+pub(super) struct WrittenModality {
+    pub(super) bodiless: bool,
+    pub(super) is_abstract: bool,
+    pub(super) is_open: bool,
+    pub(super) is_override: bool,
+    pub(super) is_final: bool,
+}
+
+/// The modality kotlinc gives a function or property: an interface's member is open unless it is
+/// private or has no body, and a class's is as written.
+pub(super) fn member_modality(
+    owner_class: Option<OwnerClass>,
+    visibility: Visibility,
+    written: &WrittenModality,
+) -> Modality {
+    match owner_class {
+        Some(OwnerClass {
+            kind: PluginClassKind::Interface,
+            ..
+        }) if written.bodiless => Modality::Abstract,
+        Some(OwnerClass {
+            kind: PluginClassKind::Interface,
+            ..
+        }) if visibility != Visibility::Private => Modality::Open,
+        Some(_) if written.is_abstract => Modality::Abstract,
+        Some(_) if written.is_open => Modality::Open,
+        // An override stays open unless it says `final` or its class cannot be extended.
+        Some(owner)
+            if written.is_override && !written.is_final && owner.modality != Modality::Final =>
+        {
+            Modality::Open
+        }
+        _ => Modality::Final,
+    }
+}
+
 /// The function `declaration` writes, with no body.
 pub(super) fn encode_declared_function(
     function: FunctionDeclaration<'_>,
@@ -141,26 +178,17 @@ pub(super) fn encode_declared_function(
     let annotations =
         super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
             .map_err(|what| refuse(syntax.span, what))?;
-    // An interface's member is open unless it is private or has no body; a class's is as written.
-    let modality = match owner_class {
-        Some(OwnerClass {
-            kind: PluginClassKind::Interface,
-            ..
-        }) if matches!(syntax.body, FunBody::None) => Modality::Abstract,
-        Some(OwnerClass {
-            kind: PluginClassKind::Interface,
-            ..
-        }) if visibility != Visibility::Private => Modality::Open,
-        Some(_) if syntax.is_abstract() => Modality::Abstract,
-        Some(_) if syntax.is_open() => Modality::Open,
-        // An override stays open unless it says `final` or its class cannot be extended.
-        Some(owner)
-            if syntax.is_override() && !syntax.is_final() && owner.modality != Modality::Final =>
-        {
-            Modality::Open
-        }
-        _ => Modality::Final,
-    };
+    let modality = member_modality(
+        owner_class,
+        visibility,
+        &WrittenModality {
+            bodiless: matches!(syntax.body, FunBody::None),
+            is_abstract: syntax.is_abstract(),
+            is_open: syntax.is_open(),
+            is_override: syntax.is_override(),
+            is_final: syntax.is_final(),
+        },
+    );
     let inherited = index
         .callable_for_declaration(declaration)
         .map(|callable| index.callable_inherited_status(callable.id))
@@ -287,7 +315,7 @@ fn modifier(function: &FunDecl) -> Option<&'static str> {
 /// rather than published as the same type without them.
 ///
 /// [`TypeIdentity`]: krusty_plugin_api::ir::TypeIdentity
-fn type_annotation(file: &File, span: Span) -> Option<&AnnotationRef> {
+pub(super) fn type_annotation(file: &File, span: Span) -> Option<&AnnotationRef> {
     file.type_annotations
         .iter()
         .filter(|(start, _)| (span.lo..span.hi).contains(*start))
@@ -1470,6 +1498,13 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         if position.class.is_some() != dispatch_receiver.is_some() {
             return Err(self.refuse(span, "a property accessor with unexpected arguments"));
         }
+        let inherited_by = match (position.class, dispatch_receiver) {
+            (Some(class), Some(receiver)) => {
+                let receiver = self.receiver_class(receiver.value, span)?;
+                self.heir(Some(receiver), (position.file, class), span)?
+            }
+            _ => None,
+        };
         let mut arguments = Vec::new();
         if let Some(receiver) = self.converted_receiver(dispatch_receiver, span)? {
             arguments.push(Some(receiver));
@@ -1483,6 +1518,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 class: position.class,
                 property: position.property,
                 setter: written.is_some(),
+                inherited_by,
             },
             origin: if written.is_some() {
                 CallOrigin::None
