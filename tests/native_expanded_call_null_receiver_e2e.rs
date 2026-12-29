@@ -8,8 +8,13 @@
 use super::common::{expect_box_ok_with_stdlib, expect_native_box};
 
 const PROGRAM: &str = r#"
+// Expanding a member needs an object to cross the call: this one returns an object of its own.
+class Holder {
+    var held: Int = 42
+}
+
 class Answer {
-    fun value(): Int = 42
+    fun value(): Holder = Holder()
 }
 
 @Suppress("UNCHECKED_CAST")
@@ -17,7 +22,7 @@ fun <T> unchecked(value: Any?): T = value as T
 
 fun box(): String = try {
     val missing: Answer = unchecked<Answer>(null)
-    "no throw ${missing.value()}"
+    "no throw ${missing.value().held}"
 } catch (e: NullPointerException) {
     "OK"
 }
