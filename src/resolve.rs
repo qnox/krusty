@@ -30961,6 +30961,7 @@ impl<'a> Checker<'a> {
                 })
                 .map(|owner| self.scoped_properties(scope, owner))
                 .unwrap_or_default();
+            let outer_properties = props.len();
             if let Some(owner) = current_owner {
                 props.extend(self.scoped_properties(scope, owner));
             }
@@ -31064,9 +31065,10 @@ impl<'a> Checker<'a> {
             let label_depth = labels.len();
             self.this_labels.extend(labels);
             // An inner class declared inside one enum entry captures the entry receiver and its
-            // preceding properties. Keep this lexical publication shared with Pass-1 inference.
-            let entry_properties = self.enclosing_enum_entry_properties(scope, cl, &props);
-            props.extend(entry_properties);
+            // properties, which its own members hide. Shared with Pass-1 inference.
+            let entry_properties =
+                self.enclosing_enum_entry_properties(scope, cl, &props[..outer_properties]);
+            props.splice(outer_properties..outer_properties, entry_properties);
             self.declare_enclosing_enum_entry_methods(scope, cl);
             // The class's type parameters belong to the CLASS rung, so they retire with it rather
             // than staying visible to the next declaration checked from the same enclosing scope.
