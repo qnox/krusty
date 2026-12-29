@@ -351,6 +351,10 @@ pub enum CallOrigin {
     In,
     /// The `contains` call `x !in c` selected, and the `not` over it.
     NotIn,
+    /// The `rangeTo` call `a..b` selected.
+    Range,
+    /// The `rangeUntil` call `a..<b` selected.
+    RangeUntil,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

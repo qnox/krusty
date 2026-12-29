@@ -8,8 +8,8 @@ use krusty_plugin_api::ir::{
 
 use crate::diag::Span;
 use crate::fir::{
-    FirBinaryOperation, FirCall, FirCallArgument, FirCallTarget, FirConversion, FirConversionKind,
-    FirExprId, FirExprKind, FirIntrinsic, FirUnaryOperation,
+    ExternalCallableId, FirBinaryOperation, FirCall, FirCallArgument, FirCallTarget, FirConversion,
+    FirConversionKind, FirExprId, FirExprKind, FirIntrinsic, FirRangeOperation, FirUnaryOperation,
 };
 use crate::types::{EqualityMode, Ty};
 
@@ -117,6 +117,51 @@ impl BodyEncoder<'_, '_> {
             }
         } else {
             contains
+        })
+    }
+
+    /// `a..b` and `a..<b` over a range class the compiler builds itself: kotlinc's IR keeps the
+    /// call of the declaration the operator selected.
+    pub(super) fn range(
+        &mut self,
+        operation: FirRangeOperation,
+        operands: [FirExprId; 2],
+        declaration: Option<ExternalCallableId>,
+        ty: Ty,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        let origin = match operation {
+            FirRangeOperation::Through => CallOrigin::Range,
+            FirRangeOperation::OpenEnd => CallOrigin::RangeUntil,
+            other => return Err(self.refuse(span, format!("the range operation {other:?}"))),
+        };
+        let Some(declaration) = declaration else {
+            return Err(self.refuse(span, "a range built by no declaration"));
+        };
+        // The range of `x in a..b` is built at the membership's own origin.
+        let written = self
+            .calls
+            .membership_range(span)
+            .unwrap_or_else(|| self.calls.expanded_span(span));
+        let ir_span = plugin_span(self.offsets, written);
+        let receiver = self.receiver_class(operands[0], span)?;
+        let (callee, layout) = self.external_callee(declaration, Some(receiver), span)?;
+        if layout.values != 1 || layout.type_parameters != 0 {
+            return Err(self.refuse(span, "a range built by a generic declaration"));
+        }
+        let arguments = operands
+            .iter()
+            .map(|&operand| self.expression(operand).map(Some))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ExpressionIr {
+            span: ir_span,
+            kind: ExpressionKind::Call(Box::new(CallIr {
+                callee,
+                origin,
+                ty: self.ty(ty, span)?,
+                type_arguments: Vec::new(),
+                arguments,
+            })),
         })
     }
 

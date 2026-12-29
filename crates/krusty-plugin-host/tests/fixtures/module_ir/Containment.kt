@@ -25,3 +25,13 @@ fun bucket(bag: Bag, value: Int): String = when (value) {
     !in bag -> "none"
     else -> "?"
 }
+
+fun inRange(value: Int): Boolean = value in 1..10
+
+fun outsideRange(value: Int): Boolean = value !in 1..<10
+
+fun range(first: Int, last: Int): IntRange = first..last
+
+fun until(first: Long, last: Long): LongRange = first..<last
+
+fun groupedInRange(value: Int): Boolean = (value) !in (1)..(10)
