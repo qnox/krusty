@@ -537,9 +537,11 @@ impl Checker<'_> {
         let names = (0..width)
             .map(|index| format!("p{}", index + 1))
             .collect::<Vec<_>>();
-        for &gap in missing {
-            self.report_missing_context_parameter(call, gap, &names);
-        }
+        self.report_missing_context_parameter(
+            call,
+            MissingContextParameters(missing.to_vec()),
+            &names,
+        );
     }
 
     pub(super) fn report_function_value_invoke_gaps(
