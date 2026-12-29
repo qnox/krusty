@@ -8,6 +8,8 @@ fun <T> castUnbounded(t: T) = t as (T & Any)
 @Suppress("UNCHECKED_CAST")
 fun <T : CharSequence?> castNullableBound(t: T) = t as (T & Any)
 
+fun <T> maybe(x: T, take: Boolean) = if (take) x!! else null
+
 fun <T : Any> castNonNullBound(t: Any?) = t as T
 
 @Suppress("UNCHECKED_CAST")
@@ -27,6 +29,7 @@ fun expectNpe(block: () -> Unit): Boolean =
     }
 
 fun box(): String {
+    if (maybe("a", true) != "a" || maybe("a", false) != null) return "fail maybe"
     if (castUnbounded("ok") != "ok") return "fail 1"
     if (!expectNpe { castUnbounded<Any?>(null) }) return "fail 2"
     if (castNullableBound<CharSequence?>("cs") != "cs") return "fail 3"

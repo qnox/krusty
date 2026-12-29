@@ -1206,7 +1206,8 @@ fn encode_type_with_parameter(
             if nullable {
                 message.field_varint(3, 1);
             }
-            let compact_definitely_non_null = !bound.upper_bound_admits_null()
+            let compact_definitely_non_null = !nullable
+                && !bound.upper_bound_admits_null()
                 && strings
                     .declared_nullable_parameters
                     .is_some_and(|declared_nullable| declared_nullable(name.as_str()));
