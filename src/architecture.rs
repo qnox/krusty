@@ -93,13 +93,24 @@ mod tests {
         // the backend runs exactly those.
         // A backend names the target it emits for, so the handoff can refuse an analysis checked
         // under another target's rules.
+        // The classifier view and the other contracts it re-exports are declared below this stage,
+        // in `classifier_facts` and the common contract model.
         assert_allowed_crate_modules(
             "src/backend.rs",
-            &["compilation_target", "diag", "fir", "ir", "plugins"],
+            &[
+                "classifier_facts",
+                "compilation_target",
+                "diag",
+                "fir",
+                "ir",
+                "libraries",
+                "plugins",
+            ],
         );
         assert_allowed_crate_modules_in_tree(
             "src/backend",
             &[
+                "classifier_facts",
                 // A dependency declaration's contract is the common contract model.
                 "contracts",
                 "diag",
@@ -607,6 +618,82 @@ mod tests {
                 "{} names the KLIB lowering",
                 path.display()
             );
+        }
+    }
+
+    #[test]
+    fn shared_compiler_layers_do_not_name_the_backend_stage() {
+        // Contracts that the checker, common IR and metadata share with the backends live below
+        // the backend stage, so that stage can become its own crate.
+        let mut files = Vec::new();
+        for root in [
+            "src/resolve",
+            "src/ir",
+            "src/metadata",
+            "src/libraries",
+            "src/fir",
+        ] {
+            files.extend(rust_files_under(root));
+        }
+        for root in ["src/resolve.rs", "src/ir.rs", "src/libraries.rs"] {
+            files.push(source_path(root));
+        }
+        for path in files {
+            if path
+                .components()
+                .any(|component| component.as_os_str() == "tests")
+                || path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with("tests.rs"))
+            {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("read shared compiler source");
+            assert!(
+                !text
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .any(|line| line.contains("crate::backend")),
+                "{} names the backend stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn klib_reading_does_not_name_the_lowering_or_backend_stages() {
+        // Readers of a KLIB sit below the checker; serializing one is a backend's work.
+        let mut files = rust_files_under("src/klib");
+        files.push(source_path("src/klib.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read KLIB container source");
+            for stage in [
+                "crate::backend",
+                "crate::klib_lowering",
+                "crate::klib_writer",
+            ] {
+                assert!(!text.contains(stage), "{} names {stage}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn the_checker_takes_the_frontend_only_check_from_the_front_end() {
+        // The front end can be run alone without the compiler stage, so the checker and its tests
+        // can stay behind when that stage becomes its own crate.
+        let mut files = Vec::new();
+        for root in ["src/frontend", "src/fir", "src/resolve"] {
+            files.extend(rust_files_under(root));
+        }
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            for name in ["check_frontend_only", "FrontendStage", "FrontendCensus"] {
+                assert!(
+                    !text.contains(&format!("compiler::{name}")),
+                    "{} takes {name} from the compiler stage",
+                    path.display()
+                );
+            }
         }
     }
 
@@ -1455,6 +1542,8 @@ mod tests {
                 "jvm",
                 "klib",
                 "klib_libraries",
+                // The KLIB serializer, which a KLIB backend test drives directly.
+                "klib_writer",
                 "kotlin_version",
                 // A KSP driver reads resolved declaration headers through the public round
                 // projection, before asking the compiler to check source bodies.

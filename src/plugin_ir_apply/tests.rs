@@ -349,6 +349,7 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         annotations: Vec::new(),
     };
     let base = ClassIr {
+        properties: Vec::new(),
         span: IrSpan::UNDEFINED,
         name: "Holder".into(),
         kind: ClassKind::Class,

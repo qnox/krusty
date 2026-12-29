@@ -269,6 +269,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     selected.iter().copied(),
                     &dispatched_classes,
                     &read_objects,
+                    backend
+                        .common_ir_preparation()
+                        .and_then(|preparation| preparation.target_calls)
+                        .and_then(|calls| calls.added_constructors),
                 ) {
                     Ok(facts) => facts,
                     Err(error) => {
@@ -532,6 +536,21 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    // The constructors the target's rewrites build for the calls the library bodies make. A unit
+    // roots them once a body it reaches makes such a call, so each is cut with its superclasses.
+    let target_added_constructors = backend
+        .common_ir_preparation()
+        .and_then(|preparation| preparation.target_calls)
+        .and_then(|calls| calls.added_constructors);
+    let added_constructors: Vec<_> = target_added_constructors
+        .map(|added| {
+            let projection_list = super::backend_handoff::projection_list(platform);
+            (added.constructors)(projection_list.as_ref())
+                .into_iter()
+                .filter_map(|constructor| platform.external_callable(constructor))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut dispatched_calls = HashSet::default();
     for use_ in uses {
         match emitted_roots::dispatched_source_calls(use_.file) {
@@ -614,6 +633,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         target_realizes_callable: &target_realizes_callable,
         target_realizes_getter: &target_realizes_getter,
         bound_objects_of: &bound_objects_of,
+        added_constructors: &added_constructors,
+        target_added_constructors,
     };
     for (requires_intrinsic_link, roots) in [(true, roots), (false, ordinary)] {
         match support_unit::emit_support_unit(
@@ -812,6 +833,11 @@ fn prepare_bodyless_externals(
     let mut visited = HashSet::default();
     while let Some(identity) = prep.pending.pop_front() {
         if !visited.insert(identity.clone()) {
+            continue;
+        }
+        // A function the host realizes as JavaScript has no emitted body whose callees need
+        // preparing, whatever its serialized body calls.
+        if capabilities.callees.js_external(&identity).is_some() {
             continue;
         }
         if let Some(target) = prep
@@ -1295,10 +1321,20 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through. A
+        // private function the provider publishes (storage a target lays out itself, or an external
+        // its runtime implements) is that declaration instead; a constructor is always the unit's.
+        if (self.bodies.is_library_private(&callee)
+            && self.bodies.is_lowered_by_the_unit(
+                &callee,
+                self.platform
+                    .external_callable_by_dependency(&callee)
+                    .is_some(),
+            ))
+            || self.bodies.is_abstract_member_of_local_class(&callee)
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its

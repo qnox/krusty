@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { builtByCorpus, collectMetrics, compareKotlinVersions, corpusSources, parseBoxReport } from "../scripts/metrics.mjs";
+import { builtByCorpus, collectMetrics, compareKotlinVersions, corpusSources, parseBoxReport, parsePluginReport } from "../scripts/metrics.mjs";
 
 function inputs(files) {
   const dir = mkdtempSync(join(tmpdir(), "metrics-"));
@@ -85,13 +85,42 @@ test("box reports group by Kotlin version, newest first, and keep a missing kind
     assert.deepEqual(collectMetrics(dir).box, {
       run: { commit: RUN.headSha, date: RUN.createdAt, url: RUN.url },
       versions: [
-        { version: "2.4.20", jvm: { passed: 2, applicable: 3 }, bytes: null, native: null },
-        { version: "2.4.10", jvm: { passed: 1, applicable: 2 }, bytes: { matched: 1, total: 4 }, native: { passed: 3, applicable: 3 } },
+        { version: "2.4.20", jvm: { passed: 2, applicable: 3 }, bytes: null, native: null, plugins: null },
+        { version: "2.4.10", jvm: { passed: 1, applicable: 2 }, bytes: { matched: 1, total: 4 }, native: { passed: 3, applicable: 3 }, plugins: null },
       ],
     });
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test("plugin reports attach to their Kotlin version", () => {
+  const dir = inputs({ "ci-run.json": RUN, "box/plugin-pct-2.4.20/plugins.txt": "parcelize rewrite 2 4 1\ncompose rewrite 0 3 0\n" });
+  try {
+    assert.deepEqual(collectMetrics(dir).box.versions, [
+      {
+        version: "2.4.20",
+        jvm: null,
+        bytes: null,
+        native: null,
+        plugins: [
+          { plugin: "parcelize", lane: "rewrite", passed: 2, applicable: 4, identical: 1 },
+          { plugin: "compose", lane: "rewrite", passed: 0, applicable: 3, identical: 0 },
+        ],
+      },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a plugin report must name known plugins with counts that fit", () => {
+  assert.throws(() => parsePluginReport("lombok rewrite 1 2 0\n", "r"), /r: unknown plugin lombok/);
+  assert.throws(() => parsePluginReport("compose magic 1 2 0\n", "r"), /r: unknown lane magic/);
+  assert.throws(() => parsePluginReport("compose rewrite 3 2 0\n", "r"), /r: compose: counts do not fit/);
+  assert.throws(() => parsePluginReport("compose rewrite 1 2 2\n", "r"), /r: compose: counts do not fit/);
+  assert.throws(() => parsePluginReport("compose rewrite 1 2 0\ncompose rewrite 1 2 0\n", "r"), /r: compose rewrite listed twice/);
+  assert.throws(() => parsePluginReport("compose 1 2\n", "r"), /r: not a plugin line/);
 });
 
 test("an unknown box artifact stops the build", () => {

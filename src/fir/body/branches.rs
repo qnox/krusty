@@ -3,6 +3,7 @@
 
 use crate::fir::header::{FirExprId, LocalValueId, OriginId};
 use crate::fir::signature::ResolvedTy;
+use crate::fir::FirConversion;
 use crate::types::EqualityMode;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,6 +24,8 @@ pub struct FirWhenBranch {
     pub conditions: Box<[FirWhenCondition]>,
     pub guard: Option<FirExprId>,
     pub result: FirExprId,
+    /// The conversion of the arm's value to the `when`'s checked type, as a conditional's branch.
+    pub result_conversion: Option<FirConversion>,
 }
 
 /// Numeric adaptations selected for a subject-form equality after earlier conditions have

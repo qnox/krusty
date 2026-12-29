@@ -49,12 +49,16 @@ pub(super) struct UnitInputs<'a, 'ir, B> {
     pub(super) target_realizes_callable: &'a dyn Fn(DependencyCallableSignature<'_>) -> bool,
     pub(super) target_realizes_getter: &'a dyn Fn(DependencyGetterSignature<'_>) -> bool,
     pub(super) bound_objects_of: &'a dyn Fn(&[TypeName]) -> Vec<TypeName>,
+    /// The constructors the target's rewrites build for the calls the library bodies make.
+    pub(super) added_constructors: &'a [crate::libraries::ExternalCallableRealization],
+    pub(super) target_added_constructors:
+        Option<crate::backend::target_calls::TargetAddedConstructors>,
 }
 
-pub(super) fn emit_support_unit<B: Backend>(
-    inputs: &UnitInputs<'_, '_, B>,
+pub(super) fn emit_support_unit<'a, B: Backend>(
+    inputs: &UnitInputs<'a, '_, B>,
     requires_intrinsic_link: bool,
-    mut roots: Vec<KlibBodyCallable<'_>>,
+    mut roots: Vec<KlibBodyCallable<'a>>,
     state: &mut B::State,
     support_state: &mut DependencySupportState,
     diags: &mut DiagSink,
@@ -87,6 +91,8 @@ pub(super) fn emit_support_unit<B: Backend>(
         target_realizes_callable,
         target_realizes_getter,
         bound_objects_of,
+        added_constructors,
+        target_added_constructors,
     } = *inputs;
     // Intrinsic support may have emitted an ordinary root transitively in the preceding unit.
     roots.retain(|root| {
@@ -113,7 +119,7 @@ pub(super) fn emit_support_unit<B: Backend>(
             },
         )
     };
-    let root_objects: Vec<_> = if requires_intrinsic_link {
+    let mut root_objects: Vec<_> = if requires_intrinsic_link {
         Vec::new()
     } else {
         root_objects
@@ -126,7 +132,6 @@ pub(super) fn emit_support_unit<B: Backend>(
             }))
             .collect()
     };
-    let root_objects: &[_] = &root_objects;
     let boxed_arrays: &[_] = if requires_intrinsic_link {
         &[]
     } else {
@@ -191,28 +196,88 @@ pub(super) fn emit_support_unit<B: Backend>(
         target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
     };
     let phase_clock = crate::trace::Stopwatch::start();
-    let closure = match emitted_roots::declarations(
-        platform,
-        bodies,
-        intrinsics,
-        emitted_roots::ClosureRoots {
-            callables: &roots,
-            objects: root_objects,
-            boxed_arrays,
-            dispatched_calls,
-            forwarded: &forwarded_members,
-        },
-        &externals,
-        &capabilities,
-        !requires_intrinsic_link,
-    ) {
-        Ok(closure) => closure,
-        Err(error) => {
-            diags.error(
-                Span::new(0, 0),
-                format!("cannot close a selected ordinary KLIB body: {error}"),
-            );
-            return UnitFlow::Abort;
+    // The bodies the closure reaches, which include the members a materialized class's
+    // construction and dispatch reach and no root's call edge names, bind `typeOf` classes
+    // too. Their objects are roots of this unit, so the closure is closed again over them
+    // until no reached body binds a class whose object the unit has not rooted: one unit
+    // holds a companion with the hierarchy above it, and none is cut for it afterwards. A
+    // body only the closure reaches may also make a call the target rewrites into a
+    // construction no serialized edge names, so the constructors the rewrite adds are
+    // rooted and the closure is cut again with them.
+    let closure = loop {
+        let closure = match emitted_roots::declarations(
+            platform,
+            bodies,
+            intrinsics,
+            emitted_roots::ClosureRoots {
+                callables: &roots,
+                objects: &root_objects,
+                boxed_arrays,
+                dispatched_calls,
+                expansion_copies: facts.inline_bodies(),
+                forwarded: &forwarded_members,
+            },
+            &externals,
+            &capabilities,
+            !requires_intrinsic_link,
+        ) {
+            Ok(closure) => closure,
+            Err(error) => {
+                diags.error(
+                    Span::new(0, 0),
+                    format!("cannot close a selected ordinary KLIB body: {error}"),
+                );
+                return UnitFlow::Abort;
+            }
+        };
+        if requires_intrinsic_link {
+            break closure;
+        }
+        let missing: Vec<_> = added_constructors
+            .iter()
+            .filter_map(|realization| realization.klib_body_callable())
+            .filter(|root| {
+                !roots
+                    .iter()
+                    .any(|known| known.identity() == root.identity())
+            })
+            .collect();
+        let reached: Vec<_> = roots
+            .iter()
+            .copied()
+            .chain(
+                closure
+                    .declarations
+                    .iter()
+                    .filter_map(|(_, declaration)| declaration.klib_body_callable()),
+            )
+            .collect();
+        let more = emitted_roots::bound_companions(
+            platform,
+            bodies,
+            &reached,
+            source_typed_calls,
+            &bound_objects_of,
+            &|companion| {
+                support_state.materialized_classes.contains_key(&companion)
+                    || support_state.materializing_classes.contains_key(&companion)
+                    || redeclared.contains(&companion)
+                    || root_objects
+                        .iter()
+                        .any(|known| known.classifier == companion)
+            },
+        );
+        let adds_constructors = !missing.is_empty()
+            && target_added_constructors.is_some_and(|added| {
+                emitted_roots::reads_rewritten_call(platform, bodies, &reached, &added.rewrites)
+            });
+        if more.is_empty() && !adds_constructors {
+            break closure;
+        }
+        drop(reached);
+        root_objects.extend(more);
+        if adds_constructors {
+            roots.extend(missing);
         }
     };
     crate::trace_compiler!(
@@ -487,10 +552,19 @@ pub(super) fn emit_support_unit<B: Backend>(
         .filter(|(_, function)| {
             crate::backend::has_standalone_dependency_code(unit.ir(), *function)
         })
+        // A public member of an `external` class a library declares is the import a source
+        // call of it targets.
+        .chain(unit.js_external_members())
         // A synthetic accessor the library generated for an inline function is no provider
         // declaration: only the bodies of this unit call it, so nothing is published for it.
         .filter(|(identity, _)| {
             !(bodies.is_synthetic_accessor(identity)
+                && platform.external_callable_by_dependency(identity).is_none())
+        })
+        // The function standing for a library's `js(…)` function that no provider declares
+        // (an internal or file-private one) is called by this unit's bodies only.
+        .filter(|(identity, function)| {
+            !(unit.is_js_code_wrapper(*function)
                 && platform.external_callable_by_dependency(identity).is_none())
         })
         .map(|(identity, function)| (identity.clone(), function))
@@ -719,6 +793,7 @@ pub(super) fn emit_support_unit<B: Backend>(
         platform,
         dispatched_classes,
         &[],
+        target_added_constructors,
     ) {
         diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
         return UnitFlow::Abort;
@@ -726,6 +801,7 @@ pub(super) fn emit_support_unit<B: Backend>(
     if let Err(identity) = crate::compiler::builtin_implementations::record_checked(
         &mut callables,
         unit.ir(),
+        symbols.number_runtime(),
         crate::resolve::RepresentedOverrides::new(platform, dispatched_classes),
     ) {
         diags.internal_error(
@@ -880,6 +956,19 @@ pub(super) fn emit_support_unit<B: Backend>(
         return UnitFlow::Abort;
     }
 
+    // Plan this unit's classes before the units its bodies select are lowered: those read
+    // the plan, and lowering this unit afterwards consumes it.
+    backend.plan_dependency_unit(&mut support, state, diags);
+    if diags.has_errors() {
+        release_unit_reservations(
+            support_state,
+            &published,
+            &materialized,
+            &statics,
+            &initialized_files,
+        );
+        return UnitFlow::Abort;
+    }
     // A common lowering may introduce real external calls (for example, continuation
     // resumption). Close those calls through the same provider-backed walk before lowering
     // this unit. Recursion emits dependencies first and sees this unit's reserved exports as
