@@ -987,6 +987,9 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .filter(|(_, function)| {
                 crate::backend::has_standalone_dependency_code(unit.ir(), *function)
             })
+            // A public member of an `external` class a library declares is the import a source
+            // call of it targets.
+            .chain(unit.js_external_members())
             // A synthetic accessor the library generated for an inline function is no provider
             // declaration: only the bodies of this unit call it, so nothing is published for it.
             .filter(|(identity, _)| {

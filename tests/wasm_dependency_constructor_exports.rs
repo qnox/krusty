@@ -1732,6 +1732,7 @@ fun box(): String {
     if (probe() != 42) return "fail: probe"
     if (!absent()) return "fail: absent"
     if (publicCounter() == null) return "fail: direct call"
+    if (publicCounter()!!.twice(2) != 10) return "fail: member call"
     return "OK"
 }
 "#;
