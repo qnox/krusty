@@ -19,7 +19,7 @@
 
 use super::restricted_suspension::{DeclaredReceivers, RestrictedUse, SuspendBody};
 use super::*;
-use crate::diag::DiagnosticName;
+use crate::diag::{DiagnosticName, Span};
 
 /// The suspend calls of the statements being checked, with the enclosing elements each was
 /// written in.
@@ -29,7 +29,7 @@ pub(super) struct SuspensionPoints {
     functions: Vec<CheckedFunction>,
     pending: Vec<PendingSuspensionPoint>,
     /// A body is checked again on inference revisits; each call reports once.
-    reported: crate::fx_hash::HashSet<ExprId>,
+    reported: crate::fx_hash::HashSet<SuspensionSite>,
 }
 
 struct CheckedFunction {
@@ -40,12 +40,21 @@ struct CheckedFunction {
 }
 
 struct PendingSuspensionPoint {
-    call: ExprId,
+    site: SuspensionSite,
     /// The enclosing elements, outermost first.
     enclosing: Vec<Enclosing>,
     /// The declared receivers of the functions among them, in the same order.
     functions: Vec<DeclaredReceivers>,
     restricted: RestrictedUse,
+}
+
+/// Where a judged call is written.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SuspensionSite {
+    Expression(ExprId),
+    /// A call a statement form makes, at the span that reports it: `a[i] = v`, `a *= v`, `a++`
+    /// or a loop's iteration.
+    Statement(Span),
 }
 
 #[derive(Clone, Copy)]
@@ -98,12 +107,40 @@ impl Checker<'_> {
         let Some(restricted) = self.restricted_use(scope, expression) else {
             return;
         };
-        let frames = self
-            .expectation_frames
+        if self
+            .suspension_points
+            .pending
             .iter()
-            .map(|frame| frame.expression());
-        let ancestors = frames.collect::<Vec<_>>();
-        let ancestors = &ancestors[..ancestors.len().saturating_sub(1)];
+            .any(|recorded| recorded.site == SuspensionSite::Expression(expression))
+        {
+            return;
+        }
+        // Its frame is the innermost of the expressions being checked.
+        let outer = self.expectation_frames.len().saturating_sub(1);
+        self.record_pending(SuspensionSite::Expression(expression), outer, restricted);
+    }
+
+    /// Record the suspend calls a statement form makes itself.
+    pub(super) fn record_statement_suspension_points(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        statement: StmtId,
+    ) {
+        if self.discover_anonymous_captures {
+            return;
+        }
+        for (span, restricted) in self.restricted_statement_uses(scope, statement) {
+            let outer = self.expectation_frames.len();
+            self.record_pending(SuspensionSite::Statement(span), outer, restricted);
+        }
+    }
+
+    /// Keep a call with the `outer` expressions and the functions it is written in.
+    fn record_pending(&mut self, site: SuspensionSite, outer: usize, restricted: RestrictedUse) {
+        let ancestors = self.expectation_frames[..outer]
+            .iter()
+            .map(|frame| frame.expression())
+            .collect::<Vec<_>>();
         let points = &self.suspension_points;
         let mut functions = points.functions.iter().peekable();
         let mut enclosing = Vec::with_capacity(ancestors.len() + points.functions.len());
@@ -127,15 +164,8 @@ impl Checker<'_> {
             .iter()
             .map(|function| function.receivers.clone())
             .collect();
-        if points
-            .pending
-            .iter()
-            .any(|recorded| recorded.call == expression)
-        {
-            return;
-        }
         self.suspension_points.pending.push(PendingSuspensionPoint {
-            call: expression,
+            site,
             enclosing,
             functions: declared,
             restricted,
@@ -145,29 +175,32 @@ impl Checker<'_> {
     /// Judge the suspend calls of the statement that has just been checked.
     pub(super) fn report_suspension_points(&mut self) {
         for point in std::mem::take(&mut self.suspension_points.pending) {
-            if self.suspension_points.reported.contains(&point.call) {
+            if self.suspension_points.reported.contains(&point.site) {
                 continue;
             }
             let restricted = self
                 .suspend_body(&point)
                 .is_some_and(|body| self.breaks_restricted_suspension(&point.restricted, body));
             if restricted {
-                self.suspension_points.reported.insert(point.call);
+                self.suspension_points.reported.insert(point.site);
                 self.report_suspension_point(
-                    point.call,
+                    point.site,
                     crate::diag::names::ILLEGAL_RESTRICTED_SUSPENDING_FUNCTION_CALL,
                 );
             }
+            let SuspensionSite::Expression(call) = point.site else {
+                continue;
+            };
             if self.libraries.rejects_suspension_in_critical_sections()
                 && self
                     .resolved_calls
-                    .get(&point.call)
+                    .get(&call)
                     .is_some_and(ResolvedCall::suspends)
                 && self.inside_critical_section(&point.enclosing)
             {
-                self.suspension_points.reported.insert(point.call);
+                self.suspension_points.reported.insert(point.site);
                 self.report_suspension_point(
-                    point.call,
+                    point.site,
                     crate::diag::names::SUSPENSION_POINT_INSIDE_CRITICAL_SECTION,
                 );
             }
@@ -290,33 +323,21 @@ impl Checker<'_> {
             .is_some_and(|name| name == "block")
     }
 
-    fn report_suspension_point(&mut self, call: ExprId, rule: DiagnosticName) {
-        // An operator convention is reported at its operator, a call at what names the callee.
-        let operator = self.file.operator_token_spans.get(&call.0).copied();
-        let span = match self.file.expr(call) {
-            _ if operator.is_some() => operator.expect("checked above"),
-            Expr::Binary { operator_span, .. } => *operator_span,
-            Expr::Unary { .. }
-            | Expr::RangeTo { .. }
-            | Expr::InRange { .. }
-            | Expr::Index { .. }
-            | Expr::IncDec { prefix: true, .. } => self.span(call),
-            // A postfix `++` or `--` closes its expression.
-            Expr::IncDec { prefix: false, .. } => {
-                let span = self.span(call);
-                crate::diag::Span::new(span.hi.saturating_sub(2), span.hi)
-            }
-            Expr::Call { callee, .. } => match self.file.expr(*callee) {
-                Expr::Member { name, .. } => self.member_name_span(*callee, name),
-                _ => self.span(*callee),
+    fn report_suspension_point(&mut self, site: SuspensionSite, rule: DiagnosticName) {
+        let span = match site {
+            SuspensionSite::Statement(span) => span,
+            SuspensionSite::Expression(call) => match self.suspension_call_span(call) {
+                Some(span) => span,
+                None => return,
             },
-            Expr::SafeCall { name, .. } => self.member_name_span(call, name),
-            _ => return,
         };
         let message = if rule == crate::diag::names::SUSPENSION_POINT_INSIDE_CRITICAL_SECTION {
             let Some(name) = self
                 .resolved_calls
-                .get(&call)
+                .get(match &site {
+                    SuspensionSite::Expression(call) => call,
+                    SuspensionSite::Statement(_) => return,
+                })
                 .and_then(|resolved| self.declared_callable_name(resolved))
             else {
                 return;
@@ -328,6 +349,32 @@ impl Checker<'_> {
                 .to_string()
         };
         self.diags.error_named(span, rule, message);
+    }
+
+    /// Where the call `call` is reported.
+    fn suspension_call_span(&self, call: ExprId) -> Option<Span> {
+        // An operator convention is reported at its operator, a call at what names the callee.
+        let operator = self.file.operator_token_spans.get(&call.0).copied();
+        let compound_read = self.file.compound_assignment_read_spans.get(&call.0);
+        Some(match self.file.expr(call) {
+            _ if operator.is_some() => operator.expect("checked above"),
+            // The `get` of `a[i] += v` is reported on the whole access.
+            Expr::Index { .. } if compound_read.is_some() => *compound_read.expect("checked above"),
+            Expr::Binary { operator_span, .. } => *operator_span,
+            Expr::Unary { .. }
+            | Expr::RangeTo { .. }
+            | Expr::InRange { .. }
+            | Expr::Index { .. }
+            | Expr::IncDec { prefix: true, .. } => self.span(call),
+            // A postfix `++` or `--` closes its expression.
+            Expr::IncDec { prefix: false, .. } => increment_operator_span(self.span(call), false),
+            Expr::Call { callee, .. } => match self.file.expr(*callee) {
+                Expr::Member { name, .. } => self.member_name_span(*callee, name),
+                _ => self.span(*callee),
+            },
+            Expr::SafeCall { name, .. } => self.member_name_span(call, name),
+            _ => return None,
+        })
     }
 
     /// The name the selected declaration declares, which an import alias does not change.
@@ -343,5 +390,14 @@ impl Checker<'_> {
                 _ => return None,
             },
         })
+    }
+}
+
+/// The `++` or `--` of an increment written over `whole`, which opens or closes it.
+pub(super) fn increment_operator_span(whole: Span, prefix: bool) -> Span {
+    if prefix {
+        Span::new(whole.lo, whole.lo + 2)
+    } else {
+        Span::new(whole.hi.saturating_sub(2), whole.hi)
     }
 }
