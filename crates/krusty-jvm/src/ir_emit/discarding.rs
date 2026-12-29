@@ -75,6 +75,7 @@ impl Emitter<'_> {
         self.emitting(expression, |emitter| {
             emitter.emit_discarding_node(expression, &node, code);
         });
+        self.note_dropped_safe_call(expression, None);
     }
 
     pub(super) fn emit_discarding_node(

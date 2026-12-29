@@ -383,6 +383,7 @@ impl Emitter<'_> {
                 // The lambda-frame line owns any caller-stack stores that FixStack inserts at the
                 // opening marker. Emit the line first so those stores, not only the marker local
                 // that follows them, start the mapped inline interval.
+                self.mark_dropped_chain_start(statement, code);
                 self.mark_statement_line(statement, code);
                 // An inlined lambda's body is its own codegen in kotlinc, outside the condition its
                 // call stands in; the call's own mark after the body keeps the caller's state.
@@ -419,7 +420,7 @@ impl Emitter<'_> {
                 self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                     && !lambda_frame_open
                     && self.feeds_lambda_receiver(&stmts[index..], value);
-                self.emit(statement, code);
+                self.emit_safe_call_statement(statement, code);
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
                     self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
@@ -1891,6 +1892,7 @@ impl Emitter<'_> {
             self.open_parameterless_lambda(&stmts[..index], statement, code);
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
+            self.mark_dropped_chain_start(statement, code);
             self.mark_statement_line(statement, code);
             // A statement that states its own line before its operands (a safe call, an
             // intrinsic call) keeps that entry where an operand marks another line.
@@ -1945,7 +1947,7 @@ impl Emitter<'_> {
             self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                 && !lambda_frame_open
                 && self.feeds_lambda_receiver(&stmts[index..], value);
-            self.emit(statement, code);
+            self.emit_safe_call_statement(statement, code);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);

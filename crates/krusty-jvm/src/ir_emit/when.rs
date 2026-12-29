@@ -348,10 +348,12 @@ impl Emitter<'_> {
         // A folded chain's shared null exit is the innermost guard's `null`.
         let chain_null = self.safe_call_chains.take_null_result(null_path);
         // Only a plain `null` outcome is replaced; an elvis fused into the guard keeps its fallback.
+        // A statement's `Unit` null arm is that same `null` in kotlinc, dropped with the value.
         let null_arm = chain_null
-            .filter(|_| {
-                !emission.is_stmt
-                    && matches!(self.ir.expr(null_result), IrExpr::Const(IrConst::Null))
+            .filter(|_| match self.ir.expr(null_result) {
+                IrExpr::Const(IrConst::Null) => true,
+                IrExpr::UnitInstance => emission.is_stmt,
+                _ => false,
             })
             .unwrap_or(null_result);
         let _ = emit_arm(self, null_arm, selector_diverges, code);

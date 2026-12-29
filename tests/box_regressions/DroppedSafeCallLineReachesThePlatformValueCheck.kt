@@ -40,6 +40,17 @@ class Filter(private val config: Config) {
                 Collections.singletonList("other")
             }
         }
+
+    // The statement starts two lines above its outermost selector.
+    fun droppedChain(sink: Sink): List<String> =
+        when (0) {
+            else -> {
+                config.label
+                    ?.let { sink.put(it) }
+                    ?.last
+                Collections.singletonList("chain")
+            }
+        }
 }
 
 fun box(): String {
@@ -49,6 +60,7 @@ fun box(): String {
     if (filter.droppedValue(sink, 1) != listOf("one")) return "one"
     if (filter.droppedValue(sink, 2) != listOf("two")) return "two"
     if (filter.droppedValue(sink, 3) != listOf("other")) return "other"
+    if (filter.droppedChain(sink) != listOf("chain")) return "chain"
     if (Filter(Config(null)).droppedValue(Sink(), 0) != listOf("zero")) return "null"
     return "OK"
 }
