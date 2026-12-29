@@ -1,4 +1,3 @@
-// TARGET_BACKEND: JVM
 // An interface that overrides `Map.get` at a narrower result writes two bridges for it: the erased
 // `Object get(Object)` and one at its own result, as a class does.
 interface Scores : Map<String, Int> {
