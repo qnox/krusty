@@ -42,6 +42,7 @@ mod roles;
 mod runtime_abi;
 mod sealed_serializer;
 mod serial_elements;
+mod serial_info;
 mod serialize_body;
 mod serializer_class;
 mod synthesized_accessor;
@@ -100,6 +101,9 @@ use annotations::{
     generated_serializer_annotations, property_is_contextual, serial_name_of, type_is_contextual,
 };
 use signatures::generated_serializer_signature;
+
+pub(crate) use serial_info::serial_info_markers;
+pub use serial_info::SerialInfoAnnotationClasses;
 
 pub const SERIALIZABLE_FQ: &str = "kotlinx/serialization/Serializable";
 pub const KSERIALIZER_FQ: &str = "kotlinx/serialization/KSerializer";
@@ -716,7 +720,22 @@ fn decode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
         return None;
     }
     let fq = ty.kotlin_class_internal()?;
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "decodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)B",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "decodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)S",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "decodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)C",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "decodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)I",
@@ -777,7 +796,22 @@ fn encode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
     }
     let fq = ty.kotlin_class_internal()?;
     let d = "Lkotlinx/serialization/descriptors/SerialDescriptor;";
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "encodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IB)V",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "encodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IS)V",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "encodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IC)V",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "encodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;II)V",
@@ -1001,7 +1035,12 @@ impl SerializationPlugin {
     /// `private static final Lazy $cachedSerializer$delegate` on the enum, read through a
     /// `public static final Lazy access$get$cachedSerializer$delegate$cp()` accessor. Matches kotlinc's
     /// member set (Companion class + `Companion` field + the accessor; no static `serializer()`).
-    fn add_enum_serializer_companion(ir: &mut IrFile, class_id: u32, class_name: TypeName) {
+    fn add_enum_serializer_companion(
+        ir: &mut IrFile,
+        ctx: &PluginContext,
+        class_id: u32,
+        class_name: TypeName,
+    ) {
         // `$cachedSerializer$delegate = LazyKt.lazy(PUBLICATION) { EnumsKt
         //     .createSimpleEnumSerializer(<name>, E.values()) }`.
         let name = ir.add_expr(IrExpr::Const(IrConst::String(
@@ -1009,7 +1048,7 @@ impl SerializationPlugin {
         )));
         let enums = enum_serializer::enum_values_array(ir, class_name);
         let enum_ser = enum_serializer::factory_call(ir, class_id, name, enums);
-        cached_serializer::add_companion_cached_serializer(ir, class_id, class_name, enum_ser);
+        cached_serializer::add_companion_cached_serializer(ir, ctx, class_id, class_name, enum_ser);
     }
 }
 
@@ -1196,6 +1235,7 @@ impl IrPlugin for SerializationPlugin {
     /// Declare the `serializer()` accessor's body, and for a plain serializable class its
     /// `$serializer` class, `write$Self` and deserialization constructor.
     fn generate_declarations(&self, ir: &mut IrFile, ctx: &PluginContext) {
+        serial_info::record_declared(ir, ctx);
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let accessor = declare_serializer_accessor(ir, class_id);
             let class = &ir.classes[class_id as usize];
@@ -1247,7 +1287,7 @@ impl IrPlugin for SerializationPlugin {
             // A `@Serializable enum`: no generated `$serializer` — `serializer()` lives on a nested
             // `Companion` and returns a runtime `EnumSerializer(name, E.values())` cached in a `Lazy`.
             if ir.classes[class_id as usize].is_enum {
-                Self::add_enum_serializer_companion(ir, class_id, class_name);
+                Self::add_enum_serializer_companion(ir, ctx, class_id, class_name);
                 continue;
             }
             // A `@Serializable object`: no generated `$serializer` — `serializer()` is a member of

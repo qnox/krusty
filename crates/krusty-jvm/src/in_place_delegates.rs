@@ -21,8 +21,10 @@ use krusty::ir::{
     IrGeneratedParameterRole, IrLocalPropertyLayout, IrParameterIdentity, IrPropertyModality,
     IrStatic, IrStaticAccessor, IrTypeOp,
 };
+use krusty::kotlin_version::Quirk;
 use krusty::types::{Ty, TyKind, TypeName, Visibility};
 
+use crate::delegate_store_copies::{copied_stores, drop_stores};
 use crate::property_realizations::{PropertyRealization, PropertyRealizations};
 use crate::property_reference_delegates::{DelegateMethodValue, PropertyReferenceDelegates};
 
@@ -164,8 +166,26 @@ pub(crate) fn realize(
     references: &PropertyReferenceDelegates,
     realizations: &PropertyRealizations,
 ) {
+    drop_copied_receiver_stores(ir, references);
     realize_package_delegates(ir, references, realizations);
     realize_member_delegates(ir, references, realizations);
+}
+
+/// kotlinc's delegation lowering leaves nothing where a compiler plugin copied the store that now
+/// holds a bound receiver, so the field stays null there.
+fn drop_copied_receiver_stores(ir: &mut IrFile, references: &PropertyReferenceDelegates) {
+    if !ir
+        .reference
+        .has(Quirk::CopiedBoundReferenceDelegateStoreIsDropped)
+    {
+        return;
+    }
+    for &store in references.receiver_stores() {
+        let IrExpr::SetField { class, index, .. } = *ir.expr(store) else {
+            unreachable!("a receiver's declaration store writes its field");
+        };
+        drop_stores(ir, &copied_stores(ir, class, index, store));
+    }
 }
 
 /// Extend each generated delegate method from its getter's final internal JVM name.
@@ -416,6 +436,7 @@ fn realize_member_delegates(
                         delegate,
                     );
                     retire_store(ir, store, delegate, kind, line);
+                    drop_stores(ir, &copied_stores(ir, class, field, store));
                     match declaration {
                         MemberDelegateDeclaration::Property(property) => {
                             ir.classes[class as usize].properties[property as usize]
@@ -450,18 +471,19 @@ fn realize_member_delegates(
                     source_order_of: getter,
                 },
             );
-            let methods = &mut ir.classes[class as usize].methods;
-            let position = methods
-                .iter()
-                .position(|&function| function == last_accessor)
-                .map_or(methods.len(), |index| index + 1);
-            // Accessor renaming can leave the already-recorded property marker away from its
-            // getter. The delegate method follows both the property's accessors and that exact
-            // marker, irrespective of their current adjacency.
-            let position = annotation_marker
-                .and_then(|marker| methods.iter().position(|&method| method == marker))
-                .map_or(position, |marker| position.max(marker + 1));
-            methods.insert(position, method);
+            ir.rearrange_class_methods(class, |methods| {
+                let position = methods
+                    .iter()
+                    .position(|&function| function == last_accessor)
+                    .map_or(methods.len(), |index| index + 1);
+                // Accessor renaming can leave the already-recorded property marker away from its
+                // getter. The delegate method follows both the property's accessors and that exact
+                // marker, irrespective of their current adjacency.
+                let position = annotation_marker
+                    .and_then(|marker| methods.iter().position(|&method| method == marker))
+                    .map_or(position, |marker| position.max(marker + 1));
+                methods.insert(position, method);
+            });
             match declaration {
                 MemberDelegateDeclaration::Property(property) => {
                     ir.record_jvm_member_delegate_method(class, property, method, getter);

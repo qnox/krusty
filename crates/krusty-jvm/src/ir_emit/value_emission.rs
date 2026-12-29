@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -1208,9 +1208,10 @@ impl super::Emitter<'_> {
                         // An operand elided because the body never reads it needs the splice too,
                         // and forwarding an enclosing `Splice` inline parameter into a real call
                         // leaves kotlinc's bytecode inliner with a dangling parameter slot.
-                        let elided = args
-                            .iter()
-                            .any(|&arg| self.ir.is_unread_inline_operand(arg));
+                        let elided = args.iter().any(|&arg| {
+                            self.ir.is_unread_inline_operand(arg)
+                                || self.ir.inline_callable_reference_arguments.contains(&arg)
+                        });
                         let forwards_inline_param = self.function.is_some_and(|fid| {
                             self.ir.inline_fns.contains(&fid)
                                 && args
@@ -1223,6 +1224,7 @@ impl super::Emitter<'_> {
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
                             self.run.inline_failure.record_at(e, "inline splice failed");
+                            return;
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1852,19 +1854,13 @@ impl super::Emitter<'_> {
                     }
                     _ => {
                         // kotlinc declares the checked value's temporary before evaluating it, so
-                        // the locals the operand allocates sit above that slot. A checked
-                        // extension receiver declares none.
-                        let reserved = matches!(
-                            check,
-                            NullCheck::Named {
-                                site: NullCheckSite::Value,
-                                ..
-                            }
-                        )
-                        .then(|| {
-                            self.frame
-                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
-                        });
+                        // the locals the operand allocates sit above that slot.
+                        let reserved = (matches!(check, NullCheck::Named { .. })
+                            && self.receivers_ahead_evaluating == 0)
+                            .then(|| {
+                                self.frame
+                                    .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                            });
                         self.emit_value(*operand, code);
                         if let Some(reserved) = reserved {
                             self.frame.leave_temp(reserved);
@@ -1958,6 +1954,11 @@ impl super::Emitter<'_> {
             } => {
                 self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);
+            }
+            IrExpr::CallableReference(_) => {
+                self.run.set_emit_error(
+                    "an unlowered callable reference reached JVM value emission".to_string(),
+                );
             }
             _ => {}
         }

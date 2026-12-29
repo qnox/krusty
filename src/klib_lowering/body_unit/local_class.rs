@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ir::{IrExpr, IrFile};
+use crate::klib_libraries::FileLocalFunctionKind;
 use crate::metadata::klib_ir::KlibIrSignature;
 
 mod constructors;
@@ -60,7 +61,7 @@ impl<'s> Linker<'_, 's> {
             let mut names = secondary_superclasses
                 .iter()
                 .flatten()
-                .map(|(name, _, _)| *name);
+                .map(|(name, _, _, _)| *name);
             if let Some(name) = names.next() {
                 if names.any(|other| other != name) {
                     return Err(KlibBodyDeclineReason::SignatureMismatch(
@@ -71,7 +72,9 @@ impl<'s> Linker<'_, 's> {
             }
         }
         // The initializer lowers the arguments the constructor passes, as its body reads them.
-        if let Some((name, params, target)) = superclass {
+        let mut external_super_constructor = None;
+        if let Some((name, params, target, external)) = superclass {
+            external_super_constructor = external;
             class.superclass = name;
             class.super_ctor_params = params;
             if let Some(target) = target {
@@ -88,6 +91,12 @@ impl<'s> Linker<'_, 's> {
             }
         }
         let class_id = ir.add_class(class);
+        if let Some(target) = external_super_constructor {
+            ir.external_super_constructors.insert(
+                prepared.classifier,
+                crate::ir::IrExternalConstructorTarget::unresolved(target),
+            );
+        }
         // A value class private to its library has no checked declaration of its own: its one
         // field is the declaration, which the target reads to carry the value unboxed.
         if let (true, [field]) = (prepared.value, prepared.fields.as_slice()) {
@@ -744,24 +753,152 @@ impl<'s> Linker<'_, 's> {
                 "a type-parameter bound `{name:?}` has no exact serialized class declaration"
             ))
         };
+        // A bound a library whose bodies are not read declares (`Any` among them) is answered by
+        // its published metadata, as the provider answers for every other classifier.
+        let published = || {
+            self.sources
+                .declarations
+                .classifier(name)
+                .map(|record| record.is_interface())
+                .ok_or_else(missing)
+        };
         let bodies = self.sources.bodies;
-        let class = match types.bound_classifier(name).ok_or_else(missing)? {
-            KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {
-                LocatedClass::One(class) => class,
-                LocatedClass::Missing => return Err(missing()),
-                LocatedClass::Several => {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "multiple libraries serialize type-parameter bound `{name:?}`"
-                    )));
+        let class = match types.bound_classifier(name) {
+            None => return published(),
+            Some(KlibIrSignature::Public(signature)) => {
+                match bodies.public_class(module, signature) {
+                    LocatedClass::One(class) => class,
+                    LocatedClass::Missing => return published(),
+                    LocatedClass::Several => {
+                        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                            "multiple libraries serialize type-parameter bound `{name:?}`"
+                        )));
+                    }
                 }
-            },
-            signature => bodies
+            }
+            Some(signature) => bodies
                 .module_declared_class(module, signature)
                 .map(|(_, class)| class)
                 .ok_or_else(missing)?,
         };
         Ok(crate::metadata::semantic::class_kind(class.base.flags)
             == crate::libraries::TypeKind::Interface)
+    }
+
+    /// A property private to its file, read through its file-local getter: the member of a class
+    /// private to the file, or the top-level property the module declares.
+    pub(super) fn link_declared_file_private_property(
+        &mut self,
+        ir: &mut IrFile,
+        getter: &KlibIrSignature,
+        property: &KlibIrSymbol,
+    ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
+        let &KlibIrSignature::FileLocal { file, slot } = getter else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not file-local",
+            ));
+        };
+        match self
+            .sources
+            .bodies
+            .file_local_function_kind(&self.active_module, file, slot)
+        {
+            FileLocalFunctionKind::TopLevel => {}
+            FileLocalFunctionKind::ClassMember => {
+                return self.link_file_local_member_property(ir, getter, property)
+            }
+            FileLocalFunctionKind::Undeclared => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+        }
+        let identity = match self.file_local_origin(file, slot) {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            KlibCalleeOrigin::Missing => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+            KlibCalleeOrigin::Ambiguous => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter several libraries declare",
+                ))
+            }
+        };
+        let Some(name) =
+            self.sources
+                .bodies
+                .top_level_property_name(&identity.module, property, getter)
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file that no single property declares with its getter",
+            ));
+        };
+        let name = Box::<str>::from(name);
+        let linked = self.link_local_function(ir, getter)?;
+        let Callee::Local {
+            function: getter, ..
+        } = linked.callee
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not a function of this unit",
+            ));
+        };
+        if linked.receiver.is_some() || !linked.params.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter takes a receiver or parameters",
+            ));
+        }
+        Ok(EmittedProperty {
+            name,
+            getter,
+            owner: None,
+            ret: linked.ret,
+        })
+    }
+
+    /// A property of a class private to its file, read through its file-local getter: the class
+    /// the getter's receiver names owns it, and no top-level declaration does.
+    pub(super) fn link_file_local_member_property(
+        &mut self,
+        ir: &mut IrFile,
+        getter: &KlibIrSignature,
+        property: &KlibIrSymbol,
+    ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
+        let Some(name) = self.sources.bodies.file_local_member_property_name(
+            &self.active_module,
+            property,
+            getter,
+        ) else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter no library declares",
+            ));
+        };
+        let name = Box::<str>::from(name);
+        let linked = self.link_local_function(ir, getter)?;
+        let (
+            Callee::Local {
+                function: getter, ..
+            },
+            Some(owner),
+        ) = (linked.callee, linked.receiver)
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property of a class private to its file whose getter is not a member of this unit",
+            ));
+        };
+        if !linked.params.is_empty() || !linked.class_type_parameters.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property of a class private to its file whose getter takes parameters or type parameters",
+            ));
+        }
+        Ok(EmittedProperty {
+            name,
+            getter,
+            owner: Some(owner),
+            ret: linked.ret,
+        })
     }
 
     pub(super) fn link_local_member(
@@ -834,18 +971,11 @@ impl<'s> Linker<'_, 's> {
         &mut self,
         ir: &mut IrFile,
         superclass: &super::super::same_library_class::LocalSuperclass<'s>,
-    ) -> Result<
-        (
-            crate::types::TypeName,
-            Vec<crate::types::Ty>,
-            Option<crate::ir::IrConstructorTarget>,
-        ),
-        KlibBodyDeclineReason,
-    > {
-        let (declaration, target) = match superclass.constructor {
+    ) -> Result<constructors::LinkedSuperclass, KlibBodyDeclineReason> {
+        let (declaration, target, external) = match superclass.constructor {
             super::super::same_library_class::SuperclassConstructor::Local(signature) => {
                 let linked = self.link_local_constructor(ir, signature)?;
-                (linked.declaration, Some(linked.target))
+                (linked.declaration, Some(linked.target), None)
             }
             super::super::same_library_class::SuperclassConstructor::Library {
                 signature,
@@ -860,7 +990,16 @@ impl<'s> Linker<'_, 's> {
                         "a superclass delegation links to a constructor of another classifier",
                     ));
                 }
-                (linked.declaration, linked.materialized)
+                // A superclass the target lays out itself (a runtime exception) is constructed
+                // from the dependency constructor the delegation selected, as a member class
+                // extending it is.
+                let external = match (linked.materialized, linked.target) {
+                    (None, super::super::body_lowering::ConstructorTarget::External(target)) => {
+                        Some(target)
+                    }
+                    _ => None,
+                };
+                (linked.declaration, linked.materialized, external)
             }
         };
         let params = declaration.declared_parameters().to_vec();
@@ -869,7 +1008,7 @@ impl<'s> Linker<'_, 's> {
                 "a superclass delegation passes another number of arguments".to_owned(),
             ));
         }
-        Ok((declaration.classifier, params, target))
+        Ok((declaration.classifier, params, target, external))
     }
 
     /// The object a body of this library reads under the non-public `signature`, installed in
@@ -1029,7 +1168,7 @@ fn publish_overrides(
                     edge.declared_parameter_identities.clone()
                 },
                 implementation_result,
-                suspend: false,
+                suspend: ir.suspend_funs.contains(&function),
                 has_kotlin_superclass_override: false,
                 depth: 1,
             });

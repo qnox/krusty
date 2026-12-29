@@ -3,7 +3,7 @@
 use crate::fx_hash::HashMap;
 
 use super::{BodyLowering, FirLoweringFailure};
-use crate::fir::{FirAnonymousObject, FirExprId, FirExprKind, ResolvedInterfaceDelegateSource};
+use crate::fir::{FirAnonymousObject, FirExprId, FirExprKind};
 use crate::ir::{ExprId, IrCapturedReceiver, IrConstructorCapture, IrCtorArg, IrExpr};
 use crate::types::ContextParameterKind;
 
@@ -12,43 +12,13 @@ impl BodyLowering<'_> {
         &mut self,
         object: &FirAnonymousObject,
     ) -> Result<ExprId, FirLoweringFailure> {
-        let (classifier, mut arguments) =
+        let (classifier, arguments) =
             self.prepare_captured_class(object.declaration, &object.captures)?;
         self.record_capture_order(
             object.declaration,
             object.captures.len(),
             &object.capture_order,
         )?;
-        let header = self
-            .index
-            .classifier_header(object.declaration)
-            .ok_or(FirLoweringFailure::MissingLocalClass(object.declaration))?;
-        let mut delegates = Vec::with_capacity(object.delegate_arguments.len());
-        for argument in &object.delegate_arguments {
-            let resolved = header
-                .interface_delegations
-                .get(argument.delegation as usize)
-                .ok_or(FirLoweringFailure::MissingLocalClass(object.declaration))?;
-            let expected_parameter = arguments
-                .len()
-                .checked_add(delegates.len())
-                .and_then(|parameter| u32::try_from(parameter).ok())
-                .ok_or(FirLoweringFailure::ValueIdentityOverflow)?;
-            if resolved.source
-                != ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(
-                    expected_parameter,
-                )
-            {
-                return Err(FirLoweringFailure::MissingLocalClass(object.declaration));
-            }
-            let ty = self
-                .body
-                .expr(argument.value)
-                .ok_or(FirLoweringFailure::MissingExpression(argument.value))?
-                .ty
-                .get();
-            delegates.push((self.expression(argument.value)?, ty));
-        }
         let class = self
             .ir
             .checked_classifier_classes
@@ -56,35 +26,30 @@ impl BodyLowering<'_> {
             .copied()
             .ok_or(FirLoweringFailure::MissingLocalClass(object.declaration))?;
         self.settle_class_name(object.declaration, class);
-        self.ir.classes[class as usize]
-            .ctor_args
-            .extend(delegates.iter().map(|(_, ty)| IrCtorArg {
-                name: None,
-                context_kind: ContextParameterKind::None,
-                ty: *ty,
-                declared_ty: None,
-                is_field: false,
-                field_index: None,
-                has_default: false,
-                is_vararg: false,
-                type_param: None,
-                check: None,
-                anonymous_super_forward: None,
-                capture: None,
-                provenance: crate::ir::IrCtorParameterProvenance::Value,
-                capture_identity: None,
-            }));
-        let delegate_count = u32::try_from(delegates.len())
-            .map_err(|_| FirLoweringFailure::ValueIdentityOverflow)?;
         let class_decl = &mut self.ir.classes[class as usize];
         class_decl.decl_line = object.decl_line;
         class_decl.decl_start_line = object.decl_start_line;
         class_decl.decl_end_line = object.decl_end_line;
-        class_decl.constructor_prefix_count = class_decl
-            .constructor_prefix_count
-            .checked_add(delegate_count)
-            .ok_or(FirLoweringFailure::ValueIdentityOverflow)?;
-        arguments.extend(delegates);
+        for lines in &object.method_lines {
+            let Some(function) = self
+                .index
+                .callable_for_declaration(lines.declaration)
+                .and_then(|callable| {
+                    self.ir
+                        .checked_callable_functions
+                        .get(&callable.id)
+                        .copied()
+                })
+            else {
+                continue;
+            };
+            let position = self.ir.function_position_mut(function);
+            position.decl_line.get_or_insert(lines.decl_line);
+            position.signature_line.get_or_insert(lines.signature_line);
+            if lines.end_line != 0 {
+                position.end_line.get_or_insert(lines.end_line);
+            }
+        }
 
         let mut forwards = Vec::with_capacity(object.super_arguments.len());
         for argument in &object.super_arguments {

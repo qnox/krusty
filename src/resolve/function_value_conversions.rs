@@ -16,10 +16,21 @@
 //! target, so only the argument seams consult the conversion.
 
 use crate::ast::{Expr, ExprId};
+use crate::fx_hash::HashMap;
 use crate::symbol_resolver::CallArgKind;
 use crate::types::{FnSig, Ty, TyKind};
 
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, ExprLowering, ResolvedSamConversion};
+
+/// The function-value conversion a value takes before a functional interface wraps it: kotlinc
+/// converts `value` to the interface method's function type first, so what the interface wraps is
+/// the converted value.
+#[derive(Clone, Copy, Debug)]
+pub struct SamOperandConversion {
+    pub from: Ty,
+    pub to: Ty,
+    pub keeps_null: bool,
+}
 
 impl Checker<'_> {
     pub(super) fn sam_argument_allows_unit_coercion(&self, argument: ExprId) -> bool {
@@ -98,6 +109,36 @@ impl Checker<'_> {
             }
             None => self.recorded_expression_type_for_expected(scope, argument, nominal, expected),
         }
+    }
+
+    /// The conversion `argument`, of type `nominal`, takes before `sam` wraps it. A literal or a
+    /// callable reference takes the method's shape where it is checked, so neither is converted.
+    pub(super) fn sam_operand_conversion(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        nominal: Ty,
+        sam: &crate::symbol_resolver::SamSignature,
+    ) -> Option<SamOperandConversion> {
+        if matches!(
+            self.file.expr(argument),
+            Expr::Lambda { .. } | Expr::CallableRef { .. }
+        ) {
+            return None;
+        }
+        let method = sam.argument_function_shape();
+        let expected = if nominal.admits_null() {
+            Ty::nullable(method)
+        } else {
+            method
+        };
+        let from = self.function_value_conversion_source(scope, argument, nominal, expected)?;
+        let keeps_null = from.admits_null();
+        Some(SamOperandConversion {
+            from,
+            to: if keeps_null { expected } else { method },
+            keeps_null,
+        })
     }
 
     /// Whether a function type returning `expected` admits a value whose result is not `Unit`
@@ -388,4 +429,23 @@ impl Checker<'_> {
 /// Whether a value is checked as a call argument, which is related where the call is resolved.
 fn is_call_argument_context(context: &str) -> bool {
     matches!(context, "argument" | "generic argument")
+}
+
+/// The arguments a functional interface wraps only after their function value is converted, both
+/// the ones a call converts and the ones a SAM constructor does.
+pub(super) fn converted_sam_operands<'a>(
+    conversions: &'a HashMap<ExprId, ResolvedSamConversion>,
+    lowerings: &'a HashMap<ExprId, ExprLowering>,
+) -> impl Iterator<Item = ExprId> + 'a {
+    conversions
+        .iter()
+        .filter(|(_, conversion)| conversion.operand.is_some())
+        .map(|(argument, _)| *argument)
+        .chain(lowerings.values().filter_map(|lowering| match lowering {
+            ExprLowering::SamConstructor {
+                operand: Some((argument, _)),
+                ..
+            } => Some(*argument),
+            _ => None,
+        }))
 }

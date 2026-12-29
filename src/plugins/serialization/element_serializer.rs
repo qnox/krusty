@@ -13,6 +13,7 @@ use crate::ir::{ClassId, ExprId, IrExpr, IrFile, IrTypeOp};
 use crate::plugins::PluginContext;
 
 use super::{ExternalSerializer, PolymorphicBase};
+use crate::libraries::function_classifiers::function_classifier_identity;
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
 #[derive(Clone)]
@@ -91,6 +92,12 @@ pub(super) fn child_cache_element_plan(
     // kotlinc builds such an element in `childSerializers` itself.
     if ty.mentions_ty_param() {
         return Ok(None);
+    }
+    // A function type's serializer is a constructed instance, cached like any interface's.
+    if matches!(ty.non_null().kind(), TyKind::Fun(_)) {
+        return element_serializer_plan_in(ir, ctx, ty, TypeParameterSerializers::NONE, annotated)
+            .map(Some)
+            .ok_or(UnderivableChildCacheElement);
     }
     let Some(classifier) = ty.kotlin_class_internal() else {
         return Ok(None);
@@ -468,6 +475,13 @@ fn serializer_plan(
         return scope
             .serializer(identity)
             .map(ElementSerializerPlan::TypeParameter);
+    }
+    // A function type is the interface of its arity, so it dispatches openly like any other
+    // interface.
+    if let TyKind::Fun(shape) = nn.kind() {
+        return Some(ElementSerializerPlan::Polymorphic(
+            function_classifier_identity(shape.params.len(), shape.suspend),
+        ));
     }
     // Include de-erased primitives/`String` (`List<Int>` element `Ty::Int`): they own no `Obj` internal
     // name but DO have a builtin element serializer (resolved at the tail via `builtin_element_serializer`).
@@ -1099,6 +1113,7 @@ mod tests {
     fn external_object_serial_info_remains_an_exact_residual() {
         let object = type_name("fixtures/Singleton");
         let mut ir = IrFile::default();
+        super::super::runtime_bindings::record_for_test(&mut ir);
         let expression = emit_element_serializer(
             &mut ir,
             ElementSerializerPlan::Object {
