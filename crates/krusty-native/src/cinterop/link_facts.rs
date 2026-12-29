@@ -115,8 +115,10 @@ pub(crate) fn target_c_library(
         Path::new("usr/lib").join(&multiarch),
     ];
     // `libpthread` too: before glibc 2.34 it holds `pthread_create`, which the runtime starts its
-    // threads with when the C library is loaded. Later releases keep it as an empty stub.
-    ["libc.so.6", "libpthread.so.0"]
+    // threads with when the C library is loaded. `libdl` likewise holds `dlopen` and `dlsym`.
+    // Later releases keep both as stubs of the same symbols, so a program built against these
+    // loads on any newer C library.
+    ["libc.so.6", "libpthread.so.0", "libdl.so.2"]
         .into_iter()
         .map(|name| {
             let Some(path) = directories
