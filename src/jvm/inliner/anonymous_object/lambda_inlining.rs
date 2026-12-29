@@ -465,9 +465,9 @@ mod tests {
             Node::Insn(Insn::Var { op: ALOAD, slot: 0 }),
             Node::Insn(Insn::Field {
                 op: GETFIELD,
-                owner: "Owner".to_owned(),
-                name: "callback".to_owned(),
-                desc: "Lkotlin/jvm/functions/Function1;".to_owned(),
+                owner: "Owner".to_owned().into(),
+                name: "callback".to_owned().into(),
+                desc: "Lkotlin/jvm/functions/Function1;".to_owned().into(),
             }),
             Node::Insn(Insn::Op(ARETURN)),
         ];

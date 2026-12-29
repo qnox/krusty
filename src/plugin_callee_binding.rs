@@ -116,9 +116,14 @@ fn type_matches(
                     .zip(declared)
                     .all(|(argument, ty)| argument_matches(argument, ty, callable, chain))
         }
-        (Classifier::TypeParameter { owner, index }, TypeView::Parameter { id, nullable }) => {
-            nullable == identity.nullable && chain.parameter_matches(callable, owner, *index, id)
-        }
+        (
+            Classifier::TypeParameter {
+                owner,
+                index,
+                definitely_non_null: false,
+            },
+            TypeView::Parameter { id, nullable },
+        ) => nullable == identity.nullable && chain.parameter_matches(callable, owner, *index, id),
         _ => false,
     }
 }
@@ -805,7 +810,11 @@ mod tests {
 
     fn parameter(owner: TypeParameterOwner, index: u32) -> TypeIdentity {
         TypeIdentity {
-            classifier: Classifier::TypeParameter { owner, index },
+            classifier: Classifier::TypeParameter {
+                owner,
+                index,
+                definitely_non_null: false,
+            },
             nullable: false,
             annotations: Vec::new(),
         }

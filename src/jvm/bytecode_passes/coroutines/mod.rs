@@ -167,9 +167,11 @@ pub(crate) enum Transformed {
 fn coroutine_suspended() -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: "kotlin/coroutines/intrinsics/IntrinsicsKt".to_string(),
-        name: "getCOROUTINE_SUSPENDED".to_string(),
-        desc: "()Ljava/lang/Object;".to_string(),
+        owner: "kotlin/coroutines/intrinsics/IntrinsicsKt"
+            .to_string()
+            .into(),
+        name: "getCOROUTINE_SUSPENDED".to_string().into(),
+        desc: "()Ljava/lang/Object;".to_string().into(),
         interface: false,
     })
 }

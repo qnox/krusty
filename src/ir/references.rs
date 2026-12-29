@@ -455,16 +455,37 @@ impl IrFile {
         expression: ExprId,
     ) -> Option<(FunId, Vec<ExprId>, ExprId, usize)> {
         // The selected declaration's call is then a suspension point of the template, which the
-        // coroutine pass places only in a literal's own inline body. A value converted to a
-        // suspend function type is invoked as an ordinary function: no suspension point.
-        if matches!(
-            self.expr(expression),
-            IrExpr::CallableReference(reference)
-                if reference.declaration_suspend && !reference.adds_suspension_to_value()
-        ) {
+        // coroutine pass places only in a literal's own inline body.
+        if matches!(self.expr(expression), IrExpr::CallableReference(reference) if self.invokes_suspend_declaration(reference))
+        {
             return None;
         }
         self.callable_reference_body_template(expression)
+    }
+
+    /// Whether the reference's adapter calls a suspend declaration. A function-value conversion's
+    /// declaration is the converted value's `invoke`, which suspends only when the value's own type
+    /// does: a suspend conversion makes the adapter suspend without giving it a suspension point.
+    fn invokes_suspend_declaration(&self, reference: &IrCallableReference) -> bool {
+        if !matches!(
+            reference.target,
+            IrCallableReferenceTarget::FunctionValueConversion { .. }
+        ) {
+            return reference.declaration_suspend;
+        }
+        // The adapter takes the converted value ahead of the function type's own parameters.
+        let declared = self
+            .suspend_declared_sigs
+            .get(&reference.adapter)
+            .map(|(params, _)| params)
+            .or_else(|| {
+                self.functions
+                    .get(reference.adapter as usize)
+                    .map(|function| &function.params)
+            });
+        declared.and_then(|params| params.first()).is_some_and(
+            |value| matches!(value.non_null().kind(), TyKind::Fun(signature) if signature.suspend),
+        )
     }
 
     /// The template of a callable reference whose adapter becomes the body of a class that
@@ -672,6 +693,8 @@ pub struct FuncRef {
     pub field_capture_count: u32,
     /// The JVM names of those capture fields, in order.
     pub capture_fields: Vec<String>,
+    /// The names of the constructor parameters that fill those fields, in order.
+    pub capture_parameters: Vec<String>,
     /// Kotlin source-level function arity. Backends add any representation parameters, such as a
     /// suspend continuation, when selecting their callable carrier.
     pub arity: u8,

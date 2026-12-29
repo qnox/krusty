@@ -13,7 +13,7 @@ use crate::libraries::{
     LibraryType,
 };
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName, TypeVariance};
+use crate::types::{type_parameter_source_name, Ty, TypeName, TypeVariance};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendFactError {
@@ -35,8 +35,22 @@ pub enum UndeterminedType {
 /// may retain those opaque identities, but exposes no way to reopen their declarations. The
 /// returned classifier is guaranteed not to contain `Ty::Pending`, `Ty::Error`, source type
 /// references, or ordinary source-body payloads.
+/// What a C call needs of an interop struct class to pass it by value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CStructValueLayout {
+    pub size: u32,
+    pub align: u32,
+    pub scalars: Box<[crate::libraries::CStructScalar]>,
+}
+
 pub trait BackendClassifierSource {
     fn classifier(&self, classifier: TypeName) -> Option<Arc<BackendClassifierFact>>;
+
+    /// The size, alignment and scalar leaves of an interop struct class, which a C call passes it
+    /// by value by. Absent for any class that is not a plain interop struct.
+    fn c_struct_layout(&self, _classifier: TypeName) -> Option<CStructValueLayout> {
+        None
+    }
 
     /// Own name evidence for an already-bound classifier or alias declaration. An outer `Some`
     /// preserves selected unknown evidence, rather than consulting another declaration.
@@ -205,6 +219,8 @@ pub struct BackendClassifierFact {
     /// declaration.
     pub own_type_parameter_count: usize,
     pub type_param_variances: Box<[TypeVariance]>,
+    /// The names of those own parameters, in declaration order, as a generic signature spells them.
+    pub own_type_parameter_names: Box<[String]>,
     pub value_underlying: Option<Ty>,
     pub value_declaration: Option<crate::types::DeclaredValueClass>,
     /// The role its provider published for the declaration in type checks and casts.
@@ -327,6 +343,7 @@ impl BackendClassifierFact {
             annotations: Box::default(),
             own_type_parameter_count: 0,
             type_param_variances: Box::default(),
+            own_type_parameter_names: Box::default(),
             value_underlying: None,
             value_declaration: None,
             role: None,
@@ -358,6 +375,14 @@ impl BackendClassifierFact {
             annotations: shape.annotations.clone().into_boxed_slice(),
             own_type_parameter_count: shape.own_type_parameter_count,
             type_param_variances: shape.type_param_variances().to_vec().into_boxed_slice(),
+            // A module provider keys its parameters by declaration; a signature spells them as
+            // the source does.
+            own_type_parameter_names: shape
+                .type_params()
+                .iter()
+                .take(shape.own_type_parameter_count)
+                .map(|name| type_parameter_source_name(name).to_owned())
+                .collect(),
             value_underlying: shape.value_underlying,
             value_declaration: shape.value_declaration.clone(),
             role: shape.classifier_role(),
@@ -645,6 +670,21 @@ impl BackendModuleFacts {
                 .ok_or(BackendFactError::IncompleteClassifier(
                     classifier.classifier,
                 ))? as usize;
+            let own_type_parameter_names = index
+                .own_type_parameter_types(declaration)
+                .ok_or(BackendFactError::IncompleteClassifier(
+                    classifier.classifier,
+                ))?
+                .iter()
+                .map(|parameter| {
+                    parameter
+                        .ty_param_name()
+                        .map(|name| type_parameter_source_name(name).to_owned())
+                        .ok_or(BackendFactError::IncompleteClassifier(
+                            classifier.classifier,
+                        ))
+                })
+                .collect::<Result<Box<[_]>, _>>()?;
             let mut value_underlying = None;
             let mut value_declaration = None;
             if flags.has(crate::fir::DeclarationFlags::VALUE) {
@@ -704,6 +744,7 @@ impl BackendModuleFacts {
                     .into_boxed_slice(),
                 own_type_parameter_count,
                 type_param_variances,
+                own_type_parameter_names,
                 value_underlying,
                 value_declaration,
                 // A source declaration is neither a mapped collection builtin nor a `FunctionN`;
@@ -1227,6 +1268,23 @@ impl<'a> CheckedBackendClassifiers<'a> {
 }
 
 impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
+    fn c_struct_layout(&self, classifier: TypeName) -> Option<CStructValueLayout> {
+        let layout = self
+            .dependencies
+            .klib_body_class_contract(classifier)?
+            .struct_layout?;
+        let companion = self.classifier(classifier)?.companion.as_ref()?.1;
+        let var_type = self
+            .dependencies
+            .klib_body_class_contract(companion)?
+            .struct_type?;
+        Some(CStructValueLayout {
+            size: u32::try_from(var_type.size).ok()?,
+            align: u32::try_from(var_type.align).ok()?,
+            scalars: layout.scalars,
+        })
+    }
+
     fn redeclared_dependency_module(&self, classifier: TypeName) -> Option<String> {
         if !self
             .module

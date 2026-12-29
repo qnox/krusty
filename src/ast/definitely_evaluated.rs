@@ -25,6 +25,7 @@ pub(crate) fn expression_may_complete_normally(file: &File, expression: ExprId) 
             cond,
             then_branch,
             else_branch,
+            ..
         } => {
             expression_may_complete_normally(file, *cond)
                 && (expression_may_complete_normally(file, *then_branch)
@@ -458,6 +459,7 @@ mod tests {
                 subject: Some(asserted),
                 arms: Vec::new(),
                 keyword_span: crate::diag::Span::new(0, 0),
+                used_as_expression: true,
             },
         );
         assert_eq!(visited(&file, when), vec![value, asserted, when]);
