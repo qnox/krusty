@@ -35,7 +35,7 @@ fn krusty_report(source: &Path) -> Option<NativeCompileError> {
 
 /// The errors the reference kotlinc-native reports for `source`, or `None` without one.
 fn kotlinc_native_errors(source: &Path) -> Option<Vec<String>> {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(PathBuf::from)?;
+    let root = krusty::toolchain::environment_kotlin_native_distribution()?;
     let output = std::process::Command::new(root.join("bin/kotlinc-native"))
         .arg(source)
         .arg("-o")
