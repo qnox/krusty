@@ -516,9 +516,18 @@ impl Emitter<'_> {
         if let Some(erased) = self.erased_dispatch_receiver(receiver) {
             ops[0] = erased;
         }
-        // An `Object` member (`hashCode`, `toString`) takes any reference as its receiver, so the
-        // receiver is materialized at `Object` and a smart cast of it writes no cast.
-        let kept = if owner_ty == Ty::obj("java/lang/Object") {
+        // An `Object` member (`hashCode`, `toString`) takes any reference as its receiver, so a
+        // smart cast of that receiver writes no cast. A receiver the declaration itself narrows,
+        // such as an enhanced Java result, keeps its cast.
+        let smart_cast_object_receiver = owner_ty == Ty::obj("java/lang/Object")
+            && matches!(
+                self.ir.expr(ops[0]),
+                IrExpr::TypeOp {
+                    flow_proven: true,
+                    ..
+                }
+            );
+        let kept = if smart_cast_object_receiver {
             KeptSmartCasts::None
         } else {
             KeptSmartCasts::CallReceivers {
