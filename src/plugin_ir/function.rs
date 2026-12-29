@@ -1312,6 +1312,36 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         })
     }
 
+    /// `arguments` as the source wrote them. A dependency default the provider states as a
+    /// constant reaches checked FIR as that value, which kotlinc's IR leaves omitted.
+    pub(super) fn written_arguments(&self, arguments: &[FirCallArgument]) -> Vec<FirCallArgument> {
+        let omitted = |value: FirExprId| {
+            let origin = self.observed.body.expr(value)?.origin;
+            match self.observed.source_map.origins().get(origin)? {
+                Origin::Synthetic {
+                    kind: SyntheticOriginKind::DefaultArgument,
+                    ..
+                } => Some(origin),
+                _ => None,
+            }
+        };
+        arguments
+            .iter()
+            .map(|argument| match argument {
+                FirCallArgument::Expression {
+                    parameter, value, ..
+                } => omitted(*value).map_or_else(
+                    || argument.clone(),
+                    |origin| FirCallArgument::Default {
+                        parameter: *parameter,
+                        origin,
+                    },
+                ),
+                _ => argument.clone(),
+            })
+            .collect()
+    }
+
     pub(super) fn call_expression(
         &mut self,
         call: &FirCall,
@@ -1319,7 +1349,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         span: Span,
         written: Span,
     ) -> Result<ExpressionIr, Refusal> {
-        if !arguments_reordered(&call.arguments) {
+        let source_arguments = self.written_arguments(&call.arguments);
+        if !arguments_reordered(&source_arguments) {
             let call_ir = self.call(call, ty, span)?;
             return Ok(ExpressionIr {
                 span: plugin_span(self.offsets, written),
@@ -1363,7 +1394,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             }
             let first = arguments.len();
             arguments.resize_with(first + layout.values, || None);
-            for argument in call.arguments.iter() {
+            for argument in &source_arguments {
                 match argument {
                     FirCallArgument::Expression {
                         parameter,
@@ -1412,7 +1443,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     }
 
     pub(super) fn call(&mut self, call: &FirCall, ty: Ty, span: Span) -> Result<CallIr, Refusal> {
-        if arguments_reordered(&call.arguments) {
+        let source_arguments = self.written_arguments(&call.arguments);
+        if arguments_reordered(&source_arguments) {
             return Err(self.refuse(span, "reordered named arguments in direct call encoding"));
         }
         if let FirCallTarget::Intrinsic {
@@ -1451,7 +1483,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         }
         let first = arguments.len();
         arguments.resize_with(first + layout.values, || None);
-        for argument in call.arguments.iter() {
+        for argument in &source_arguments {
             match argument {
                 FirCallArgument::Expression {
                     parameter,
@@ -1532,12 +1564,13 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             }
             (None, None) => unreachable!("every constructor target names its declaration"),
         };
-        if arguments_reordered(&call.arguments) {
+        let source_arguments = self.written_arguments(&call.arguments);
+        if arguments_reordered(&source_arguments) {
             return Err(self.refuse(span, "reordered named arguments in a constructor call"));
         }
         let mut arguments: Vec<Option<ExpressionIr>> = Vec::new();
         arguments.resize_with(call.parameter_types.len(), || None);
-        for argument in call.arguments.iter() {
+        for argument in &source_arguments {
             let (parameter, value, conversion) = match argument {
                 FirCallArgument::Expression {
                     parameter,

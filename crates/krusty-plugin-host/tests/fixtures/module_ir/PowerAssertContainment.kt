@@ -24,6 +24,10 @@ fun missing(bag: Bag, value: Int) {
     myAssert(value !in bag)
 }
 
+fun substring(text: String) {
+    myAssert("z" in text)
+}
+
 fun box(): String {
     var result = ""
     try {
@@ -35,6 +39,11 @@ fun box(): String {
         missing(Bag(), 2)
     } catch (e: Throwable) {
         result = "$result[2:${e.message}]"
+    }
+    try {
+        substring("abc")
+    } catch (e: Throwable) {
+        result = "$result[3:${e.message}]"
     }
     return result
 }

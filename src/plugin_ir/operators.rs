@@ -95,7 +95,7 @@ impl BodyEncoder<'_, '_> {
         negated: bool,
         span: Span,
     ) -> Result<ExpressionIr, Refusal> {
-        if arguments_reordered(&call.arguments) {
+        if arguments_reordered(&self.written_arguments(&call.arguments)) {
             return Err(self.refuse(span, "an `in` check whose operands are reordered"));
         }
         let ir_span = plugin_span(self.offsets, self.calls.expanded_span(span));
