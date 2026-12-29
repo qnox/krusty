@@ -44,6 +44,10 @@ const COMMON_FLAGS: &[&str] = &[
     // that happens to hold it (`runtime_entries` reads the objects to see which functions reach which
     // globals).
     "-fdata-sections",
+    // The stack a throwable carries is found by following frame pointers, so the runtime's own
+    // frames keep them.
+    "-fno-omit-frame-pointer",
+    "-fno-optimize-sibling-calls",
     "-O2",
     "-c",
 ];
@@ -58,6 +62,7 @@ const SOURCES: &[&str] = &[
     "krusty_classes.c",
     "krusty_type_reflection.c",
     "krusty_lang.c",
+    "krusty_stack_trace.c",
     "krusty_appendable.c",
     "krusty_fp.c",
     "krusty_regex_decomposition.c",

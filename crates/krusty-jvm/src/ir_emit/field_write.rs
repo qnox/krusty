@@ -97,11 +97,6 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
-        if field_in_static_storage(self.ir, class_decl, index as usize) {
-            let store = (statement, receiver, value);
-            self.emit_static_storage_field(store, class, &owner, &name, field_ty, code);
-            return;
-        }
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();
@@ -119,6 +114,18 @@ impl Emitter<'_> {
                 },
             )
         };
+        if field_in_static_storage(self.ir, class_decl, index as usize) {
+            let store = (statement, receiver, value);
+            let target = StaticFieldTarget {
+                class,
+                owner,
+                name,
+                field_ty,
+                accessor: cross_class_accessor,
+            };
+            self.emit_static_storage_field(store, target, code);
+            return;
+        }
         if cross_class_accessor.is_none()
             && self.emit_int_self_sub(receiver, class, index, value, code)
         {
@@ -180,10 +187,13 @@ impl Emitter<'_> {
     fn emit_static_storage_field(
         &mut self,
         (statement, receiver, value): (u32, u32, u32),
-        class: ClassId,
-        owner: &str,
-        name: &str,
-        field_ty: Ty,
+        StaticFieldTarget {
+            class,
+            owner,
+            name,
+            field_ty,
+            accessor,
+        }: StaticFieldTarget,
         code: &mut CodeBuilder,
     ) {
         // A static-storage object field has no instance operand. Evaluate a non-trivial receiver only
@@ -209,7 +219,19 @@ impl Emitter<'_> {
             return;
         }
         self.coerce_reference_on_stack(self.value_ty(value), field_ty, code);
-        let field_ref = self.cw.fieldref(owner, name, &type_descriptor(field_ty));
+        if let Some((accessor_owner, shape)) = accessor {
+            let method = super::static_accessors::static_methodref(
+                self.cw,
+                self.ir,
+                &self.facade,
+                accessor_owner,
+                &shape.name,
+                &shape.descriptor,
+            );
+            code.invokestatic(method, slot_words(field_ty) as i32, 0);
+            return;
+        }
+        let field_ref = self.cw.fieldref(&owner, &name, &type_descriptor(field_ty));
         if self.ir.property_initializer_stores.contains(&statement) {
             super::debug_lines::restore_initializer_store_line(
                 self.ir.statement_line(statement),
@@ -273,6 +295,18 @@ impl Emitter<'_> {
         code.putfield(field_ref, 1);
         true
     }
+}
+
+/// A field in static storage and the bridge another class writes it through.
+struct StaticFieldTarget {
+    class: ClassId,
+    owner: String,
+    name: String,
+    field_ty: Ty,
+    accessor: Option<(
+        crate::private_static_access::StaticOwner,
+        super::static_accessors::FieldAccessorShape,
+    )>,
 }
 
 /// Source lowering binds an effectful field-write receiver to a temporary before the write, so a
