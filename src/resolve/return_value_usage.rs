@@ -248,15 +248,18 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `expression` is a value the lambda being checked produces: a terminal value of its
-    /// body or the operand of a return to it.
-    pub(super) fn is_active_lambda_result(&self, expression: ExprId) -> bool {
+    /// Whether `expression` is a value of the lambda being checked whose result type is still
+    /// being inferred: a terminal value of its body or the operand of a return to it.
+    pub(super) fn is_inferred_lambda_result(&self, expression: ExprId) -> bool {
+        let Some((lambda, body, constraint)) = self.lambda_returns.active_result() else {
+            return false;
+        };
+        if matches!(constraint, LambdaResultConstraint::Fixed(_)) {
+            return false;
+        }
         if self.lambda_returns.is_result_value(expression) {
             return true;
         }
-        let Some((lambda, body, _)) = self.lambda_returns.active_result() else {
-            return false;
-        };
         let mut values = Vec::new();
         self.lambda_return_values(lambda, body, &mut values);
         values.contains(&expression)

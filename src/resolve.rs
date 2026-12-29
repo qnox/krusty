@@ -22441,7 +22441,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         callable_reference_types: HashMap::default(),
         reflective_callable_references: crate::fx_hash::HashSet::default(),
         misfit_callable_references: crate::fx_hash::HashSet::default(),
-        reference_is_lambda_result: false,
         checked_calls: Vec::new(),
         defer_context_sensitive_name: None,
         postponed_context_sensitive_names: crate::fx_hash::HashSet::default(),
@@ -24144,10 +24143,6 @@ struct Checker<'a> {
     /// nearest candidate for the enclosing check (see `misfit_callable_references`). Selection
     /// records one and the same visit consumes it, so a later fitting revisit is unaffected.
     misfit_callable_references: crate::fx_hash::HashSet<ExprId>,
-    /// The callable reference being selected is the value a lambda produces. Kotlin converts a
-    /// reference to a suspend function type only where it is itself the expected value or a call's
-    /// argument, so such a reference selects only suspend callables for a suspend expectation.
-    reference_is_lambda_result: bool,
     /// The calls whose value arguments are being checked, and the argument [`Self::check_argument_expected`] is committing to its parameter, so a misfit reference knows whether it is postponed into a call.
     checked_calls: Vec<ExprId>,
     /// Expression currently probed under CSR deferral so unresolved bare names wait for a parameter.
@@ -38699,21 +38694,6 @@ impl<'a> Checker<'a> {
     }
 
     fn callable_ref_selected_type(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        e: ExprId,
-        expected: Option<Ty>,
-        receiver: Option<ExprId>,
-        name: String,
-    ) -> Ty {
-        let is_lambda_result = self.is_active_lambda_result(e);
-        let outer = std::mem::replace(&mut self.reference_is_lambda_result, is_lambda_result);
-        let ty = self.callable_ref_type_in_position(scope, e, expected, receiver, name);
-        self.reference_is_lambda_result = outer;
-        ty
-    }
-
-    fn callable_ref_type_in_position(
         &mut self,
         scope: &CheckerScope<'_>,
         e: ExprId,

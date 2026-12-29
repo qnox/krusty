@@ -31,7 +31,7 @@ impl<'a> Checker<'a> {
         expected: &'static crate::types::FnSig,
         allow_unit_coercion: bool,
     ) -> bool {
-        if self.reference_is_lambda_result && expected.suspend && !suspend {
+        if self.lambda_returns.reference_is_inferred_result() && expected.suspend && !suspend {
             return false;
         }
         let ret = self
