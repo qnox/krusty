@@ -63,7 +63,29 @@ impl BodyLowering<'_, '_, '_> {
             return Ok(Some(value));
         }
         let source = self.physical_type(arg);
-        self.convert(value, source, target)
+        let Some(boxed) = self.held_box_type(arg, source, target) else {
+            return self.convert(value, source, target);
+        };
+        match self.convert(value, source, boxed)? {
+            Some(unboxed) if !self.terminated => self.convert(unboxed, Some(boxed), target),
+            unboxed => Ok(unboxed),
+        }
+    }
+
+    /// The primitive or unsigned type whose box `arg`'s reference is, where `target` reads it at
+    /// another width or sign. An inlined library body keeps a `UInt` element in an erased slot
+    /// and reads it as the `Int` beneath it (`toInt`), and a `Char` as its code: the box is still
+    /// the checked type's, so it is unboxed as that, which checks it, and converted from there.
+    fn held_box_type(&self, arg: u32, source: Option<Ty>, target: Ty) -> Option<Ty> {
+        if self.carrier(source?) != Carrier::Ref || self.carrier(target) == Carrier::Ref {
+            return None;
+        }
+        let held = self.checked_type(arg)?;
+        (!held.is_nullable()
+            && held != target.non_null()
+            && box_suffix(held).is_some()
+            && matches!(self.carrier(held), Carrier::Scalar(..)))
+        .then_some(held)
     }
 
     /// An argument evaluated once, at its own type, for a call whose arms each convert it from
