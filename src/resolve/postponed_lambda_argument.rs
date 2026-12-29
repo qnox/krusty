@@ -175,7 +175,7 @@ impl Checker<'_> {
             // A nullable or Java platform-nullable parameter (`T?`, `V!`, `((A) -> B)?`) still
             // gives a lambda literal its underlying function signature as its contextual shape.
             if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
-                return if fixed == expected {
+                return if bounded || fixed == expected {
                     {
                         let result_constraint =
                             c.lambda_result_constraint(scope, argument, signature.ret, bounded);

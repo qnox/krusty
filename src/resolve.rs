@@ -8786,7 +8786,7 @@ impl<'a> Checker<'a> {
                         (rt, &name),
                         args,
                         MemberCallTowerRung::explicit(receiver),
-                        expected,
+                        CallResultConstraint::direct(expected),
                     ) {
                         MemberSlotCall::Resolved(ret) => return ret,
                         MemberSlotCall::Ambiguous | MemberSlotCall::Rejected => return Ty::Error,
@@ -11904,7 +11904,7 @@ impl<'a> Checker<'a> {
                             (receiver, &fname),
                             args,
                             MemberCallTowerRung::implicit(implicit_receiver),
-                            expected,
+                            CallResultConstraint::direct(expected),
                         ) {
                             MemberSlotCall::Resolved(ret) => {
                                 self.mark_implicit_receiver_selection(call, implicit_receiver);
@@ -36991,7 +36991,7 @@ impl<'a> Checker<'a> {
                             (recv, &name),
                             a,
                             MemberCallTowerRung::explicit(receiver),
-                            expected,
+                            CallResultConstraint::safe_lifted(expected),
                         ) {
                             MemberSlotCall::Resolved(ret) => ret,
                             MemberSlotCall::Ambiguous | MemberSlotCall::Rejected => Ty::Error,
@@ -37068,7 +37068,7 @@ impl<'a> Checker<'a> {
                             (recv, &name),
                             a,
                             MemberCallTowerRung::explicit(receiver),
-                            expected,
+                            CallResultConstraint::safe_lifted(expected),
                         ) {
                             MemberSlotCall::Resolved(ret) => ret,
                             MemberSlotCall::Ambiguous | MemberSlotCall::Rejected => Ty::Error,
@@ -41708,6 +41708,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         let mut input_subst = class_binds;
+        let mut expected_only = Vec::new();
         for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
             input_subst.insert(crate::types::TyParamName::new(formal), *actual);
         }
@@ -41725,7 +41726,14 @@ impl<'a> Checker<'a> {
             );
             if let Some(bindings) = contextual {
                 for (formal, actual) in bindings {
-                    input_subst.entry(formal).or_insert(actual);
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        input_subst.entry(formal)
+                    {
+                        if gm.signature.formals.contains(&formal) {
+                            expected_only.push(formal);
+                        }
+                        entry.insert(actual);
+                    }
                 }
             }
         }
@@ -41733,6 +41741,7 @@ impl<'a> Checker<'a> {
         for (formal, actual) in
             self.typed_member_argument_bindings(member, &gm, args, typed, partial_arg_names)
         {
+            expected_only.retain(|solved| *solved != formal);
             input_subst.entry(formal).or_insert(actual);
         }
         let mut call_bindings = input_subst;
@@ -41751,6 +41760,7 @@ impl<'a> Checker<'a> {
         Some(GenericMemberPlan {
             method: gm,
             call_bindings,
+            expected_only,
         })
     }
 
