@@ -1084,6 +1084,11 @@ KRef kt_string_builder_append_chars(KRef self, KRef chars);
 KRef kt_string_builder_append_line(KRef self, KRef value);
 KRef kt_string_builder_append_line_chars(KRef self, KRef chars);
 KRef kt_string_builder_append_new_line(KRef self);
+/* `append`, `appendLine` and `insert` of a `CharSequence?`: the characters it answers, never its
+   `toString`. */
+KRef kt_string_builder_append_sequence(KRef self, KRef value);
+KRef kt_string_builder_append_line_sequence(KRef self, KRef value);
+KRef kt_string_builder_insert_sequence(KRef self, kt_int index, KRef value);
 
 /* `sb.append(value, startIndex, endIndex)`: the UTF-16 units of `value ?: "null"` in that range,
    bounds-checked as Kotlin/Native's builder checks them, answering the receiver. The bounds arrive

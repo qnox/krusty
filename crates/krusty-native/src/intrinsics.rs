@@ -1996,7 +1996,9 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             ("trim", []) => return Some("kt_string_trim"),
             ("trimStart", []) => return Some("kt_string_trim_start"),
             ("trimEnd", []) => return Some("kt_string_trim_end"),
-            ("reversed", []) => return Some("kt_string_reversed"),
+            // Only `String.reversed()`, which answers a `String`. A `CharSequence`'s is the
+            // library's own body: a builder of the characters the object answers, reversed.
+            ("reversed", []) if signature.ret == Ty::String => return Some("kt_string_reversed"),
             // `appendLine` is Kotlin's own, declared beside the builder rather than on it, so it
             // arrives as a member of the facade with the builder as its receiver.
             ("appendLine", [value]) => return string_builder_append_symbol(true, *value),
@@ -2089,7 +2091,13 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
 }
 
 fn string_builder_append_symbol(newline: bool, param: Ty) -> Option<&'static str> {
-    if param == Ty::array(Ty::Char) {
+    if string_builders::is_char_sequence(param) {
+        Some(if newline {
+            "kt_string_builder_append_line_sequence"
+        } else {
+            "kt_string_builder_append_sequence"
+        })
+    } else if param == Ty::array(Ty::Char) {
         Some(if newline {
             "kt_string_builder_append_line_chars"
         } else {
@@ -2807,7 +2815,11 @@ mod tests {
         );
         assert_eq!(
             runtime_implementation(builder, function(appendable(), "append", &[text], answer)),
-            Some(("kt_string_builder_append", vec![reference; 2], reference))
+            Some((
+                "kt_string_builder_append_sequence",
+                vec![reference; 2],
+                reference
+            ))
         );
         assert_eq!(
             runtime_implementation(

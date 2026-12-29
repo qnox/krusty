@@ -109,3 +109,47 @@ fn a_for_loop_walks_a_programs_own_text() {
          }\n";
     every_backend_agrees_with_kotlinc("WalkableTextForLoop", source);
 }
+
+/// `reversed()` and a builder's `append`, `appendLine` and `insert` of a `CharSequence` read the
+/// characters a class answers through `length` and `get`, whatever its `toString` says. A builder
+/// renders it through `toString` only where the operand is typed `Any`.
+///
+/// PLATFORM-SPECIFIC: kotlinc-wasm-js appends a sequence's `toString()`, so this is not a shared
+/// box program.
+#[test]
+fn a_programs_char_sequence_is_reversed_and_appended_by_its_characters() {
+    let source = r#"class Tagged(private val text: String) : CharSequence {
+    override val length: Int get() = text.length
+    override fun get(index: Int): Char = text[index]
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+        Tagged(text.substring(startIndex, endIndex))
+    override fun toString(): String = "Tagged($text)"
+}
+
+fun flip(value: CharSequence): String = value.reversed().toString()
+
+fun box(): String {
+    val tagged = flip(Tagged("hello"))
+    if (tagged != "olleh") return "FAIL: own class: $tagged"
+    val direct = Tagged("ab").reversed().toString()
+    if (direct != "ba") return "FAIL: class receiver: $direct"
+    val pair = flip(Tagged("a\uD83D\uDE00b"))
+    if (pair != "b\uD83D\uDE00a") return "FAIL: surrogate: $pair"
+    val string = "abc".reversed()
+    if (string != "cba") return "FAIL: String: $string"
+    if (flip("abc") != "cba") return "FAIL: String as CharSequence"
+    if (flip(StringBuilder("abc")) != "cba") return "FAIL: StringBuilder"
+    if (flip(Tagged("")) != "") return "FAIL: empty"
+    val value: CharSequence = Tagged("ab")
+    val missing: CharSequence? = null
+    val built = StringBuilder().append(value).append(missing)
+    built.appendLine(value)
+    built.insert(0, value)
+    if (built.toString() != "ababnullab\n") return "FAIL: builder: $built"
+    val rendered = StringBuilder().append(value as Any).toString()
+    if (rendered != "Tagged(ab)") return "FAIL: append(Any): $rendered"
+    return "OK"
+}
+"#;
+    every_backend_agrees_with_kotlinc("WalkableTextReversedAndAppended", source);
+}

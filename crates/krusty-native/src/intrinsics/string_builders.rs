@@ -1,7 +1,14 @@
 //! `kotlin.text.StringBuilder` runtime member mappings whose operands cross unboxed.
 
 use super::DeclarationOwner;
-use krusty::types::Ty;
+use krusty::types::{Ty, TyKind};
+
+/// Whether `param` is `CharSequence` or `CharSequence?`, which a builder reads unit by unit rather
+/// than through the value's `toString`.
+pub(super) fn is_char_sequence(param: Ty) -> bool {
+    matches!(param.non_null().kind(), TyKind::Obj(owner, _)
+        if super::classifier_matches(owner, "kotlin/CharSequence"))
+}
 
 pub(super) fn scalar_member(
     owner: DeclarationOwner,
@@ -30,6 +37,7 @@ pub(super) fn scalar_member(
             let symbol = match value.array_elem() {
                 Some(Ty::Char) => "kt_string_builder_insert_chars",
                 Some(_) => return None,
+                None if is_char_sequence(*value) => "kt_string_builder_insert_sequence",
                 None => "kt_string_builder_insert",
             };
             Some((symbol, vec![reference, Ty::Int, reference], reference))
