@@ -17,7 +17,7 @@ const THREAD_RELEASED_OFFSET: i32 = 128;
 
 impl BodyLowering<'_, '_, '_> {
     /// Whether a call of `symbol` is bracketed.
-    fn brackets(&self, symbol: &str) -> bool {
+    pub(super) fn brackets(&self, symbol: &str) -> bool {
         self.file.parallel
             && matches!(
                 self.file.module.isa().triple().architecture,

@@ -11,8 +11,22 @@
 //! the initializer to end (`kt_initializer_wait`), as in Kotlin/Native, where only the threads that
 //! touch the same declaration wait. Reads that find the state built pay one load of
 //! `kt_blocked_inits`, which is not zero only while a thread is away from an initializer.
+//!
+//! Under `-Xnative-parallel` a thread may read the state in an unlocked window, where another can
+//! be doing the same, so one that finds the initializer not run takes the lock back and reads the
+//! state again before it publishes anything ([`BodyLowering::run_locked`]). It gives the lock up
+//! again when it is done. While a thread is inside an initializer the runtime counts it in
+//! `kt_blocked_inits` there, so a thread in a window waits for it instead of reading on.
 
 use super::*;
+
+/// Where a read of an initializer's state comes back to, and whether the thread left a window to
+/// run the initializer.
+#[derive(Clone, Copy)]
+pub(super) struct Retry {
+    block: Block,
+    left_window: cranelift_codegen::ir::StackSlot,
+}
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// Run `initialize` as an initializer no other thread can interleave with.
@@ -53,7 +67,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         construct: Block,
         key: Option<Value>,
         done: Block,
-        retry: Block,
+        retry: Retry,
     ) -> Result<(), Unsupported> {
         let settled = self.builder.create_block();
         self.builder
@@ -70,11 +84,51 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     }
 
     /// A point the code that reads an initializer's state comes back to after a wait.
-    pub(super) fn retry_point(&mut self) -> Block {
-        let retry = self.builder.create_block();
-        self.builder.ins().jump(retry, &[]);
-        self.continue_in(retry);
-        retry
+    pub(super) fn retry_point(&mut self) -> Retry {
+        let left_window = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            4,
+            2,
+        ));
+        let none = self.builder.ins().iconst(types::I32, 0);
+        self.builder
+            .ins()
+            .stack_store(types::I64, none, left_window, 0);
+        let block = self.builder.create_block();
+        self.builder.ins().jump(block, &[]);
+        self.continue_in(block);
+        Retry { block, left_window }
+    }
+
+    /// Where an initializer found not run goes on: a thread in a window closes it and reads the
+    /// state again, since another thread may have started the initializer meanwhile.
+    pub(super) fn run_locked(&mut self, retry: Retry) -> Result<(), Unsupported> {
+        let Some(taken) = self.window_before("kt_initializer_enter")? else {
+            return Ok(());
+        };
+        let again = self.builder.create_block();
+        let locked = self.builder.create_block();
+        self.builder.set_cold_block(again);
+        self.builder.ins().brif(taken, again, &[], locked, &[]);
+        self.continue_in(again);
+        self.builder
+            .ins()
+            .stack_store(types::I64, taken, retry.left_window, 0);
+        self.builder.ins().jump(retry.block, &[]);
+        self.continue_in(locked);
+        Ok(())
+    }
+
+    /// Give up the lock [`Self::run_locked`] took, once the initializer's state is settled.
+    pub(super) fn leave_initializer(&mut self, retry: Retry) -> Result<(), Unsupported> {
+        if !self.brackets("kt_initializer_enter") {
+            return Ok(());
+        }
+        let left = self
+            .builder
+            .ins()
+            .stack_load(types::I64, types::I32, retry.left_window, 0);
+        self.window_after(Some(left))
     }
 
     /// A read that found the state of the initializer `key` names already published: go on to
@@ -85,7 +139,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         &mut self,
         key: Value,
         done: Block,
-        retry: Block,
+        retry: Retry,
     ) -> Result<(), Unsupported> {
         let away = self.file.import_data("kt_blocked_inits")?;
         let address = self.data_address(away);
@@ -97,7 +151,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let waited = self
             .runtime_call_unchecked("kt_initializer_wait", &[any()], Ty::Int, &[key])?
             .ok_or("an initializer wait without its answer")?;
-        self.builder.ins().brif(waited, retry, &[], done, &[]);
+        self.builder.ins().brif(waited, retry.block, &[], done, &[]);
         Ok(())
     }
 
@@ -150,12 +204,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.continue_in(settled);
         self.settled_initializer(address, done, retry)?;
         self.continue_in(run);
+        self.run_locked(retry)?;
         self.initializing_under_the_lock(address, build)?;
         if !self.terminated {
             self.builder.ins().jump(done, &[]);
         }
         self.continue_in(done);
-        Ok(())
+        self.leave_initializer(retry)
     }
 }
 
@@ -189,6 +244,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.continue_in(settled);
         self.settled_initializer(address, done, retry)?;
         self.continue_in(run);
+        self.run_locked(retry)?;
         let (mark, steps) = (*mark, steps.to_vec());
         self.initializing_under_the_lock(address, &mut |body| {
             body.statement(mark)?;
@@ -204,6 +260,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(done, &[]);
         }
         self.continue_in(done);
-        Ok(())
+        self.leave_initializer(retry)
     }
 }

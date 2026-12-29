@@ -600,6 +600,79 @@ fn forty_nested_initializers_run() {
     );
 }
 
+/// Four workers that reach each of `count` objects, enums and companions at the same moment. Each
+/// initializer counts itself, and the program prints how many ran and how many declarations two
+/// workers saw as different instances.
+fn simultaneous_first_use_program(count: usize) -> String {
+    let mut declarations = String::new();
+    let mut branches = String::new();
+    for i in 0..count {
+        declarations.push_str(&format!(
+            "object O{i} {{ val value = work() }}\n\
+             enum class E{i} {{ A; val value = work() }}\n\
+             class C{i} {{ companion object {{ val value = work() }} }}\n"
+        ));
+        let first = 3 * i;
+        branches.push_str(&format!(
+            "    {first} -> O{i}\n    {} -> E{i}.A\n    {} -> C{i}.Companion\n",
+            first + 1,
+            first + 2
+        ));
+    }
+    let total = 3 * count;
+    format!(
+        r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.*
+
+val built = AtomicInt(0)
+val arrived = AtomicInt(0)
+
+fun work(): Int {{
+    var x = 0
+    for (i in 0 until 200_000) x = x * 31 + i
+    built.incrementAndGet()
+    return x
+}}
+
+{declarations}
+fun touch(i: Int): Any = when (i) {{
+{branches}    else -> Unit
+}}
+
+fun main() {{
+    val workers = Array(4) {{ Worker.start() }}
+    val futures = workers.map {{ worker ->
+        worker.execute(TransferMode.SAFE, {{ 4 }}) {{ count ->
+            val seen = Array<Any?>({total}) {{ null }}
+            for (i in 0 until {total}) {{
+                arrived.incrementAndGet()
+                while (arrived.value < count * (i + 1)) {{}}
+                seen[i] = touch(i)
+            }}
+            seen
+        }}
+    }}
+    val results = futures.map {{ it.result }}
+    workers.forEach {{ it.requestTermination().result }}
+    println(built.value)
+    println((0 until {total}).count {{ i -> results.any {{ it[i] !== results[0][i] }} }})
+}}
+"#
+    )
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native.
+#[test]
+fn an_initializer_runs_once_when_workers_reach_it_together() {
+    expect_the_same_as_kotlinc_native(
+        &simultaneous_first_use_program(16),
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "48\n0\n",
+    );
+}
+
 // PLATFORM-SPECIFIC: `Worker.execute` is Kotlin/Native's own, a call its compiler realizes. The
 // expected output is what kotlinc-native prints for the same program.
 const WORKER_EXECUTE_PROGRAM: &str = r#"

@@ -382,13 +382,19 @@ void kt_initializer_enter(uintptr_t key, KInitRecord *record) {
     record->key = key;
     record->outer = thread->init_top;
     thread->init_top = record;
-    thread->initializer_depth++;
+    /* Under `-Xnative-parallel` a thread in a window reads initializer state without the lock, so
+       it has to see that one is being built before the state is published. */
+    if (thread->initializer_depth++ == 0 && kt_parallel) {
+        __atomic_add_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
 }
 
 void kt_initializer_leave(void) {
     KThread *thread = kt_running;
     thread->init_top = thread->init_top->outer;
-    thread->initializer_depth--;
+    if (--thread->initializer_depth == 0 && kt_parallel) {
+        __atomic_sub_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
     if (__atomic_load_n(&kt_init_waiters, __ATOMIC_SEQ_CST) != 0) {
         __atomic_add_fetch(&kt_init_epoch, 1, __ATOMIC_SEQ_CST);
         kt_sys_futex_wake(&kt_init_epoch, 0x7fffffff);

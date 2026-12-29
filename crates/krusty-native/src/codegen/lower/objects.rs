@@ -2037,6 +2037,9 @@ impl<'a> FileLowering<'a> {
             let key = (!per_thread).then_some(slot_address);
             body.construct_or_settle(can_construct, construct, key, done, retry)?;
             body.continue_in(construct);
+            if !per_thread {
+                body.run_locked(retry)?;
+            }
             // Another thread that reads the slot while this initializer runs would see a
             // half-built object, so no thread hands over the lock until it is done.
             let mut initialize = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
@@ -2111,6 +2114,7 @@ impl<'a> FileLowering<'a> {
             body.builder.ins().jump(done, &[]);
 
             body.continue_in(done);
+            body.leave_initializer(retry)?;
             let instance = body
                 .builder
                 .ins()
