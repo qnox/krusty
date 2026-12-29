@@ -169,6 +169,8 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 syntax.name_span,
                 header.expansion.get(),
             );
+            checker
+                .check_finalized_type_reference_deprecation(&syntax.target, header.expansion.get());
             checker.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),
@@ -906,6 +908,7 @@ impl<'a> Checker<'a> {
                 syntax.name_span,
                 header.expansion.get(),
             );
+            self.check_finalized_type_reference_deprecation(&syntax.target, header.expansion.get());
             self.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),

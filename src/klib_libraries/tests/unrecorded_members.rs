@@ -89,8 +89,7 @@ pub(crate) fn non_public_member_library() -> (
     crate::libraries::KlibBodyClassContract,
     Vec<KlibDependencyCallable>,
 ) {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
-        .map(std::path::PathBuf::from)
+    let root = crate::toolchain::environment_kotlin_native_distribution()
         .expect("the Kotlin/Native distribution is provisioned");
     let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/klib_internal_member/holder.klib");

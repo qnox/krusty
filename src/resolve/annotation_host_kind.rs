@@ -26,6 +26,11 @@ pub(super) enum AnnotationHostKind {
     Setter,
     /// An annotated expression or a statement that is no declaration.
     Expression,
+    /// An annotated object literal (`@Ann object { … }`), which is a class as well.
+    ObjectLiteral,
+    /// An annotated lambda expression or anonymous function (`@Ann { … }`, `@Ann fun () { … }`),
+    /// which kotlinc names an anonymous function either way.
+    AnonymousFunction,
     /// A local function, class or type alias statement, checked again as its own declaration.
     LocalDeclaration,
     /// An `init` block, which no annotation target denotes.
@@ -55,6 +60,8 @@ impl AnnotationHostKind {
             Self::Getter => "getter",
             Self::Setter => "setter",
             Self::Expression => "expression",
+            Self::ObjectLiteral => "object literal",
+            Self::AnonymousFunction => "anonymous function",
             Self::LocalDeclaration => "local declaration",
             Self::Initializer => "initializer",
         }
@@ -62,9 +69,9 @@ impl AnnotationHostKind {
 
     /// The annotation targets this declaration kind denotes, any one of which the annotation
     /// class must allow. An annotation class is a class too, and an enum entry is a property or
-    /// field. `None` for a kind whose applications are validated by their own site check: an
-    /// expression's, a local declaration statement's (its declaration check runs separately) and
-    /// an initializer's.
+    /// field. A lambda and an anonymous function are also functions. `None` for a kind
+    /// whose applications are validated by their own site check: a local declaration statement's
+    /// (its declaration check runs separately) and an initializer's.
     pub(super) fn targets(self) -> Option<&'static [KotlinTarget]> {
         Some(match self {
             Self::Class | Self::Interface | Self::StandaloneObject | Self::EnumClass => {
@@ -84,7 +91,10 @@ impl AnnotationHostKind {
             Self::TypeUsage => &[KotlinTarget::Type],
             Self::Getter => &[KotlinTarget::PropertyGetter],
             Self::Setter => &[KotlinTarget::PropertySetter],
-            Self::Expression | Self::LocalDeclaration | Self::Initializer => return None,
+            Self::Expression => &[KotlinTarget::Expression],
+            Self::ObjectLiteral => &[KotlinTarget::Class, KotlinTarget::Expression],
+            Self::AnonymousFunction => &[KotlinTarget::Function, KotlinTarget::Expression],
+            Self::LocalDeclaration | Self::Initializer => return None,
         })
     }
 

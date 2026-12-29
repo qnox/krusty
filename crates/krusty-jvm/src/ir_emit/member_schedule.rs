@@ -560,6 +560,30 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
     }
 }
 
+/// An enum's source-ordered members: the declared ones, and the `by` delegation forwarders, which
+/// kotlinc adds after the enum's `values`/`valueOf`/`entries`.
+pub(super) fn enum_source_members<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+    schedule: &EnumMemberSchedule,
+    env: &EmitEnv,
+) -> (Vec<SourceOrderedMember<'a>>, Vec<SourceOrderedMember<'a>>) {
+    let forwards = |function: &u32| ir.interface_delegation_forwarders.contains(function);
+    delegated_members_in_java_order(ir, class, None, env)
+        .into_iter()
+        .filter(|member| {
+            !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
+        })
+        .partition(|member| match member {
+            SourceOrderedMember::Function(function) => !forwards(function),
+            SourceOrderedMember::Property(property) => !property
+                .getter
+                .or(property.setter)
+                .is_some_and(|accessor| forwards(&accessor)),
+            _ => true,
+        })
+}
+
 /// Where kotlinc writes the no-argument constructor an all-default primary constructor gets: before
 /// the lambdas it lifts for the class, after the local functions. `None` when no lambda follows, so
 /// the constructor ends the class's members.
