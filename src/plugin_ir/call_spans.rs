@@ -23,6 +23,8 @@ pub(super) struct CallSpans {
     catch_keywords: HashMap<Span, Option<Span>>,
     /// Source spans of explicit `this` references (`Expr::Name("this")`).
     explicit_this: HashSet<Span>,
+    /// Source spans of the negations `!in` wrote.
+    negated_memberships: HashSet<Span>,
 }
 
 impl CallSpans {
@@ -33,6 +35,7 @@ impl CallSpans {
         let (effective_spans, outer_spans) = compute_expression_spans(file);
         let mut catch_keywords = HashMap::default();
         let mut explicit_this = HashSet::default();
+        let mut negated_memberships = HashSet::default();
         for (id, expr) in file.expr_arena.iter().enumerate() {
             let expr_id = ExprId(id as u32);
             if let Expr::Try { catches, .. } = expr {
@@ -50,6 +53,14 @@ impl CallSpans {
             let Some(span) = file.expr_span(expr_id) else {
                 continue;
             };
+            // The parser marks both the `contains` call and the negation of one `!in` with
+            // that operator's token.
+            if let Expr::Unary { operand, .. } = expr {
+                let token = file.operator_token_spans.get(&(id as u32));
+                if token.is_some() && token == file.operator_token_spans.get(&operand.0) {
+                    negated_memberships.insert(span);
+                }
+            }
             let effective = effective_spans[id].unwrap_or(span);
             if effective != span {
                 record_span(&mut expanded, span, effective);
@@ -111,6 +122,7 @@ impl CallSpans {
             outer_spans,
             catch_keywords,
             explicit_this,
+            negated_memberships,
         }
     }
 
@@ -137,6 +149,11 @@ impl CallSpans {
     /// The `catch` keyword span for a `catch` clause with `param_span`, if unambiguous.
     pub(super) fn catch_keyword(&self, param_span: Span) -> Option<Span> {
         self.catch_keywords.get(&param_span).copied().flatten()
+    }
+
+    /// Whether the negation at `span` is the one `!in` wrote.
+    pub(super) fn is_negated_membership(&self, span: Span) -> bool {
+        self.negated_memberships.contains(&span)
     }
 
     /// Whether `span` wrote an explicit `this` expression in source.

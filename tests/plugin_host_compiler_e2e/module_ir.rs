@@ -124,6 +124,28 @@ fn power_assert_type_operators_path() -> &'static str {
     &PATH
 }
 
+fn power_assert_containment_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertContainment.kt"
+        )
+    });
+    &PATH
+}
+
+fn containment_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Containment.kt"
+        )
+    });
+    &PATH
+}
+
 fn type_operators_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -1247,6 +1269,34 @@ fn krusty_builds_the_ir_of_type_operators_as_kotlinc_does() {
     let expected = kotlinc_dump(&runtime, type_operators_path());
     let module = krusty_ir(&runtime, type_operators_path());
     let out = temporary("krusty-type-operators-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_containment_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        power_assert_containment_path(),
+        "PowerAssertContainment",
+        "powerassert.PowerAssertContainmentKt",
+        &["\nmyAssert(value in bag)\n", "\nmyAssert(value !in bag)\n"],
+        str::to_string,
+    );
+}
+
+/// `in` and `!in`, as expressions and as `when` conditions.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_containment_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, containment_path());
+    let module = krusty_ir(&runtime, containment_path());
+    let out = temporary("krusty-containment-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

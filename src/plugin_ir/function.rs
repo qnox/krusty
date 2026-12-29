@@ -1026,6 +1026,9 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 };
                 return self.when_expression(when, span);
             }
+            FirExprKind::ContainmentCall { call, negated } => {
+                return self.containment(call, *negated, span);
+            }
             FirExprKind::TypeOperation {
                 operation,
                 operand,
@@ -2083,7 +2086,7 @@ fn expression_kind(kind: &FirExprKind) -> String {
     format!("`{name}`")
 }
 
-fn arguments_reordered(arguments: &[FirCallArgument]) -> bool {
+pub(super) fn arguments_reordered(arguments: &[FirCallArgument]) -> bool {
     let mut prev_param = None;
     for argument in arguments {
         if let FirCallArgument::Expression { parameter, .. } = argument {
