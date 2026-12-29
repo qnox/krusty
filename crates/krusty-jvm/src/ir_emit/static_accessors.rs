@@ -1231,7 +1231,8 @@ impl Walk<'_> {
         uses: &mut Vec<Use>,
     ) {
         let ir = self.ir;
-        // Post-order: an operand's use precedes the use of the call or store consuming it.
+        // Pre-order: a call's use precedes the uses of its receiver and arguments; a store
+        // discovers its target after its receiver and before its value.
         let mut crossinline = crate::inline_parameters::CrossinlineBodies::default();
         let mut stack = vec![(root, line, false, export_private)];
         while let Some((expression, inherited, expanded, export_private)) = stack.pop() {
@@ -1262,7 +1263,9 @@ impl Walk<'_> {
                         stack.push((expression, inherited, true, export_private));
                     }
                     _ => {
-                        stack.push((expression, inherited, true, export_private));
+                        // kotlinc creates a call's accessor when it visits the call, before the
+                        // accessors of its receiver and arguments.
+                        let consumer = (expression, inherited, true, export_private);
                         // A lambda the callee does not inline becomes a method of its own, whose
                         // body is a root of the class: its uses are collected there, in the
                         // order kotlinc visits lifted lambdas, not where the literal is written.
@@ -1282,6 +1285,7 @@ impl Walk<'_> {
                                 .filter(|(child, _)| Some(*child) != lifted_body)
                                 .map(|(child, exports)| (child, line, false, exports)),
                         );
+                        stack.push(consumer);
                     }
                 }
                 continue;
