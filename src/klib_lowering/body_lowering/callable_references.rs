@@ -65,8 +65,17 @@ impl BodyLowering<'_> {
         };
         let function = self.arena.function(reference.invoke);
         let bound_count = usize::from(reference.receiver.is_some());
+        // The wrapper's parameters and result may name a class private to the body's library, as
+        // the body's own expressions do.
+        let mut types = self.header.type_parameters().clone();
+        super::super::private_signature_classes::bind_with(
+            &mut types,
+            self.arena,
+            self.arena.function(reference.invoke),
+            &|signature| self.linker.local_class(signature),
+        )?;
         let header =
-            super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
+            super::super::function_lowering::reference_header(self.arena, &reference, types)?;
         if reference.receiver.is_some()
             && matches!(reference.target, KlibIrSignature::Public(target)
                 if self.linker.inherits_function_invocation(target, reference.arity))

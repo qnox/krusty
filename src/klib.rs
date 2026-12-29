@@ -27,19 +27,7 @@
 //! Bodies live under `default/ir/` in a separate, lower serialization; this module exposes those
 //! entries as bytes and stops there.
 
-mod annotation_ir;
 pub mod archive_host;
-pub mod backend;
-mod body_encoding;
-mod body_tree;
-mod class_ir;
-pub(crate) mod dependency_inline_bodies;
-mod enum_special_members;
-mod inline_ir;
-mod ir_tables;
-mod physical_signatures;
-mod prepared_inline;
-mod property_ir;
 pub mod write;
 mod zip_container;
 
@@ -434,15 +422,11 @@ impl KlibArchive {
         // One read of the file is both digested and parsed, so the identity names exactly the
         // generation this archive serves, however the path changes afterwards.
         let (bytes, witness) = digests.witness(path, || {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|mut file| file.read_to_end(&mut bytes))
-                .map_err(|source| KlibError::Io {
-                    operation: "read",
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-            Ok::<Arc<[u8]>, KlibError>(bytes.into())
+            read_shared_file(path).map_err(|source| KlibError::Io {
+                operation: "read",
+                path: path.to_path_buf(),
+                source,
+            })
         })?;
         let fingerprint = digests.digest(&witness).unwrap_or_else(|| {
             let fingerprint = archive_host::archive_host().sha256(&bytes);
@@ -721,6 +705,22 @@ impl KlibArchive {
             .iter()
             .any(|entry| entry.starts_with(IR_PREFIX))
     }
+}
+
+/// A file's bytes read straight into the shared buffer the archive keeps, without a second copy.
+fn read_shared_file(path: &Path) -> std::io::Result<Arc<[u8]>> {
+    let mut file = std::fs::File::open(path)?;
+    let length = usize::try_from(file.metadata()?.len())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::FileTooLarge))?;
+    let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
+    file.read_exact(Arc::get_mut(&mut bytes).expect("the buffer is not shared yet"))?;
+    if file.read(&mut [0])? != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file grew while it was read",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The package a fragment declares into, from its entry path.

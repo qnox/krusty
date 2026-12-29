@@ -12,12 +12,12 @@ use crate::metadata::klib_ir::tree::KlibIrFileEntry;
 use crate::types::{InlineExpansionMode, Ty};
 
 #[derive(Clone, Debug)]
-pub(in crate::klib) struct InlinedCall {
-    pub(in crate::klib) target: CallTarget,
-    pub(in crate::klib) file: KlibIrFileEntry,
-    pub(in crate::klib) return_block: u32,
-    pub(in crate::klib) arguments: Vec<BodyStatement>,
-    pub(in crate::klib) statements: Vec<BodyStatement>,
+pub(in crate::klib_writer) struct InlinedCall {
+    pub(in crate::klib_writer) target: CallTarget,
+    pub(in crate::klib_writer) file: KlibIrFileEntry,
+    pub(in crate::klib_writer) return_block: u32,
+    pub(in crate::klib_writer) arguments: Vec<BodyStatement>,
+    pub(in crate::klib_writer) statements: Vec<BodyStatement>,
 }
 
 impl Translation<'_> {

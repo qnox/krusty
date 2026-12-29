@@ -68,6 +68,17 @@ fn members_path() -> &'static str {
     });
     &PATH
 }
+
+fn initializers_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Initializers.kt"
+        )
+    });
+    &PATH
+}
 fn sample_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -875,6 +886,40 @@ fn krusty_builds_the_ir_kotlinc_builds_from_source() {
     host.generate(&module)
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+}
+
+/// A module's properties with their initializers, as kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_properties_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, initializers_path());
+    let expected = kotlinc_dump(&runtime, initializers_path());
+    let out = temporary("krusty-initializers-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// The plugin IR's property is its initializer under the default accessors, so one with anything
+/// else is refused.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_property_the_plugin_ir_does_not_carry() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-written-accessor.kt");
+    std::fs::write(&source, "val doubled: Int = 1\n    get() = field * 2\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the written accessors of `doubled`"]
+    );
 }
 
 /// Visibilities, each kind of constant, an extension, a member and a generic call with an explicit

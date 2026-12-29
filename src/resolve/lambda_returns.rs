@@ -106,6 +106,9 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// The value positions of bodies whose `Unit` result the lambda's expected type states. A call
+    /// there takes `Unit` as an expectation, which an exit-inferred `Unit` does not give it.
+    pub(super) declared_unit_values: HashSet<ExprId>,
     /// The operands of labelled returns to lambdas.
     pub(super) returned_values: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
@@ -133,6 +136,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            declared_unit_values: HashSet::default(),
             returned_values: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
@@ -285,8 +289,10 @@ impl LambdaReturnScopes {
         self.unit_from_exits.remove(&lambda);
     }
 
+    /// The valueless exits of `lambda` fix its result: every exit is checked against `Unit`.
     fn mark_unit_from_exits(&mut self, lambda: ExprId) {
         self.unit_from_exits.insert(lambda);
+        self.expected_types.insert(lambda, Ty::Unit);
     }
 
     fn take_unit_from_exits(&mut self, lambda: ExprId) -> bool {
@@ -594,6 +600,7 @@ impl Checker<'_> {
             scope,
             body,
             coerce_return_to_unit || unit_from_exits,
+            coerce_return_to_unit,
             result_constraint,
         );
         let enhanced_head = self.record_lambda_result_enhancement(
@@ -928,12 +935,21 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         body: ExprId,
         coerce_return_to_unit: bool,
+        unit_is_declared: bool,
         result_constraint: LambdaResultConstraint,
     ) -> Ty {
         if coerce_return_to_unit {
             let result = super::conditional_branch::branch_value_expression(self.file, body);
             let inserted = self.lambda_returns.unit_coerced_tails.insert(result);
+            let mut values = Vec::new();
+            if unit_is_declared {
+                super::conditional_branch::unit_expected_values(self.file, result, &mut values);
+            }
+            values.retain(|&value| self.lambda_returns.declared_unit_values.insert(value));
             let tail = self.expr_statement(scope, body);
+            for value in values {
+                self.lambda_returns.declared_unit_values.remove(&value);
+            }
             if inserted {
                 self.lambda_returns.unit_coerced_tails.remove(&result);
             }
@@ -1003,8 +1019,10 @@ impl Checker<'_> {
             result_constraint = LambdaResultConstraint::Fixed(self.type_ref_ty(scope, &reference));
         }
         let unit_from_exits = self.valueless_returns_fix_unit(body, &label, result_constraint);
-        if unit_from_exits {
-            result_constraint = LambdaResultConstraint::Fixed(Ty::Unit);
+        // The tail is discarded, not expected to be `Unit`: kotlinc still infers a tail call from
+        // its own arguments. A bound no longer types the body.
+        if unit_from_exits && matches!(result_constraint, LambdaResultConstraint::Bounded(_)) {
+            result_constraint = LambdaResultConstraint::Open;
         }
         let frame = self.lambda_returns.enter_lambda(
             e,
