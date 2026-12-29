@@ -178,3 +178,55 @@ fn a_flexible_type_variable_bound_to_a_scalar_admits_either_face() {
     assert_eq!(krusty, kotlinc);
     assert_eq!(kotlinc, Vec::<String>::new());
 }
+
+const NESTED_JAVA: &str = "import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public interface Nested<T> {
+    void list(List<? super T> list);
+    void map(Map<String, List<? super T>> map);
+    void set(Map<String, Set<List<? super T>>> map);
+}
+";
+
+const NESTED_KOTLIN: &str = "class Plain<T> : Nested<T> {
+    override fun list(list: MutableList<in T>) {}
+    override fun map(map: Map<String, MutableList<in T>>) {}
+    override fun set(map: Map<String, Set<MutableList<in T>>>) {}
+}
+
+class NotNullList<T> : Nested<T> {
+    override fun list(list: MutableList<in T & Any>) {}
+    override fun map(map: Map<String, MutableList<in T>>) {}
+    override fun set(map: Map<String, Set<MutableList<in T>>>) {}
+}
+
+class NotNullMap<T> : Nested<T> {
+    override fun list(list: MutableList<in T>) {}
+    override fun map(map: Map<String, MutableList<in T & Any>>) {}
+    override fun set(map: Map<String, Set<MutableList<in T>>>) {}
+}
+
+class NotNullSet<T> : Nested<T> {
+    override fun list(list: MutableList<in T>) {}
+    override fun map(map: Map<String, MutableList<in T>>) {}
+    override fun set(map: Map<String, Set<MutableList<in T & Any>>>) {}
+}
+";
+
+/// The read-only face a Kotlin override states for a flexible `(Mutable)Map` argument has the
+/// classifier's arguments in the same positions, so a not-null face nested under it is as
+/// distinct as it is at the top.
+#[test]
+fn a_nested_not_null_face_under_a_read_only_collection_overrides_nothing() {
+    let library = [("Nested.java".to_string(), NESTED_JAVA.to_string())];
+    let (library, _) = common::javac_compile(&library, &[common::stdlib_jar()])
+        .expect("javac compiles the library");
+    let result = common::compiler_diagnostics(&[("Use.kt", NESTED_KOTLIN)], &[library]);
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let krusty = render(common::compiler_errors(&krusty_output));
+    let kotlinc = render(common::compiler_errors(&result.reference_stderr));
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(kotlinc.len(), 6, "{kotlinc:#?}");
+}

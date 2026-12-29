@@ -84,7 +84,12 @@ pub(crate) fn override_parameter_types_match(
                         && crate::assignable::parameter_faces_agree(
                             inherited,
                             implementation,
-                            &|owner, index| classifier_parameter_is_flexible(source, owner, index),
+                            &crate::assignable::OverrideFaces {
+                                formal_is_flexible: &|owner, index| {
+                                    classifier_parameter_is_flexible(source, owner, index)
+                                },
+                                upper_bound: &|lower| source.platform_flexible_upper_bound(lower),
+                            },
                         )
             })
 }
