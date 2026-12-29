@@ -25,6 +25,16 @@ pub(crate) fn unsolved_formal_bound(bound: Ty, formal: &str, bindings: &GSigBind
     ty_subst(bound, &own)
 }
 
+/// Which occurrences of a formal leave it for something other than its bound to fix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OpenBy {
+    /// The receiver, a parameter or the result: the call site may still say something about it.
+    Signature,
+    /// The receiver or a parameter only. The call's result has been constrained from outside, so a
+    /// formal that constraint did not fix has nothing left but its bound.
+    Inputs,
+}
+
 /// Materialize a type argument that is observable only through a bound which another inferred
 /// formal has made concrete. In `<T : KFunction<E>, E : Any> f(A<E>)`, the argument fixes `E`; `T`
 /// has no independent input/result occurrence, so its unique solution is the now-concrete bound
@@ -34,6 +44,7 @@ pub(crate) fn complete_dependency_instantiated_bound_bindings(
     generic_sig: &GenericSig,
     bindings: &mut GSigBinds,
     explicit: impl ExplicitTypeArgumentFixity,
+    open_by: OpenBy,
 ) {
     loop {
         let mut additions = Vec::new();
@@ -50,10 +61,8 @@ pub(crate) fn complete_dependency_instantiated_bound_bindings(
                 crate::types::ty_mentions_param(receiver, std::slice::from_ref(formal))
             }) || generic_sig.params.iter().any(|parameter| {
                 crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal))
-            }) || crate::types::ty_mentions_param(
-                generic_sig.ret,
-                std::slice::from_ref(formal),
-            );
+            }) || open_by == OpenBy::Signature
+                && crate::types::ty_mentions_param(generic_sig.ret, std::slice::from_ref(formal));
             if observable {
                 continue;
             }

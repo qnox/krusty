@@ -32,7 +32,7 @@ pub(crate) use bound_relations::{
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
     generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
     generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
-    resolve_bound_violating_bindings, unsolved_formal_bound,
+    resolve_bound_violating_bindings, unsolved_formal_bound, OpenBy,
 };
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
