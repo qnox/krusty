@@ -107,7 +107,17 @@ pub(super) fn add_cached_serializer_delegate(
     // with an `invokedynamic` `Function0`, and passes that to
     // `LazyKt.lazy(LazyThreadSafetyMode.PUBLICATION, …)` — so the serializer is constructed on
     // first use, and the class carries a `BootstrapMethods` attribute.
+    // Constructing a recorded annotation moves to its application's line; kotlinc starts the
+    // initializer on the owner's line and returns to it for the serializer's constructor call.
+    let constructed = match ir.expr(serializer) {
+        IrExpr::TypeOp { arg, .. } => *arg,
+        _ => serializer,
+    };
     let anon_ret = ir.add_expr(IrExpr::Return(Some(serializer)));
+    if owner_line != 0 && super::annotations::constructs_annotations(ir, serializer) {
+        ir.set_source_line(constructed, owner_line);
+        ir.set_source_line(anon_ret, owner_line);
+    }
     let anon_body = ir.add_expr(IrExpr::Block {
         stmts: vec![anon_ret],
         value: None,
@@ -360,8 +370,8 @@ pub(super) fn add_polymorphic_serializer(
     let serializer = if ir.classes[class_id as usize].is_sealed {
         super::sealed_serializer::sealed_class_serializer(ir, ctx, class_id)
     } else {
-        let serial_info_unsupported = super::annotations::class_has_serial_info(ctx, ir, class_id);
-        let annotations = serial_info_annotations(ir, class_name, serial_info_unsupported);
+        let scope = super::serializer_accessor_owner(ir, class_id);
+        let annotations = super::annotations::class_recorded_array(ir, ctx, class_id, scope);
         polymorphic_serializer(ir, class_name, annotations)
     };
     // kotlinc narrows the initializer's value to the `KSerializer` it returns.
@@ -395,8 +405,8 @@ pub(super) fn add_generic_polymorphic_serializer_accessor(
         super::sealed_serializer::add_sealed_serializer_accessor(ir, ctx, class_id);
         return;
     }
-    let serial_info_unsupported = super::annotations::class_has_serial_info(ctx, ir, class_id);
-    let annotations = serial_info_annotations(ir, class_name, serial_info_unsupported);
+    let scope = super::serializer_accessor_owner(ir, class_id);
+    let annotations = super::annotations::class_recorded_array(ir, ctx, class_id, scope);
     let serializer = polymorphic_serializer(ir, class_name, annotations);
     let serializer = ir.add_expr(IrExpr::type_op(
         IrTypeOp::Cast,
@@ -413,18 +423,13 @@ pub(super) fn add_generic_polymorphic_serializer_accessor(
 }
 
 /// `new ObjectSerializer(<serial name>, <object>.INSTANCE, <serial-info annotations>)`.
-///
-/// Typed retained annotation facts identify `@SerialInfo` applications. Runtime annotation
-/// construction is not yet available to the serialization plugin, so preserve that exact case as
-/// a plugin residual; emitting an empty array would silently change the descriptor contract.
 pub(super) fn object_serializer(
     ir: &mut IrFile,
     object: TypeName,
     name: ExprId,
-    serial_info_unsupported: bool,
+    annotations: ExprId,
 ) -> ExprId {
     let instance = ir.add_expr(IrExpr::SingletonValue { classifier: object });
-    let annotations = serial_info_annotations(ir, object, serial_info_unsupported);
     ir.new_external(
         OBJECT_SERIALIZER_FQ,
         "(Ljava/lang/String;Ljava/lang/Object;[Ljava/lang/annotation/Annotation;)V",
@@ -603,8 +608,8 @@ pub(super) fn add_object_serializer(
     let name = ir.add_expr(IrExpr::Const(IrConst::String(
         super::annotations::class_serial_name(ir, class_id),
     )));
-    let serial_info_unsupported = super::annotations::class_has_serial_info(ctx, ir, class_id);
-    let serializer = object_serializer(ir, object, name, serial_info_unsupported);
+    let annotations = super::annotations::class_recorded_array(ir, ctx, class_id, object);
+    let serializer = object_serializer(ir, object, name, annotations);
     // kotlinc narrows the initializer's value to the `KSerializer` it returns.
     let serializer = ir.add_expr(IrExpr::type_op(
         IrTypeOp::Cast,

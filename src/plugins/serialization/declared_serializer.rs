@@ -57,7 +57,7 @@ pub(super) fn build_field_serializer_instance(
         };
         let arguments = arguments
             .into_iter()
-            .map(|argument| super::element_serializer::emit_narrowed_argument(ir, argument))
+            .map(|argument| super::element_serializer::emit_narrowed_argument(ir, ctx, argument))
             .collect();
         emit_selected_construction(ir, construction, arguments)
     }

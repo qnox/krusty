@@ -16,6 +16,14 @@ use super::{ExternalSerializer, PolymorphicBase};
 use crate::libraries::function_classifiers::function_classifier_identity;
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
+/// What an `ObjectSerializer` records of its object's serial-info annotations.
+#[derive(Clone)]
+pub(super) enum ObjectSerialInfo {
+    Recorded(Vec<crate::ir::AppliedAnnotation>),
+    /// A dependency object with some, which this compilation cannot construct yet.
+    Unsupported,
+}
+
 #[derive(Clone)]
 pub(super) enum ElementSerializerPlan {
     Generated {
@@ -47,7 +55,7 @@ pub(super) enum ElementSerializerPlan {
     Object {
         object: TypeName,
         serial_name: crate::kt_string::KtString,
-        serial_info_unsupported: bool,
+        serial_info: ObjectSerialInfo,
     },
     LocalSingleton(ClassId),
     /// An enum that is not `@Serializable`: its serializer is built at the use site.
@@ -527,7 +535,9 @@ fn serializer_plan(
         return Some(ElementSerializerPlan::Object {
             object: fq_name,
             serial_name: super::annotations::class_serial_name(ir, object),
-            serial_info_unsupported: super::annotations::class_has_serial_info(ctx, ir, object),
+            serial_info: ObjectSerialInfo::Recorded(super::annotations::class_serial_info(
+                ctx, ir, object,
+            )),
         });
     }
     // A `@Serializable` ENUM element has no `$serializer` class of its own: kotlinc's accessor builds
@@ -721,7 +731,11 @@ fn serializer_plan(
             return Some(ElementSerializerPlan::Object {
                 object: fq_name,
                 serial_name: serial_name.clone(),
-                serial_info_unsupported: *serial_info_unsupported,
+                serial_info: if *serial_info_unsupported {
+                    ObjectSerialInfo::Unsupported
+                } else {
+                    ObjectSerialInfo::Recorded(Vec::new())
+                },
             });
         }
         Some(ExternalSerializer::Companion {
@@ -897,13 +911,14 @@ fn readable_type_argument(argument: &Ty) -> Option<Ty> {
 
 fn emit_constructed_standard_serializer(
     ir: &mut IrFile,
+    ctx: &PluginContext,
     serializer: TypeName,
     arguments: Vec<ElementSerializerPlan>,
 ) -> ExprId {
     let arguments = arguments
         .into_iter()
         .map(|argument| {
-            let argument = emit_element_serializer(ir, argument);
+            let argument = emit_element_serializer(ir, ctx, argument);
             narrow_to_kserializer(ir, argument)
         })
         .collect();
@@ -930,7 +945,11 @@ fn narrow_to_kserializer(ir: &mut IrFile, serializer: ExprId) -> ExprId {
     ))
 }
 
-fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> ExprId {
+fn emit_element_serializer(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    plan: ElementSerializerPlan,
+) -> ExprId {
     match plan {
         ElementSerializerPlan::Generated {
             classifier,
@@ -939,7 +958,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
             let arity = arguments.len();
             let arguments = arguments
                 .into_iter()
-                .map(|argument| emit_element_serializer(ir, argument))
+                .map(|argument| emit_element_serializer(ir, ctx, argument))
                 .collect();
             serializer_of_name(
                 ir,
@@ -952,7 +971,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
         ElementSerializerPlan::ConstructedStandard {
             serializer,
             arguments,
-        } => emit_constructed_standard_serializer(ir, serializer, arguments),
+        } => emit_constructed_standard_serializer(ir, ctx, serializer, arguments),
         ElementSerializerPlan::ReferenceArray {
             element,
             serializer,
@@ -962,7 +981,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 value: None,
                 type_argument: true,
             });
-            let serializer = emit_narrowed_argument(ir, *serializer);
+            let serializer = emit_narrowed_argument(ir, ctx, *serializer);
             let class_name = type_name(super::runtime_bindings::REFERENCE_ARRAY_SERIALIZER);
             let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
             super::runtime_bindings::SerializationRuntime::construct(
@@ -973,7 +992,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
             )
         }
         ElementSerializerPlan::Nullable(inner, serialized) => {
-            let inner = emit_element_serializer(ir, *inner);
+            let inner = emit_element_serializer(ir, ctx, *inner);
             let inner = narrow_to_kserializer(ir, inner);
             wrap_nullable_serializer(ir, inner, serialized)
         }
@@ -984,14 +1003,14 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
         } => {
             let fallback = match fallback {
                 Some(fallback) => {
-                    let fallback = emit_element_serializer(ir, *fallback);
+                    let fallback = emit_element_serializer(ir, ctx, *fallback);
                     narrow_to_kserializer(ir, fallback)
                 }
                 None => ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null)),
             };
             let elements: Vec<ExprId> = arguments
                 .into_iter()
-                .map(|argument| emit_element_serializer(ir, argument))
+                .map(|argument| emit_element_serializer(ir, ctx, argument))
                 .collect();
             let arguments = ir.add_expr(IrExpr::Vararg {
                 array_type: Ty::obj_args("kotlin/Array", &[class_ty(KSERIALIZER_FQ)]),
@@ -1011,15 +1030,23 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
         ElementSerializerPlan::Object {
             object,
             serial_name,
-            serial_info_unsupported,
+            serial_info,
         } => {
             let name = ir.add_expr(IrExpr::Const(crate::ir::IrConst::String(serial_name)));
-            super::cached_serializer::object_serializer(ir, object, name, serial_info_unsupported)
+            let annotations = match serial_info {
+                ObjectSerialInfo::Recorded(applications) => {
+                    super::annotations::recorded_array(ir, ctx, &applications, object)
+                }
+                ObjectSerialInfo::Unsupported => {
+                    super::cached_serializer::serial_info_annotations(ir, object, true)
+                }
+            };
+            super::cached_serializer::object_serializer(ir, object, name, annotations)
         }
         ElementSerializerPlan::TypeParameter(serializer) => serializer.read(ir),
         ElementSerializerPlan::LocalSingleton(class) => super::singleton_of_class(ir, class),
         ElementSerializerPlan::PlainEnum(plain) => {
-            super::enum_serializer::emit_plain_enum_serializer(ir, plain)
+            super::enum_serializer::emit_plain_enum_serializer(ir, ctx, plain)
         }
         ElementSerializerPlan::ExternalSingleton(serializer) => {
             super::external_singleton_of(ir, serializer)
@@ -1031,7 +1058,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
         } => {
             let arguments = arguments
                 .into_iter()
-                .map(|argument| emit_narrowed_argument(ir, argument))
+                .map(|argument| emit_narrowed_argument(ir, ctx, argument))
                 .collect();
             super::call_external_companion_serializer(ir, classifier, companion, arguments)
                 .expect("a companion is a classifier of its own")
@@ -1042,7 +1069,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
         } => {
             let args = arguments
                 .into_iter()
-                .map(|argument| emit_narrowed_argument(ir, argument))
+                .map(|argument| emit_narrowed_argument(ir, ctx, argument))
                 .collect();
             super::declared_serializer::emit_selected_construction(ir, construction, args)
         }
@@ -1052,8 +1079,12 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
 
 /// An argument serializer of a companion's `serializer(…)`: kotlinc narrows each operand to the
 /// `KSerializer` the callee takes, including the one a `.nullable` wraps and a collection's own.
-pub(super) fn emit_narrowed_argument(ir: &mut IrFile, plan: ElementSerializerPlan) -> ExprId {
-    let serializer = emit_element_serializer(ir, plan);
+pub(super) fn emit_narrowed_argument(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    plan: ElementSerializerPlan,
+) -> ExprId {
+    let serializer = emit_element_serializer(ir, ctx, plan);
     narrow_to_kserializer(ir, serializer)
 }
 
@@ -1064,9 +1095,10 @@ pub(super) fn emit_narrowed_argument(ir: &mut IrFile, plan: ElementSerializerPla
 /// never reopen a generic `IrExpr::New` and guess what semantic plan produced it.
 pub(super) fn emit_cached_element_serializer(
     ir: &mut IrFile,
+    ctx: &PluginContext,
     plan: ElementSerializerPlan,
 ) -> ExprId {
-    let serializer = emit_element_serializer(ir, plan);
+    let serializer = emit_element_serializer(ir, ctx, plan);
     narrow_to_kserializer(ir, serializer)
 }
 
@@ -1081,7 +1113,7 @@ pub(super) fn contextual_property_serializer(
     annotated: &Spelled,
 ) -> Option<ExprId> {
     let plan = contextual_property_plan_in(ir, ctx, ty, scope, annotated)?;
-    Some(emit_element_serializer(ir, plan))
+    Some(emit_element_serializer(ir, ctx, plan))
 }
 
 pub(super) fn element_serializer_expr(
@@ -1102,7 +1134,7 @@ pub(super) fn element_serializer_expr_in(
     annotated: &Spelled,
 ) -> Option<ExprId> {
     let plan = element_serializer_plan_in(ir, ctx, ty, scope, annotated)?;
-    Some(emit_element_serializer(ir, plan))
+    Some(emit_element_serializer(ir, ctx, plan))
 }
 
 #[cfg(test)]
@@ -1115,17 +1147,18 @@ mod tests {
         let mut ir = IrFile::default();
         let expression = emit_element_serializer(
             &mut ir,
+            &PluginContext::from_ir(&IrFile::default()),
             ElementSerializerPlan::Object {
                 object,
                 serial_name: crate::kt_string::KtString::from("fixtures.Singleton"),
-                serial_info_unsupported: true,
+                serial_info: ObjectSerialInfo::Unsupported,
             },
         );
 
         assert_eq!(expression, 3);
         assert_eq!(ir.exprs.len(), 4);
         assert!(matches!(
-            ir.expr(2),
+            ir.expr(1),
             IrExpr::PluginPlaceholder {
                 plugin: "serialization",
                 kind: "object-serial-info-annotations",
