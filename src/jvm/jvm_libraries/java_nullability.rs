@@ -549,7 +549,10 @@ fn java_result_enhancement(
     if method.return_nullability == Some(JavaNullability::NotNull)
         || (method.return_nullability.is_none()
             && scope == JavaNullnessScope::Marked
-            && !declared_result.non_null().is_ty_param()
+            && !declared_result
+                .non_null()
+                .ty_param_bound()
+                .is_some_and(|bound| bound.upper_bound_admits_null())
             && super::super::physical_type::method_return_slot(&method.descriptor).reference)
         || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
             enhancement_owner,
