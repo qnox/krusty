@@ -424,6 +424,38 @@ impl fmt::Debug for CaptureBoundsRef {
     }
 }
 
+/// By its structure: the handle is this process's own.
+impl crate::canonical::Canonical for Ty {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.kind().encode(out);
+    }
+}
+
+impl crate::canonical::Canonical for TyList {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_slice().encode(out);
+    }
+}
+
+impl crate::canonical::Canonical for TyParamName {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_str().encode(out);
+    }
+}
+
+impl crate::canonical::Canonical for IntersectionParts {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.parts.encode(out);
+        self.0.approximation.encode(out);
+    }
+}
+
+impl crate::canonical::Canonical for CaptureBoundsRef {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode(out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

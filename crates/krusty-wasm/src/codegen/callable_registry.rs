@@ -46,6 +46,8 @@ pub(super) struct CallableRegistry {
     dependency_defaults: HashMap<KlibDependencyCallable, u32>,
     /// The published declarations with no body, whose default entry is all a module defines.
     dependency_entry_only: HashSet<KlibDependencyCallable>,
+    /// The published declarations the host realizes as JavaScript: a call of one is the import's.
+    dependency_host_realized: HashSet<KlibDependencyCallable>,
     /// The dispatching entry of each published overridable member.
     dependency_dispatches: HashMap<KlibDependencyCallable, u32>,
     signatures: HashMap<KlibDependencyCallable, DependencyFunctionSignature>,
@@ -69,6 +71,8 @@ pub(super) struct FileCallTargets {
     /// The ABI of each default entry, which is its provider declaration's own.
     external_default_signatures: HashMap<ExternalCallableId, DependencyFunctionSignature>,
     external_dispatches: HashMap<ExternalCallableId, u32>,
+    /// The dependency declarations the host realizes as JavaScript, which no dispatch table holds.
+    host_realized: HashSet<ExternalCallableId>,
     /// The published body of each dependency interface member an ordinary call dispatches
     /// through: the implementation of every class that does not override it.
     interface_defaults: HashMap<ExternalCallableId, u32>,
@@ -274,6 +278,7 @@ impl CallableRegistry {
             module_accessors: HashMap::default(),
             module_defaults: HashMap::default(),
             external: HashMap::default(),
+            host_realized: HashSet::default(),
             external_defaults: HashMap::default(),
             external_default_signatures: HashMap::default(),
             external_dispatches: HashMap::default(),
@@ -540,7 +545,17 @@ impl CallableRegistry {
                         .is_some_and(|identity| self.dependencies.contains_key(identity));
                     if has_member_receiver
                         && super::lower::library_members::dispatches_through_library_member(
-                            ir, callables, expression, callable, published,
+                            ir,
+                            callables,
+                            expression,
+                            callable,
+                            published,
+                            callable
+                                .dependency_callable
+                                .as_ref()
+                                .is_some_and(|identity| {
+                                    self.dependency_host_realized.contains(identity)
+                                }),
                         )
                     {
                         // The member's implementations are reached through its library member;
@@ -658,6 +673,9 @@ impl CallableRegistry {
                         )
                     })?;
                     targets.external.insert(*target, index);
+                    if self.dependency_host_realized.contains(identity) {
+                        targets.host_realized.insert(*target);
+                    }
                     if let Some(entry) = default_entry {
                         targets.external_defaults.insert(*target, entry);
                         let signature = provider_identity
@@ -743,6 +761,9 @@ impl CallableRegistry {
                 .is_some_and(|previous| previous != &signature)
             {
                 return Err("two functions exported incompatible dependency signatures".to_owned());
+            }
+            if ir.js_externals.contains_key(&function) {
+                self.dependency_host_realized.insert(identity.clone());
             }
             match self.dependencies.insert(identity.clone(), index) {
                 Some(previous) if previous != index => {
@@ -913,6 +934,11 @@ impl FileCallTargets {
     /// realizes.
     pub(super) fn instance(&self, instance: &InstanceEntry) -> Option<u32> {
         self.instances.get(instance).copied()
+    }
+
+    /// Whether the host realizes `target` as JavaScript.
+    pub(super) fn is_host_realized(&self, target: ExternalCallableId) -> bool {
+        self.host_realized.contains(&target)
     }
 
     pub(super) fn external(&self, target: ExternalCallableId) -> Option<u32> {
@@ -1128,6 +1154,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),

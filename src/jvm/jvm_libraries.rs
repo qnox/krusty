@@ -52,7 +52,7 @@ mod java_nullability;
 mod java_nullness_scope;
 mod java_operator_convention;
 mod java_type_qualifiers;
-mod mapped_builtin_member_status;
+pub(super) mod mapped_builtin_member_status;
 mod member_function_declarations;
 mod object_methods;
 mod override_slots;
@@ -126,7 +126,6 @@ use java_operator_convention::{
 pub struct JvmLibraries {
     cp: std::sync::Arc<Classpath>,
     source_headers: SharedCell<source_module_headers::SourceModuleHeaders>,
-    common_expectations: std::sync::Arc<super::common_metadata::CommonExpectationIndex>,
     optional_annotations: super::optional_annotations::OptionalAnnotationIndex,
     builtins_customizer: JvmBuiltInsCustomizer,
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` callables newer than this
@@ -316,7 +315,6 @@ impl JvmLibraries {
     /// classify every candidate before the caller filters by [`FnKind`].
     fn top_level_overloads(&self, name: &str, pkg: TypeName) -> Vec<FunctionInfo> {
         let mut overloads = Vec::new();
-        let cm = &self.common_expectations;
         let namespace = SymbolNamespace::Package(pkg);
         for c in self.cp.functions_in_scope(name, &[pkg]) {
             // Accessors and functions share the bytecode static-method index.
@@ -523,16 +521,9 @@ impl JvmLibraries {
             };
             self.publish_function_deprecation(Some(&mut function), meta.deprecation.as_deref());
             overloads.push(function);
-            normalize_tail(
-                &self.cp,
-                cm,
-                namespace,
-                name,
-                c.paired_common,
-                &mut overloads,
-            );
+            normalize_tail(&self.cp, namespace, name, c.compiler_stdlib, &mut overloads);
         }
-        builtin_package_functions::append(&self.cp, cm, pkg, namespace, name, &mut overloads);
+        builtin_package_functions::append(&self.cp, pkg, namespace, name, &mut overloads);
         overloads
     }
 
@@ -865,16 +856,10 @@ impl JvmLibraries {
                 message: format!("cannot load Kotlin builtins dependency: {error}"),
             })?;
         cp.validate_catalog()?;
-        let common_expectations =
-            super::common_metadata::CommonExpectationIndex::load(cp.common_expectation_klib())
-                .map_err(|error| crate::libraries::PlatformInitializationError {
-                    message: format!("cannot load Kotlin common-expectation dependency: {error}"),
-                })?;
         let optional_annotations = super::optional_annotations::OptionalAnnotationIndex::load(&cp)?;
         Ok(JvmLibraries {
             cp,
             source_headers: Default::default(),
-            common_expectations,
             optional_annotations,
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),
@@ -1052,9 +1037,6 @@ impl JvmLibraries {
                             .map(|method| (method, Some(declaration), None))
                     })
                     .chain(meta_constructors.iter().filter_map(|declaration| {
-                        if self.constructor_hidden_at_api(declaration) {
-                            return None;
-                        }
                         let descriptor = declaration.jvm_desc?;
                         ci.methods
                             .iter()
@@ -1276,7 +1258,9 @@ impl JvmLibraries {
                         &member.params,
                     );
                     member.visibility = declaration.params.visibility;
+                    member.annotations = m.annotations.to_vec();
                     member.set_is_primary_constructor(declaration.primary);
+                    member.set_deprecated_hidden(self.constructor_hidden_at_api(declaration));
                     member.call_sig = CallSig::metadata_member(
                         member.params.len(),
                         declaration.params.names.clone(),
@@ -1624,8 +1608,8 @@ impl JvmLibraries {
             if is_mapped_builtin {
                 super::mapped_builtin_declarations::overlay_constructor_semantics(
                     &mut constructors,
+                    (internal_name, ci.this_class),
                     self.cp.builtin_constructors_name(internal_name),
-                    super::jvm_class_map::mapped_builtin_is_one_way(internal_name),
                 );
             }
             // Members and supertypes must switch provenance together. Presence of the decoded
@@ -1758,48 +1742,12 @@ impl JvmLibraries {
             let value_underlying = value_class
                 .as_ref()
                 .map(|declaration| declaration.underlying);
-            // Metadata constructors are semantic callables even when no public `<init>` has their
-            // source shape. That happens for a value class itself and for an ordinary class whose
-            // parameter is a value class: JVM storage replaces/hides the primary constructor and only
-            // marker overloads remain public. Publish every missing declaration here. Its empty opaque
-            // emit token says only "the provider has no direct physical method for this declaration";
-            // the selected application is paired with the matching physical marker below resolution.
-            for declaration in meta_constructors.iter() {
-                // A HIDDEN-deprecated declaration was dropped above; never resurrect it here.
-                // Iterating the declarations directly (rather than the filtered param-list
-                // projection) keeps this loop and the hidden filter from ever disagreeing.
-                let signature = &declaration.params;
-                if self.constructor_hidden_at_api(declaration)
-                    || signature.types.len() != signature.names.len()
-                    || signature.types.contains(&Ty::Error)
-                    || constructors.iter().any(|constructor| {
-                        constructor.params.len() == signature.types.len()
-                            && constructor.call_sig.param_names == signature.names
-                    })
-                {
-                    continue;
-                }
-                let mut constructor = LibraryMember::new(
-                    "<init>".to_string(),
-                    signature.types.clone(),
-                    Ty::obj_name(internal_name),
-                    String::new(),
-                );
-                constructor.owner = Some(internal_name);
-                constructor.generic_sig = classifier_facts::classifier_constructor_generic_sig(
-                    &ci.meta.class_type_parameters,
-                    internal_name,
-                    &constructor.params,
-                );
-                constructor.visibility = signature.visibility;
-                constructor.call_sig = CallSig::metadata_member(
-                    constructor.params.len(),
-                    signature.names.clone(),
-                    signature.defaults.to_vec(),
-                    signature.vararg,
-                );
-                constructors.insert(0, constructor);
-            }
+            self.publish_metadata_only_constructors(
+                meta_constructors,
+                &ci.meta.class_type_parameters,
+                internal_name,
+                &mut constructors,
+            );
             // Metadata owns the constructor declarations. Marker/default methods are JVM realization
             // details and never enter `constructors`; couple their opaque descriptor to the matching
             // metadata declaration here, while both the source signature and classfile are available.
@@ -1921,6 +1869,8 @@ impl JvmLibraries {
                     ))
                     .collect::<Vec<_>>(),
             );
+            let (hidden_constructors, mut constructors) =
+                callable_availability::split_hidden_constructors(constructors);
             // The class's own formal type parameters (`Pair` → `[A, B]`), for constructor type-argument
             // inference; empty for a non-generic type.
             let type_params = semantic_class_signature
@@ -2151,6 +2101,7 @@ impl JvmLibraries {
                 supertypes,
                 supertype_templates,
                 constructors,
+                hidden_constructors,
                 hidden_member_properties,
                 hidden_deprecated_callables,
                 declared_callables: Default::default(),
@@ -2180,11 +2131,11 @@ impl JvmLibraries {
                 enum_entries_accessor,
                 named_parameter_lists,
                 annotations: ci.annotations.clone(),
-                // JLS default: an annotation declaration without `@Retention` has CLASS retention.
-                // Normalize that provider fact here so common checking never branches on declaration
-                // origin or tries to interpret an absent classfile attribute.
+                // Only a Java `@interface` can omit `@Retention`, and kotlinc treats that one as
+                // RUNTIME, unlike Java. Normalize the provider fact here so common checking never
+                // branches on declaration origin or interprets an absent classfile attribute.
                 retention: ci.retention.clone().or_else(|| {
-                    (kind == crate::libraries::TypeKind::Annotation).then(|| "CLASS".to_string())
+                    (kind == crate::libraries::TypeKind::Annotation).then(|| "RUNTIME".to_string())
                 }),
                 // The declared `@Target`, normalized to the three sites a PROPERTY application can
                 // take. A KOTLIN annotation states its own set (`kotlin.annotation.Target`, the only
@@ -2262,7 +2213,11 @@ impl JvmLibraries {
         owner: TypeName,
         classifier: &mut LibraryType,
     ) {
-        for constructor in &mut classifier.constructors {
+        for constructor in classifier
+            .constructors
+            .iter_mut()
+            .chain(&mut classifier.hidden_constructors)
+        {
             self.register_external_constructor(owner, constructor);
         }
         let declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
@@ -2712,7 +2667,7 @@ impl JvmLibraries {
                 };
                 crate::libraries::realize_class_name_property(
                     cn,
-                    self.cp.common_metadata_owns(cn),
+                    self.cp.compiler_stdlib_owns(cn),
                     &mut property,
                 );
                 overloads.push(property);

@@ -106,7 +106,10 @@ impl Checker<'_> {
     /// `expected` type that rejects `null`.
     pub(super) fn note_java_nullable_result(&mut self, value: ExprId, expected: Ty) {
         let actual = self.expr_types[value.0 as usize];
-        if !actual.is_platform_nullable() || !self.value_enhancement(value).warns_on_use() {
+        // A lambda parameter's marks are known only once its call is committed: the report asks.
+        if !actual.is_platform_nullable()
+            || !(self.reads_lambda_input(value) || self.value_enhancement(value).warns_on_use())
+        {
             return;
         }
         self.java_nullable_arguments.insert(
@@ -201,7 +204,11 @@ impl Checker<'_> {
         for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
             // A declared type reaches into a conditional or a vararg, but kotlinc does not judge
             // their parts.
-            if noted.result && unreported.contains(&ExprId(value)) {
+            if noted.result
+                && (unreported.contains(&ExprId(value))
+                    || self.reads_lambda_input(ExprId(value))
+                        && !self.value_enhancement(ExprId(value)).warns_on_use())
+            {
                 continue;
             }
             let solutions: HashMap<String, Ty> = self
@@ -309,7 +316,7 @@ impl Checker<'_> {
         format!("{}?", name.strip_suffix('!').unwrap_or(&name))
     }
 
-    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
+    /// Report each receiver, written or implicit, that may be `null` by its Java declaration and is used by a
     /// member, or by an extension whose receiver rejects `null`.
     fn report_java_nullable_receivers(&mut self) {
         let mut uses: BTreeMap<u32, ReceiverUse> = BTreeMap::new();
@@ -375,17 +382,25 @@ impl Checker<'_> {
         for (receiver, used) in uses {
             self.report_java_nullable_receiver(ExprId(receiver), used);
         }
+        for (used, ty) in self.java_nullable_receiver_uses() {
+            self.warn_unsafe_receiver(used, ty, ReceiverUse::Expression(used));
+        }
     }
 
     fn report_java_nullable_receiver(&mut self, receiver: ExprId, used: ReceiverUse) {
         let ty = self.expr_types[receiver.0 as usize];
-        if !ty.is_platform_nullable()
-            || !self.value_enhancement(receiver).warns_on_use()
-            || self.receiver_use_admits_null(used)
-        {
+        if ty.is_platform_nullable() && self.value_enhancement(receiver).warns_on_use() {
+            self.warn_unsafe_receiver(receiver, ty, used);
+        }
+    }
+
+    /// Warn at `at` that `used` selects on a receiver of type `ty`, unless what it selects accepts
+    /// `null`.
+    fn warn_unsafe_receiver(&mut self, at: ExprId, ty: Ty, used: ReceiverUse) {
+        if self.receiver_use_admits_null(used) {
             return;
         }
-        let Some(span) = self.file.expr_span(receiver) else {
+        let Some(span) = self.file.expr_span(at) else {
             return;
         };
         let name = self.java_nullable_name(ty);

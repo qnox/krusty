@@ -38,40 +38,7 @@ impl Checker<'_> {
         // `if (this is B)` narrows the implicit receiver to `B` for the branch body.
         let ty = self.with_this_narrow(self.this_is_narrowing(scope, cond, !then), |c| {
             let actual = c.joined_branch_result(scope, branch, wanted, joined);
-            let Some(expected) = wanted.expected else {
-                return actual;
-            };
-            // A branch read may expose one projection of a proven intersection even though the
-            // conditional's context asks for another. `v: T` in the false branch of `v !is A`
-            // reads as `A`, but the same value is still `T`; project it while this branch's lexical
-            // flow frame is alive so the enclosing join does not widen `T & A` to `Any?`.
-            let projected = match c.declared_branch_read(scope, branch, actual, expected) {
-                Some(declared) => {
-                    if declared != actual {
-                        c.record_branch_flow_type(branch, actual);
-                    }
-                    declared
-                }
-                None => c.recorded_branch_type_for_expected(scope, branch, actual, expected),
-            };
-            if projected != actual {
-                // The numeric conversion already records the adaptation. The arithmetic
-                // expression keeps its operand width, so `2147483647 + 1` wraps as `Int`
-                // before that conversion becomes `Long`. Rewriting the expression type
-                // would fold the same addition in 64 bits.
-                let keeps_operand_width = c
-                    .selected_numeric_conversions
-                    .get(&branch)
-                    .is_some_and(|target| *target == expected)
-                    && c.integer_constant_provenance(branch).is_some();
-                if keeps_operand_width {
-                    projected
-                } else {
-                    c.set(branch, projected)
-                }
-            } else {
-                actual
-            }
+            c.branch_result_for_expected(scope, branch, actual, wanted.expected)
         });
         let reads = self.local_edge_reads(scope, &locals, &entry_reads);
         let intersections = self.local_edge_intersections(scope, &locals);
@@ -200,7 +167,7 @@ impl Checker<'_> {
                     );
                     self.record_flexible_join(e, [then_branch, eb], result, false);
                     self.record_conditional_flow_type(e, [(then_branch, tt), (eb, et)]);
-                    self.complete_conditional_branches(
+                    let result = self.complete_conditional_branches(
                         scope,
                         e,
                         wanted.expected,

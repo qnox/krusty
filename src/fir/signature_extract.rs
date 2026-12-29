@@ -922,6 +922,14 @@ impl SignatureConstraintExtractor {
                 let lhs = self.expression(file, *lhs, scope, origin)?;
                 let lhs = self.graph.add_expr(Self::not_null_operator(file, lhs));
                 let rhs = self.expression(file, *rhs, scope, origin)?;
+                // A callable reference has no type of its own: it takes the left side's type as
+                // its expectation, as kotlinc's synthetic `ELVIS(K?, K)` call does.
+                if matches!(
+                    self.graph.expr(rhs),
+                    Some(SigExpr::CallableReference(_) | SigExpr::BoundCallableReference { .. })
+                ) {
+                    self.graph.apply_result_expectation(rhs, lhs);
+                }
                 let operands = self.graph.add_operands([lhs, rhs]);
                 self.graph.add_expr(SigExpr::Join {
                     operands,
