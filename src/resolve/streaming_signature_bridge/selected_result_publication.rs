@@ -12,6 +12,25 @@ use crate::resolve::selected_result_publication::{
 use crate::types::{Ty, TyKind};
 
 impl ProductionSignatureSemantics<'_> {
+    /// The result a selected member or extension hands its enclosing call. A result formal no
+    /// input fixes stays open, as a top-level callee's does, so the enclosing parameter can fix it.
+    pub(super) fn open_result(
+        selected: &crate::libraries::FunctionInfo,
+        type_arguments: &[Ty],
+        expected: Option<crate::fir::ResolvedTy>,
+        result: Ty,
+    ) -> Ty {
+        if selected.constructor.is_some() {
+            return result;
+        }
+        crate::symbol_resolver::CallArgKind::open_producer_result(
+            Some(&selected.semantic_signature()),
+            type_arguments,
+            expected.map(crate::fir::ResolvedTy::get),
+        )
+        .unwrap_or(result)
+    }
+
     pub(super) fn forget_selected_result_publication(&self, origin: crate::fir::OriginId) {
         self.selected_calls.forget_publication(origin);
         self.selected_aliases.record(origin, None);
@@ -260,8 +279,6 @@ impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSeman
             };
             (published_owner == owner).then_some((ordinary, arguments.to_vec()))
         });
-        crate::fir::ResolvedTy::new(published)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(published).map(Some)
     }
 }

@@ -1356,6 +1356,9 @@ impl Checker<'_> {
                 return InvokeResolution::Selected(Ty::Error);
             }
             TyKind::Fun(sig) => {
+                if self.report_function_value_type_arguments(call, sig) {
+                    return InvokeResolution::Selected(sig.ret);
+                }
                 if self.invoke_projects_type_parameter(receiver_ty, semantic_receiver_ty) {
                     self.set(receiver, semantic_receiver_ty);
                 }

@@ -720,6 +720,32 @@ impl Emitter<'_> {
             }))
     }
 
+    /// Whether the callee declares the function-typed parameter `parameter` of `call` with a
+    /// result that is one of its own type parameters. kotlinc compiles the inlined lambda against
+    /// the callee's declared function type, so such a lambda returns the erased `Object` and the
+    /// call's generic result coercion, after the frame, is the only narrowing.
+    pub(super) fn lambda_result_erased_by_callee(&self, call: u32, parameter: usize) -> bool {
+        let declared = self
+            .ir
+            .call_declared_params
+            .get(&call)
+            .and_then(|parameters| parameters.get(parameter))
+            .copied()
+            .or_else(|| {
+                let function = self.ir.compiled_inline_call(call)?;
+                self.ir.functions[function as usize]
+                    .params
+                    .get(parameter)
+                    .copied()
+            });
+        declared.is_some_and(|declared| match declared.kind() {
+            krusty::types::TyKind::Fun(signature) => {
+                signature.ret.non_null().ty_param_name().is_some()
+            }
+            _ => false,
+        })
+    }
+
     /// Compile the literal lambda `argument` of a call to the inline function `callee`, which route
     /// planning gave to the MethodInliner port ([`Self::lambda_splice_reason`] found no reason to
     /// splice it). An error is a broken invariant of that plan, never a cue to try another route.
@@ -730,6 +756,7 @@ impl Emitter<'_> {
         argument: u32,
         callee: &str,
         crossinline: bool,
+        result_erased_by_callee: bool,
     ) -> Result<LambdaArgument, &'static str> {
         let is_callable_reference = matches!(self.ir.expr(argument), IrExpr::CallableReference(_));
         let bound_receiver_index = match self.ir.expr(argument) {
@@ -973,7 +1000,14 @@ impl Emitter<'_> {
             {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
-            self.cast_lambda_result(declared_result, result, &mut scratch)
+            // A body that ends in an inlined call leaves the callee's erased result to the cast
+            // after that call's frame closes (its `nop`s come first); any other body is cast to
+            // its declared result inside the lambda, ahead of its own closing `nop`.
+            if result_erased_by_callee && scratch.line_forgotten() {
+                result
+            } else {
+                self.cast_lambda_result(declared_result, result, &mut scratch)
+            }
         };
         // A `Unit` body may or may not leave `Unit.INSTANCE`; any other body leaves its value. A
         // body that always throws or returns non-locally ends without a return of its own.

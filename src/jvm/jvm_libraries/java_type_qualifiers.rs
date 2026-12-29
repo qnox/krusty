@@ -1,0 +1,381 @@
+//! JSR-305 type qualifiers a Java library declares for itself: nicknames (`@TypeQualifierNickname`)
+//! and container defaults (`@ParametersAreNonnullByDefault`, `@TypeQualifierDefault`).
+//!
+//! Each applies at the level `-Xjsr305` and `@UnderMigration` give it, and only `strict` changes a
+//! type. The result is written into the member's stated nullability, so every consumer of a class
+//! file reads it as it reads an annotation on the member itself.
+
+use std::sync::Arc;
+
+use super::JvmLibraries;
+use crate::fx_hash::HashMap;
+use crate::jvm::classreader::{ClassInfo, FieldSig, MethodSig};
+use crate::jvm::java_nullability_qualifiers::nullability_qualifier;
+use crate::jvm::jsr305::ReportLevel;
+use crate::jvm::JavaNullability;
+use crate::types::{type_name, AnnotationValue, ResolvedAnnotation, TypeName};
+
+/// Classes already read with the qualifiers their declarations and containers state.
+#[derive(Default)]
+pub(super) struct QualifiedJavaClasses(
+    crate::worker_cells::SharedCell<HashMap<TypeName, Arc<ClassInfo>>>,
+);
+
+/// How many nicknames may name one another before the chain is taken to be a cycle.
+const NICKNAME_DEPTH: u8 = 8;
+
+struct Names {
+    nickname: TypeName,
+    default: TypeName,
+    under_migration: TypeName,
+    nonnull: TypeName,
+    check_for_null: TypeName,
+    parameters_nonnull: TypeName,
+    parameters_nullable: TypeName,
+}
+
+fn names() -> &'static Names {
+    static NAMES: std::sync::OnceLock<Names> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| Names {
+        nickname: type_name("javax/annotation/meta/TypeQualifierNickname"),
+        default: type_name("javax/annotation/meta/TypeQualifierDefault"),
+        under_migration: type_name("kotlin/annotations/jvm/UnderMigration"),
+        nonnull: type_name("javax/annotation/Nonnull"),
+        check_for_null: type_name("javax/annotation/CheckForNull"),
+        parameters_nonnull: type_name("javax/annotation/ParametersAreNonnullByDefault"),
+        parameters_nullable: type_name("javax/annotation/ParametersAreNullableByDefault"),
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Result,
+    Parameter,
+    Field,
+}
+
+/// The nullability an unannotated declaration takes from its containers.
+#[derive(Clone, Copy, Default)]
+struct Defaults {
+    result: Option<JavaNullability>,
+    parameter: Option<JavaNullability>,
+    field: Option<JavaNullability>,
+}
+
+impl Defaults {
+    fn get_mut(&mut self, position: Position) -> &mut Option<JavaNullability> {
+        match position {
+            Position::Result => &mut self.result,
+            Position::Parameter => &mut self.parameter,
+            Position::Field => &mut self.field,
+        }
+    }
+}
+
+impl JvmLibraries {
+    /// `class` with the nickname and default qualifiers written into its members' nullability. A
+    /// Kotlin class states its own types and is returned unchanged.
+    pub(super) fn java_qualified_class(&self, class: Arc<ClassInfo>) -> Arc<ClassInfo> {
+        if class.meta.is_present() {
+            return class;
+        }
+        let name = class.this_class;
+        if let Some(qualified) = self.qualified_java_classes.0.borrow().get(&name) {
+            return qualified.clone();
+        }
+        let qualified = self.qualify_java_class(&class).map_or(class, Arc::new);
+        self.qualified_java_classes
+            .0
+            .borrow_mut()
+            .insert(name, qualified.clone());
+        qualified
+    }
+
+    fn qualify_java_class(&self, class: &ClassInfo) -> Option<ClassInfo> {
+        let containers = self.class_defaults(class);
+        let fields: Vec<Option<JavaNullability>> = class
+            .fields
+            .iter()
+            .map(|field| self.field_qualifier(field, containers))
+            .collect();
+        let methods: Vec<_> = class
+            .methods
+            .iter()
+            .map(|method| self.method_qualifiers(method, containers))
+            .collect();
+        let unchanged = class
+            .fields
+            .iter()
+            .zip(&fields)
+            .all(|(field, stated)| field.nullability == *stated)
+            && class
+                .methods
+                .iter()
+                .zip(&methods)
+                .all(|(method, (result, parameters))| {
+                    method.return_nullability == *result
+                        && method.parameter_nullability == *parameters
+                });
+        if unchanged {
+            return None;
+        }
+        let mut qualified = class.clone();
+        for (field, stated) in qualified.fields.iter_mut().zip(fields) {
+            field.nullability = stated;
+        }
+        for (method, (result, parameters)) in qualified.methods.iter_mut().zip(methods) {
+            method.return_nullability = result;
+            method.parameter_nullability = parameters;
+        }
+        Some(qualified)
+    }
+
+    fn field_qualifier(&self, field: &FieldSig, containers: Defaults) -> Option<JavaNullability> {
+        field
+            .nullability
+            .or_else(|| self.declared_nickname(&field.annotations))
+            .or(containers.field)
+    }
+
+    /// The result and parameter qualifiers of `method`.
+    fn method_qualifiers(
+        &self,
+        method: &MethodSig,
+        containers: Defaults,
+    ) -> (Option<JavaNullability>, Vec<Option<JavaNullability>>) {
+        let defaults = self.merged_defaults(containers, method.annotations.iter().copied());
+        let result = method
+            .return_nullability
+            .or_else(|| self.declared_nickname(&method.annotations))
+            .or(defaults.result);
+        let arity = crate::jvm::names::parse_method_descriptor(&method.descriptor)
+            .map_or(0, |(parameters, _)| parameters.len());
+        let parameters = (0..arity.max(method.parameter_nullability.len()))
+            .map(|index| {
+                method
+                    .parameter_nullability
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or_else(|| {
+                        method
+                            .parameter_annotations
+                            .get(index)
+                            .and_then(|annotations| self.declared_nickname(annotations))
+                    })
+                    .or(defaults.parameter)
+            })
+            .collect::<Vec<_>>();
+        // A list that states nothing stays as it was read.
+        let parameters = if parameters.iter().all(Option::is_none) {
+            method.parameter_nullability.clone()
+        } else {
+            parameters
+        };
+        (result, parameters)
+    }
+
+    /// The defaults in force inside `class`: its package's, then each enclosing class's from the
+    /// outermost in, then its own.
+    fn class_defaults(&self, class: &ClassInfo) -> Defaults {
+        let mut chain: Vec<Arc<ClassInfo>> = Vec::new();
+        let mut current = class;
+        while let Some(outer) = current
+            .inner_class_self()
+            .and_then(|entry| entry.outer.as_deref())
+            .map(type_name)
+            .filter(|&outer| outer != current.this_class)
+            .and_then(|outer| self.cp.find_name(outer))
+        {
+            chain.push(outer);
+            current = chain.last().expect("just pushed");
+        }
+        let mut defaults = Defaults::default();
+        if let Some(package) = self.cp.java_package_info(class.declaring_package()) {
+            defaults = self.merged_defaults(defaults, identities(&package.annotations));
+        }
+        for outer in chain.iter().rev() {
+            defaults = self.merged_defaults(defaults, identities(&outer.annotations));
+        }
+        self.merged_defaults(defaults, identities(&class.annotations))
+    }
+
+    /// `outer` overridden by the defaults one container's `annotations` declare. Two that disagree
+    /// about a position state nothing for it.
+    fn merged_defaults(
+        &self,
+        mut outer: Defaults,
+        annotations: impl Iterator<Item = TypeName>,
+    ) -> Defaults {
+        let mut stated: Vec<(Position, JavaNullability)> = Vec::new();
+        for annotation in annotations {
+            if let Some((nullability, positions)) = self.declared_default(annotation) {
+                stated.extend(
+                    positions
+                        .into_iter()
+                        .map(|position| (position, nullability)),
+                );
+            }
+        }
+        for position in [Position::Result, Position::Parameter, Position::Field] {
+            let mut values = stated
+                .iter()
+                .filter(|(other, _)| *other == position)
+                .map(|&(_, nullability)| nullability);
+            if let Some(first) = values.next() {
+                if values.all(|other| other == first) {
+                    *outer.get_mut(position) = Some(first);
+                }
+            }
+        }
+        outer
+    }
+
+    /// The default `annotation` declares for its container, if it applies at `strict`.
+    fn declared_default(&self, annotation: TypeName) -> Option<(JavaNullability, Vec<Position>)> {
+        let names = names();
+        let built_in = if annotation == names.parameters_nonnull {
+            Some(JavaNullability::NotNull)
+        } else if annotation == names.parameters_nullable {
+            Some(JavaNullability::Nullable)
+        } else {
+            None
+        };
+        if let Some(nullability) = built_in {
+            let class = self.cp.find_name(annotation);
+            return (self.report_level(annotation, class.as_deref()) == ReportLevel::Strict)
+                .then(|| (nullability, vec![Position::Parameter]));
+        }
+        let class = self.cp.find_name(annotation)?;
+        let applicability = class
+            .annotations
+            .iter()
+            .find(|meta| meta.annotation == names.default)?;
+        let (qualifier, nullability) = class
+            .annotations
+            .iter()
+            .find_map(|meta| self.type_qualifier(meta, NICKNAME_DEPTH))?;
+        let level = self
+            .stated_level(annotation, Some(&class))
+            .unwrap_or_else(|| {
+                let qualifier_class = self.cp.find_name(qualifier);
+                self.report_level(qualifier, qualifier_class.as_deref())
+            });
+        if level != ReportLevel::Strict {
+            return None;
+        }
+        Some((nullability, positions(applicability)))
+    }
+
+    /// The nullability the first nickname among `annotations` states at `strict`.
+    fn declared_nickname(&self, annotations: &[TypeName]) -> Option<JavaNullability> {
+        annotations.iter().find_map(|&annotation| {
+            let class = self.cp.find_name(annotation)?;
+            if !is_nickname(&class)
+                || self.report_level(annotation, Some(&class)) != ReportLevel::Strict
+            {
+                return None;
+            }
+            class
+                .annotations
+                .iter()
+                .find_map(|meta| self.type_qualifier(meta, NICKNAME_DEPTH))
+                .map(|(_, nullability)| nullability)
+        })
+    }
+
+    /// The JSR-305 qualifier `meta` is or nicknames, with the nullability it states.
+    fn type_qualifier(
+        &self,
+        meta: &ResolvedAnnotation,
+        depth: u8,
+    ) -> Option<(TypeName, JavaNullability)> {
+        let names = names();
+        if meta.annotation == names.nonnull || meta.annotation == names.check_for_null {
+            let when = meta
+                .arguments
+                .iter()
+                .find_map(|(element, value)| match value {
+                    AnnotationValue::Enum(_, constant) if element == "when" => {
+                        Some(constant.as_str())
+                    }
+                    _ => None,
+                });
+            return nullability_qualifier(meta.annotation, when)
+                .map(|qualifier| (meta.annotation, qualifier.nullability));
+        }
+        let depth = depth.checked_sub(1)?;
+        let class = self.cp.find_name(meta.annotation)?;
+        if !is_nickname(&class) {
+            return None;
+        }
+        class
+            .annotations
+            .iter()
+            .find_map(|meta| self.type_qualifier(meta, depth))
+    }
+
+    fn report_level(&self, annotation: TypeName, class: Option<&ClassInfo>) -> ReportLevel {
+        self.stated_level(annotation, class)
+            .unwrap_or_else(|| self.jsr305.global())
+    }
+
+    /// The level stated for `annotation` itself, by the command line or by `@UnderMigration`.
+    fn stated_level(&self, annotation: TypeName, class: Option<&ClassInfo>) -> Option<ReportLevel> {
+        if let Some(level) = self.jsr305.stated(annotation) {
+            return Some(level);
+        }
+        let status = class?
+            .annotations
+            .iter()
+            .find(|meta| meta.annotation == names().under_migration)?
+            .arguments
+            .iter()
+            .find_map(|(_, value)| match value {
+                AnnotationValue::Enum(_, constant) => Some(constant.as_str()),
+                _ => None,
+            })?;
+        let declared = match status {
+            "STRICT" => ReportLevel::Strict,
+            "WARN" => ReportLevel::Warn,
+            "IGNORE" => ReportLevel::Ignore,
+            _ => return None,
+        };
+        Some(self.jsr305.migration().unwrap_or(declared))
+    }
+}
+
+fn identities(annotations: &[ResolvedAnnotation]) -> impl Iterator<Item = TypeName> + '_ {
+    annotations.iter().map(|annotation| annotation.annotation)
+}
+
+fn is_nickname(class: &ClassInfo) -> bool {
+    identities(&class.annotations).any(|annotation| annotation == names().nickname)
+}
+
+/// The positions a `@TypeQualifierDefault`'s `ElementType`s name. A `TYPE_USE` default covers
+/// every one of them.
+fn positions(applicability: &ResolvedAnnotation) -> Vec<Position> {
+    let mut positions = Vec::new();
+    for (_, value) in &applicability.arguments {
+        let elements = match value {
+            AnnotationValue::Array(elements) => elements.as_slice(),
+            single => std::slice::from_ref(single),
+        };
+        for element in elements {
+            let AnnotationValue::Enum(_, constant) = element else {
+                continue;
+            };
+            match constant.as_str() {
+                "METHOD" => positions.push(Position::Result),
+                "PARAMETER" => positions.push(Position::Parameter),
+                "FIELD" => positions.push(Position::Field),
+                "TYPE_USE" => {
+                    positions.extend([Position::Result, Position::Parameter, Position::Field])
+                }
+                _ => {}
+            }
+        }
+    }
+    positions
+}

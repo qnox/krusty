@@ -153,6 +153,7 @@ impl BodyLowering<'_> {
                     IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
                         .with_erased(plan.erased)
                         .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                        .with_upcast(plan.statically_satisfied)
                         .with_narrowed_operand(plan.narrowed_operand)
                         .with_parameter_names(
                             plan.parameter_names

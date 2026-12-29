@@ -348,7 +348,9 @@ impl MachineStorage for ContinuationFields {
         };
         let source_declaration = if ir.suspend_calls.contains_key(&call) {
             match ir.expr(call) {
-                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::External { .. }) => {
+                IrExpr::Call { callee, .. }
+                    if matches!(&**callee, Callee::External { .. } | Callee::Super { .. }) =>
+                {
                     Some((**callee).clone())
                 }
                 _ => None,
@@ -377,7 +379,9 @@ impl MachineStorage for ContinuationFields {
                 match &mut **callee {
                     Callee::Local { function, .. } | Callee::ClassStatic { function, .. }
                         if self.suspend_functions.contains(function) => {}
-                    Callee::External { params, ret, .. } => {
+                    // A `super.f()` call of a suspend member takes the continuation like any other
+                    // call of a declaration outside the current module's suspend set.
+                    Callee::External { params, ret, .. } | Callee::Super { params, ret, .. } => {
                         params.push(continuation_ty);
                         *ret = any;
                     }
@@ -395,7 +399,13 @@ impl MachineStorage for ContinuationFields {
                         params.push(continuation_ty);
                         *ret = any;
                     }
-                    _ => return Err(ReentryDecline::unsupported_call_shape()),
+                    other => {
+                        crate::trace_compiler!(
+                            "suspend",
+                            "suspension {call} calls an unsupported callee: {other:?}"
+                        );
+                        return Err(ReentryDecline::unsupported_call_shape());
+                    }
                 }
                 args.push(completion);
                 copied

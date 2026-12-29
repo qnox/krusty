@@ -435,7 +435,6 @@ pub(super) fn site(ir: &IrFile, fid: FunId) -> Option<Site> {
     let inline_declaration = (reachable_lambdas(ir, fid, true).len() > 1)
         .then(|| inline_scope::InlineScopes::new(ir).inline_scope(ir, fid))
         .flatten()
-        .filter(|scope| !scope.foreign)
         .map(|scope| scope.node);
     site_in_roots(ir, fid, true, inline_declaration, None).filter(|site| {
         matches!(

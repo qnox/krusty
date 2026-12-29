@@ -675,6 +675,39 @@ pub enum ExternalDeclarationOrder {
     Klib(KlibDependencyCallable),
     /// The compiler-owned `invoke` of a language function classifier, by that classifier.
     LanguageInvoke(TypeName),
+    /// A declaration of a provider that numbers its identities once per compilation, in an order
+    /// that compilation alone determines. Only a provider with no shared numbering answers this.
+    ProviderLocal(u32),
+}
+
+impl ExternalDeclarationOrder {
+    /// The position of the declaration `identity` names, from what its realization publishes.
+    pub fn of(
+        identity: crate::fir::ExternalCallableId,
+        dependency_callable: Option<&KlibDependencyCallable>,
+        semantic_role: Option<crate::types::SemanticCallRole>,
+        declaration_owner: Option<SemanticCallableOwner>,
+        has_declaration_signature: bool,
+    ) -> Self {
+        if let Some(dependency) = dependency_callable {
+            return Self::Klib(dependency.clone());
+        }
+        match (semantic_role, declaration_owner) {
+            (
+                Some(crate::types::SemanticCallRole::KotlinFunctionInvoke),
+                Some(SemanticCallableOwner::Classifier(owner)),
+            ) if !has_declaration_signature => Self::LanguageInvoke(owner),
+            _ => Self::ProviderLocal(identity.raw()),
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Klib(_) => 0,
+            Self::LanguageInvoke(_) => 1,
+            Self::ProviderLocal(_) => 2,
+        }
+    }
 }
 
 impl Ord for ExternalDeclarationOrder {
@@ -682,8 +715,8 @@ impl Ord for ExternalDeclarationOrder {
         match (self, other) {
             (Self::Klib(left), Self::Klib(right)) => left.cmp(right),
             (Self::LanguageInvoke(left), Self::LanguageInvoke(right)) => left.path_cmp(*right),
-            (Self::Klib(_), Self::LanguageInvoke(_)) => std::cmp::Ordering::Less,
-            (Self::LanguageInvoke(_), Self::Klib(_)) => std::cmp::Ordering::Greater,
+            (Self::ProviderLocal(left), Self::ProviderLocal(right)) => left.cmp(right),
+            _ => self.rank().cmp(&other.rank()),
         }
     }
 }
@@ -695,22 +728,18 @@ impl PartialOrd for ExternalDeclarationOrder {
 }
 
 impl ExternalCallableRealization {
-    /// This declaration's order among external declarations, or `None` for a provider whose
-    /// identities are numbered once per compilation and so already follow its own deterministic
-    /// order.
-    pub fn declaration_order(&self) -> Option<ExternalDeclarationOrder> {
-        if let Some(dependency) = &self.dependency_callable {
-            return Some(ExternalDeclarationOrder::Klib(dependency.clone()));
-        }
-        match (self.callable.semantic_role, self.declaration_owner) {
-            (
-                Some(crate::types::SemanticCallRole::KotlinFunctionInvoke),
-                Some(SemanticCallableOwner::Classifier(owner)),
-            ) if self.declaration_signature.is_none() => {
-                Some(ExternalDeclarationOrder::LanguageInvoke(owner))
-            }
-            _ => None,
-        }
+    /// The position of the declaration `identity` names among external declarations.
+    pub fn declaration_order(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+    ) -> ExternalDeclarationOrder {
+        ExternalDeclarationOrder::of(
+            identity,
+            self.dependency_callable.as_ref(),
+            self.callable.semantic_role,
+            self.declaration_owner,
+            self.declaration_signature.is_some(),
+        )
     }
 }
 

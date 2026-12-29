@@ -832,13 +832,13 @@ impl Checker<'_> {
     pub(super) fn commit_resolved_member_generic_call(
         &mut self,
         call: ExprId,
-        selected: &crate::symbol_resolver::ResolvedMember,
+        selected: &mut crate::symbol_resolver::ResolvedMember,
         parameter_indices: &[usize],
         call_sig: &CallSig,
         explicit_type_args: &[Ty],
         mut ret: Ty,
     ) -> Ty {
-        let Some(signature) = selected.member.generic_sig.as_ref() else {
+        let Some(signature) = selected.member.generic_sig.clone() else {
             if explicit_type_args.is_empty() {
                 self.clear_selected_generic_call(call);
             } else {
@@ -859,16 +859,37 @@ impl Checker<'_> {
         // The declared bounds are constraints of the same system as the parameter types: a formal
         // reachable only through another formal's bound (`E : Id<T>` binds `T` once `E` is
         // `Holder<String>`) is fixed together with it, in one solve.
+        // A postponed function-typed argument is rechecked against the selected parameter, so its
+        // checked type carries the lambda body's result (`{ it + 1 }` is `(Int) -> Int`) where the
+        // declared parameter still names the unsolved result formal (`(T1) -> T2`).
+        // A checked type naming the callee's own unsolved formals is not evidence; one naming the
+        // caller's type parameters (`{ x }` inside `fun <X> pass(x: X)`) is.
+        let checked_function_arguments = self
+            .resolved_call_arg_slots
+            .get(&call)
+            .into_iter()
+            .flat_map(|commitment| commitment.argument_bindings.iter())
+            .filter_map(|binding| {
+                let &parameter = parameter_indices.get(binding.parameter)?;
+                let checked = self.expr_types[binding.argument.0 as usize];
+                (checked.non_null().is_fun()
+                    && !checked.mentions_pending()
+                    && !ty_mentions_param(checked, &signature.formals)
+                    && checked != Ty::Error)
+                    .then_some((parameter, checked, true))
+            })
+            .collect::<Vec<_>>();
         let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
             &source,
-            signature,
+            &signature,
             selected
                 .member
                 .params
                 .iter()
                 .copied()
                 .enumerate()
-                .map(|(parameter, actual)| (parameter, actual, true)),
+                .map(|(parameter, actual)| (parameter, actual, true))
+                .chain(checked_function_arguments.iter().copied()),
             None,
         );
         for (formal, actual) in inferred {
@@ -882,12 +903,47 @@ impl Checker<'_> {
                 &mut bindings,
             );
         }
-        let lower_inputs = self.selected_argument_lower_inputs(call, signature, parameter_indices);
+        // The selection's own result decides the formals it fixes (`Box<T1>` for a lambda that
+        // returns its parameter, `T2 := T1`), read through the bindings the arguments solved
+        // (`T1 := X`): an unconstrained formal would otherwise default to its bound.
+        // Only a result expressed through the callee's own formals qualifies: an open type
+        // variable of some other call (`null ?: Mono.empty()`) stays uninferred.
+        if ret != Ty::Error && !ret.mentions_pending() && ty_mentions_param(ret, &signature.formals)
+        {
+            let mut from_result = crate::symbol_resolver::GSigBinds::default();
+            crate::symbol_resolver::unify_ty_from_symbols(
+                &source,
+                signature.ret,
+                ret,
+                &mut from_result,
+            );
+            let solved = bindings.clone();
+            for (formal, actual) in from_result.iter() {
+                let carried = crate::types::ty_subst_keep_unbound_closed(*actual, &solved);
+                if !ty_mentions_param(carried, &[*formal]) {
+                    bindings.insert(*formal, carried);
+                }
+            }
+        }
+        // The result still names a formal the checked function arguments just solved.
+        if ret != Ty::Error && ty_mentions_param(ret, &signature.formals) {
+            ret = crate::types::ty_subst_keep_unbound_closed(ret, &bindings);
+        }
+        // The checked parameters of the selected call carry the same solution, so the emitted
+        // dependency callable is instantiated at exactly the types the call was checked with.
+        for &(parameter, _, _) in &checked_function_arguments {
+            if let Some(declared) = selected.member.params.get_mut(parameter) {
+                if ty_mentions_param(*declared, &signature.formals) {
+                    *declared = crate::types::ty_subst_keep_unbound_closed(*declared, &bindings);
+                }
+            }
+        }
+        let lower_inputs = self.selected_argument_lower_inputs(call, &signature, parameter_indices);
         let mut intersection_bindings = self.intersection_bindings_from_lower_inputs(&lower_inputs);
         ret = self.commit_selected_call_intersections(
             call,
             GenericCallCommitment {
-                signature,
+                signature: &signature,
                 explicit_type_args,
                 parameter_indices,
                 call_sig,

@@ -23,6 +23,7 @@ pub mod inline_class;
 pub mod inliner;
 mod java_nullability_qualifiers;
 pub mod java_stub;
+pub mod jsr305;
 pub mod jvm_class_map;
 pub mod jvm_libraries;
 pub mod mapped_builtin_declarations;

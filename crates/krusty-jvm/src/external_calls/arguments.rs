@@ -1,4 +1,5 @@
 use super::{IrExpr, IrFile};
+use crate::default_call_operands::{DefaultCallOperand, DefaultOperandOrigin};
 use krusty::fir::{ExternalCallableId, ExternalPropertyId};
 
 /// Stable selected dependency identity used by realization diagnostics.
@@ -162,4 +163,26 @@ pub(super) fn materialize_constructor_defaults(
         ir, parameters, source, defaults, target,
     )?);
     Ok(arguments)
+}
+
+/// Give each omitted argument's placeholder the zero of the slot the `$default` descriptor has for
+/// it. A value class is declared by its own name but passed as its carrier, so a zero taken from
+/// the declared type would be a `null` in a primitive slot.
+pub(super) fn zero_placeholders_for_descriptor(
+    ir: &mut IrFile,
+    operands: &[DefaultCallOperand],
+    descriptor: &str,
+) -> Option<()> {
+    let (slots, _) = krusty::jvm::names::parse_method_descriptor(descriptor)?;
+    for (operand, slot) in operands.iter().zip(slots) {
+        if operand.origin != DefaultOperandOrigin::Synthesized || operand.is_abi_suffix() {
+            continue;
+        }
+        let slot = krusty::jvm::physical_type::descriptor_operand_ty(slot);
+        if slot.is_jvm_scalar() {
+            ir.exprs[operand.expression as usize] =
+                IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(slot));
+        }
+    }
+    Some(())
 }

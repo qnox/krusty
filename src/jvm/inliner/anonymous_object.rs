@@ -24,6 +24,7 @@ use nested_objects::NestedObjects;
 mod sam_wrapper;
 mod suspend_methods;
 mod type_remapper;
+mod when_mapping;
 
 use super::lambda_expansion::CAPTURED_THIS;
 
@@ -50,6 +51,7 @@ pub use sam_wrapper::copy_sam_wrapper;
 pub use suspend_methods::CallSiteSource;
 use suspend_methods::ContinuationMachine;
 pub(crate) use type_remapper::{MalformedType, TypeRemapper};
+pub use when_mapping::copy_when_mapping;
 
 const GETSTATIC: u8 = 0xb2;
 const INVOKESPECIAL: u8 = 0xb7;

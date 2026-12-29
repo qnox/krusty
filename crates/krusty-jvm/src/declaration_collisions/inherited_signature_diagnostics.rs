@@ -50,6 +50,9 @@ pub(crate) fn clashes(ir: &IrFile, facts: &SlotSignatureFacts<'_>) -> Vec<SlotCl
         let owner = class.fq_name.render().replace(['/', '$'], ".");
         let owner = owner.rsplit('.').next().unwrap_or(&owner).to_owned();
         for family in families {
+            if family.slots.len() < 2 {
+                continue;
+            }
             // A member whose JVM method the backend cannot name has no signature to compare;
             // the signatures of the others still are.
             let slots = family

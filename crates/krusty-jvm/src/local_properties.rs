@@ -2,7 +2,7 @@
 
 use crate::property_realizations::PropertyRealizations;
 use krusty::fir::PropertyId;
-use krusty::ir::{ExprId, IrFile, IrLocalPropertyLayout};
+use krusty::ir::{ExprId, IrExpr, IrFile, IrLocalPropertyLayout};
 use krusty::types::Ty;
 
 pub(super) fn realize(
@@ -38,7 +38,7 @@ pub(super) fn realize(
                 in_suspend_lambda,
             );
         }
-        mark_private_member_extension(ir, &layout, access.operation, access.read);
+        call_private_member_extension(ir, &layout, access.operation, access.read);
     }
     Ok(())
 }
@@ -100,37 +100,46 @@ fn mark_private_cross_class_access(
     if !*private && !private_setter {
         return;
     }
+    let Some(declaration) = ir.classes[*class as usize]
+        .properties
+        .get_mut(*property as usize)
+    else {
+        return;
+    };
+    // A declared accessor is a private method like any other: the cross-owner walk decides whether
+    // this operation reaches it from another class, or from an inline body other classes copy.
+    let accessor = if read {
+        declaration.getter
+    } else {
+        declaration.setter
+    };
+    if let Some(function) = accessor {
+        ir.jvm_member_targets.insert(operation, function);
+    }
     let declaring = ir.classes[*class as usize].fq_name;
     if !in_suspend_lambda && ir.expression_owners.get(&operation).copied() == Some(declaring) {
         return;
     }
-    if let Some(declaration) = ir.classes[*class as usize]
-        .properties
-        .get_mut(*property as usize)
-    {
-        declaration.needs_access_bridge = true;
-        let accessor = if read {
-            declaration.getter
-        } else {
-            declaration.setter
-        };
-        if let Some(function) = accessor {
-            ir.jvm_member_targets.insert(operation, function);
-        }
-    }
+    ir.classes[*class as usize].properties[*property as usize].needs_access_bridge = true;
 }
 
-/// A private member-extension accessor is an instance method of the declaring class. Another class
-/// reaches it through `access$<name>`, the same bridge an ordinary private member uses. The
-/// cross-owner walk bridges the function only when a different class calls it, so a call inside
-/// the declaring class stays direct.
-fn mark_private_member_extension(
+/// A private member-extension accessor is an instance method of the declaring class that nothing
+/// overrides, so its access is a call of that exact method. The method is on the node, which a copy
+/// of the body keeps: the cross-owner walk bridges it through `access$<name>`, the same bridge an
+/// ordinary private member uses, wherever the call ends up outside the declaring class.
+fn call_private_member_extension(
     ir: &mut IrFile,
     layout: &IrLocalPropertyLayout,
     operation: ExprId,
     read: bool,
 ) {
-    let IrLocalPropertyLayout::MemberExtension { getter, setter, .. } = layout else {
+    let IrLocalPropertyLayout::MemberExtension {
+        owner,
+        getter,
+        setter,
+        ..
+    } = layout
+    else {
         return;
     };
     let function = if read { Some(*getter) } else { *setter };
@@ -138,5 +147,27 @@ fn mark_private_member_extension(
     else {
         return;
     };
-    ir.jvm_member_targets.insert(operation, function);
+    let class = ir
+        .class_id_by_name(*owner)
+        .expect("a private member extension's class is in this file");
+    let index = ir.classes[class as usize]
+        .methods
+        .iter()
+        .position(|&method| method == function)
+        .expect("a private member-extension accessor is a method of its class");
+    let IrExpr::Call {
+        dispatch_receiver: Some(receiver),
+        args,
+        ..
+    } = ir.expr(operation)
+    else {
+        unreachable!("a member-extension access is realized as a dispatched call");
+    };
+    ir.exprs[operation as usize] = IrExpr::MethodCall {
+        class,
+        index: index as u32,
+        receiver: *receiver,
+        args: args.iter().copied().map(Some).collect(),
+        type_arguments: Box::default(),
+    };
 }

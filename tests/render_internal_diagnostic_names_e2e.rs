@@ -838,6 +838,40 @@ val r = ::p
                 "val p: String",
             ],
         },
+        // Two extension properties that import equally: kotlinc reports the ambiguity on the name
+        // and lists every candidate, for a read and for a write.
+        Case {
+            file: "ExtensionPropertyAmbiguity.kt",
+            source: "\
+import A.q
+import B.q
+import A.w
+import B.w
+object A {
+    val String.q: Int get() = 1
+    var String.w: Int
+        get() = 1
+        set(v) {}
+}
+object B {
+    val String.q: Int get() = 2
+    var String.w: Int
+        get() = 2
+        set(v) {}
+}
+fun f(s: String): Int = s.q
+fun g(s: String) { s.w = 1 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "ExtensionPropertyAmbiguity.kt:17:27: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val String.q: Int",
+                "val String.q: Int",
+                "ExtensionPropertyAmbiguity.kt:18:22: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "var String.w: Int",
+                "var String.w: Int",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {

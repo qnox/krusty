@@ -57,6 +57,8 @@ Options:
         reproducing them (krusty's own)
     -Xjvm-platform-behavior[=<quirk>,...] -> behave as kotlinc on the JVM where kotlinc-native
         differs from it, or only in the quirks named (krusty's own)
+    -Xkotlinc-native-runtime[=<quirk>,...] -> reproduce the details of kotlinc-native's runtime
+        that krusty's faster runtime leaves out, or only the ones named (krusty's own)
     -help, -h -> usage info
 The language settings, -opt-in, -Xmulti-platform, the -Xfragments structure and the compiler
 plugin options are read as kotlinc reads them.
@@ -411,6 +413,13 @@ mod tests {
              -target linux_x64 a.kt",
         );
         assert!(named.fixes(Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument));
+        assert_eq!(
+            fixes("-Xkotlinc-native-runtime -target linux_x64 a.kt"),
+            QuirkFixes::all(QuirkKind::NativeRuntime)
+        );
+        let reproduced =
+            fixes("-Xkotlinc-native-runtime=SingleElementListIsArrayList -target linux_x64 a.kt");
+        assert!(reproduced.reproduces(Quirk::SingleElementListIsArrayList));
         let Err(error) = parse(&arguments(
             "-Xfix-kotlinc-defects=true -target linux_x64 a.kt",
         )) else {

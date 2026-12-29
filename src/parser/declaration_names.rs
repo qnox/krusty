@@ -14,8 +14,8 @@ impl Parser<'_> {
             let n = self.text().to_string();
             if n.bytes().all(|byte| byte == b'_') && !self.escaped_ident() {
                 self.file
-                    .unescaped_underscore_declarations
-                    .insert(self.declaration_name_span.lo);
+                    .unescaped_underscore_names
+                    .record_declaration(self.declaration_name_span.lo);
             }
             self.bump();
             n

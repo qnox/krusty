@@ -333,7 +333,7 @@ impl Checker<'_> {
                                 declared.non_null().kind()
                             {
                                 let intersection = self
-                                    .expr_access_path(args[argument])
+                                    .flow_read_path(args[argument])
                                     .map(|path| self.lookup_intersection_narrowing(scope, &path))
                                     .unwrap_or_default();
                                 if intersection.len() > 1 {

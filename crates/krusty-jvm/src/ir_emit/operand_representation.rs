@@ -150,6 +150,7 @@ impl Emitter<'_> {
                     | ErasedResult::CopiedSuspension { .. }
                     | ErasedResult::SharedCell { .. }
                     | ErasedResult::SharedCellAssertion
+                    | ErasedResult::OverriddenCall { .. }
             )
         ) || matches!(
             self.erased_reference_result(expression),
@@ -159,7 +160,7 @@ impl Emitter<'_> {
         ) || matches!(
             self.erased_reference_result(expression),
             Some(ErasedResult::BlockValue {
-                inner: ErasedBlockValue::Invocation,
+                inner: ErasedBlockValue::Invocation | ErasedBlockValue::OverriddenCall { .. },
                 ..
             })
         ) || matches!(
@@ -997,7 +998,13 @@ impl Emitter<'_> {
         match self.reference_coercion(source, target) {
             ReferenceCoercion::Unchanged => {}
             ReferenceCoercion::Cast(internal) => {
-                let class = self.cw.class_ref(&internal);
+                // kotlinc's `StackValue.coerce` boxes the target as an ASM type without its type
+                // mapper, so a nested class only this cast names gets no `InnerClasses` row.
+                let class = if self.inline_only_operand_cast {
+                    self.cw.type_operand_class_ref(&internal)
+                } else {
+                    self.cw.class_ref(&internal)
+                };
                 code.checkcast(class);
             }
             ReferenceCoercion::Carried => self.narrow_on_stack(source, target, code),

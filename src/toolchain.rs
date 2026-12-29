@@ -890,11 +890,7 @@ fn classpath_jars_uncached(src: &str) -> Vec<PathBuf> {
     }
     if extra.coroutines {
         // Coroutines aren't in the dist; fetch the runtime jar from Maven.
-        if let Some(j) = ensure_maven(
-            "org.jetbrains.kotlinx",
-            "kotlinx-coroutines-core-jvm",
-            "1.9.0",
-        ) {
+        if let Ok(j) = coroutines_maven_jar_or_reason() {
             jars.push(j);
         }
     }
@@ -1018,13 +1014,19 @@ pub fn atomicfu_klib(
 
 /// Locate the coroutines runtime jar used by classpath suspend tests.
 pub fn coroutines_jar() -> Option<PathBuf> {
-    dist_jar("kotlinx-coroutines-core-jvm.jar").or_else(|| {
-        ensure_maven(
-            "org.jetbrains.kotlinx",
-            "kotlinx-coroutines-core-jvm",
-            "1.9.0",
-        )
-    })
+    dist_jar("kotlinx-coroutines-core-jvm.jar").or_else(|| coroutines_maven_jar_or_reason().ok())
+}
+
+/// The coroutines runtime jar from Maven Central, whatever the distribution ships: the one a
+/// `WITH_COROUTINES` classpath names. The `Err` is the URL and status or deadline of the failed
+/// download.
+pub fn coroutines_maven_jar_or_reason() -> Result<PathBuf, String> {
+    fetch_maven_artifact_or_reason(
+        "org.jetbrains.kotlinx",
+        "kotlinx-coroutines-core-jvm",
+        "1.9.0",
+        "jar",
+    )
 }
 
 /// The JDK `lib/modules` jimage (the bootclasspath the front-end resolves `java.*` against). Explicit
@@ -1098,6 +1100,38 @@ fn find_exact_jar(dir: &std::path::Path, expected: &str, depth: usize) -> Option
 
 #[cfg(test)]
 mod tests {
+    /// The downloads the lib tests read without provisioning them themselves, resolved by the code
+    /// they call, so `scripts/smoke-provision.sh` primes exactly what they need. It is ignored in
+    /// an ordinary run and silent when every artifact is cached; each failure is one
+    /// `environment: could not download <artifact> (<reason>)` line of the panic message.
+    #[test]
+    #[ignore = "downloads the artifacts the lib tests need; run by scripts/smoke-provision.sh"]
+    fn provision_lib_test_downloads() {
+        use crate::compilation_target::CompilationTarget;
+
+        let mut failures = Vec::new();
+        if let Err(reason) = coroutines_maven_jar_or_reason() {
+            failures.push(("kotlinx-coroutines-core-jvm".to_string(), reason));
+        }
+        for target in [
+            CompilationTarget::Js,
+            CompilationTarget::WasmJs,
+            CompilationTarget::WasmWasi,
+            CompilationTarget::Native,
+        ] {
+            if let Err(reason) = kotlin_stdlib_klib_or_reason(target) {
+                failures.push((format!("the {target:?} stdlib KLIB"), reason));
+            }
+        }
+        let report: Vec<String> = failures
+            .iter()
+            .map(|(artifact, reason)| {
+                format!("environment: could not download {artifact} ({reason})")
+            })
+            .collect();
+        assert!(report.is_empty(), "\n{}", report.join("\n"));
+    }
+
     #[test]
     fn the_jvm_has_no_stdlib_klib_and_says_so() {
         use crate::compilation_target::CompilationTarget;

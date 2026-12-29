@@ -93,7 +93,7 @@ fn normalized_function(
 ) -> FunctionInfo {
     let mut function = published_function(
         &libraries.inventory,
-        &libraries.identities,
+        &libraries.per.identities,
         loaded,
         placement,
         enclosing,
@@ -122,7 +122,7 @@ fn normalized_property(
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> PropertyInfo {
-    published_property(&libraries.identities, loaded, placement, enclosing)
+    published_property(&libraries.per.identities, loaded, placement, enclosing)
 }
 
 fn record_callable(
@@ -254,7 +254,7 @@ pub(super) fn implementation_inventory(
         for constructor in &loaded.constructors {
             let normalized = super::super::classifier_records::published_constructor(
                 &libraries.inventory,
-                &libraries.identities,
+                &libraries.per.identities,
                 classifier,
                 loaded,
                 constructor,
@@ -276,7 +276,7 @@ pub(super) fn implementation_inventory(
             record_property(&mut facts, libraries, property, associated, enclosing);
         }
         for (_, normalized) in super::super::classifier_records::enum_class_members(
-            &libraries.identities,
+            &libraries.per.identities,
             classifier,
             loaded,
         ) {

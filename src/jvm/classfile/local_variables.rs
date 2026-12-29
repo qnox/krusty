@@ -88,6 +88,42 @@ impl CodeBuilder {
         }
     }
 
+    /// Repeat the inline-frame locals that ended in `ends` over the `length` bytes starting at
+    /// `start`: a result stored ahead of that range (the frame's own `Unit` object) is then what
+    /// the repeated local initializes, so the optimizer keeps its store. Both ranges are empty
+    /// once the `nop`s go, and leave the table.
+    pub fn repeat_inline_frame_locals(
+        &mut self,
+        ends: std::ops::RangeInclusive<u16>,
+        start: u16,
+        length: u16,
+    ) {
+        let mut repeated = Vec::new();
+        for (entry, placement) in self
+            .local_entries
+            .iter()
+            .zip(self.local_entry_placements.iter())
+        {
+            let inline_frame = matches!(
+                placement,
+                LocalEntryPlacement::FrameLocal(..) | LocalEntryPlacement::FrameMarker(_)
+            );
+            let Some(old) = entry.1 else {
+                continue;
+            };
+            if inline_frame && ends.contains(&entry.0.saturating_add(old)) {
+                let mut copy = entry.clone();
+                copy.0 = start;
+                copy.1 = Some(length);
+                repeated.push((copy, *placement));
+            }
+        }
+        for (entry, placement) in repeated {
+            self.local_entries.push(entry);
+            self.local_entry_placements.push(placement);
+        }
+    }
+
     pub fn add_inline_frame_local(
         &mut self,
         frame: u64,

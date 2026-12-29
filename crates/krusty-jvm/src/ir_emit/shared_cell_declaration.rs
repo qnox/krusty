@@ -321,7 +321,14 @@ impl Emitter<'_> {
             None => nothing_declaration_debug_type(self.ir, declaration).unwrap_or(ty),
         };
         let descriptor = local_variable_desc(debug_ty);
-        self.cw.declare_local_type(&descriptor);
+        if matches!(
+            provenance,
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. })
+        ) {
+            self.cw.declare_inline_lambda_parameter_type(&descriptor);
+        } else {
+            self.cw.declare_local_type(&descriptor);
+        }
         let local = super::block_scope::OpenLocal {
             depth: self.block_depth,
             slot,
