@@ -36,6 +36,10 @@ fun literal(c: UInt, d: ULong): Boolean = c.equals(1u) && d.equals(1uL) && !c.eq
 
 fun nothing(a: Count, c: UInt, n: Name): Boolean = a.equals(null) || c.equals(null) || n.equals(null)
 
+fun boxedByType(n: Name?, a: Any, count: () -> Count, counts: List<Count>): Boolean =
+    (a as Count).equals(n) || n?.equals(count()) == true ||
+        count().equals(n) || counts[0].equals(n)
+
 fun box(): String {
     val one = Count(1)
     val name = Name("a")
@@ -49,5 +53,7 @@ fun box(): String {
     if (nullableReceiver(null, one, null, 1u, null, name) != null) return "null receiver"
     if (!literal(1u, 1uL)) return "unsigned literal"
     if (nothing(one, 1u, name)) return "null literal"
+    if (boxedByType(null, one, { one }, listOf(one))) return "boxed by type"
+    if (boxedByType(name, one, { one }, listOf(one))) return "boxed by type against a name"
     return "OK"
 }
