@@ -330,11 +330,16 @@ pub(super) fn frontend_is_polymorphic_base(
 /// The `KClass` literal (`<classifier>::class`) a runtime serializer is constructed with. The
 /// target chooses the class-token representation.
 pub(super) fn kclass_literal(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    ir.add_expr(IrExpr::KClassLiteral {
+    let literal = ir.add_expr(IrExpr::KClassLiteral {
         classifier: Some(Ty::obj_name(classifier)),
         value: None,
         type_argument: false,
-    })
+    });
+    ir.set_logical_type(
+        literal,
+        Ty::obj_args("kotlin/reflect/KClass", &[Ty::obj_name(classifier)]),
+    );
+    literal
 }
 
 /// `new PolymorphicSerializer(<classifier>::class, <annotations>)`.

@@ -1965,6 +1965,7 @@ mod tests {
                 composable_parameters: Default::default(),
                 synthetic_parameters: Default::default(),
                 target_scheme: None,
+                companion_extension: false,
                 klib_compiled_function_parameters: None,
             },
         };
