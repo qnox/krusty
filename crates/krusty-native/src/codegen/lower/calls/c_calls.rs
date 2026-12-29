@@ -464,8 +464,8 @@ impl BodyLowering<'_, '_, '_> {
         let result = self.builder.inst_results(call).first().copied();
         let leave = self.func_ref(leave);
         self.builder.ins().call(leave, &[thread]);
-        self.check_pending()?;
         self.window_after(taken)?;
+        self.check_pending()?;
         Ok(result)
     }
 

@@ -1993,128 +1993,140 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
-            let retry = body.retry_point();
-            if let Some(owner) = owner {
-                body.check_failed_class_initialization(owner)?;
-            }
-            if let Some(initializer) = enclosing_enum {
-                let func_ref = body.func_ref(initializer);
-                body.emit_call(func_ref, &[])?;
-            }
-            let slot_address = body.data_address(slot);
-            let slot_address = if per_thread {
-                body.runtime_call("kt_thread_object_slot", &[any()], any(), &[slot_address])?
-                    .ok_or("a per-thread object slot without an address")?
-            } else {
-                slot_address
-            };
-            let own_failure_state =
-                owner.is_none_or(|class| body.class_initialization_failure_flag(class).is_none());
-            let state = body
-                .builder
-                .ins()
-                .load(types::I8, trusted(), slot_address, ACTIVITY_BYTE);
-            if own_failure_state {
-                body.check_failed_initializer(owner.unwrap_or(class), state, FAILED)?;
-            }
-            let current = body
-                .builder
-                .ins()
-                .load(types::I64, trusted(), slot_address, 0);
-            let mut can_construct = body.is_null(current);
-            if activate_owner.is_some() {
-                let idle = body
-                    .builder
-                    .ins()
-                    .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
-                can_construct = body.builder.ins().band(can_construct, idle);
-            }
-            if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
-                can_construct = body.builder.ins().band(can_construct, ready);
-            }
-            let construct = body.builder.create_block();
-            let done = body.builder.create_block();
-            let key = (!per_thread).then_some(slot_address);
-            body.construct_or_settle(can_construct, construct, key, done, retry)?;
-            body.continue_in(construct);
-            if !per_thread {
-                body.run_locked(retry)?;
-            }
-            // Another thread that reads the slot while this initializer runs would see a
-            // half-built object, so no thread hands over the lock until it is done.
-            let mut initialize = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
-                // An owner initializer can reach this getter before the slot is published.
-                // Its recursive read sees the same slot while the outer activation proceeds.
-                if let Some(owner) = activate_owner {
-                    let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
+            let mut built_at = None;
+            body.guarding_initializer(&mut |body, retry| {
+                if let Some(owner) = owner {
+                    body.check_failed_class_initialization(owner)?;
+                }
+                if let Some(initializer) = enclosing_enum {
+                    let func_ref = body.func_ref(initializer);
+                    body.emit_call(func_ref, &[])?;
+                }
+                let slot_address = body.data_address(slot);
+                let slot_address = if per_thread {
+                    body.runtime_call("kt_thread_object_slot", &[any()], any(), &[slot_address])?
+                        .ok_or("a per-thread object slot without an address")?
+                } else {
+                    slot_address
+                };
+                built_at = Some(slot_address);
+                let own_failure_state = owner
+                    .is_none_or(|class| body.class_initialization_failure_flag(class).is_none());
+                let state =
                     body.builder
                         .ins()
-                        .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
-                    let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
-                        let zero = body.builder.ins().iconst(types::I8, 0);
-                        body.builder
-                            .ins()
-                            .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
-                        Ok(())
-                    };
-                    body.undone_on_failure(
-                        &mut |body| {
-                            body.activate_class(owner, |triggers| &triggers.before_companion)
-                        },
-                        &mut |body| {
-                            clear(body)?;
-                            body.record_class_initialization_failure(owner)
-                        },
-                    )?;
-                    clear(body)?;
+                        .load(types::I8, trusted(), slot_address, ACTIVITY_BYTE);
+                if own_failure_state {
+                    body.check_failed_initializer(owner.unwrap_or(class), state, FAILED)?;
                 }
-                if !per_thread {
-                    body.runtime_call(
-                        "kt_gc_add_global_root",
-                        &[any()],
-                        Ty::Unit,
-                        &[slot_address],
-                    )?;
-                }
-                let instance = body.allocate(descriptor, size)?;
-                body.builder
+                let current = body
+                    .builder
                     .ins()
-                    .store(trusted(), instance, slot_address, 0);
-                let func_ref = body.func_ref(constructor);
-                body.undone_on_failure(
-                    &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                    &mut |body| {
-                        let null = body.builder.ins().iconst(types::I64, 0);
-                        body.builder.ins().store(trusted(), null, slot_address, 0);
-                        if own_failure_state {
-                            let failed = body.builder.ins().iconst(types::I8, FAILED);
+                    .load(types::I64, trusted(), slot_address, 0);
+                let mut can_construct = body.is_null(current);
+                if activate_owner.is_some() {
+                    let idle = body
+                        .builder
+                        .ins()
+                        .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
+                    can_construct = body.builder.ins().band(can_construct, idle);
+                }
+                if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
+                    can_construct = body.builder.ins().band(can_construct, ready);
+                }
+                let construct = body.builder.create_block();
+                let done = body.builder.create_block();
+                let key = (!per_thread).then_some(slot_address);
+                body.construct_or_settle(can_construct, construct, key, done, retry)?;
+                body.continue_in(construct);
+                // Another thread that reads the slot while this initializer runs would see a
+                // half-built object, so no thread hands over the lock until it is done.
+                let mut initialize =
+                    |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                        // An owner initializer can reach this getter before the slot is published.
+                        // Its recursive read sees the same slot while the outer activation proceeds.
+                        if let Some(owner) = activate_owner {
+                            let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
                             body.builder.ins().store(
                                 trusted(),
-                                failed,
+                                activating,
                                 slot_address,
                                 ACTIVITY_BYTE,
                             );
-                            body.wrap_pending_class_initialization_failure()?;
-                        } else if let Some(owner) = owner {
-                            body.record_class_initialization_failure(owner)?;
+                            let clear =
+                                |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                                    let zero = body.builder.ins().iconst(types::I8, 0);
+                                    body.builder.ins().store(
+                                        trusted(),
+                                        zero,
+                                        slot_address,
+                                        ACTIVITY_BYTE,
+                                    );
+                                    Ok(())
+                                };
+                            body.undone_on_failure(
+                                &mut |body| {
+                                    body.activate_class(owner, |triggers| {
+                                        &triggers.before_companion
+                                    })
+                                },
+                                &mut |body| {
+                                    clear(body)?;
+                                    body.record_class_initialization_failure(owner)
+                                },
+                            )?;
+                            clear(body)?;
+                        }
+                        if !per_thread {
+                            body.runtime_call(
+                                "kt_gc_add_global_root",
+                                &[any()],
+                                Ty::Unit,
+                                &[slot_address],
+                            )?;
+                        }
+                        let instance = body.allocate(descriptor, size)?;
+                        body.builder
+                            .ins()
+                            .store(trusted(), instance, slot_address, 0);
+                        let func_ref = body.func_ref(constructor);
+                        body.undone_on_failure(
+                            &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
+                            &mut |body| {
+                                let null = body.builder.ins().iconst(types::I64, 0);
+                                body.builder.ins().store(trusted(), null, slot_address, 0);
+                                if own_failure_state {
+                                    let failed = body.builder.ins().iconst(types::I8, FAILED);
+                                    body.builder.ins().store(
+                                        trusted(),
+                                        failed,
+                                        slot_address,
+                                        ACTIVITY_BYTE,
+                                    );
+                                    body.wrap_pending_class_initialization_failure()?;
+                                } else if let Some(owner) = owner {
+                                    body.record_class_initialization_failure(owner)?;
+                                }
+                                Ok(())
+                            },
+                        )?;
+                        if let Some(owner) = owner {
+                            body.initialize_statics_after_companion_of(owner)?;
                         }
                         Ok(())
-                    },
-                )?;
-                if let Some(owner) = owner {
-                    body.initialize_statics_after_companion_of(owner)?;
+                    };
+                if per_thread {
+                    initialize(body)?;
+                } else {
+                    body.run_locked(retry)?;
+                    body.initializing_under_the_lock(slot_address, &mut initialize)?;
                 }
-                Ok(())
-            };
-            if per_thread {
-                initialize(body)?;
-            } else {
-                body.initializing_under_the_lock(slot_address, &mut initialize)?;
-            }
-            body.builder.ins().jump(done, &[]);
+                body.builder.ins().jump(done, &[]);
 
-            body.continue_in(done);
-            body.leave_initializer(retry)?;
+                body.continue_in(done);
+                Ok(())
+            })?;
+            let slot_address = built_at.ok_or("an object getter without its slot")?;
             let instance = body
                 .builder
                 .ins()

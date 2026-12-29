@@ -36,7 +36,20 @@ impl BodyLowering<'_, '_, '_> {
         func_ref: FuncRef,
         arguments: &[Value],
     ) -> Result<Inst, Unsupported> {
+        self.emit_call_under_the_lock(func_ref, arguments, None)
+    }
+
+    /// [`Self::emit_call`] for a call [`Self::window_before`] took the lock for. The window opens
+    /// again before the propagation check, so a call that raised leaves the thread running as
+    /// parallel as one that returned.
+    pub(super) fn emit_call_under_the_lock(
+        &mut self,
+        func_ref: FuncRef,
+        arguments: &[Value],
+        taken: Option<Value>,
+    ) -> Result<Inst, Unsupported> {
         let call = self.builder.ins().call(func_ref, arguments);
+        self.window_after(taken)?;
         let cannot_throw = super::leaf_inlining::callee_id(self.builder.func, func_ref)
             .is_some_and(|callee| self.file.cannot_throw.contains(&callee));
         if !cannot_throw {

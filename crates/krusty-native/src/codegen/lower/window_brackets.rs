@@ -4,9 +4,9 @@
 //! function that reaches shared state takes the lock back first and gives it up again after
 //! (`runtime/entries.tsv` lists those functions). Which state the thread is in is read at run time:
 //! `kt_open_windows` is zero while no thread is in a window, which is the one load a thread pays
-//! otherwise, and a thread that finds it not zero asks its own record. An exception the call leaves
-//! pending is checked before the window opens again, and its path stays locked: either state is
-//! valid anywhere, so the thread opens a window again at the next one it reaches.
+//! otherwise, and a thread that finds it not zero asks its own record. The window opens
+//! again before the check for an exception the call left pending: the exception stays in the
+//! thread's own slot, and a path that raised runs as parallel as one that returned.
 
 use target_lexicon::Architecture;
 

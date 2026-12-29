@@ -788,6 +788,7 @@ fn worker_execute_runs_the_producer_here_and_the_job_on_the_worker() {
 const WORKER_EXECUTE_OUTCOMES_PROGRAM: &str = r#"
 @file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
 
+import kotlin.concurrent.AtomicInt
 import kotlin.native.concurrent.*
 
 fun pause() { Worker.current.park(200_000) }
@@ -805,10 +806,18 @@ fun main() {
     val slow = w.execute(TransferMode.SAFE, { 1 }) { n -> pause(); if (n == 1) error("late"); n }
     try { println(slow.result) } catch (e: Throwable) { println("${e::class.simpleName}: ${e.message}") }
     println(slow.state)
-    w.execute(TransferMode.SAFE, { 0 }) { pause(); it }
-    pause()
+    // A job that is still running while main asks the worker to end and queues behind it. It waits
+    // on a flag: a `park` would return as soon as the termination job arrived.
+    val started = AtomicInt(0)
+    val release = AtomicInt(0)
+    w.execute(TransferMode.SAFE, { started to release }) { (running, go) ->
+        running.value = 1
+        while (go.value == 0) {}
+    }
+    while (started.value == 0) {}
     val stop = w.requestTermination(false)
     val queued = w.execute(TransferMode.SAFE, { 1 }) { it }
+    release.value = 1
     stop.result
     println(queued.state)
     try { println(queued.result) } catch (e: Throwable) { println("${e::class.simpleName}: ${e.message}") }
@@ -1301,6 +1310,60 @@ fun main(args: Array<String>) {
 #[test]
 fn workers_reading_arrays_in_loops_scale_with_cores_under_the_parallel_switch() {
     assert_scales_with_cores(ARRAY_SCALING_PROGRAM);
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. Each job first catches what a failing
+// initializer and a raising comparator throw, both through runtime calls made with the lock.
+const RAISING_SCALING_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+object Broken {
+    val value: Int = error("broken")
+}
+
+fun caught(): Int {
+    var count = 0
+    try {
+        Broken.value
+    } catch (e: Throwable) {
+        count++
+    }
+    try {
+        mutableListOf(2, 1).sortWith(Comparator { _, _ -> error("unordered") })
+    } catch (e: IllegalStateException) {
+        count++
+    }
+    return count
+}
+
+fun scan(n: Int): Long {
+    val a = IntArray(1024) { it * 31 }
+    var sum = caught().toLong()
+    var r = 0
+    while (r < n) {
+        var i = 0
+        while (i < a.size) { sum += a[i] xor r; i++ }
+        r++
+    }
+    return sum
+}
+
+fun main(args: Array<String>) {
+    val count = args[0].toInt()
+    val workers = Array(count) { Worker.start() }
+    val futures = workers.map { worker -> worker.execute(TransferMode.SAFE, { 300_000 }) { n -> scan(n) } }
+    var folded = 0L
+    for (future in futures) folded = folded xor future.result
+    println(folded)
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn workers_that_caught_exceptions_from_runtime_calls_still_scale_with_cores() {
+    assert_scales_with_cores(RAISING_SCALING_PROGRAM);
 }
 
 /// Timing tests take turns: one running beside another measures the other's load.

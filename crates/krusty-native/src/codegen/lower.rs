@@ -1378,9 +1378,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let id = self.file.import(symbol, params, ret)?;
         let func_ref = self.func_ref(id);
         let taken = self.window_before(symbol)?;
-        let call = self.emit_call(func_ref, arguments)?;
+        let call = self.emit_call_under_the_lock(func_ref, arguments, taken)?;
         let result = self.builder.inst_results(call).first().copied();
-        self.window_after(taken)?;
         Ok(result)
     }
 

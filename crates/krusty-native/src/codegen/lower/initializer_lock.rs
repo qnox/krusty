@@ -83,8 +83,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
+    /// Lower `guard`, the code that reads an initializer's state and runs the initializer where it
+    /// has not run, and give up the lock [`Self::run_locked`] took on every way out of it: where
+    /// `guard` ends, and on the way of any exception that leaves it, after whatever `guard` undid.
+    /// `guard` ends at the point its paths join; what reads the built state follows the call.
+    pub(super) fn guarding_initializer(
+        &mut self,
+        guard: &mut dyn FnMut(&mut Self, Retry) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let retry = self.retry_point();
+        self.undone_on_failure(&mut |body| guard(body, retry), &mut |body| {
+            body.leave_initializer(retry)
+        })?;
+        self.leave_initializer(retry)
+    }
+
     /// A point the code that reads an initializer's state comes back to after a wait.
-    pub(super) fn retry_point(&mut self) -> Retry {
+    fn retry_point(&mut self) -> Retry {
         let left_window = self.builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             4,
@@ -119,8 +134,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(())
     }
 
-    /// Give up the lock [`Self::run_locked`] took, once the initializer's state is settled.
-    pub(super) fn leave_initializer(&mut self, retry: Retry) -> Result<(), Unsupported> {
+    /// Give up the lock [`Self::run_locked`] took.
+    fn leave_initializer(&mut self, retry: Retry) -> Result<(), Unsupported> {
         if !self.brackets("kt_initializer_enter") {
             return Ok(());
         }
@@ -194,23 +209,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .get(&class)
             .ok_or_else(|| declined!("an enum initializer without its flag"))?;
         let slot = self.file.statics[flag as usize];
-        let retry = self.retry_point();
-        let address = self.data_address(slot);
-        let built = self.builder.ins().load(types::I8, trusted(), address, 0);
-        let run = self.builder.create_block();
-        let done = self.builder.create_block();
-        let settled = self.builder.create_block();
-        self.builder.ins().brif(built, settled, &[], run, &[]);
-        self.continue_in(settled);
-        self.settled_initializer(address, done, retry)?;
-        self.continue_in(run);
-        self.run_locked(retry)?;
-        self.initializing_under_the_lock(address, build)?;
-        if !self.terminated {
-            self.builder.ins().jump(done, &[]);
-        }
-        self.continue_in(done);
-        self.leave_initializer(retry)
+        self.guarding_initializer(&mut |body, retry| {
+            let address = body.data_address(slot);
+            let built = body.builder.ins().load(types::I8, trusted(), address, 0);
+            let run = body.builder.create_block();
+            let done = body.builder.create_block();
+            let settled = body.builder.create_block();
+            body.builder.ins().brif(built, settled, &[], run, &[]);
+            body.continue_in(settled);
+            body.settled_initializer(address, done, retry)?;
+            body.continue_in(run);
+            body.run_locked(retry)?;
+            body.initializing_under_the_lock(address, build)?;
+            if !body.terminated {
+                body.builder.ins().jump(done, &[]);
+            }
+            body.continue_in(done);
+            Ok(())
+        })
     }
 }
 
@@ -234,32 +250,33 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Err(declined!("a library file initializer without its flag"));
         };
         let slot = self.file.statics[*index as usize];
-        let retry = self.retry_point();
-        let address = self.data_address(slot);
-        let built = self.builder.ins().load(types::I8, trusted(), address, 0);
-        let run = self.builder.create_block();
-        let done = self.builder.create_block();
-        let settled = self.builder.create_block();
-        self.builder.ins().brif(built, settled, &[], run, &[]);
-        self.continue_in(settled);
-        self.settled_initializer(address, done, retry)?;
-        self.continue_in(run);
-        self.run_locked(retry)?;
         let (mark, steps) = (*mark, steps.to_vec());
-        self.initializing_under_the_lock(address, &mut |body| {
-            body.statement(mark)?;
-            for step in &steps {
-                if body.terminated {
-                    break;
+        self.guarding_initializer(&mut |body, retry| {
+            let address = body.data_address(slot);
+            let built = body.builder.ins().load(types::I8, trusted(), address, 0);
+            let run = body.builder.create_block();
+            let done = body.builder.create_block();
+            let settled = body.builder.create_block();
+            body.builder.ins().brif(built, settled, &[], run, &[]);
+            body.continue_in(settled);
+            body.settled_initializer(address, done, retry)?;
+            body.continue_in(run);
+            body.run_locked(retry)?;
+            body.initializing_under_the_lock(address, &mut |body| {
+                body.statement(mark)?;
+                for step in &steps {
+                    if body.terminated {
+                        break;
+                    }
+                    body.statement(*step)?;
                 }
-                body.statement(*step)?;
+                Ok(())
+            })?;
+            if !body.terminated {
+                body.builder.ins().jump(done, &[]);
             }
+            body.continue_in(done);
             Ok(())
-        })?;
-        if !self.terminated {
-            self.builder.ins().jump(done, &[]);
-        }
-        self.continue_in(done);
-        self.leave_initializer(retry)
+        })
     }
 }

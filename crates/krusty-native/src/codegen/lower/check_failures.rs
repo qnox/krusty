@@ -94,9 +94,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .file
                 .import(failure.raiser(), failure.parameters(), Ty::Unit)?;
             let raiser = self.func_ref(raiser);
-            // The raiser allocates the exception, which needs the lock; the path stays locked.
-            self.window_before(failure.raiser())?;
+            // The raiser allocates the exception, which needs the lock.
+            let taken = self.window_before(failure.raiser())?;
             self.builder.ins().call(raiser, &arguments);
+            self.window_after(taken)?;
             // The raiser left its exception pending, so this is a jump and not the check after a
             // call, which would branch on the slot that call just set.
             self.builder.ins().jump(target, &[]);
