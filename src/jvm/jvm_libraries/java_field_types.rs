@@ -64,8 +64,8 @@ impl JvmLibraries {
         let warns = self
             .qualified_field(field, class)
             .is_some_and(|field| field.warns_nullable);
-        let guarded =
-            !class.meta.is_present() && java_field_read_is_guarded(field_ty, field.access, false);
+        let guarded = !class.meta.is_present()
+            && java_field_read_is_guarded(field_ty, &field.descriptor, field.access, false);
         mark_field_read(getter, warns, guarded);
     }
 
@@ -133,10 +133,16 @@ pub(super) fn mark_field_read(getter: &mut LibraryCallable, warns_nullable: bool
 /// the read keeps the `EnhancedNullability` attribute that nothing has checked, so `fun f(): T =
 /// Holder.FIELD` asserts the value, where the same qualifier on a method result asserts nothing.
 /// An enum constant and a compile-time constant are never `null`.
-pub(super) fn java_field_read_is_guarded(ty: Ty, access: u16, has_constant: bool) -> bool {
+pub(super) fn java_field_read_is_guarded(
+    ty: Ty,
+    descriptor: &str,
+    access: u16,
+    has_constant: bool,
+) -> bool {
     !has_constant
         && access & crate::jvm::classreader::ACC_ENUM == 0
-        && ty.is_reference()
+        // The Java declaration, not the Kotlin type: a boxed `Integer` is an `Int` here.
+        && descriptor.starts_with(['L', '['])
         && !ty.is_nullable()
         && !ty.is_platform_nullable()
 }

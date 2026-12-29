@@ -1794,6 +1794,9 @@ impl super::Emitter<'_> {
                 code.aload(slot);
             }
             IrExpr::NotNullAssert { operand, check } => {
+                if self.emit_checked_boxed_field(e, *operand, check, code) {
+                    return;
+                }
                 // kotlinc checks a value in the slot that produced it and narrows the checked
                 // value afterwards: a captured `var`'s `ObjectRef.element` is checked as `Object`
                 // and only then cast to the variable's type (`getfield; dup; checkNotNull;

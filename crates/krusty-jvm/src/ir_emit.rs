@@ -51,6 +51,7 @@ pub(crate) mod capture_order;
 mod captured_storage;
 mod checked_facts;
 pub(crate) use checked_facts::emit_all_with_checked_classifiers;
+mod checked_field_box;
 mod class_lambda_reflection;
 mod class_writers;
 use class_writers::{new_registered_writer, new_registered_writer_generic};
