@@ -2392,7 +2392,6 @@ compiler/testData/diagnostics/tests/inference/constraints/constraintOnFunctionLi
 compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInArguments.kt
 compiler/testData/diagnostics/tests/inference/constraints/definitelyNotNullTypeInReturnPosition.kt
 compiler/testData/diagnostics/tests/inference/constraints/errorUpperBoundConstraint.kt
-compiler/testData/diagnostics/tests/inference/constraints/kt6320.kt
 compiler/testData/diagnostics/tests/inference/constraints/kt8879.kt
 compiler/testData/diagnostics/tests/inference/constraints/notNullConstraintOnNullableType.kt
 compiler/testData/diagnostics/tests/inference/constraints/supertypeConstraintOnNullableType.kt
