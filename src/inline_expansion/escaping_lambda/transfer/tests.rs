@@ -1002,12 +1002,11 @@ fn invalid_nested_specialization_invalidates_the_outer_plan() {
         Some(outer_body)
     );
 
-    let owned_edges =
-        super::super::super::escaping_anonymous::owned_substituted_lambda_capture_edges(
-            &ir,
-            [construction],
-            &HashSet::from_iter([actual]),
-        );
+    let owned_edges = crate::fir_lower::owned_substituted_lambda_capture_edges(
+        &ir,
+        [construction],
+        &HashSet::from_iter([actual]),
+    );
     assert_eq!(owned_edges, HashSet::from_iter([(copy, actual)]));
     let plan = plan(
         &ir,

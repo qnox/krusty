@@ -17,9 +17,10 @@ use crate::inline_expansion::{
 mod caller_sites;
 mod converted_inline_lambda;
 mod default_lambda_frame;
+pub(super) use crate::inline_expansion::default_enclosure;
 mod escaping_anonymous;
-mod escaping_lambda;
-pub(crate) use escaping_lambda::specialize_dependency_lambdas;
+#[cfg(test)]
+pub(crate) use escaping_anonymous::owned_substituted_lambda_capture_edges;
 mod immediate_lambda;
 mod inline_callee;
 mod lambda_splice_contract;
@@ -1037,7 +1038,7 @@ impl BodyLowering<'_> {
                 _ => None,
             })
             .collect::<HashSet<_>>();
-        let escaping_lambda_plan = escaping_lambda::plan(
+        let escaping_lambda_plan = crate::inline_expansion::plan_escaping_lambdas(
             self.ir,
             &escaping_copies,
             &protected,
@@ -1092,18 +1093,18 @@ impl BodyLowering<'_> {
         // declaration implementations onto clones the plan never specializes, and the call-site
         // lambda would keep the reified marker. The plan commits without declining; a malformed
         // anonymous object below is a lowering failure, not a decline that leaves the call executable.
-        let inlined_escaping_implementations = escaping_lambda::apply(
+        let inlined_escaping_implementations = crate::inline_expansion::apply_escaping_lambda_plan(
             self.ir,
             escaping_lambda_plan,
             &bindings,
             &reified_bindings,
-            escaping_lambda::EscapingLambdaCaller {
+            crate::inline_expansion::EscapingLambdaCaller {
                 declaration: caller_declaration,
                 enclosure: self.expansion_enclosure,
                 is_default: self.in_default_argument,
                 source_name: &caller_source_name,
             },
-            escaping_lambda::EscapingInlineTemplate {
+            crate::inline_expansion::EscapingInlineTemplate {
                 function,
                 source: frame.source(),
                 callee: frame.callee,

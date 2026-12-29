@@ -2071,7 +2071,7 @@ fn parameter_lambda_uses(
 /// capture-free, specialization consumes it in the copied anonymous methods and removes its
 /// constructor field. The ordinary escaping-lambda transfer must not independently process either
 /// exact edge before anonymous specialization applies the appropriate operation.
-pub(super) fn owned_substituted_lambda_capture_edges(
+pub(crate) fn owned_substituted_lambda_capture_edges(
     ir: &crate::ir::IrFile,
     constructions: impl IntoIterator<Item = ExprId>,
     substituted_inline_lambdas: &HashSet<ExprId>,

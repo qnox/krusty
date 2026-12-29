@@ -16,7 +16,7 @@ use crate::types::{stored_value_ty, ty_subst_keep_unbound, Ty, TyKind};
 /// A mutation-free decision for every escaping implementation this expansion will regenerate.
 /// Applying the plan cannot decline, so no specialized function or retargeted arena node can be
 /// stranded when a later phase rejects the containing inline expansion.
-pub(in super::super) struct EscapingLambdaPlan {
+pub(crate) struct EscapingLambdaPlan {
     roots: Vec<PlannedRoot>,
     functions: HashSet<crate::ir::FunId>,
 }
@@ -28,7 +28,7 @@ struct PlannedRoot {
 }
 
 /// Validate every escaping lambda specialization without changing common IR.
-pub(in super::super) fn plan(
+pub(crate) fn plan(
     ir: &crate::ir::IrFile,
     copies: &[(ExprId, ExprId)],
     protected: &HashSet<ExprId>,
@@ -167,28 +167,28 @@ fn caller_capturing_substitution(
 }
 
 /// The caller an escaping-lambda specialization is copied into.
-pub(in super::super) struct EscapingLambdaCaller<'a> {
-    pub(in super::super) declaration: crate::fir::DeclarationId,
-    pub(in super::super) enclosure: Option<crate::ir::IrEnclosure>,
-    pub(in super::super) is_default: bool,
-    pub(in super::super) source_name: &'a str,
+pub(crate) struct EscapingLambdaCaller<'a> {
+    pub(crate) declaration: crate::fir::DeclarationId,
+    pub(crate) enclosure: Option<crate::ir::IrEnclosure>,
+    pub(crate) is_default: bool,
+    pub(crate) source_name: &'a str,
 }
 
 /// The inline template whose escaping lambdas are specialized at one call.
-pub(in super::super) struct EscapingInlineTemplate<'a> {
-    pub(in super::super) function: crate::ir::FunId,
+pub(crate) struct EscapingInlineTemplate<'a> {
+    pub(crate) function: crate::ir::FunId,
     /// The copied module declaration's owner and source file; `None` for a dependency template,
     /// whose copies have no source lines of this compilation.
-    pub(in super::super) source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
-    pub(in super::super) callee: crate::ir::IrInlineCallee,
-    pub(in super::super) callee_source_name: &'a str,
+    pub(crate) source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
+    pub(crate) callee: crate::ir::IrInlineCallee,
+    pub(crate) callee_source_name: &'a str,
     /// The expanded call goes through the callee's default entry.
-    pub(in super::super) callee_default_entry: bool,
+    pub(crate) callee_default_entry: bool,
 }
 
 /// Commit a previously validated plan after every fallible transformation of the containing
 /// expansion has succeeded.
-pub(in super::super) fn apply(
+pub(crate) fn apply(
     ir: &mut crate::ir::IrFile,
     plan: EscapingLambdaPlan,
     bindings: &HashMap<String, Ty>,
@@ -253,7 +253,7 @@ pub(in super::super) fn apply(
             .as_ref()
             .expect("a source expansion records its call site");
         let caller_enclosure = if provenance.caller_is_default {
-            super::super::super::default_enclosure(provenance.caller)
+            crate::inline_expansion::default_enclosure(provenance.caller)
         } else {
             provenance.caller
         };
@@ -1295,12 +1295,8 @@ fn splice_inline_captures(
         return None;
     }
     let new_arity = u32::try_from(new_params.len()).ok()?;
-    let local_count = super::super::super::source_calls::rehome_inline_body_values(
-        ir,
-        body,
-        &old_formal_slots,
-        new_arity,
-    )?;
+    let local_count =
+        crate::inline_expansion::rehome_inline_body_values(ir, body, &old_formal_slots, new_arity)?;
     let mut next_temporary = new_arity.checked_add(local_count)?;
 
     for (capture, uses) in use_sets {
@@ -1533,12 +1529,8 @@ fn splice_captured_lambda_invocation(
         }
     }
     let local_base = *next_temporary;
-    let local_count = super::super::super::source_calls::rehome_inline_body_values(
-        ir,
-        spliced,
-        &formal_slots,
-        local_base,
-    )?;
+    let local_count =
+        crate::inline_expansion::rehome_inline_body_values(ir, spliced, &formal_slots, local_base)?;
     *next_temporary = local_base.checked_add(local_count)?;
     // The invocation remains the declaration closure's outer frame. The supplied lambda owns a
     // nested copied frame, so its stack and source ownership stay distinct from the declaration.
@@ -2214,7 +2206,7 @@ fn substitutions_use_binding(
 ///
 /// Anonymous objects share this predicate. `typeOf<T>()` stays an external call until the JVM
 /// realizes it, and only the reified substitution says the call is a runtime type operation.
-pub(in super::super) fn expression_facts_use_binding(
+pub(crate) fn expression_facts_use_binding(
     ir: &crate::ir::IrFile,
     expression: ExprId,
     bindings: &HashMap<String, Ty>,
@@ -2272,10 +2264,7 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
 /// Static signature slots are not a reason to copy.
 /// [`crate::inline_expansion::specialize_inline_copy`] applies
 /// the same split when the copy is built, so detection does not clone the expression to compare it.
-pub(in super::super) fn node_uses_binding(
-    expression: &IrExpr,
-    bindings: &HashMap<String, Ty>,
-) -> bool {
+pub(crate) fn node_uses_binding(expression: &IrExpr, bindings: &HashMap<String, Ty>) -> bool {
     match expression {
         IrExpr::TypeOp { type_operand, .. } => {
             crate::inline_expansion::type_operation_reifies(*type_operand, bindings)

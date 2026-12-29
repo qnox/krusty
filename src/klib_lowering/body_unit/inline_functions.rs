@@ -825,7 +825,7 @@ impl Expansion {
         // A lambda the body keeps as a value is the declaration's own implementation, which still
         // names the declaration's reified parameters: each expansion gets its own, as an inline
         // function's expansion does in source.
-        crate::fir_lower::specialize_dependency_lambdas(
+        crate::inline_expansion::specialize_dependency_lambdas(
             ir,
             &copies,
             function,

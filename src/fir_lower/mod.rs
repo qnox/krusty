@@ -61,7 +61,8 @@ mod inline_body;
 mod inline_catch_tests;
 mod inline_returns;
 mod inlining;
-pub(crate) use inlining::specialize_dependency_lambdas;
+#[cfg(test)]
+pub(crate) use inlining::owned_substituted_lambda_capture_edges;
 mod interface_delegation;
 mod local_callables;
 pub(crate) use local_callables::{
@@ -103,6 +104,7 @@ mod tailrec;
 mod type_operations;
 mod version_wrappers;
 mod when_expressions;
+use inlining::default_enclosure;
 use when_expressions::CheckedWhen;
 #[cfg(test)]
 mod when_result_type_tests;
@@ -643,18 +645,6 @@ pub(super) fn root_enclosure(
         }
         _ => None,
     })
-}
-
-fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
-    match enclosure {
-        Some(crate::ir::IrEnclosure::Function(function)) => {
-            Some(crate::ir::IrEnclosure::DefaultFunction(function))
-        }
-        Some(crate::ir::IrEnclosure::Constructor { class, ordinal }) => {
-            Some(crate::ir::IrEnclosure::DefaultConstructor { class, ordinal })
-        }
-        other => other,
-    }
 }
 
 /// The class whose initialization runs `declaration`: the nearest classifier declaring it, or the

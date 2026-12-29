@@ -68,8 +68,8 @@ fn dag_uses_binding(
             continue;
         }
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        if super::super::escaping_lambda::node_uses_binding(ir.expr(expression), bindings)
-            || super::super::escaping_lambda::expression_facts_use_binding(ir, expression, bindings)
+        if crate::inline_expansion::node_uses_binding(ir.expr(expression), bindings)
+            || crate::inline_expansion::expression_facts_use_binding(ir, expression, bindings)
         {
             return true;
         }

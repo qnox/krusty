@@ -6,8 +6,7 @@
 
 mod transfer;
 
-pub(crate) use transfer::specialize_dependency_lambdas;
-pub(super) use transfer::{
-    apply, expression_facts_use_binding, node_uses_binding, plan, EscapingInlineTemplate,
-    EscapingLambdaCaller,
+pub(crate) use transfer::{
+    apply, expression_facts_use_binding, node_uses_binding, plan, specialize_dependency_lambdas,
+    EscapingInlineTemplate, EscapingLambdaCaller,
 };
