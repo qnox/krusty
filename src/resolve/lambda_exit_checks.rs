@@ -47,4 +47,68 @@ impl Checker<'_> {
         }
         expected
     }
+
+    /// Whether a valueless `return@label` makes the lambda owning `body` return `Unit`, as it does
+    /// in kotlinc while the result is still open: the last value is then discarded, and every valued
+    /// exit must be `Unit`. A result declared by the source, or bounded by a type that rejects
+    /// `Unit`, is left to report the exit instead.
+    pub(super) fn valueless_returns_fix_unit(
+        &self,
+        body: ExprId,
+        label: &Option<String>,
+        constraint: LambdaResultConstraint,
+    ) -> bool {
+        let Some(label) = label else {
+            return false;
+        };
+        let admits_unit = match constraint {
+            LambdaResultConstraint::Fixed(_) => false,
+            LambdaResultConstraint::Bounded(bound) => self.receiver_is_assignable(Ty::Unit, bound),
+            LambdaResultConstraint::Open
+            | LambdaResultConstraint::CallOwned
+            | LambdaResultConstraint::Hinted(_) => true,
+        };
+        // A lambda literal as the last value types the result before the exits are checked.
+        let tail = super::conditional_branch::branch_value_expression(self.file, body);
+        let skipped = matches!(self.file.expr(tail), Expr::Lambda { .. }).then_some(tail);
+        admits_unit && expression_returns_valueless(self.file, body, label, skipped)
+    }
+}
+
+/// Whether `expression` holds a `return@label` without a value that binds outside it. A nested
+/// lambda carrying the same label owns its own.
+fn expression_returns_valueless(
+    file: &File,
+    expression: ExprId,
+    label: &str,
+    skipped: Option<ExprId>,
+) -> bool {
+    if skipped == Some(expression) {
+        return false;
+    }
+    match file.expr(expression) {
+        Expr::Return {
+            value: None,
+            label: Some(target),
+        } if target == label => true,
+        Expr::Lambda { .. }
+            if file
+                .lambda_labels
+                .get(&expression.0)
+                .or_else(|| file.lambda_call_labels.get(&expression.0))
+                .is_some_and(|own| own == label) =>
+        {
+            false
+        }
+        _ => file.any_child_expr(
+            expression,
+            &mut |child| expression_returns_valueless(file, child, label, skipped),
+            &mut |statement| match file.stmt(statement) {
+                Stmt::Return(None, Some(target)) if target == label => true,
+                _ => file.any_child_stmt(statement, &mut |child| {
+                    expression_returns_valueless(file, child, label, skipped)
+                }),
+            },
+        ),
+    }
 }

@@ -103,6 +103,8 @@ enum CompactLexicalType {
 struct CompactLambdaReturnScope {
     label: Option<Box<str>>,
     values: Vec<SigExprId>,
+    /// A `return@label` without a value leaves the lambda, which then returns `Unit`.
+    valueless: bool,
 }
 
 /// Arguments of one source member call recorded in the compact signature graph.
@@ -149,6 +151,27 @@ impl SignatureConstraintExtractor {
                 .is_some_and(|scope| scope.label.as_deref() == label)
     }
 
+    /// Record the value one `return@label` matched by the innermost lambda leaves it with.
+    fn lambda_return_value(
+        &mut self,
+        file: &File,
+        value: Option<ExprId>,
+        scope: SignatureScopeId,
+        origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
+    ) -> Result<(), ExpressionForm> {
+        let produced = match value {
+            Some(value) => self.expression(file, value, scope, origin)?,
+            None => self.known(Ty::Unit),
+        };
+        let returns = self
+            .lambda_returns
+            .last_mut()
+            .expect("a matched lambda return must have an active scope");
+        returns.valueless |= value.is_none();
+        returns.values.push(produced);
+        Ok(())
+    }
+
     fn finish_lambda_result(
         &mut self,
         result: SigExprId,
@@ -158,6 +181,14 @@ impl SignatureConstraintExtractor {
     ) -> SigExprId {
         if returns.values.is_empty() {
             return result;
+        }
+        if returns.valueless {
+            // The lambda returns `Unit`; what it computes is still evaluated.
+            let mut effects = vec![result];
+            effects.extend(returns.values);
+            let effects = self.graph.add_operands(effects);
+            let result = self.known(Ty::Unit);
+            return self.graph.add_expr(SigExpr::Sequence { effects, result });
         }
         let mut values = returns.values;
         values.push(result);
@@ -856,15 +887,7 @@ impl SignatureConstraintExtractor {
             Expr::CharLit(_) => self.known(Ty::Char),
             Expr::NullLit => self.known(Ty::Null),
             Expr::Return { value, label } if self.lambda_return_matches(label.as_deref()) => {
-                let value = match value {
-                    Some(value) => self.expression(file, *value, scope, origin)?,
-                    None => self.known(Ty::Unit),
-                };
-                self.lambda_returns
-                    .last_mut()
-                    .expect("a matched lambda return must have an active scope")
-                    .values
-                    .push(value);
+                self.lambda_return_value(file, *value, scope, origin)?;
                 self.known(Ty::Nothing)
             }
             Expr::Throw { .. }
@@ -1769,15 +1792,7 @@ impl SignatureConstraintExtractor {
                         Stmt::Return(value, label)
                             if self.lambda_return_matches(label.as_deref()) =>
                         {
-                            let value = match value {
-                                Some(value) => self.expression(file, *value, scope, origin)?,
-                                None => self.known(Ty::Unit),
-                            };
-                            self.lambda_returns
-                                .last_mut()
-                                .expect("a matched lambda return must have an active scope")
-                                .values
-                                .push(value);
+                            self.lambda_return_value(file, *value, scope, origin)?;
                             terminal_lambda_return =
                                 statement_index + 1 == stmts.len() && trailing.is_none();
                         }
@@ -2249,6 +2264,7 @@ impl SignatureConstraintExtractor {
             self.lambda_returns.push(CompactLambdaReturnScope {
                 label: return_label.clone(),
                 values: Vec::new(),
+                valueless: false,
             });
             let result = self.expression(file, *body, scope, origin);
             let returns = self
@@ -2291,6 +2307,7 @@ impl SignatureConstraintExtractor {
         self.lambda_returns.push(CompactLambdaReturnScope {
             label: return_label,
             values: Vec::new(),
+            valueless: false,
         });
         let result = self.expression(file, *body, scope, origin);
         let returns = self
