@@ -42,14 +42,17 @@ impl Checker<'_> {
             Stmt::ForEach { iterable, .. } => {
                 if let Some(protocol) = self.iterator_protocols.get(iterable) {
                     let span = self.span(*iterable);
-                    iteration_calls(span, Operand::Written(*iterable), protocol, &mut calls);
+                    let operand = Operand::Written(*iterable, self.expr_types[iterable.0 as usize]);
+                    iteration_calls(span, operand, protocol, &mut calls);
                 }
             }
             Stmt::For { range, .. } => {
                 if let Some(target) = self.for_range_iterator_protocols.get(&statement) {
                     // Every call of a loop over a range is reported at the range operator.
                     let span = range.operator_span;
-                    calls.push((span, Operand::Written(range.start), &*target.range.call));
+                    let start = range.start;
+                    let operand = Operand::Written(start, self.expr_types[start.0 as usize]);
+                    calls.push((span, operand, &*target.range.call));
                     let iterable = Operand::Held(target.range.call.ret());
                     iteration_calls(span, iterable, &target.protocol, &mut calls);
                 }
@@ -75,7 +78,8 @@ impl Checker<'_> {
         };
         let mut calls = Vec::new();
         if let Some(&span) = self.file.operator_token_spans.get(&expression.0) {
-            calls.push((span, Operand::Written(*start), &*range.call));
+            let operand = Operand::Written(*start, self.expr_types[start.0 as usize]);
+            calls.push((span, operand, &*range.call));
         }
         let contains = self
             .resolved_operator_calls
@@ -125,7 +129,7 @@ impl Checker<'_> {
         };
         let operand = match self.file.expr(target) {
             Expr::Index { .. } => Operand::Held(self.expr_types[target.0 as usize]),
-            _ => Operand::Written(target),
+            _ => Operand::Written(target, self.expr_types[target.0 as usize]),
         };
         calls.push((span, operand, &*selected.call));
     }
@@ -156,7 +160,7 @@ impl Checker<'_> {
             Some(span) => (span, Operand::Held(self.expr_types[array.0 as usize])),
             None => (
                 self.assignment_target_span(statement),
-                Operand::Written(array),
+                Operand::Written(array, self.expr_types[array.0 as usize]),
             ),
         };
         for convention in [SyntheticOperatorCall::Set, SyntheticOperatorCall::Put] {

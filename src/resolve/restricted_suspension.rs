@@ -99,8 +99,8 @@ pub(super) enum SuspendBody<'a> {
 /// The value a call names as its receiver.
 #[derive(Clone)]
 enum Operand {
-    /// The value an expression reads.
-    Written(ExprId),
+    /// The value an expression reads, and its type.
+    Written(ExprId, Ty),
     /// A value the statement holds itself, which no declaration introduces: the target a compound
     /// assignment or an increment saved, or a loop's iterator.
     Held(Ty),
@@ -162,7 +162,18 @@ impl Checker<'_> {
             {
                 Operand::Held(self.expr_types[receiver.0 as usize])
             }
-            _ => Operand::Written(receiver),
+            _ => {
+                // An invoked property names a callee that has no value type of its own; the
+                // selection records the type of the value it reads.
+                let ty = match self.expr_lowers.get(&expression) {
+                    Some(ExprLowering::Invoke {
+                        kind: InvokeKind::Operator { receiver_ty, .. },
+                        ..
+                    }) => *receiver_ty,
+                    _ => self.expr_types[receiver.0 as usize],
+                };
+                Operand::Written(receiver, ty)
+            }
         });
         let shape = self.suspend_callee_shape(expression)?;
         let callee = match self.file.expr(expression) {
@@ -194,18 +205,22 @@ impl Checker<'_> {
         };
         let mut receivers = Vec::new();
         match explicit {
-            Some(Operand::Written(receiver)) => {
-                if let Some(&ty) = self.expr_types.get(receiver.0 as usize) {
-                    let value = match self.implicit_receiver_selections.get(&receiver) {
-                        Some(selection) => value(selection),
-                        None => self.named_context_value(scope, receiver),
-                    };
-                    receivers.push(CallReceiver {
-                        value,
-                        ty,
-                        declared: shape.extension,
-                    });
-                }
+            Some(Operand::Written(receiver, ty)) => {
+                // Only `this` reads a receiver. A bare property name also records the receiver
+                // it is read on, which is not the value the call is made on.
+                let written_this = matches!(
+                    self.file.expr(receiver),
+                    Expr::Name(name) if name == "this" || name.starts_with("this@")
+                );
+                let value = match self.implicit_receiver_selections.get(&receiver) {
+                    Some(selection) if written_this => value(selection),
+                    _ => self.named_context_value(scope, receiver),
+                };
+                receivers.push(CallReceiver {
+                    value,
+                    ty,
+                    declared: shape.extension,
+                });
             }
             Some(Operand::Held(ty)) => receivers.push(CallReceiver {
                 value: ReceiverValue::Other,

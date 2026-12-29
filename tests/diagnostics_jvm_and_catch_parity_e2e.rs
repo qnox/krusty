@@ -623,6 +623,61 @@ suspend fun Ranges.tests(r: Ranges) {
         else -> {}
     }
 }
+
+// A property read by its bare name is a value of its own, not the receiver it is read on.
+@RestrictsSuspension
+class Call {
+    suspend operator fun invoke(x: Int) {}
+    suspend operator fun times(x: Int): Call = this
+    suspend fun run() {}
+}
+
+class Shelf {
+    val inner: Call = Call()
+    val o: Call = Call()
+}
+
+val topCall: Call = Call()
+
+suspend fun Shelf.ext() {
+    inner(1)
+    inner.invoke(1)
+    inner * 1
+    inner.run()
+    o * 2
+    this.o * 2
+    this.inner(1)
+}
+
+suspend fun Call.scope(h: Shelf) {
+    topCall(1)
+    topCall.invoke(1)
+    topCall * 1
+    h.o * 1
+    h.inner(1)
+}
+
+class Crate {
+    val o: Call = Call()
+    suspend fun Call.go() {
+        o * 2
+        o.run()
+        o(3)
+    }
+}
+
+@RestrictsSuspension
+class Peer {
+    val peer: Peer get() = this
+    suspend operator fun times(x: Int): Peer = this
+    suspend fun run() {}
+}
+
+suspend fun Peer.use() {
+    peer * 1
+    peer.run()
+    this * 1
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -631,5 +686,5 @@ suspend fun Ranges.tests(r: Ranges) {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 58);
+    assert_eq!(krusty_errors.len(), 75);
 }
