@@ -57,19 +57,16 @@ pub(super) fn check_box_if_applicable(src: &str, stem: &str) -> Result<(), Strin
 /// Establish the JVM result of source already prepared by the JVM corpus runner. Preparation
 /// cannot run twice: directives such as CHECK_TYPE_WITH_EXACT inject support declarations.
 pub fn checked_prepared_box(src: &str, stem: &str) -> Result<ReferenceClasses, String> {
-    checked_prepared_box_with(src, stem, &[])
+    checked_prepared_box_on(src, stem, &common::classpath_jars_for(src))
 }
 
-/// [`checked_prepared_box`] with `extra` classpath entries (a plugin corpus's runtime stubs) after
-/// the ones the case's directives select.
-pub fn checked_prepared_box_with(
+/// [`checked_prepared_box`] on the classpath a plugin corpus chose for the case.
+pub fn checked_prepared_box_on(
     src: &str,
     stem: &str,
-    extra: &[PathBuf],
+    classpath: &[PathBuf],
 ) -> Result<ReferenceClasses, String> {
-    let reference = reference_classes_with(src, stem, extra)?;
-    let mut classpath = common::classpath_jars_for(src);
-    classpath.extend_from_slice(extra);
+    let reference = reference_classes_on(src, stem, classpath)?;
     let units = plan_units(src, stem, krusty::conformance::COROUTINE_HELPERS)?;
     let entry = units
         .last()
@@ -91,7 +88,7 @@ pub fn checked_prepared_box_with(
         .collect::<BTreeMap<_, _>>();
     runtime.extend(entry_classes);
     let classes = runtime.into_iter().collect::<Vec<_>>();
-    let answer = common::run_box(&classes, &box_class, &classpath);
+    let answer = common::run_box(&classes, &box_class, classpath);
     if answer.as_deref() != Some("OK") {
         return Err(format!(
             "{stem}: reference box() must return OK, got {answer:?}"
@@ -100,12 +97,12 @@ pub fn checked_prepared_box_with(
     Ok(reference)
 }
 
-/// The reference compiler's classes for a case already prepared by a corpus runner, with `extra`
-/// classpath entries after the ones its directives select. It checks nothing about `box()`.
-pub fn reference_classes_with(
+/// The reference compiler's classes for a case already prepared by a corpus runner, on the
+/// classpath the corpus chose for it. It checks nothing about `box()`.
+pub fn reference_classes_on(
     src: &str,
     stem: &str,
-    extra: &[PathBuf],
+    classpath: &[PathBuf],
 ) -> Result<ReferenceClasses, String> {
     if !krusty::conformance::backend_targeted(src, &["JVM", "JVM_IR"])
         || krusty::conformance::backend_muted(src, &["JVM", "JVM_IR"])
@@ -116,12 +113,10 @@ pub fn reference_classes_with(
         return Err("owned box fixture requires the configured reference Kotlin compiler".into());
     }
     let jdk = producing_jdk_modules()?;
-    let mut classpath = common::classpath_jars_for(src);
-    classpath.extend_from_slice(extra);
     reference_compile(
         src,
         stem,
-        &classpath,
+        classpath,
         BoxJdk::Full { root: Some(&jdk) },
         krusty::conformance::COROUTINE_HELPERS,
     )

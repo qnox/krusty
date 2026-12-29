@@ -500,9 +500,9 @@ for every plugin: each upstream case compiles with the descriptor's directive an
 against its runtime jars and Java `stubs`. The reference compiler runs the case first, and a case it
 cannot pass under that runtime is not applicable (`expected_not_applicable/jvm/<version>.txt`).
 A corpus starts clean: only the cases krusty passes are listed in `included/jvm/<version>.txt` and
-each must keep passing, while a case that does not pass yet is not included and joins the list in
-the change that makes it pass. A case that passes without being included fails the run, so the
-list only catches up. A descriptor with `check = classes` is for upstream cases that are code-generation dump tests with no
+each must keep passing, while a case that does not pass yet, or passes with different classes, is
+not included and joins the list in the change that makes it byte-identical. A byte-identical case
+that is not included fails the run, so the list only catches up. A descriptor with `check = classes` is for upstream cases that are code-generation dump tests with no
 `box()` (Compose's `testData/codegen`): the case passes when krusty emits exactly the classes the
 reference compiler and plugin emit, byte for byte, module by module. Both lists sit beside the descriptor (`src/plugins/<name>/boxes/`) and follow
 the same release-inheritance rule as the box inventories.

@@ -16,9 +16,7 @@ listSimplePersistentBinderNullable.kt
 listSimplePersistentNullable.kt
 mapKinds.kt
 mapSimplePersistent.kt
-mppAdditionalAnnotations_k1.kt
 mppAdditionalAnnotations_k2.kt
-mppWithExpectParcelable_k1.kt
 mppWithExpectParcelable_k2.kt
 nestedSparseArrays.kt
 nestedSparseArrays2.kt
