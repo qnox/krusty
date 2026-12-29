@@ -722,6 +722,24 @@ mod tests {
     }
 
     #[test]
+    fn the_checker_and_its_tests_do_not_name_common_lowering() {
+        // A test of what lowering receives belongs to the lowering stage, which is to sit in a
+        // crate above the checker.
+        let mut files = Vec::new();
+        for root in ["src/frontend", "src/fir", "src/resolve"] {
+            files.extend(rust_files_under(root));
+        }
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("fir_lower::"),
+                "{} names common lowering",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
     fn plugin_runtime_binding_uses_provider_declarations() {
         let path = source_path("src/compiler/backend_handoff/plugin_handoff.rs");
         let text = fs::read_to_string(&path).expect("read plugin runtime handoff");

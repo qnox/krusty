@@ -2650,65 +2650,6 @@ fn java_static_classifier_call_keeps_external_identity_without_a_receiver() {
 }
 
 #[test]
-fn nested_inline_break_keeps_its_enclosing_loop_coordinate_through_lowering() {
-    let (body, index) = checked_function_body_with_platform(
-        "fun run() { while (true) { \"\".let { it.run { break } } } }\n",
-        "run",
-        jvm_semantics(),
-    );
-    let outer_target = (0..body.statement_count())
-        .find_map(|raw| {
-            let statement = body.statement(FirStatementId::from_raw(raw as u32))?;
-            let FirStatementKind::Loop { target, .. } = statement.kind else {
-                return None;
-            };
-            Some(target)
-        })
-        .expect("outer while target");
-
-    fn inline_break(body: &FirBody) -> Option<(u32, ControlTargetId)> {
-        for raw in 0..body.expression_count() {
-            let expression = body.expr(FirExprId::from_raw(raw as u32))?;
-            match &expression.kind {
-                FirExprKind::Jump {
-                    kind: FirJumpKind::Break { target_depth },
-                    target,
-                    value: None,
-                } => return Some((*target_depth, *target)),
-                FirExprKind::Lambda { body, .. } => {
-                    if let Some(jump) = inline_break(body) {
-                        return Some(jump);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-    assert_eq!(inline_break(&body), Some((2, outer_target)));
-
-    let mut ir = crate::ir::IrFile::default();
-    crate::fir_lower::lower_body(body, &index, &mut ir)
-        .expect("checked inline break must lower without lookup");
-    let outer_label = ir
-        .exprs
-        .iter()
-        .find_map(|expression| match expression {
-            crate::ir::IrExpr::While {
-                label: Some(label), ..
-            } if label.starts_with("$fir_control_") => Some(label.clone()),
-            _ => None,
-        })
-        .expect("lowered outer while label");
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        crate::ir::IrExpr::Break {
-            label: Some(label), ..
-        } if label == &outer_label
-    )));
-}
-
-#[test]
 fn selected_top_level_inline_run_rechecks_its_lambda_inside_the_loop_scope() {
     let (body, _) = checked_function_body_with_platform(
         "class C { fun runLoop() { while (true) { run { break } } } }\n",
