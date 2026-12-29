@@ -7,6 +7,8 @@ license = "Apache-2.0"
 repository = "https://github.com/qnox/krusty"
 
 [dependencies]
+# `#[derive(Canonical)]`, the structural encoding a value is digested by.
+krusty-canonical-derive = { path = "../krusty-canonical-derive" }
 # Fast keyed hashing (`fx_hash::HashMap`); per-process random keys keep HashDoS resistance.
 ahash = "0.8.12"
 # General categories for the word-break rules behind Java-compatible case mapping.

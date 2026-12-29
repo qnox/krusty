@@ -93,56 +93,52 @@ impl JvmLibraries {
             .collect()
     }
 
-    /// A mapped builtin property and its JVM getter are one property declaration, not a second
-    /// source function: `internal` does not publish the accessor in the function namespace too, or
-    /// interface delegation would forward both. It stays where it overrides a superclass's function.
-    pub(super) fn hide_mapped_accessor(
+    /// Whether `internal`'s zero-argument property realization `physical_name` also overrides a
+    /// method that a superclass publishes as an ordinary function (`Hashtable.size()` over
+    /// `Dictionary.size()`). The method then stays a function too, flagged as the property's
+    /// realization, so that it implements and hides the superclass function.
+    pub(super) fn overrides_superclass_function(
         &self,
         internal: TypeName,
-        mapping: Option<&MappedBuiltinMember>,
-        functions: &mut crate::libraries::FunctionSet,
-    ) {
-        let Some(mapping) = mapping
-            .filter(|mapping| !self.realizing_method_overrides_class_function(internal, mapping))
-        else {
-            return;
-        };
-        functions.overloads.retain(|function| {
-            function.callable.physical_name() != mapping.physical_name
-                || function.callable.descriptor != mapping.descriptor
-        });
+        physical_name: &str,
+        descriptor: &str,
+    ) -> bool {
+        let superclass = |class: &TypeName| self.cp.find_name(*class)?.super_class;
+        std::iter::successors(superclass(&internal), superclass)
+            .find(|class| {
+                self.cp
+                    .find_name(*class)
+                    .is_some_and(|info| info.method(physical_name, descriptor).is_some())
+            })
+            .and_then(|owner| self.classifier_record(owner))
+            .is_some_and(|owner| {
+                owner
+                    .declared_callables
+                    .get(physical_name)
+                    .is_some_and(|callables| !callables.functions().is_empty())
+            })
     }
 
-    /// Whether `mapping`'s realizing method in `internal` overrides a method that a superclass
-    /// presents as a function. `java.util.Hashtable.size()` realizes `Map.size` and also overrides
-    /// `java.util.Dictionary.size()`, so it stays a member of the function namespace, where it
-    /// implements that function for the classes below. A superclass that realizes the property
-    /// itself (`java.util.AbstractMap`) presents no function.
-    pub(super) fn realizing_method_overrides_class_function(
+    /// A mapped builtin property and its JVM getter are one property declaration, not a second
+    /// source function. Its exact realization stays, but the accessor is not published again in the
+    /// function namespace (or interface delegation would forward both), unless it also overrides a
+    /// superclass function.
+    pub(super) fn drop_mapped_property_accessor(
         &self,
         internal: TypeName,
         mapping: &MappedBuiltinMember,
-    ) -> bool {
-        let declares = |class: &crate::jvm::classreader::ClassInfo| {
-            class.methods.iter().any(|method| {
-                !method.is_static()
-                    && !method.is_private()
-                    && method.name == mapping.physical_name
-                    && method.descriptor == mapping.descriptor
-            })
-        };
-        let superclass = |name: TypeName| {
-            self.cp
-                .find_name(crate::jvm::jvm_class_map::to_jvm_type_name(name))
-                .and_then(|class| class.super_class)
-        };
-        std::iter::successors(superclass(internal), |&name| superclass(name))
-            .find(|&name| {
-                self.cp
-                    .find_name(name)
-                    .is_some_and(|class| declares(&class))
-            })
-            .is_some_and(|owner| !self.mapped_collection_members(owner).contains(mapping))
+        functions: &mut crate::libraries::FunctionSet,
+    ) {
+        let overrides = self.overrides_superclass_function(
+            internal,
+            &mapping.physical_name,
+            &mapping.descriptor,
+        );
+        functions.overloads.retain(|function| {
+            function.callable.physical_name() != mapping.physical_name
+                || function.callable.descriptor != mapping.descriptor
+                || (overrides && function.flags.realizes_kotlin_property)
+        });
     }
 
     /// Record that a member function realizes the Kotlin property of `source_name`. The link is

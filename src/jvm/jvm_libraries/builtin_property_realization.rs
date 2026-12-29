@@ -64,18 +64,17 @@ impl JvmLibraries {
         getter.enhanced_result.marks = marks;
         // The realizing method and the builtin property are one declaration, however the mapping
         // reached this classifier: the method is not also a source function, or interface
-        // delegation would forward both. It stays one where it overrides a superclass's function.
-        let overrides_function = mapped_property
-            .is_some_and(|mapping| self.realizing_method_overrides_class_function(owner, mapping));
+        // delegation would forward both.
         let (physical_name, descriptor) =
             (getter.physical_name().to_owned(), getter.descriptor.clone());
         let return_value_status = function.flags.return_value_status;
         let visibility = function.visibility;
+        let overrides = self.overrides_superclass_function(owner, &physical_name, &descriptor);
         functions.overloads.retain(|candidate| {
-            overrides_function
-                || !candidate.callable.params.is_empty()
+            !candidate.callable.params.is_empty()
                 || candidate.callable.physical_name() != physical_name
                 || candidate.callable.descriptor != descriptor
+                || (overrides && candidate.flags.realizes_kotlin_property)
         });
         Some(PropertyInfo {
             stores_backing_field: false,

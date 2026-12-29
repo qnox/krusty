@@ -60,7 +60,7 @@ done
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp "$module"/{BUILD.bazel,defs.bzl,extensions.bzl,toolchain.bzl,README.md} "$repo/LICENSE" "$stage/"
+cp "$module"/{BUILD.bazel,defs.bzl,extensions.bzl,toolchain.bzl,README.md} "$repo/LICENSE" "$repo/THIRD_PARTY_NOTICES.md" "$stage/"
 
 # Exactly one module version and one release marker, or the stamp would leave the source's in place.
 source_module=$module/MODULE.bazel

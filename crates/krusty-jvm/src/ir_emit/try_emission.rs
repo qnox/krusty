@@ -489,6 +489,11 @@ impl Emitter<'_> {
         });
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
+            if inline_cleanup_result {
+                if let Some(line) = self.expression_start_line(expression, code) {
+                    self.inlined_finalizer_lines.insert(finalizer, line);
+                }
+            }
         }
         let stores_body = !is_stmt && !body_diverges;
         // A diverging body stores nothing. The result temporary, when one is entered below, only
@@ -536,7 +541,9 @@ impl Emitter<'_> {
             if inline_cleanup_result {
                 if let Some(line) = self.expression_start_line(expression, code) {
                     let line = line.min(u32::from(u16::MAX)) as u16;
-                    if !code.line_anchored_by_trailing_nop(line) {
+                    if !code.line_anchored_by_trailing_nop(line)
+                        && !code.line_marked_at_cursor(line)
+                    {
                         code.inlined_line(line);
                     }
                 }
