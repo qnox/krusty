@@ -645,9 +645,11 @@ impl<'a> Checker<'a> {
                 .and_then(|index| index.checked_sub(selected.context_count));
             if !self.expect_indexed_operator_params(
                 scope,
-                &params,
-                vararg,
-                true,
+                IndexedOperatorParameters {
+                    params: &params,
+                    vararg_index: vararg,
+                    set: true,
+                },
                 arg_exprs,
                 arg_tys,
                 Default::default(),

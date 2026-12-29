@@ -619,9 +619,11 @@ impl Checker<'_> {
             let vararg = candidate.call_sig.vararg_index;
             if !self.expect_indexed_operator_params(
                 scope,
-                &validation_params,
-                vararg,
-                true,
+                IndexedOperatorParameters {
+                    params: &validation_params,
+                    vararg_index: vararg,
+                    set: true,
+                },
                 args,
                 arg_tys,
                 Default::default(),

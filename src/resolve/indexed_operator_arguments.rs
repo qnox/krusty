@@ -7,17 +7,28 @@ use crate::ast::ExprId;
 use crate::libraries::ParamFlags;
 use crate::types::Ty;
 
+/// The selected operator's parameters and how the call's operands map onto them.
+pub(super) struct IndexedOperatorParameters<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) vararg_index: Option<usize>,
+    /// Whether the call is the assignment form `a[i] = v`.
+    pub(super) set: bool,
+}
+
 impl Checker<'_> {
     pub(super) fn expect_indexed_operator_params(
         &mut self,
         scope: &CheckerScope<'_>,
-        params: &[Ty],
-        vararg_index: Option<usize>,
-        set: bool,
+        parameters: IndexedOperatorParameters<'_>,
         args: &[ExprId],
         arg_tys: &[Ty],
         erased: ParamFlags,
     ) -> bool {
+        let IndexedOperatorParameters {
+            params,
+            vararg_index,
+            set,
+        } = parameters;
         let Some(parameters) =
             indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
         else {

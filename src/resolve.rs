@@ -48,6 +48,7 @@ mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
 mod indexed_operator_arguments;
+use indexed_operator_arguments::IndexedOperatorParameters;
 mod source_constructor_failure;
 use enclosing_receiver_labels::enclosing_receiver_labels;
 use intersection_receiver_selection::IndexedGetThroughIntersection;
@@ -36400,9 +36401,11 @@ impl<'a> Checker<'a> {
                     .and_then(|index| index.checked_sub(selected.context_count));
                 if !self.expect_indexed_operator_params(
                     scope,
-                    &params,
-                    vararg,
-                    false,
+                    IndexedOperatorParameters {
+                        params: &params,
+                        vararg_index: vararg,
+                        set: false,
+                    },
                     &indices,
                     &its,
                     selected.call_sig.erased_params,
