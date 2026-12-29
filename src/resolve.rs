@@ -8724,7 +8724,7 @@ impl<'a> Checker<'a> {
                         })
                         .collect()
                 });
-                explicit_receiver.settle(self, scope, (&name, expected), &mut arg_tys);
+                explicit_receiver.settle(self, scope, (&name, expected), args, &mut arg_tys);
                 let arg_kinds = self.call_arg_kinds(scope, args);
                 // Syntax provenance is part of applicability. In particular, an empty lambda's
                 // arity remains postponed and can fit both `Runnable` and a one-argument SAM;

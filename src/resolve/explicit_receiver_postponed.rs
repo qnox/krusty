@@ -227,11 +227,9 @@ impl<'a> ExplicitReceiverPostponed<'a> {
         checker: &mut Checker<'_>,
         scope: &CheckerScope<'_>,
         (name, expected): (&str, Option<Ty>),
+        args: &[ExprId],
         arg_tys: &mut [Ty],
     ) {
-        let Expr::Call { args, .. } = checker.file.expr(self.call).clone() else {
-            return;
-        };
         let shape = self.shape;
         checker.settle_postponed_call_arguments(
             scope,
@@ -239,7 +237,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 call: self.call,
                 name,
                 label: Some(name),
-                arguments: &args,
+                arguments: args,
                 shape: shape.or(self.references.map(|references| &references.postponed)),
                 known_signature: None,
                 parameter_by_argument: None,

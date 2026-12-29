@@ -79,12 +79,25 @@ impl Checker<'_> {
         // expectations belonging to callables that cannot both be selected.
         let provider_member_expectations = shaping.provider;
         let shaping_provider_parameters = shaping.provider_parameters;
+        // The selected candidate's lambdas are checked in order under the call's inference
+        // variables, by the same analysis as on a qualified call.
+        let provider_postponed = shaping.provider_postponed;
+        let mut postponed = explicit_receiver_postponed::ExplicitReceiverPostponed::new(
+            call,
+            module_shape
+                .as_ref()
+                .and_then(|module| module.postponed.as_ref())
+                .or(shape.as_ref())
+                .or(provider_postponed.as_ref()),
+            None,
+            Some(name),
+        );
         // An inline callee splices its lambdas into the caller's frame, so a captured local stays
         // directly assignable and `break`/`continue` reach the enclosing loop exactly as on the
         // qualified path.
         let previous_lambda_mutation =
             self.enter_shaped_lambda_mutation(module_shape.as_ref(), shape.as_ref(), args.len());
-        let checked: Vec<Ty> = args
+        let mut checked: Vec<Ty> = args
             .iter()
             .enumerate()
             .map(|(i, &x)| {
@@ -114,6 +127,11 @@ impl Checker<'_> {
                         });
                     if let Some(expected) = expected {
                         return self.expr_expected(scope, x, expected);
+                    }
+                }
+                if matches!(self.file.expr(x), Expr::Lambda { .. }) {
+                    if let Some(checked) = postponed.check_lambda(self, scope, x, i) {
+                        return checked;
                     }
                 }
                 let module_pt = module_shape
@@ -261,6 +279,13 @@ impl Checker<'_> {
                 }
             })
             .collect();
+        postponed.settle(
+            self,
+            scope,
+            (name, result_constraint.expected()),
+            args,
+            &mut checked,
+        );
         self.allow_lambda_mutation = previous_lambda_mutation;
         checked
     }
