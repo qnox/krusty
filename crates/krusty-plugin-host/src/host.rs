@@ -296,12 +296,8 @@ impl Host {
     /// Asks the loaded plugins' FIR SAM conversion transformers whether the first parameter of the
     /// abstract function `method` of the interface `declaring` is a converted lambda's receiver.
     /// A function type krusty cannot apply refuses the request by name.
-    pub fn fir_sam_takes_receiver(
-        &mut self,
-        declaring: &ClassName,
-        method: &str,
-    ) -> Result<bool, HostError> {
-        match self.exchange(&Request::FirSam { declaring, method })? {
+    pub fn fir_sam_takes_receiver(&mut self, converted: &ClassName) -> Result<bool, HostError> {
+        match self.exchange(&Request::FirSam(converted))? {
             Reply::FirSamAnswer(takes_receiver) => Ok(takes_receiver),
             Reply::Failed(message) => Err(HostError::Plugin { message }),
             _ => Err(unexpected("fir-sam")),

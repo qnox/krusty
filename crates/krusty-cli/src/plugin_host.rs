@@ -114,12 +114,8 @@ impl FirQueryPlugin for HostedFirQueries {
         self.ask(|host| host.fir_sources(module))
     }
 
-    fn sam_takes_receiver(
-        &self,
-        declaring: &ClassName,
-        method: &str,
-    ) -> Result<bool, ModuleIrRefusal> {
-        self.ask(|host| host.fir_sam_takes_receiver(declaring, method))
+    fn sam_takes_receiver(&self, converted: &ClassName) -> Result<bool, ModuleIrRefusal> {
+        self.ask(|host| host.fir_sam_takes_receiver(converted))
     }
 }
 

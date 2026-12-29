@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use super::common;
 
 /// Java interfaces, built by javac for both compilers: an annotated `Action<T>`, an unannotated
-/// `Plain<T>`, and static methods that call them.
+/// `Plain<T>`, an annotated `Overloaded` whose abstract method shares its name with a redeclared
+/// `Object` method, an annotated `Puts` of two overloads of which its `Narrowed` subinterface leaves
+/// one abstract, and static methods that call them.
 pub fn java_library() -> PathBuf {
     let sources = [
         (
@@ -24,11 +26,33 @@ pub fn java_library() -> PathBuf {
             "package j;\npublic interface Plain<T> { void execute(T target); }\n",
         ),
         (
+            "Overloaded.java",
+            "package j;\n\
+             @WithReceiver\n\
+             public interface Overloaded {\n\
+             \x20   boolean equals(Object other);\n\
+             \x20   boolean equals(String text);\n\
+             }\n",
+        ),
+        (
+            "Puts.java",
+            "package j;\n\
+             @WithReceiver\n\
+             public interface Puts { void put(Integer number); void put(String text); }\n",
+        ),
+        (
+            "Narrowed.java",
+            "package j;\n\
+             public interface Narrowed extends Puts { default void put(String text) {} }\n",
+        ),
+        (
             "Runner.java",
             "package j;\n\
              public final class Runner {\n\
              \x20   public static <T> void run(T target, Action<T> action) { action.execute(target); }\n\
              \x20   public static <T> void plain(T target, Plain<T> action) { action.execute(target); }\n\
+             \x20   public static boolean accepts(Overloaded check) { return check.equals(\"abc\"); }\n\
+             \x20   public static void put(Narrowed sink) { sink.put(7); }\n\
              }\n",
         ),
     ]
@@ -69,12 +93,18 @@ fun box(): String {
     action.execute("x")
     Runner.plain("p") { log += it }
     if (log != "abc31p") return "java=$log"
+    if (!Runner.accepts { length == 3 }) return "overloaded"
+    val shortest = Comparator<String> { a, b -> a.length - b.length }
+    if (shortest.compare("ab", "a") != 1) return "comparator"
     if (Measure { length }.measure("four") != 4) return "measure"
     if (Inherited { length + 1 }.measure("four") != 5) return "inherited"
     if (ViaMeta { it.length }.measure("ab") != 2) return "meta"
     if (AnnotatedOverride { it.length }.measure("abc") != 3) return "override"
     if (Nothing0 { 7 }.make() != 7) return "nothing"
     if (Pair2 { extra -> length * extra }.combine("ab", 3) != 6) return "pair"
+    var put = 0
+    Runner.put { put = toInt() }
+    if (put != 7) return "narrowed=$put"
     return "OK"
 }
 "#;

@@ -163,9 +163,8 @@ private fun serve() {
                 send(frames) { reply.write(this) }
             }
             FIR_SAM -> {
-                val declaring = request.readClassName()
-                val method = request.readString()
-                val reply = answer { FirSamAnswer(samTakesReceiver(querySession(), declaring.classId, method)) }
+                val converted = request.readClassName()
+                val reply = answer { FirSamAnswer(samTakesReceiver(querySession(), converted.classId)) }
                 send(frames) { reply.write(this) }
             }
             SCRIPT_DEFINITION -> {

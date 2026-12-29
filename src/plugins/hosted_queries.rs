@@ -21,7 +21,7 @@ struct Shared {
 
 #[derive(Debug, Default)]
 struct State {
-    sam_receivers: HashMap<(ClassName, String), bool>,
+    sam_receivers: HashMap<ClassName, bool>,
     refusal: Option<String>,
 }
 
@@ -52,18 +52,17 @@ impl HostedQueries {
         self.state().refusal.get_or_insert(message);
     }
 
-    pub(crate) fn sam_takes_receiver(&self, declaring: &ClassName, method: &str) -> bool {
+    pub(crate) fn sam_takes_receiver(&self, converted: &ClassName) -> bool {
         let mut state = self.state();
         if state.refusal.is_some() {
             return false;
         }
-        let key = (declaring.clone(), method.to_string());
-        if let Some(&answer) = state.sam_receivers.get(&key) {
+        if let Some(&answer) = state.sam_receivers.get(converted) {
             return answer;
         }
-        match self.0.plugin.sam_takes_receiver(declaring, method) {
+        match self.0.plugin.sam_takes_receiver(converted) {
             Ok(answer) => {
-                state.sam_receivers.insert(key, answer);
+                state.sam_receivers.insert(converted.clone(), answer);
                 answer
             }
             Err(refusal) => {
