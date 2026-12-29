@@ -533,12 +533,18 @@ impl Checker<'_> {
         // A superclass without a written span is synthesized as a constructor call, as a
         // script's template is.
         let mut synthesized_call = false;
-        if let Some((_, superclass, _)) = self.selected_superclass(class, current_owner) {
-            synthesized_call = class.base_class_span.is_none();
-            written.push((
-                class.base_class_span.unwrap_or(class.span),
-                Some(superclass),
-            ));
+        let selected = self
+            .selected_superclass(class, current_owner)
+            .map(|(_, superclass, _)| superclass);
+        // A written superclass call is checked whether or not it names a classifier that could be
+        // selected: a type parameter is reported at the call.
+        match class.base_class_span {
+            Some(span) => written.push((span, selected)),
+            None if selected.is_some() => {
+                synthesized_call = true;
+                written.push((class.span, selected));
+            }
+            None => {}
         }
         written.sort_by_key(|(span, _)| span.lo);
         let call = |span: Span| self.file.supertype_call_spans.get(&span.lo).copied();
