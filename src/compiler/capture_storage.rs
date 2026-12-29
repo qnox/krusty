@@ -204,11 +204,10 @@ fn enclosing_owner(ir: &IrFile, argument: &IrCtorArg, expected: crate::types::Ty
     else {
         return false;
     };
-    owner.kind == crate::fir::EnclosingInstanceKind::Classifier
-        && *classifier == expected
+    *classifier == expected
         && ir
             .checked_classifier_classes
-            .get(&owner.declaration)
+            .get(owner)
             .and_then(|&id| ir.classes.get(id as usize))
             .is_some_and(|declaration| declaration.fq_name_id() == expected)
 }

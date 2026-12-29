@@ -280,7 +280,6 @@ fn run_backend_passes_after_plugins(
     crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
-    crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
     crate::type_parameter_carriers::realize(ir);
     crate::intersection_carriers::realize(ir, classifiers);
     let module_value_classes = classifiers.module().source_value_classes();

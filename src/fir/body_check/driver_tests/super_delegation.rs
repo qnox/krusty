@@ -680,10 +680,7 @@ fn nested_anonymous_super_lambda_captures_its_callers_receiver() {
         capture.receiver,
         crate::fir::FirCapturedReceiver::Enclosing {
             classifier: receiver_type,
-            owner: Some(crate::fir::EnclosingInstanceOwner {
-                declaration: receiver_declaration,
-                kind: crate::fir::EnclosingInstanceKind::Classifier,
-            }),
+            owner: Some(receiver_declaration),
         }
     );
     assert_eq!(

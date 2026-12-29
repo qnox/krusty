@@ -1,5 +1,5 @@
 use super::*;
-use crate::fir::{DeclarationId, EnclosingInstanceKind, EnclosingInstanceOwner};
+use crate::fir::DeclarationId;
 use crate::ir::{IrCapturedReceiver, IrConstructorCapture, IrCtorArg, IrField, IrFunction};
 use crate::types::Ty;
 
@@ -35,10 +35,7 @@ fn captured_class() -> IrFile {
             source_name: "receiver".into(),
             receiver: Some(IrCapturedReceiver::Enclosing {
                 classifier: "p/Outer".into(),
-                owner: Some(EnclosingInstanceOwner {
-                    declaration: DeclarationId::from_raw(2),
-                    kind: EnclosingInstanceKind::Classifier,
-                }),
+                owner: Some(DeclarationId::from_raw(2)),
             }),
             crossinline_parameter: None,
             inlined: false,
@@ -96,7 +93,7 @@ fn an_unread_field_retires_without_changing_constructor_transport() {
 
 #[test]
 fn a_read_in_another_class_or_unattached_template_keeps_storage() {
-    for kind in 0..3 {
+    for kind in 0..2 {
         let mut ir = captured_class();
         let receiver = ir.add_expr(IrExpr::GetValue(0));
         let read = ir.add_expr(match kind {
@@ -376,8 +373,7 @@ fn receiver_owner_must_be_the_exact_declared_classifier() {
         };
         match kind {
             0 => *owner = None,
-            1 => owner.as_mut().unwrap().declaration = DeclarationId::from_raw(1),
-            _ => owner.as_mut().unwrap().kind = EnclosingInstanceKind::EnumEntry,
+            _ => *owner = Some(DeclarationId::from_raw(1)),
         }
         retire_fixture(&mut ir);
         assert_eq!(ir.classes[0].fields.len(), 1);

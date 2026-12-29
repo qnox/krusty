@@ -726,7 +726,7 @@ impl BodyFirChecker<'_> {
                         .ok_or_else(|| {
                             self.failure(None, BodyCheckFailureKind::MissingStableCallTarget)
                         })?;
-                        let receiver = self.enclosing_instance(owner.declaration);
+                        let receiver = self.enclosing_instance(owner);
                         if !matches!(&receiver, FirCapturedReceiver::Enclosing {
                             classifier: actual, ..
                         } if actual == classifier && receiver.enclosing_owner() == Some(owner))

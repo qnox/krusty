@@ -16,7 +16,7 @@ pub(crate) struct ClassCaptureBinding {
     /// captured receiver. `None` for ordinary captured values/delegates.
     pub(crate) semantic_receiver_depth: Option<u32>,
     pub(crate) receiver_source: Option<ClassReceiverCaptureSource>,
-    pub(crate) enclosing_instance_owner: Option<crate::fir::EnclosingInstanceOwner>,
+    pub(crate) enclosing_instance_owner: Option<crate::fir::DeclarationId>,
     /// Original logical closure value this field forwards. Its identity survives prefix reorder;
     /// independently streamed members never join closure operands by source spelling.
     pub(crate) capture_identity: Option<ClassCaptureIdentity>,

@@ -240,30 +240,16 @@ impl BodyFirChecker<'_> {
     /// The nearest stable declaration that owns instance storage for this body. This is a checked
     /// ownership edge, not a classifier/name search: entry-body members point directly at their
     /// stable enum-entry declaration, while ordinary members point at a classifier declaration.
-    /// The captured instance of the classifier or enum entry `owner`, by the classifier's identity.
-    /// An enum entry's instance is typed as its enum class.
+    /// The captured instance of the classifier `owner`, by the classifier's identity.
     pub(super) fn enclosing_instance(&self, owner: DeclarationId) -> FirCapturedReceiver {
         let classifier = self
             .index
             .enclosing_classifier(owner)
-            .expect("an instance owner is a classifier or an enum entry of one")
+            .expect("an instance owner is a classifier")
             .classifier;
-        let kind = match self
-            .index
-            .declaration_anchor(owner)
-            .expect("a selected enclosing instance has its declaration")
-            .kind
-        {
-            DeclarationKind::Classifier => crate::fir::EnclosingInstanceKind::Classifier,
-            DeclarationKind::EnumEntry => crate::fir::EnclosingInstanceKind::EnumEntry,
-            _ => panic!("an enclosing instance is owned by a classifier or enum entry"),
-        };
         FirCapturedReceiver::Enclosing {
             classifier,
-            owner: Some(crate::fir::EnclosingInstanceOwner {
-                declaration: owner,
-                kind,
-            }),
+            owner: Some(owner),
         }
     }
 
@@ -271,13 +257,13 @@ impl BodyFirChecker<'_> {
         let mut declaration = DeclarationId::from_raw(self.body.owner().raw());
         loop {
             let anchor = self.index.declaration_anchor(declaration)?;
-            if matches!(
-                anchor.kind,
-                crate::fir::DeclarationKind::Classifier | crate::fir::DeclarationKind::EnumEntry
-            ) {
-                return Some(declaration);
+            match anchor.kind {
+                crate::fir::DeclarationKind::Classifier => return Some(declaration),
+                // A constant's arguments are evaluated by the enum's initializer: no instance
+                // owns them.
+                crate::fir::DeclarationKind::EnumEntry => return None,
+                _ => declaration = anchor.owner?,
             }
-            declaration = anchor.owner?;
         }
     }
 
@@ -353,24 +339,6 @@ impl BodyFirChecker<'_> {
         &self,
         selected: &crate::resolve::ImplicitReceiverSelection,
     ) -> Option<Box<[DeclarationId]>> {
-        // An enum-entry body exposes both the anonymous entry receiver and its parent-enum view as
-        // receiver-tower rungs, but they are the same runtime dispatch object. Publish that exact
-        // alias as the zero-edge enclosing path; lowering then reads the current dispatch slot and
-        // performs no tower interpretation of its own.
-        if let Some(entry) = self.current_storage_owner().filter(|owner| {
-            self.index
-                .declaration_anchor(*owner)
-                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::EnumEntry)
-        }) {
-            let parent = self
-                .index
-                .declaration_anchor(entry)?
-                .owner
-                .and_then(|owner| self.index.classifier_header(owner))?;
-            if selected.ty.non_null().kotlin_class_internal() == Some(parent.classifier) {
-                return Some(Box::new([]));
-            }
-        }
         selected
             .receiver_depth
             .checked_sub(self.owned_receiver_count as usize)?;
@@ -384,18 +352,6 @@ impl BodyFirChecker<'_> {
                     .index
                     .classifier_header(candidate)
                     .is_some_and(|header| header.classifier == selected_type)
-                || self
-                    .index
-                    .declaration_anchor(candidate)
-                    .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::EnumEntry)
-                    .and_then(|anchor| anchor.owner)
-                    .is_some_and(|parent| {
-                        selected_classifier == Some(parent)
-                            || self
-                                .index
-                                .classifier_header(parent)
-                                .is_some_and(|header| header.classifier == selected_type)
-                    })
         };
         let mut path = Vec::new();
         loop {
@@ -410,12 +366,7 @@ impl BodyFirChecker<'_> {
                 .index
                 .declaration_anchor(classifier)?
                 .owner
-                .filter(|owner| {
-                    self.index.classifier_header(*owner).is_some()
-                        || self.index.declaration_anchor(*owner).is_some_and(|anchor| {
-                            anchor.kind == crate::fir::DeclarationKind::EnumEntry
-                        })
-                })?;
+                .filter(|owner| self.index.classifier_header(*owner).is_some())?;
             path.push(classifier);
             classifier = outer;
         }

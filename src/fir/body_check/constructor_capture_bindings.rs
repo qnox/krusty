@@ -421,7 +421,7 @@ impl BodyFirChecker<'_> {
         capture: &AnonymousObjectCapture,
         capture_owner: crate::types::TypeName,
         span: Span,
-    ) -> Result<Option<crate::fir::EnclosingInstanceOwner>, BodyCheckFailure> {
+    ) -> Result<Option<crate::fir::DeclarationId>, BodyCheckFailure> {
         let Some(FirCapturedReceiver::Enclosing { owner, .. }) = capture.receiver.as_ref() else {
             return Ok(None);
         };
