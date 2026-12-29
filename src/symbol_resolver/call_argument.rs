@@ -5,6 +5,28 @@ use crate::types::{Ty, TyKind, TypeName};
 
 use super::{infer_generic_return_bindings_from_symbols, semantic_arg_assignable};
 
+/// Whether a result-only generic call reaches `expected` only through an intersection that no
+/// value can have, or only possibly (`<T : Number> make(): T` for a `Boolean`). Kotlin keeps such a
+/// candidate applicable when it is alone and ranks it with the low-priority declarations.
+pub(crate) fn result_infers_empty_intersection(
+    source: &dyn SymbolSource,
+    generic_sig: &GenericSig,
+    expected: Ty,
+) -> bool {
+    let Some(formal) = generic_sig.ret.non_null().ty_param_name() else {
+        return false;
+    };
+    !super::inferred_empty_intersections(
+        source,
+        generic_sig,
+        &Default::default(),
+        &[(formal.to_string(), expected.non_null())],
+        &[],
+        false,
+    )
+    .is_empty()
+}
+
 /// The other integer types a literal of the default signed or unsigned type can use.
 pub(super) fn integer_literal_type_adapts_to(default: Ty, parameter: Ty) -> bool {
     matches!(
@@ -370,6 +392,19 @@ impl CallArgKind {
             || parameter
                 .kotlin_class_internal()
                 .is_some_and(|classifier| factory_classifiers.contains(&classifier))
+    }
+
+    /// [`result_infers_empty_intersection`] for this argument passed to `parameter`.
+    pub(super) fn infers_empty_intersection_at(
+        &self,
+        src: &dyn SymbolSource,
+        parameter: Ty,
+    ) -> bool {
+        let Self::ExpectedTypeCallable { generic_sig, .. } = self else {
+            return false;
+        };
+        !self.result_is_input_constrained()
+            && result_infers_empty_intersection(src, generic_sig, parameter)
     }
 
     /// Whether a nested generic call's RESULT is fixed by its own inputs — a formal in its return

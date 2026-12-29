@@ -364,9 +364,10 @@ pub(super) fn score_with_declaration(
                     .and_then(|names| names.get(source))
                     .is_some_and(Option::is_some));
         let unreachable_result = context_only_result
-            && !contextual_call_result
             && !whole_vararg_array
-            && !checker.context_only_result_reaches(argument, expected);
+            && (checker.context_only_result_infers_empty_intersection(argument, expected)
+                || (!contextual_call_result
+                    && !checker.context_only_result_reaches(argument, expected)));
         if unreachable_result {
             unreachable_result_seen.set(true);
             return Some(2);

@@ -905,6 +905,13 @@ pub(crate) fn generic_binding_bound_violation(
         })
 }
 
+/// Whether an expected result and a declared upper bound may meet as an intersection: both name
+/// values of a classifier. Source primitives are classifiers like any other, however they are
+/// represented (`<T : CharSequence> make(): T` used as `Int` is `CharSequence & Int`).
+pub(super) fn has_expected_intersection(ty: Ty) -> bool {
+    ty.is_reference() || ty.scalar_value_repr().is_some()
+}
+
 /// Validate final call bindings while preserving Kotlin's expected-result intersection rule.
 /// Every ordinary bound must hold. The sole exception is a conflicting binding contributed by the
 /// expected result for a return-only formal; that binding denotes `expected & declared bounds`, not
@@ -962,8 +969,8 @@ pub(crate) fn generic_bindings_admit_expected_return_intersection(
                         .params
                         .iter()
                         .all(|parameter| !crate::types::ty_mentions_param(*parameter, formal_slice))
-                    && actual.is_reference()
-                    && bound.is_reference()
+                    && has_expected_intersection(actual)
+                    && has_expected_intersection(bound)
             })
         })
 }

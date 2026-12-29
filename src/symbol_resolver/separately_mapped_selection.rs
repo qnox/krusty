@@ -9,7 +9,7 @@
 use super::declaration_specificity::{
     discriminate_generics, fixed_arity_then_fewer_omitted_defaults, open_type_parameters,
 };
-use super::overload_selection::select_by_priority_tier;
+use super::overload_selection::{low_priority_candidate, select_by_priority_tier};
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::*;
 
@@ -163,7 +163,10 @@ pub(super) fn select_separately_mapped(
             };
             select_by_priority_tier(
                 &(0..subset.len()).collect::<Vec<_>>(),
-                |position| subset[position].function,
+                |position| {
+                    let entry = subset[position];
+                    low_priority_candidate(src, entry.function, entry.params, entry.args)
+                },
                 |tier| {
                     let tier_entries = tier
                         .iter()

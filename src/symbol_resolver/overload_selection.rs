@@ -1957,17 +1957,56 @@ pub(super) fn low_priority_in_overload_resolution(candidate: &FunctionInfo) -> b
         ))
 }
 
-/// `@LowPriorityInOverloadResolution` declarations compete only when no other candidate is
-/// selected or ambiguous. `select` answers in the elements of the tier it is given.
-pub(super) fn select_by_priority_tier<'f, T: Copy>(
+/// Whether a function is of the lower priority tier for these arguments: it is declared
+/// `@LowPriorityInOverloadResolution`, or [`low_priority_parameters`] holds for its parameters.
+pub(super) fn low_priority_candidate(
+    src: &dyn SymbolSource,
+    function: &FunctionInfo,
+    params: &[Ty],
+    args: &[CallArgKind],
+) -> bool {
+    low_priority_in_overload_resolution(function)
+        || low_priority_parameters(
+            src,
+            params,
+            function
+                .call_sig
+                .vararg_index
+                .and_then(|index| index.checked_sub(function.context_count)),
+            args,
+        )
+}
+
+/// Whether an argument reaches its parameter only through an empty intersection. Arguments from the
+/// `vararg` position on are compared with the element type.
+pub(super) fn low_priority_parameters(
+    src: &dyn SymbolSource,
+    params: &[Ty],
+    vararg: Option<usize>,
+    args: &[CallArgKind],
+) -> bool {
+    args.iter().enumerate().any(|(position, argument)| {
+        let parameter = match vararg {
+            Some(vararg) if position >= vararg => {
+                params.get(vararg).and_then(|array| array.array_read_elem())
+            }
+            _ => params.get(position).copied(),
+        };
+        parameter.is_some_and(|parameter| argument.infers_empty_intersection_at(src, parameter))
+    })
+}
+
+/// Low-priority candidates compete only when no other candidate is selected or ambiguous.
+/// `select` answers in the elements of the tier it is given.
+pub(super) fn select_by_priority_tier<T: Copy>(
     candidates: &[T],
-    function: impl Fn(T) -> &'f FunctionInfo,
+    low_priority: impl Fn(T) -> bool,
     select: impl Fn(&[T]) -> CandidateSelectionWithTies<T>,
 ) -> CandidateSelectionWithTies<T> {
     let (low, ordinary): (Vec<T>, Vec<T>) = candidates
         .iter()
         .copied()
-        .partition(|&candidate| low_priority_in_overload_resolution(function(candidate)));
+        .partition(|&candidate| low_priority(candidate));
     match select(&ordinary) {
         CandidateSelectionWithTies::None => select(&low),
         selected => selected,
@@ -1982,7 +2021,7 @@ fn best_by_args_by_priority_with_ties<'a>(
 ) -> CandidateSelectionWithTies<&'a FunctionInfo> {
     select_by_priority_tier(
         &(0..cands.len()).collect::<Vec<_>>(),
-        |index| cands[index].0,
+        |index| low_priority_candidate(src, cands[index].0, &cands[index].1, args),
         |tier| {
             let tier_cands = tier
                 .iter()

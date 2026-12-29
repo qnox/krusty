@@ -78,6 +78,7 @@ mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
     call_has_bare_bounded_candidate, declaration_default_callable, selected_default_callable,
 };
+mod member_overload;
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
 pub(crate) use separately_mapped_selection::{CandidateCall, FamilyArguments, MappedDeclaration};
@@ -93,7 +94,8 @@ pub(crate) use argument_compatibility::{
     sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
-    expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
+    expected_result_keeps_call_evidence, result_infers_empty_intersection, CallArgKind,
+    ProvisionalResult,
 };
 pub(crate) use callable_shapes::{
     classifier_callable_signature, classifier_callable_signatures, declared_function_type,
@@ -131,6 +133,7 @@ pub(crate) use member_hierarchy::{
     BoundInnerConstructorContext, InheritedNestedClassifier, InheritedNestedClassifierPath,
     InnerAliasOuterApplication, OverrideInputShape,
 };
+use member_overload::best_callable_member_overload;
 #[cfg(test)]
 use member_specialization::bind_member_return;
 pub(crate) use member_specialization::{
@@ -381,98 +384,6 @@ pub(crate) fn most_specific_parameter_shape_index(
         },
         |_, _| true,
     )
-}
-
-fn best_callable_member_overload<'a>(
-    lib: &dyn SemanticPlatform,
-    src: &dyn SymbolSource,
-    candidates: impl Iterator<Item = &'a LibraryMember> + Clone,
-    name: &str,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Option<&'a LibraryMember> {
-    let adapts = |p: &Ty, arg: &CallArgKind, _i: usize| arg.adapts_integer_literal_to(*p);
-    let fits =
-        |_position: usize, param: &Ty, arg: &CallArgKind| arg.fits_parameter(lib, src, *param);
-    let logical = |member: &LibraryMember| {
-        let params = specialized_member_params(member, args, type_args);
-        apply_platform_call_parameter_nullability(
-            params,
-            &member.call_sig.platform_nullable_params,
-            &args.iter().map(|arg| arg.ty()).collect::<Vec<_>>(),
-            member.call_sig.vararg,
-        )
-    };
-    let named = candidates.filter(|member| member.name == name);
-    // Literal provenance lives beside the type, so exact probes see the ordinary runtime `Int`.
-    let arg_tys: Vec<Ty> = args.iter().map(|arg| arg.ty()).collect();
-    if let Some(exact) = named.clone().find(|member| logical(member) == arg_tys) {
-        return Some(exact);
-    }
-    match integer_literal_overload(
-        named.clone().map(|member| (logical(member), member)),
-        args,
-        |position, param, arg| fits(position, param, arg),
-        |_position, left, right, arg| {
-            parameter_at_least_as_specific(src, left, right, arg)
-                || resolution_subtype(src, left, right)
-        },
-        |_, _| false,
-    ) {
-        CandidateSelection::Selected(member) => return Some(member),
-        CandidateSelection::Ambiguous => return None,
-        CandidateSelection::None => {}
-    }
-    match unique_most_specific(
-        named.clone().filter_map(|member| {
-            fixed_parameter_shape(&logical(member), args, |position, param, arg| {
-                fits(position, param, arg)
-            })
-            .map(|shape| (shape, member))
-        }),
-        |_, left, right| resolution_subtype(src, left, right),
-    ) {
-        CandidateSelection::Selected(member) => return Some(member),
-        CandidateSelection::Ambiguous => return None,
-        CandidateSelection::None => {}
-    }
-    match unique_most_specific(
-        named.clone().filter_map(|member| {
-            let params = logical(member);
-            (args.len()..params.len())
-                .all(|position| member.call_sig.param_has_default(position))
-                .then(|| {
-                    omitted_parameter_shape(&params, args, |i, param, arg| {
-                        fits(i, param, arg) || adapts(param, arg, i)
-                    })
-                    .map(|shape| (shape, member))
-                })
-                .flatten()
-        }),
-        |_, left, right| resolution_subtype(src, left, right),
-    ) {
-        CandidateSelection::Selected(member) => return Some(member),
-        CandidateSelection::Ambiguous => return None,
-        CandidateSelection::None => {}
-    }
-    match unique_most_specific(
-        named.filter_map(|member| {
-            let params = logical(member);
-            let vararg_index = member.call_sig.vararg_index?;
-            vararg_parameter_shape_at(
-                &params,
-                args,
-                vararg_index,
-                &member.call_sig.param_defaults,
-                |i, param, arg| fits(i, param, arg) || adapts(param, arg, i),
-            )
-            .map(|shape| (shape, member))
-        }),
-        |_, left, right| resolution_subtype(src, left, right),
-    ) {
-        CandidateSelection::Selected(member) => Some(member),
-        CandidateSelection::None | CandidateSelection::Ambiguous => None,
-    }
 }
 
 pub(crate) fn ranked_extension_overloads_by_recv<'a>(

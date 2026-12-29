@@ -9,7 +9,7 @@ use super::declaration_specificity::{
     discriminate_generics, retain_fixed_arity_among_equally_specific,
     unique_by_declaration_specificity,
 };
-use super::overload_selection::low_priority_in_overload_resolution;
+use super::overload_selection::low_priority_candidate;
 use super::separately_mapped_selection::{
     select_separately_mapped, MappedDeclaration, SeparatelyMapped,
 };
@@ -367,8 +367,14 @@ impl SymbolResolver<'_> {
         // Kotlin removes low-priority declarations only when an ordinary declaration is actually
         // applicable. Do that once, before specificity, so every exact/literal/default/vararg branch
         // below sees one coherent candidate tier.
-        let low_priority =
-            |candidate: &Instantiated<'_>| low_priority_in_overload_resolution(candidate.function);
+        let low_priority = |candidate: &Instantiated<'_>| {
+            low_priority_candidate(
+                &self.src,
+                candidate.function,
+                &candidate.params,
+                &candidate.fit_args,
+            )
+        };
         if parsed
             .iter()
             .any(|candidate| !low_priority(candidate) && self.candidate_is_applicable(candidate))
