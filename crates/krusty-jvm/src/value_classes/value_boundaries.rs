@@ -197,8 +197,8 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
     }
 }
 
-/// Whether every one of `tails` that completes with a value other than `null` is an unboxed value
-/// of the same value class.
+/// Whether `tails` merge on one value class's carrier: every one that completes with a value other
+/// than `null` is an unboxed value of the same class, and a `null` among them fits that carrier.
 fn one_value_class(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
     let mut classes = tails
         .iter()
@@ -210,10 +210,12 @@ fn one_value_class(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -
             Repr::Unboxed(value_class) => Some(value_class),
             _ => None,
         });
-    match classes.next() {
-        Some(first) => first.is_some() && classes.all(|class| class == first),
-        None => true,
-    }
+    let Some(first) = classes.next() else {
+        return true;
+    };
+    let null_needs_box = tails.iter().any(|&tail| repr_ctx.operand_null_only(tail))
+        && first.is_some_and(|value_class| super::nullable_is_boxed(value_class, repr_ctx.under));
+    first.is_some() && !null_needs_box && classes.all(|class| class == first)
 }
 
 /// The box a value whose `when` joins on the carrier of `value_class` takes as a whole. When every
