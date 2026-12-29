@@ -105,3 +105,43 @@ fn a_projected_flexible_type_variable_does_not_admit_the_not_null_face() {
         ]
     );
 }
+
+const JAVA_CONTAINER_JAVA: &str = "import java.util.function.Function;
+import java.util.function.Supplier;
+
+public interface Slots<T> {
+    Slots<T> supply(Supplier<? extends T> supplier);
+    void apply(Function<? super T, ? extends T> function);
+}
+";
+
+const JAVA_CONTAINER_KOTLIN: &str = "import java.util.function.Function
+import java.util.function.Supplier
+
+abstract class NotNull<T> : Slots<T> {
+    override fun supply(supplier: Supplier<out T & Any>): Slots<T> = this
+    override fun apply(function: Function<in T, out T & Any>) {}
+}
+
+abstract class Projected<T> : Slots<T> {
+    override fun apply(function: Function<in T & Any, out T>) {}
+}
+";
+
+/// The parameters of a Java classifier are flexible themselves, so an `out` projection of `T & Any`
+/// overrides `Supplier<? extends T>`; an `in` projection still excludes it.
+#[test]
+fn an_out_projection_of_the_not_null_face_overrides_a_java_classifier_argument() {
+    let library = [("Slots.java".to_string(), JAVA_CONTAINER_JAVA.to_string())];
+    let (library, _) = common::javac_compile(&library, &[common::stdlib_jar()])
+        .expect("javac compiles the library");
+    let result = common::compiler_diagnostics(&[("Use.kt", JAVA_CONTAINER_KOTLIN)], &[library]);
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let krusty = render(common::compiler_errors(&krusty_output));
+    let kotlinc = render(common::compiler_errors(&result.reference_stderr));
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(
+        kotlinc,
+        ["Use.kt:10:5: 'apply' overrides nothing. Potential signatures for overriding:"]
+    );
+}

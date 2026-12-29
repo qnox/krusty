@@ -81,8 +81,25 @@ pub(crate) fn override_parameter_types_match(
                 inherited == implementation
                     || resolution_subtype(source, inherited, implementation)
                         && resolution_subtype(source, implementation, inherited)
-                        && crate::assignable::parameter_faces_agree(inherited, implementation)
+                        && crate::assignable::parameter_faces_agree(
+                            inherited,
+                            implementation,
+                            &|owner, index| classifier_parameter_is_flexible(source, owner, index),
+                        )
             })
+}
+
+/// Whether the `index`th type parameter of `owner` is declared flexible, as a Java classifier's
+/// parameters are (`Any!`), so that an `out` projection of its argument admits either face.
+fn classifier_parameter_is_flexible(
+    source: &dyn SymbolSource,
+    owner: TypeName,
+    index: usize,
+) -> bool {
+    source
+        .classifier(owner)
+        .and_then(|class| class.type_parameters.type_param_bounds.get(index).cloned())
+        .is_some_and(|bounds| bounds.iter().any(|bound| bound.is_platform_nullable()))
 }
 
 pub(crate) struct OverrideInputShape<'a> {

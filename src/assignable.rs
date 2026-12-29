@@ -859,20 +859,32 @@ fn same_parameter_face(left: Ty, right: Ty) -> bool {
 /// with `T & Any`; kotlinc does not. A position that is flexible on either side (a Java type, a
 /// mutability-flexible collection) admits either face, and a position where the two shapes part
 /// was already decided by subtyping.
-pub(crate) fn parameter_faces_agree(left: Ty, right: Ty) -> bool {
-    let arguments = |left: &[Ty], right: &[Ty]| {
+pub(crate) fn parameter_faces_agree(
+    left: Ty,
+    right: Ty,
+    formal_is_flexible: &dyn Fn(TypeName, usize) -> bool,
+) -> bool {
+    let arguments = |owner: TypeName, left: &[Ty], right: &[Ty]| {
         left.len() != right.len()
             || left
                 .iter()
                 .zip(right)
-                .all(|(&left, &right)| argument_faces_agree(left, right))
+                .enumerate()
+                .all(|(index, (&left, &right))| {
+                    argument_faces_agree(
+                        left,
+                        right,
+                        formal_is_flexible(owner, index),
+                        formal_is_flexible,
+                    )
+                })
     };
     let each = |left: &[Ty], right: &[Ty]| {
         left.len() != right.len()
             || left
                 .iter()
                 .zip(right)
-                .all(|(&left, &right)| parameter_faces_agree(left, right))
+                .all(|(&left, &right)| parameter_faces_agree(left, right, formal_is_flexible))
     };
     match (left.kind(), right.kind()) {
         (TyKind::TyParam(a, a_bound), TyKind::TyParam(b, b_bound))
@@ -880,31 +892,32 @@ pub(crate) fn parameter_faces_agree(left: Ty, right: Ty) -> bool {
             a != b || same_parameter_face(a_bound, b_bound)
         }
         (TyKind::DefinitelyNotNull(wrapped), _) => {
-            parameter_faces_agree(wrapped.definitely_non_null(), right)
+            parameter_faces_agree(wrapped.definitely_non_null(), right, formal_is_flexible)
         }
         (_, TyKind::DefinitelyNotNull(wrapped)) => {
-            parameter_faces_agree(left, wrapped.definitely_non_null())
+            parameter_faces_agree(left, wrapped.definitely_non_null(), formal_is_flexible)
         }
         (TyKind::Nullable(left), TyKind::Nullable(right))
         | (TyKind::InProjection(left), TyKind::InProjection(right))
         | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
-            parameter_faces_agree(left, right)
+            parameter_faces_agree(left, right, formal_is_flexible)
         }
-        (TyKind::Obj(a, left), TyKind::Obj(b, right)) => a != b || arguments(&left, &right),
+        (TyKind::Obj(a, left), TyKind::Obj(b, right)) => a != b || arguments(a, &left, &right),
         // A flexible classifier is its lower bound's arguments: only the outer nullability is open.
         (TyKind::PlatformNullable(left), TyKind::PlatformNullable(right))
             if is_classifier_shape(left) && is_classifier_shape(right) =>
         {
-            parameter_faces_agree(left, right)
+            parameter_faces_agree(left, right, formal_is_flexible)
         }
         (TyKind::PlatformNullable(left), _) if is_classifier_shape(left) => {
-            parameter_faces_agree(left, right)
+            parameter_faces_agree(left, right, formal_is_flexible)
         }
         (_, TyKind::PlatformNullable(right)) if is_classifier_shape(right) => {
-            parameter_faces_agree(left, right)
+            parameter_faces_agree(left, right, formal_is_flexible)
         }
         (TyKind::Fun(left), TyKind::Fun(right)) => {
-            each(&left.params, &right.params) && parameter_faces_agree(left.ret, right.ret)
+            each(&left.params, &right.params)
+                && parameter_faces_agree(left.ret, right.ret, formal_is_flexible)
         }
         _ => true,
     }
@@ -917,17 +930,30 @@ fn is_classifier_shape(ty: Ty) -> bool {
 
 /// [`parameter_faces_agree`] for one classifier argument. An invariant argument that is a Java
 /// type variable bound to a type parameter `E` is `E!`, which equals `E`, `E?` and `E & Any`
-/// alike. Under a projection it spans `E` to `E?` only: kotlinc reports `KotlinBox<out E & Any>`
-/// as overriding nothing beside `KotlinBox<? extends T>`, while `KotlinBox<out E?>` overrides it.
-fn argument_faces_agree(left: Ty, right: Ty) -> bool {
+/// alike. Under an `in` projection it spans `E` to `E?` only, and so it does under an `out`
+/// projection of a classifier whose own parameter is not flexible: kotlinc reports
+/// `KotlinBox<out E & Any>` as overriding nothing beside `KotlinBox<? extends T>`, while
+/// `KotlinBox<out E?>` overrides it. A Java classifier's parameter is flexible itself, so there
+/// `Supplier<out E & Any>` overrides `Supplier<? extends T>`.
+fn argument_faces_agree(
+    left: Ty,
+    right: Ty,
+    argument_formal_is_flexible: bool,
+    formal_is_flexible: &dyn Fn(TypeName, usize) -> bool,
+) -> bool {
+    let excluded = |left: Ty, right: Ty| {
+        flexible_parameter_against_non_null_face(left, right)
+            || flexible_parameter_against_non_null_face(right, left)
+    };
     match (left.kind(), right.kind()) {
-        (TyKind::InProjection(left), TyKind::InProjection(right))
-        | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
-            !flexible_parameter_against_non_null_face(left, right)
-                && !flexible_parameter_against_non_null_face(right, left)
-                && parameter_faces_agree(left, right)
+        (TyKind::InProjection(left), TyKind::InProjection(right)) => {
+            !excluded(left, right) && parameter_faces_agree(left, right, formal_is_flexible)
         }
-        _ => parameter_faces_agree(left, right),
+        (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
+            (argument_formal_is_flexible || !excluded(left, right))
+                && parameter_faces_agree(left, right, formal_is_flexible)
+        }
+        _ => parameter_faces_agree(left, right, formal_is_flexible),
     }
 }
 
