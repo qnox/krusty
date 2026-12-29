@@ -65,9 +65,9 @@ impl SuspensionPoints {
         });
     }
 
-    /// The context parameters of the enclosing functions, by declaring span and name, innermost
+    /// The context parameters of the enclosing functions, by role and declaration span, innermost
     /// first.
-    pub(super) fn declared_context_parameters(&self) -> impl Iterator<Item = &(Span, String)> {
+    pub(super) fn declared_context_parameters(&self) -> impl Iterator<Item = &(Span, Span)> {
         self.functions
             .iter()
             .rev()
