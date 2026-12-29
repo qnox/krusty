@@ -36,15 +36,17 @@ fn krusty_report(source: &Path) -> Option<NativeCompileError> {
 /// The errors the reference kotlinc-native reports for `source`, or `None` without one.
 fn kotlinc_native_errors(source: &Path) -> Option<Vec<String>> {
     let root = krusty::toolchain::environment_kotlin_native_distribution()?;
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .arg(source)
-        .arg("-o")
-        .arg(source.with_extension("reference"))
-        .output()
-        .expect("launch the pinned kotlinc-native");
-    assert!(!output.status.success(), "kotlinc-native built the program");
+    let mut arguments = crate::reference_recording_support::kotlin_native_program_arguments(&root);
+    arguments.extend([
+        source.as_os_str().to_owned(),
+        "-o".into(),
+        source.with_extension("reference").into_os_string(),
+    ]);
+    let reference = common::kotlin_native_server::kotlinc_native(&root, &arguments);
+    assert_ne!(reference.status, 0, "kotlinc-native built the program");
     Some(
-        String::from_utf8_lossy(&output.stderr)
+        reference
+            .stderr
             .lines()
             .filter(|line| line.contains("error:"))
             .map(str::to_owned)
