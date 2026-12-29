@@ -47,7 +47,6 @@ callableReference/adaptedReferences/suspendConversion/inlineBound.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithContextParameterAsASupertype.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionAsASuperType.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithParameters.kt
-callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
 callableReference/adaptedReferences/varargWithDefaultValue.kt
 callableReference/arrayConstructorArgument.kt
 callableReference/bound/arrayConstructorArgument.kt
@@ -200,7 +199,6 @@ coroutines/multiModule/inlineMultiModuleWithInnerInlining.kt
 coroutines/overrideDefaultArgument.kt
 coroutines/simpleSuspendCallableReference.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
-coroutines/suspendConversion/suspendConversionBetweenFunInterfaces.kt
 coroutines/suspendFunctionAsCoroutine/inline.kt
 coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
@@ -594,7 +592,6 @@ typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt4265.kt
-unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/implicitIntegerCoercionNamedArg.kt
 unsignedTypes/signedToUnsignedConversions.kt
 unsignedTypes/unsignedTypePrefixIncrementDecrementBoxing.kt

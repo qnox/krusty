@@ -1788,7 +1788,7 @@ impl BodyLowering<'_> {
         } = conversion.kind
         {
             let converted = self
-                .function_value_conversion(from, to, ordinal, keeps_null, expression)
+                .function_value_conversion(from, to, ordinal, keeps_null, expression, from.get())
                 .ok_or(FirLoweringFailure::UnsupportedConversion {
                     origin: conversion_origin,
                 })?;
@@ -1812,6 +1812,7 @@ impl BodyLowering<'_> {
                         operand.ordinal,
                         operand.keeps_null,
                         expression,
+                        source_type,
                     )
                     .ok_or(FirLoweringFailure::UnsupportedConversion {
                         origin: conversion_origin,
