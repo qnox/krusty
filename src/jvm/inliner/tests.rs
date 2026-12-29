@@ -116,6 +116,7 @@ fn inline_plain(
             scopes: None,
             keep_finally_markers: false,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     )
 }
@@ -653,6 +654,7 @@ fn an_invoke_of_an_inline_lambda_becomes_the_lambdas_body() {
             scopes: None,
             keep_finally_markers: false,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     )
     .expect("inlines");
@@ -768,6 +770,7 @@ fn a_lambda_passed_to_another_call_is_not_inlined() {
             scopes: None,
             keep_finally_markers: false,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     );
     assert_eq!(inlined.err(), Some(InlineError::LambdaParameterAccess));
@@ -831,6 +834,7 @@ fn a_lambda_invoked_over_a_stacked_value_is_bracketed_for_fix_stack() {
             scopes: None,
             keep_finally_markers: false,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     )
     .expect("inlines");
@@ -1487,6 +1491,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             scopes: None,
             keep_finally_markers: false,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     )
     .expect("inlines without finally markers");
@@ -1514,6 +1519,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             scopes: None,
             keep_finally_markers: true,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     )
     .expect("inlines keeping finally markers");
@@ -1625,6 +1631,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             scopes: None,
             keep_finally_markers: false,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     )
     .expect("nullable value-class lambda inlines");
@@ -1710,6 +1717,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             scopes: None,
             keep_finally_markers: false,
             enclosing_expansions: 0,
+            coroutine_transformed: false,
         },
     )
     .expect("non-null value-class lambda inlines");

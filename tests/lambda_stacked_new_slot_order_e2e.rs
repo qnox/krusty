@@ -22,3 +22,30 @@ object Rows {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn a_construction_stacked_over_inline_calls_in_a_plain_lambda_is_regenerated_like_kotlinc() {
+    const SRC: &str = r#"class Policy(val day: String)
+
+class Pool(val name: String)
+
+class Config(val name: String, val policy: Policy?, val pools: List<Pool>)
+
+class Raw(val id: String, val name: String, val policy: String?, val pools: List<String>)
+
+object Configs {
+    fun load(raws: List<Raw>): Map<String, Config> =
+        raws.associate { raw ->
+            raw.id to
+                Config(
+                    raw.name,
+                    raw.policy?.let { Policy(it) },
+                    raw.pools.map { Pool(it) },
+                )
+        }
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("Configs.kt", SRC)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}

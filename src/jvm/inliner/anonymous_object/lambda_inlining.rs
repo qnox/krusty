@@ -134,7 +134,7 @@ fn prepared_body(
     replace_lambda_reads(&mut node, owner, fields, parameters.real_size())?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node).map_err(inlining)?;
     let mut node =
-        super::super::preprocess_node_before_inline(node, parameters).map_err(inlining)?;
+        super::super::preprocess_node_before_inline(node, parameters, false).map_err(inlining)?;
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node).map_err(inlining)?;
     Ok(node)
@@ -181,6 +181,7 @@ pub(super) fn inline_into(
     }
     object_regeneration::complete_constructor_calls(&mut node, constructors).map_err(inlining)?;
     let context = lambda_expansion::Context {
+        coroutine_transformed: false,
         parameters: &parameters,
         lambdas: &placed,
         inline_only: false,
