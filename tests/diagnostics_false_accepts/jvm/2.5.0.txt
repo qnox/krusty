@@ -51,7 +51,6 @@ compiler/testData/diagnostics/tests/annotations/kt1886annotationBody.kt
 compiler/testData/diagnostics/tests/annotations/missingValOnParameter.kt
 compiler/testData/diagnostics/tests/annotations/onLoops.kt
 compiler/testData/diagnostics/tests/annotations/options/assignment.kt
-compiler/testData/diagnostics/tests/annotations/options/prefix.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/returntype.kt
 compiler/testData/diagnostics/tests/annotations/options/unrepeatable.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/labeled.kt
@@ -825,9 +824,7 @@ compiler/testData/diagnostics/tests/sealed/privateTypeInConstructor.kt
 compiler/testData/diagnostics/tests/sealed/sealedInheritorErrorMessage.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/companionObjectScope.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/generics3.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseGenericFromInnerExtendingSameBase2.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseGenericFromInnerExtendingSameBase2After.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseWithSameExtension.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseWithSameExtensionAfter.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/kt6993.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/propertyInitializationWithPrimary.kt

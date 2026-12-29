@@ -362,7 +362,6 @@ inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/interfaceMethodCalls/genericDefaultInterfaceExtensionFunCallGeneric.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
 inlineClasses/jvmInline.kt
 inlineClasses/kt27096Generic.kt
@@ -385,10 +384,6 @@ inlineClasses/nullableWrapperEquality.kt
 inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
 inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
-inlineClasses/propertyDelegation/delegateCompanionVarToInlineClass.kt
-inlineClasses/propertyDelegation/delegateCompanionVarToInlineClassGeneric.kt
-inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
-inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClassGeneric.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
@@ -399,9 +394,6 @@ inlineClasses/unboxGenericParameter/funInterface/resultAnyGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 innerClass/inCallableReferenceLHSclassReference.kt
-innerNested/superConstructorCall/objectExtendsClassVararg.kt
-innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
-innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
@@ -473,9 +465,7 @@ regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
-regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
-regressions/floatingSign.kt
 regressions/floatingToString.kt
 regressions/functionClassInvokeProtocol.kt
 regressions/functionLiteralAsLastExpressionInBlock.kt
@@ -494,7 +484,6 @@ regressions/knownPrimaryConstructorRoles.kt
 regressions/kt47279.kt
 regressions/libraryInterfaceTypeTests.kt
 regressions/librarySamLambdaComparator.kt
-regressions/localInnerSuperclassProjection.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
@@ -552,9 +541,6 @@ strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
 super/kt14243_prop.kt
-super/superConstructor/kt18356_2.kt
-super/superConstructor/objectExtendsInner.kt
-super/superConstructor/objectExtendsLocalInner.kt
 suspendConversion/suspendConversionNullableCCE.kt
 syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt

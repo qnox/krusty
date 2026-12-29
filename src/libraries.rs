@@ -31,6 +31,7 @@ mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
 mod dependency_callable_signature;
+pub mod forward_declarations;
 pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
