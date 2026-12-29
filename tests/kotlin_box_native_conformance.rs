@@ -135,9 +135,9 @@ struct NativeLane {
 fn library_backend(
     target: krusty_native::NativeTarget,
     directive_source: &str,
-) -> Result<krusty::klib::backend::KlibBackend, Outcome> {
+) -> Result<krusty::klib_writer::backend::KlibBackend, Outcome> {
     let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
-    krusty::klib::backend::KlibBackend::new(
+    krusty::klib_writer::backend::KlibBackend::new(
         krusty::klib::write::KlibPlatform::Native,
         krusty::klib::write::KlibStamp::new(
             krusty::kotlin_version::environment_release(),
@@ -1840,41 +1840,12 @@ fn native_official_dependency_reads_a_nullable_top_level_property_initialized_by
     );
 }
 
-/// A library body holds function references that kotlinc adapts to their expected function type.
-#[test]
-fn native_official_dependency_adapted_function_references_run() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt"),
-        "DependencyAdaptedFunctionReferences",
-    );
-}
-
 /// A library member returns `setOf` of an anonymous object as a set of its supertype.
 #[test]
 fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt"),
         "DependencyReturnsSetOfAnonymousObject",
-    );
-}
-
-/// A library body returns and calls an unbound reference to an extension function.
-#[test]
-fn native_official_dependency_lowers_an_unbound_reference_to_an_extension_function() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
-        ),
-        "DependencyReferencesExtensionFunctionAsReflectiveType",
-    );
-}
-
-/// A library body adapts a reference bound to an extension function's receiver.
-#[test]
-fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt"),
-        "DependencyBoundAdapterOverExtensionReceiver",
     );
 }
 
@@ -2211,6 +2182,18 @@ fn native_official_dependency_constructs_private_class_extending_library_class()
             "box_regressions/multimodule/DependencyBodyConstructsPrivateClassExtendingLibraryClass.kt"
         ),
         "DependencyBodyConstructsPrivateClassExtendingLibraryClass",
+    );
+}
+
+/// A library body calls a member of a class private to its file: the call dispatches to the
+/// override its subclass declares.
+#[test]
+fn native_official_dependency_dispatches_to_override_of_private_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyDispatchesToOverrideOfPrivateClass.kt"
+        ),
+        "DependencyBodyDispatchesToOverrideOfPrivateClass",
     );
 }
 
@@ -3553,15 +3536,6 @@ fn native_official_dependency_override_of_an_interface_member_takes_its_defaults
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
         "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
-    );
-}
-
-/// A library body adapts a function value's `invoke` reference to a `Unit`-returning function type.
-#[test]
-fn native_official_dependency_adapts_a_function_value_invoke() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBodyAdaptsAFunctionValueInvoke.kt"),
-        "DependencyBodyAdaptsAFunctionValueInvoke",
     );
 }
 

@@ -660,10 +660,7 @@ impl Emitter<'_> {
             .live_to_clear()
             .into_iter()
             .map(|(slot, ty)| slot + slot_words(ty))
-            .fold(
-                frame_size + self.inside_folded_elvis_safe_call.unwrap_or(0),
-                u16::max,
-            )
+            .fold(frame_size, u16::max)
     }
 
     /// Inline `target`, a call without literal lambda arguments its body invokes, through the
@@ -1452,7 +1449,8 @@ impl Emitter<'_> {
             && !args.is_empty()
             && !args.iter().any(|&argument| function_typed(argument))
             && inliner::can_inline_arguments_in_place(declared)
-            && in_place_arguments::arguments_movable(self.ir, args, self);
+            && in_place_arguments::arguments_movable(self.ir, args, self)
+            && !self.inline_arguments_poisoned(call_expression);
         let mut supplies = Vec::with_capacity(args.len());
         for (index, &argument) in args.iter().enumerate() {
             if let Some(supply) =
@@ -1627,7 +1625,7 @@ impl Emitter<'_> {
 
     /// Whether kotlinc's `IrInlineCodegen.genValueAndPut` evaluates argument `index` via
     /// `ExpressionCodegen.genOrGetLocal` and obtains a `StackValue.Local` without marking its line.
-    fn inline_argument_omits_line(
+    pub(super) fn inline_argument_omits_line(
         &self,
         call_expression: u32,
         leading_non_argument_operands: usize,

@@ -21,6 +21,8 @@ mod box_byte_ratchet;
 #[path = "box_byte_score.rs"]
 mod box_byte_score;
 mod box_inventory;
+#[path = "box_junit.rs"]
+mod box_junit;
 #[path = "box_jvm_compile.rs"]
 mod box_jvm_compile;
 mod box_klib_bytes;
@@ -86,6 +88,8 @@ mod native_dependency_delegated_property_setter;
 mod native_dependency_file_private_class_properties;
 #[path = "native_dependency_inherited_stable_property.rs"]
 mod native_dependency_inherited_stable_property;
+#[path = "native_dependency_initializer_captures.rs"]
+mod native_dependency_initializer_captures;
 #[path = "native_dependency_super_secondary_constructor.rs"]
 mod native_dependency_super_secondary_constructor;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]

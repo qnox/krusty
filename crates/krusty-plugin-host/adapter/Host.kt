@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 14
+const val PROTOCOL = 15
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -137,7 +137,9 @@ private fun serve() {
             }
             FIR_STATUS -> {
                 val reply = answer {
-                    FirStatuses(firStatuses(request.readModuleHeaders(), current?.firRegistrars ?: emptyList()))
+                    val headers = request.readModuleHeaders()
+                    val registrars = current?.firRegistrars ?: emptyList()
+                    FirStatuses(withSourceSession(registrars) { firStatuses(headers, it) })
                 }
                 send(frames) { reply.write(this) }
             }
