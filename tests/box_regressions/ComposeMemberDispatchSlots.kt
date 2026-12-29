@@ -1,6 +1,8 @@
 // WITH_STDLIB
 // WITH_COMPOSE
 // TARGET_BACKEND: JVM, NATIVE, WASM_JS
+// PLATFORM-SPECIFIC: wasm-wasi is not a target of this program because the Compose runtime publishes
+// no wasm-wasi KLIB; the same file runs on JVM, Native and wasm-js.
 // A composable abstract member, its override and an interface member's override are dispatched through
 // the base types: the plugin adds $composer and $changed to each, and every dispatch slot agrees on them.
 import androidx.compose.runtime.AbstractApplier
