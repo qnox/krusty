@@ -1,3 +1,4 @@
+import kotlin.coroutines.*
 import java.security.MessageDigest
 
 class Entry(val executable: Boolean, val content: String)
@@ -21,4 +22,11 @@ suspend fun digestAll(files: Map<String, Entry>): Int {
         size = digest.digest().size
     }
     return size
+}
+
+fun box(): String {
+    var result: Result<Int>? = null
+    val files = mapOf("a" to Entry(true, "x"), "b" to Entry(false, "y"))
+    suspend { digestAll(files) }.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
+    return if (result?.getOrNull() == 32) "OK" else "fail: $result"
 }
