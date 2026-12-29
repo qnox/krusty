@@ -298,15 +298,16 @@ impl BodyFirChecker<'_> {
         let expr = self.body.expr(subject)?;
         match &expr.kind {
             FirExprKind::ValueRead(variable) => Some(*variable),
+            // A smart cast only views the variable at another type: `val s = arg` of a `T` proved
+            // `Char` reads `s` as a `Char`.
             FirExprKind::ImplicitConversion { value, conversion } => {
-                let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
+                if !matches!(conversion.kind, FirConversionKind::SmartCast { .. }) {
+                    return None;
+                }
+                let FirExprKind::ValueRead(variable) = self.body.expr(*value)?.kind else {
                     return None;
                 };
-                let inner = self.body.expr(*value)?;
-                let FirExprKind::ValueRead(variable) = inner.kind else {
-                    return None;
-                };
-                (inner.ty.get().non_null() == to.get().non_null()).then_some(variable)
+                Some(variable)
             }
             _ => None,
         }

@@ -13188,7 +13188,9 @@ impl<'a> Checker<'a> {
         } else {
             ErrorProvenance::None
         };
+        let alias = self.aliased_smart_cast(scope, (is_var, declared), init, it);
         let bind = match declared {
+            _ if alias.is_some() => alias.as_ref().map_or(it, |alias| alias.declared),
             Some(d) => {
                 if !deferred {
                     let actual = self.recorded_expression_type_for_expected(scope, init, it, d);
@@ -13295,13 +13297,7 @@ impl<'a> Checker<'a> {
                 implications,
             );
         }
-        if declared.is_none() && !is_var {
-            if let Some(path) = self.visible_value_path(scope, &name) {
-                for constituent in self.inferred_expression_intersection(init) {
-                    scope.narrow_intersection(path.clone(), constituent);
-                }
-            }
-        }
+        self.inherit_initializer_proofs(scope, &name, (is_var, declared), init, alias);
         // A declared type is what the initializer leaves: kotlinc reads `var x: Base = Derived()` as
         // `Base` until an assignment narrows it.
     }
