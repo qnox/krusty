@@ -157,7 +157,7 @@ impl<'a> Layout<'a> {
             .enumerate()
             .map(|(at, method)| (method.index, at))
             .collect();
-        let mut parts: Vec<[Vec<u16>; 4]> = relaid.iter().map(|_| Default::default()).collect();
+        let mut parts: Vec<[Vec<u16>; 5]> = relaid.iter().map(|_| Default::default()).collect();
         // Another rewritten method naming an entry does not keep it at the position its owner
         // assigned when it interned the entry.
         let mut owner: Vec<Option<usize>> = vec![None; count];
@@ -176,6 +176,10 @@ impl<'a> Layout<'a> {
             let rewritten = match slot.holder {
                 Holder::Code(method, part) => by_method.get(&method).map(|&at| {
                     parts[at][part_order(part)].push(slot.index);
+                    method
+                }),
+                Holder::Annotation(method) => by_method.get(&method).map(|&at| {
+                    parts[at][0].push(slot.index);
                     method
                 }),
                 Holder::Class
@@ -378,6 +382,7 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
             | Holder::EarlyClass
             | Holder::LateClass(_)
             | Holder::AttributeName
+            | Holder::Annotation(_)
             | Holder::Parameter(_) => {}
         }
     }
@@ -387,15 +392,15 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
     body
 }
 
-/// Where each method's node is replayed into kotlinc's writer: its first `MethodParameters` name,
-/// else its code.
+/// Where each method's node is replayed into kotlinc's writer: its first `MethodParameters` name
+/// or annotation (ASM's `MethodNode.accept` visits parameters, then annotations), else its code.
 fn method_replay_starts(
     read: &ClassSlots,
     code_starts: &HashMap<usize, usize>,
 ) -> HashMap<usize, usize> {
     let mut starts = code_starts.clone();
     for (position, slot) in read.visit_order().enumerate() {
-        if let Holder::Parameter(method) = slot.holder {
+        if let Holder::Parameter(method) | Holder::Annotation(method) = slot.holder {
             let start = starts.entry(method).or_insert(position);
             *start = (*start).min(position);
         }
@@ -590,11 +595,13 @@ impl Reach {
     }
 }
 
+/// A part's place among a rewritten method's parts: its annotations (place 0) come first.
 fn part_order(part: Part) -> usize {
     Part::ASM_ORDER
         .iter()
         .position(|&at| at == part)
         .expect("every part has an ASM position")
+        + 1
 }
 
 /// Mark `index` and every entry it names as reached.

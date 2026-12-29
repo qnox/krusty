@@ -19,7 +19,8 @@ use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 const GOTO: u8 = 0xa7;
 
 /// ASM reads one label per original bytecode offset. Record which referenced labels shared that
-/// offset before later optimization passes delete instructions between them.
+/// offset before later optimization passes delete instructions between them. Offsets advance over
+/// every instruction but a `goto`.
 pub(super) fn arrival_label_positions(method: &MethodNode) -> BTreeMap<LabelId, usize> {
     let referenced = method.referenced_labels();
     let mut positions = BTreeMap::new();
@@ -29,6 +30,9 @@ pub(super) fn arrival_label_positions(method: &MethodNode) -> BTreeMap<LabelId, 
             Node::Label(label) if referenced.contains(label) => {
                 positions.insert(*label, position);
             }
+            // A `goto` the redundant-goto pass removes before kotlinc normalizes its labels leaves
+            // the labels on either side adjacent, so it does not separate their offsets.
+            Node::Insn(Insn::Jump { op: GOTO, .. }) => {}
             Node::Insn(_) => position += 1,
             _ => {}
         }
@@ -320,5 +324,33 @@ mod tests {
         let (mut method, between, _) = jump_over_goto_before(2);
         let arrived = BTreeMap::from([(between[0], 2), (between[1], 2)]);
         assert!(!negate(&mut method, &BTreeSet::new(), &arrived));
+    }
+
+    #[test]
+    fn a_goto_removed_between_two_labels_leaves_them_one_node() {
+        // `if<cond> over; goto exit; a: goto next; b: over:` arrives with `a` and `b` at different
+        // offsets; the redundant-goto pass removes the second `goto` before kotlinc normalizes its
+        // labels, which leaves `a` and `over` adjacent.
+        let (mut method, between, over) = jump_over_goto_before(1);
+        let at = method
+            .nodes
+            .iter()
+            .position(|node| *node == Node::Label(between[0]))
+            .expect("placed");
+        let next = method.new_label();
+        method.nodes.splice(
+            at + 1..at + 1,
+            [
+                Node::Insn(Insn::Jump {
+                    op: GOTO,
+                    target: next,
+                }),
+                Node::Label(next),
+            ],
+        );
+        let arrived = arrival_label_positions(&method);
+        method.nodes.drain(at + 1..at + 2);
+        assert!(arrived.contains_key(&over));
+        assert!(negate(&mut method, &BTreeSet::new(), &arrived));
     }
 }

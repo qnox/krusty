@@ -1,7 +1,7 @@
 //! The order classes are tabled in, and the interfaces each one implements.
 
 use crate::fx_hash::HashMap;
-use crate::ir::{ClassId, IrFile};
+use crate::ir::{ClassId, IrClass, IrFile};
 use crate::types::{Ty, TypeName};
 
 use super::{LaidOutSuperclass, Representation, Unsupported};
@@ -60,6 +60,21 @@ pub(crate) fn interface_closure(ir: &IrFile) -> Vec<Vec<ClassId>> {
     }
 }
 
+/// The first class whose superclass is neither `kotlin.Any`, a base the target's runtime owns, a
+/// class of `ir`, nor a class another file laid out: the class a layout cannot be read for yet.
+pub(crate) fn first_undeclared_superclass<'a>(
+    owns_base: &dyn Fn(TypeName) -> bool,
+    ir: &'a IrFile,
+    laid_out: &dyn Fn(TypeName) -> bool,
+) -> Option<&'a IrClass> {
+    ir.classes.iter().find(|class| {
+        class.superclass != crate::types::wk::any()
+            && !owns_base(class.superclass)
+            && !laid_out(class.superclass)
+            && ir.class_id_by_name(class.superclass).is_none()
+    })
+}
+
 /// Classes sorted so that everything a class is laid out FROM precedes it: its superclass, whose
 /// fields and vtable it extends, and — for an interface — the interfaces it extends, whose member
 /// numbering it inherits. A superclass that is not in this file is declined, unless it is
@@ -75,18 +90,16 @@ pub(crate) fn hierarchy_order(
     ir: &IrFile,
     laid_out: &HashMap<TypeName, LaidOutSuperclass>,
 ) -> Result<Vec<ClassId>, Unsupported> {
-    for class in &ir.classes {
-        if class.superclass != crate::types::wk::any()
-            && !representation.owns_base(class.superclass)
-            && !laid_out.contains_key(&class.superclass)
-            && ir.class_id_by_name(class.superclass).is_none()
-        {
-            return Err(format!(
-                "a superclass declared outside this file (`{}` extends `{}`)",
-                class.fq_name(),
-                class.superclass.render()
-            ));
-        }
+    if let Some(class) = first_undeclared_superclass(
+        &|superclass| representation.owns_base(superclass),
+        ir,
+        &|superclass| laid_out.contains_key(&superclass),
+    ) {
+        return Err(format!(
+            "a superclass declared outside this file (`{}` extends `{}`)",
+            class.fq_name(),
+            class.superclass.render()
+        ));
     }
     let requires = |id: ClassId| -> Vec<ClassId> {
         let class = &ir.classes[id as usize];
