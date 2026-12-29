@@ -48,7 +48,7 @@ class Cell<E>(private var item: Any?) {
 import fixture.*
 
 fun box(): String {
-    val full = Cell("a").tryTake()
+    val full = Cell<String>("a").tryTake()
     if (full.getOrNull() != "a") return "fail element: ${full.getOrNull()}"
     if (!full.isSuccess) return "fail success"
     val empty = Cell<String>(null).tryTake()
