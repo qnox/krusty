@@ -793,6 +793,27 @@ impl Checker<'_> {
             .restricted_receiver = restricted;
     }
 
+    /// The plugin-registered kind of lambda `lambda`'s function type: the one its own annotation
+    /// names, else the expected function type's.
+    pub(super) fn lambda_function_kind(
+        &self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        expected: Option<&crate::types::FnSig>,
+    ) -> Option<crate::types::TypeName> {
+        let written = self
+            .file
+            .expression_annotations
+            .get(&lambda)
+            .into_iter()
+            .flatten()
+            .filter_map(|written| self.annotation_identity_in_scope(scope, &written.annotation));
+        self.native_plugins
+            .function_type_kinds()
+            .named_by(written)
+            .or_else(|| expected.and_then(|signature| signature.kind))
+    }
+
     /// The lambda's result after its body has been typed. A `Unit` result from valueless exits is
     /// already fixed; completing an expectation-free generic tail as `Nothing` would drop it.
     pub(super) fn lambda_result_type(

@@ -396,3 +396,37 @@ abstract class Wrong : Taker {
         ]
     );
 }
+
+/// A lambda takes the kind of the function type it is expected to have, or the one its own
+/// annotation names.
+#[test]
+fn a_lambda_takes_a_function_type_kind() {
+    const PROGRAM: &str = "\
+package p
+
+@Target(AnnotationTarget.TYPE, AnnotationTarget.EXPRESSION)
+annotation class Marked
+
+fun take(block: @Marked () -> Unit) {}
+fun ret(): @Marked () -> Unit = {}
+
+fun test(flag: Boolean) {
+    take {}
+    take({})
+    val a: @Marked () -> Unit = {}
+    val b: @Marked (Int) -> String = { it.toString() }
+    val c: @Marked () -> Unit = if (flag) ({}) else ({})
+    val i: Int = a
+    var v: @Marked () -> Unit = a
+    v = {}
+    val d: Int = @Marked {}
+}
+";
+    assert_eq!(
+        front_end_diagnostics_with_query_plugin(PROGRAM, std::sync::Arc::new(MarkedKind)),
+        [
+            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
+            "initializer type mismatch: expected 'Int', actual 'MarkedFunction0<Unit>'.",
+        ]
+    );
+}

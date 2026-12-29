@@ -36126,7 +36126,10 @@ impl<'a> Checker<'a> {
                 Ty::fun(fun_params, ret)
             }
         };
-        self.set(e, t)
+        self.set(
+            e,
+            t.with_function_kind(self.lambda_function_kind(scope, e, None)),
+        )
     }
 
     fn expr_inner_index(
@@ -41800,13 +41803,9 @@ impl<'a> Checker<'a> {
                 mode.result_constraint,
             );
             self.record_lambda_receiver(e, extension_receiver.filter(|_| mode.suspend));
-            let ty = Ty::fun_with_shape(
-                pts,
-                ret,
-                context_types.len(),
-                extension_receiver.is_some(),
-                mode.suspend,
-            );
+            let receiver = extension_receiver.is_some();
+            let ty = Ty::fun_with_shape(pts, ret, context_types.len(), receiver, mode.suspend)
+                .with_function_kind(self.lambda_function_kind(scope, e, expected_function));
             return self.set(e, ty);
         }
         self.expr(scope, e)
