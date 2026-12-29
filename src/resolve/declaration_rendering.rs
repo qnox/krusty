@@ -96,12 +96,14 @@ pub(super) fn member_property(
     name: &str,
     ty: Ty,
     mutable: bool,
+    unresolved_name: Option<&str>,
 ) -> String {
-    format!(
-        "{} {name}: {}",
-        if mutable { "var" } else { "val" },
-        readable_type(source, ty)
-    )
+    let ty = match (ty == Ty::Error, unresolved_name) {
+        (true, Some(unresolved)) => format!("??? (Unresolved name: {unresolved})"),
+        (true, None) => "???".to_string(),
+        (false, _) => readable_type(source, ty),
+    };
+    format!("{} {name}: {ty}", if mutable { "var" } else { "val" })
 }
 
 /// An enum entry in a redeclaration diagnostic: `enum entry A: E`.

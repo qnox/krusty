@@ -1334,6 +1334,13 @@ impl Checker<'_> {
                 })
                 .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
                 .unwrap_or(Ty::Error);
+            checker.record_body_property_declaration(
+                d,
+                bp,
+                prop_ty,
+                checker.is_deprecated_hidden_declaration(stable_property),
+                body_diag_mark,
+            );
             if !prop_ty.mentions_error() && !prop_ty.mentions_pending() {
                 checker
                     .property_decl_types

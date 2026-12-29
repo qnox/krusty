@@ -407,6 +407,14 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
     }
 }
 
+/// The name an `UNRESOLVED_REFERENCE` message reports, the inverse of [`unresolved_reference`] and
+/// [`unresolved_reference_on`], which format it. kotlinc's rendering of the error type such a
+/// reference leaves behind (`??? (Unresolved name: x)`) names it.
+pub(crate) fn unresolved_reference_subject(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("Unresolved reference '")?;
+    rest.split_once('\'').map(|(name, _)| name)
+}
+
 /// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
 /// `PLACEHOLDER_PROJECTION_IN_TYPEREF` (inference has no meaning in a type reference), any other
 /// spelling is `UNRESOLVED_REFERENCE`.

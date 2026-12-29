@@ -30277,7 +30277,7 @@ impl<'a> Checker<'a> {
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
         }
-        self.record_primary_constructor_parameter_declarations(scope, cl);
+        self.record_primary_constructor_parameter_declarations(scope, d, current_owner, cl);
         // A `data class`'s primary-constructor parameters must all be `val`/`var` (kotlinc:
         // "data class primary constructor must have only property (val / var) parameters").
         if cl.is_data {
@@ -31445,7 +31445,7 @@ impl<'a> Checker<'a> {
                 &mut props,
             );
             let mut deferred_results = override_results::DeferredOverrideResults::default();
-            self.check_conflicting_member_declarations(scope, d, current_owner, cl);
+            self.check_conflicting_member_declarations(d, current_owner, cl);
             if let Some(internal) = current_owner {
                 // An `override` member must match one complete invariant input signature in the
                 // declaration hierarchy. HIDDEN declarations remain eligible here even though the
