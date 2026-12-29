@@ -379,11 +379,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // of that object asks it and then reads the value out.
         if let Some((result, class)) = self.generic_result_read_at_value_class(operand) {
             return self.type_operation(
-                IrTypeOp::ImplicitCoercion,
+                IrTypeOp::CastNonNull,
                 result,
                 class,
                 CastFacts::default(),
-                true,
+                false,
                 None,
             );
         }
