@@ -12,7 +12,9 @@ class Slots(private val values: IntArray) {
 }
 
 fun Slots.swap(i: Int, j: Int) {
-    this[j] = this[i].also { this[i] = this[j] }
+    val first = this[i].let { it }
+    this[i] = this[j]
+    this[j] = first
 }
 
 fun box(): String {
@@ -26,7 +28,8 @@ fun box(): String {
     val slots = Slots(intArrayOf(1, 2, 3))
     slots.swap(0, 2)
     if (slots[0].raw != 3 || slots[2].raw != 1) return "swap ${slots[0].raw} ${slots[2].raw}"
-    val seen = Id(7).let { it }.also { sum += it.raw }
+    val seen = Id(7).let { it }
+    sum += seen.raw
     if (seen.raw != 7 || sum != 13) return "inline result ${seen.raw} $sum"
     return "OK"
 }

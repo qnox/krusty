@@ -125,7 +125,66 @@ pub(super) fn checked_result_slot(ir: &IrFile, call: ExprId) -> Option<Ty> {
     }
 }
 
+/// A dependency call whose declaration returns a type parameter carries two coercions to the same
+/// substituted type: the checked read common lowering wrote, over the one external realization put
+/// on the call's provider result. They are one conversion, so the checked read takes the call
+/// itself, and a consumer that wants the reference gets it without an unbox and a box.
+fn fold_provider_results_into_checked_reads(ir: &mut IrFile) {
+    let mut reads = ir
+        .declaration_result_coercions
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+    reads.sort_unstable();
+    for read in reads {
+        let Some(IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            type_operand: substituted,
+            ..
+        }) = ir.exprs.get(read as usize)
+        else {
+            continue;
+        };
+        let substituted = *substituted;
+        // Walk to the operand through the blocks that bind the call's operands.
+        let mut owner = read;
+        let bridge = loop {
+            let operand = match ir.expr(owner) {
+                IrExpr::TypeOp { arg, .. } => *arg,
+                IrExpr::Block {
+                    value: Some(value), ..
+                } => *value,
+                _ => break None,
+            };
+            match ir.expr(operand) {
+                IrExpr::Block { .. } => owner = operand,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    type_operand,
+                    ..
+                } if *type_operand == substituted
+                    && ir.jvm_external_result_coercions.contains(&operand) =>
+                {
+                    break Some((operand, *arg));
+                }
+                _ => break None,
+            }
+        };
+        let Some((bridge, call)) = bridge else {
+            continue;
+        };
+        match &mut ir.exprs[owner as usize] {
+            IrExpr::TypeOp { arg, .. } => *arg = call,
+            IrExpr::Block { value, .. } => *value = Some(call),
+            _ => unreachable!("the walk stops at a coercion or a block"),
+        }
+        ir.jvm_external_result_coercions.remove(&bridge);
+    }
+}
+
 pub(super) fn realize_call_result_boundaries(ir: &mut IrFile) {
+    fold_provider_results_into_checked_reads(ir);
     let mut coercions = ir
         .declaration_result_coercions
         .iter()
@@ -145,8 +204,8 @@ pub(super) fn realize_call_result_boundaries(ir: &mut IrFile) {
         })
         .filter_map(|(coercion, expression, target)| {
             let call = declaration_result_call(ir, expression)?;
-            let declared = *ir.call_declared_ret.get(&call)?;
-            let physical = erased_result_slot(ir, call, declared)?;
+            ir.call_declared_ret.get(&call)?;
+            let physical = checked_result_slot(ir, call)?;
             let physical_jvm = krusty::jvm::physical_type::ir_ty_to_jvm(&physical);
             let target_jvm = krusty::jvm::physical_type::ir_ty_to_jvm(&target);
             (physical_jvm != target_jvm).then_some((coercion, expression, target, physical))

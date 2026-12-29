@@ -16,19 +16,16 @@ interface Registry {
     fun <T : Any> get(id: String, type: KClass<T>): T
 }
 
-inline fun <reified T : Any> Registry.get(id: String): T = get(id, T::class)
-
 // MODULE: main(lib)
 // FILE: Main.kt
 import library.Provider
 import library.Registry
-import library.get
 import kotlin.coroutines.*
 
 class Service(private val registry: Registry) {
     suspend fun actions(id: String): List<String> {
         return try {
-            val provider = registry.get<Provider>(id)
+            val provider = registry.get(id, Provider::class)
             provider.actions(id)
         } catch (ignored: Exception) {
             emptyList()

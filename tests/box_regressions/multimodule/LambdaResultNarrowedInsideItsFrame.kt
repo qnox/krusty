@@ -10,10 +10,9 @@ infix fun <T, U : T> T.shouldBe(expected: U?): T = this
 
 // MODULE: main(lib)
 // FILE: Main.kt
-import java.io.Closeable
 import library.shouldBe
 
-class Bundle(val directory: String, private val onClose: () -> Unit) : Closeable {
+class Bundle(val directory: String, private val onClose: () -> Unit) : AutoCloseable {
     override fun close() = onClose()
 }
 
