@@ -70,12 +70,14 @@ fn declared_expectation_keeps_literals(
     expected: Option<Ty>,
 ) -> bool {
     let declared = checker
+        .conditional_flow
         .expectation_frames
         .last()
         .is_some_and(|frame| frame.expression == conditional && frame.declared);
     // A lambda's result expression is checked against the lambda's result type, which kotlinc
     // infers rather than declares: a declared block forwarding it adapts the literal.
     let forwarded = checker
+        .conditional_flow
         .expectation_frames
         .iter()
         .rev()
