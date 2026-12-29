@@ -11,6 +11,7 @@
 //! scope, and judged when its outermost statement completes, which is when the enclosing lambdas
 //! have their types.
 
+use super::context_argument_selection::selected_context_binding;
 use super::*;
 
 /// Which value a receiver is.
@@ -42,7 +43,11 @@ pub(super) struct RestrictedUse {
 #[derive(Clone, Default)]
 pub(super) struct DeclaredReceivers {
     extension: Option<Span>,
-    context: Vec<(Span, String)>,
+    /// The context parameters, by the span of their type (their receiver role) and of their
+    /// declaration (what a binding of their value records).
+    context: Vec<(Span, Span)>,
+    /// Whether the function is a local one, which takes no dispatch receiver of its own.
+    local: bool,
 }
 
 impl DeclaredReceivers {
@@ -53,12 +58,20 @@ impl DeclaredReceivers {
                 .params
                 .iter()
                 .take(function.context_count)
-                .map(|parameter| (parameter.ty.span, parameter.name.clone()))
+                .map(|parameter| (parameter.ty.span, parameter.span))
                 .collect(),
+            local: false,
         }
     }
 
-    pub(super) fn context(&self) -> impl Iterator<Item = &(Span, String)> {
+    pub(super) fn local(function: &FunDecl) -> Self {
+        Self {
+            local: true,
+            ..Self::of(function)
+        }
+    }
+
+    pub(super) fn context(&self) -> impl Iterator<Item = &(Span, Span)> {
         self.context.iter()
     }
 
@@ -160,11 +173,17 @@ impl Checker<'_> {
                 ResolvedContextArgument::ImplicitReceiver(selection) => {
                     (value(selection), selection.ty)
                 }
-                ResolvedContextArgument::Binding { name, .. } => {
-                    let Some(binding) = self.lookup(scope, name) else {
+                ResolvedContextArgument::Binding {
+                    name,
+                    flow_identity,
+                    ..
+                } => {
+                    let selected = flow_identity
+                        .and_then(|identity| selected_context_binding(scope, name, identity));
+                    let Some((binding, _)) = selected else {
                         continue;
                     };
-                    (self.context_parameter_value(name), binding.ty)
+                    (self.bound_value(&binding), binding.ty)
                 }
             };
             receivers.push(CallReceiver {
@@ -178,11 +197,11 @@ impl Checker<'_> {
             .map(|receiver| (self.receiver_value(receiver), receiver.ty))
             .collect::<Vec<_>>();
         // A named context parameter takes no receiver rung of its own.
-        for (span, name) in self.suspension_points.declared_context_parameters() {
-            let value = ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*span));
+        for (role, declaration) in self.suspension_points.declared_context_parameters() {
+            let value = ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*role));
             if tower.iter().all(|(listed, _)| *listed != value) {
-                if let Some(binding) = self.lookup(scope, name) {
-                    tower.push((value, binding.ty));
+                if let Some(ty) = self.context_parameter_type(scope, *declaration) {
+                    tower.push((value, ty));
                 }
             }
         }
@@ -203,21 +222,25 @@ impl Checker<'_> {
         }
     }
 
-    /// A value read by the name of a context parameter of an enclosing function.
-    fn context_parameter_value(&self, name: &str) -> ReceiverValue {
+    /// The value a binding holds, which is a context parameter only when it declares one.
+    fn bound_value(&self, binding: &Local) -> ReceiverValue {
+        let Some(declaration) = self.parameter_declaration(binding) else {
+            return ReceiverValue::Other;
+        };
         self.suspension_points
             .declared_context_parameters()
-            .find(|(_, declared)| declared == name)
-            .map_or(ReceiverValue::Other, |(span, _)| {
-                ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*span))
+            .find(|(_, declared)| *declared == declaration)
+            .map_or(ReceiverValue::Other, |(role, _)| {
+                ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*role))
             })
     }
 
+    /// The value a written receiver reads.
     fn named_context_value(&self, scope: &CheckerScope<'_>, receiver: ExprId) -> ReceiverValue {
         match self.file.expr(receiver) {
-            Expr::Name(name) if self.lookup(scope, name).is_some() => {
-                self.context_parameter_value(name)
-            }
+            Expr::Name(name) => self
+                .lookup(scope, name)
+                .map_or(ReceiverValue::Other, |binding| self.bound_value(&binding)),
             _ => ReceiverValue::Other,
         }
     }
@@ -347,14 +370,14 @@ impl Checker<'_> {
             ) => expression == *lambda,
             _ => false,
         };
-        // The innermost class's `this` is a function's dispatch receiver.
+        // The innermost class's `this` is a member function's dispatch receiver.
         let dispatch = match body {
-            SuspendBody::Function(_) => used
+            SuspendBody::Function(declared) if !declared.local => used
                 .tower
                 .iter()
                 .map(|(value, _)| *value)
                 .find(|value| matches!(value, ReceiverValue::Class(_))),
-            SuspendBody::Lambda(_) => None,
+            SuspendBody::Function(_) | SuspendBody::Lambda(_) => None,
         };
         let foreign = used.receivers.iter().any(|receiver| {
             self.restricts_suspension(receiver.ty)
@@ -388,6 +411,12 @@ impl Checker<'_> {
         while let Some(ty) = pending.pop() {
             let ty = ty.non_null();
             if !seen.insert(ty) {
+                continue;
+            }
+            // The bounds of a type parameter are not among its projected supertypes.
+            if let TyKind::TyParam(name, bound) | TyKind::Var(name, bound) = ty.kind() {
+                pending.push(bound);
+                pending.extend(self.declared_tparam_bounds(&name));
                 continue;
             }
             if let TyKind::Obj(classifier, _) = ty.kind() {

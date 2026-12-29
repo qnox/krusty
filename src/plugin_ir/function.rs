@@ -215,6 +215,23 @@ enum ValueSlot {
     Temporary,
 }
 
+/// What encoding a declaration's checked body reads.
+#[derive(Clone, Copy)]
+pub(super) struct BodyScope<'a, 'o> {
+    pub(super) observed: &'a ObservedBody<'o>,
+    pub(super) raw_text: &'a str,
+    pub(super) offsets: &'a Utf16Offsets,
+    pub(super) calls: &'a CallSpans,
+    pub(super) positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
+    pub(super) owner_is_class: bool,
+}
+
+impl BodyScope<'_, '_> {
+    pub(super) fn has_type_annotation(&self, span: Span) -> bool {
+        type_annotation(self.observed.file, span).is_some()
+    }
+}
+
 pub(super) struct BodyEncoder<'a, 'o> {
     pub(super) observed: &'a ObservedBody<'o>,
     pub(super) raw_text: &'a str,
@@ -227,7 +244,20 @@ pub(super) struct BodyEncoder<'a, 'o> {
     values: Vec<ValueSlot>,
 }
 
-impl BodyEncoder<'_, '_> {
+impl<'a, 'o> BodyEncoder<'a, 'o> {
+    /// An encoder of a body no `this` is a value of, such as a property's initializer.
+    pub(super) fn without_receiver(scope: BodyScope<'a, 'o>) -> Self {
+        Self {
+            observed: scope.observed,
+            raw_text: scope.raw_text,
+            offsets: scope.offsets,
+            calls: scope.calls,
+            positions: scope.positions,
+            has_dispatch_receiver: false,
+            values: Vec::new(),
+        }
+    }
+
     pub(super) fn refuse(&self, span: Span, what: impl Into<String>) -> Refusal {
         Refusal {
             source: self.observed.source,
@@ -1372,14 +1402,19 @@ pub(crate) fn external_callable_identity(
         .generic_sig
         .as_ref()
         .map_or(&[], |signature| &signature.formals);
-    let parameters = TypeParameters {
-        callable: formals,
-        class: class_record.as_ref().map(|(owner, classifier)| {
+    let enclosing: Vec<_> = class_record
+        .iter()
+        .map(|(owner, classifier)| {
             (
                 *owner,
                 &classifier.type_params()[..classifier.own_type_parameter_count],
             )
-        }),
+        })
+        .collect();
+    let parameters = TypeParameters {
+        callable: formals,
+        classes: &enclosing,
+        admitting_null: &[],
     };
     if let Some(property_id) = callable.external_property_identity {
         let Some(property) = platform.external_property(property_id) else {
