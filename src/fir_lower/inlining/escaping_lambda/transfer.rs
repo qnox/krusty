@@ -2136,6 +2136,8 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         | IrCheckedOperation::PropertyRead { substitutions, .. }
         | IrCheckedOperation::PropertyWrite { substitutions, .. } => Some(substitutions),
         IrCheckedOperation::PropertyReference { .. }
+        | IrCheckedOperation::ForeignStructCall { .. }
+        | IrCheckedOperation::StaticCStructEntry { .. }
         | IrCheckedOperation::ExternalPropertyRead { .. }
         | IrCheckedOperation::ExternalPropertyWrite { .. }
         | IrCheckedOperation::LateinitFieldRead { .. }

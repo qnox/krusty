@@ -275,7 +275,7 @@ impl JvmLibraries {
                 self.realize_top_level_defaults(&mut callable);
             }
             callable.inline_body_plan = self.inline_body_plan(&callable).map(Box::new);
-            let paired = cand.paired_common;
+            let compiler_stdlib = cand.compiler_stdlib;
             overloads.push(FunctionInfo {
                 ret: ReturnInfo::new(mf.ret_nullable(), ret_class),
                 visibility: mf.visibility,
@@ -300,8 +300,7 @@ impl JvmLibraries {
                 ..FunctionInfo::plain(FnKind::Extension, Some(receiver), callable)
             });
             self.publish_function_deprecation(overloads.last_mut(), mf.deprecation());
-            let common = &self.common_expectations;
-            normalize_tail(&self.cp, common, namespace, name, paired, overloads);
+            normalize_tail(&self.cp, namespace, name, compiler_stdlib, overloads);
         }
     }
 

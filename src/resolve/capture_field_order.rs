@@ -1097,6 +1097,9 @@ struct FirstUses<'w, 'c> {
 /// declarations it holds that nothing included.
 struct ClosureUses<'w> {
     direct: Vec<u32>,
+    /// The captures an object constructed in constructor code carries. kotlinc lays them out after
+    /// every value the closure reads itself, in construction order.
+    constructed: Vec<u32>,
     nested: Vec<(u32, Closure<'w>)>,
     declared: Vec<Inclusion>,
 }
@@ -1243,6 +1246,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         let previous_namespace = self.read_namespace;
         let mut closure_uses = ClosureUses {
             direct: Vec::new(),
+            constructed: Vec::new(),
             nested: Vec::new(),
             declared: Vec::new(),
         };
@@ -1296,7 +1300,11 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
         closure_uses.nested.sort_by_key(|(position, _)| *position);
-        for field in closure_uses.direct {
+        for field in closure_uses
+            .direct
+            .into_iter()
+            .chain(closure_uses.constructed)
+        {
             if !self.fields.contains(&field) {
                 self.fields.push(field);
             }
@@ -1420,12 +1428,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 .declarations
                 .contains(&declaration)
         });
-        // Named-class delegates run in its constructor. Anonymous delegates are explicit
-        // construction operands, evaluated on the enclosing rung by `expression`.
-        if !anonymous {
-            for delegation in &class.interface_delegations {
-                self.expression(delegation.value, uses);
-            }
+        // The constructor evaluates the delegate expressions, ahead of its initializers.
+        for delegation in &class.interface_delegations {
+            self.expression(delegation.value, uses);
         }
         for step in &class.init_order {
             match step {
@@ -1680,7 +1685,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             self.construction_reads
                 .push(ConstructionRead::Expr(construction));
         }
-        uses.direct.extend(carried);
+        uses.constructed.extend(carried);
     }
 
     /// The fields of this class that an included classifier carries: an inner class's code reads
@@ -1988,12 +1993,17 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             _ => {}
         }
-        if let Some(super::StmtLowering::SuperPropertyWrite { target }) =
-            checker.stmt_lowers.get(&statement)
-        {
-            if let Some(field) = target.receiver.classifier.and_then(|declaration| {
-                enclosing_class_capture_field(checker, self.captures, declaration)
-            }) {
+        // A write to `super.x` or to `field` reads the enclosing instance ahead of its value.
+        let written_on = match checker.stmt_lowers.get(&statement) {
+            Some(super::StmtLowering::SuperPropertyWrite { target }) => target.receiver.classifier,
+            Some(super::StmtLowering::BackingFieldWrite {
+                dispatch_receiver: Some(receiver),
+            }) => receiver.classifier,
+            _ => None,
+        };
+        if let Some(declaration) = written_on {
+            if let Some(field) = enclosing_class_capture_field(checker, self.captures, declaration)
+            {
                 if self.use_site == CaptureUseSite::Constructor {
                     uses.direct.push(field);
                 } else {
