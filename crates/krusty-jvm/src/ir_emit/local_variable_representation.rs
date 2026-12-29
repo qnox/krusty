@@ -888,6 +888,14 @@ impl Emitter<'_> {
                 self.cast_asserted_array(initializer, coerced, slot_ty, code);
                 self.coerce_invoke_parameter(declaration, coerced, semantic_ty, slot_ty, code);
             }
+            PendingInitializerAdaptation::Boxed {
+                conditional,
+                value_class,
+            } => {
+                self.mark_initializer_start(conditional, code);
+                let value_class = Ty::obj_name(value_class);
+                super::emit_box_impl(self.ir, self.cw, &value_class, code);
+            }
         }
         if marks_line {
             self.mark_declaration_line(declaration, code);
@@ -1067,6 +1075,13 @@ impl Emitter<'_> {
             return PendingInitializerAdaptation::Slot(self.emit_consumed_operand(array, code));
         }
         if defer_coercion {
+            if let Some((conditional, value_class)) = self.boxed_conditional(initializer) {
+                self.emit_consumed_operand(conditional, code);
+                return PendingInitializerAdaptation::Boxed {
+                    conditional,
+                    value_class,
+                };
+            }
             if let Some((call, slot)) = self.erased_scalar_result(initializer) {
                 self.emit_deferred_coercion(initializer, call, code);
                 return PendingInitializerAdaptation::Slot(slot);
@@ -1088,6 +1103,47 @@ impl Emitter<'_> {
             }
         }
         PendingInitializerAdaptation::Slot(self.emit_consumed_operand(initializer, code))
+    }
+
+    /// An initializer that boxes the value a source conditional joins, with that conditional and
+    /// the value class whose `box-impl` it calls: kotlinc boxes the joined value in `visitVariable`, after it
+    /// marks the conditional's line.
+    fn boxed_conditional(&self, mut initializer: ExprId) -> Option<(ExprId, TypeName)> {
+        // Neither an empty block around the box nor widening it to a supertype of the value class
+        // writes an instruction.
+        loop {
+            initializer = match self.ir.expr(initializer) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if stmts.is_empty() => *value,
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    type_operand,
+                    ..
+                } if ir_ty_to_jvm(type_operand).is_reference() => *arg,
+                _ => break,
+            };
+        }
+        let IrExpr::Call {
+            callee,
+            dispatch_receiver: None,
+            args,
+        } = self.ir.expr(initializer)
+        else {
+            return None;
+        };
+        let Callee::Static { owner, name, .. } = &**callee else {
+            return None;
+        };
+        let &[conditional] = args.as_slice() else {
+            return None;
+        };
+        (name == "box-impl"
+            && self.ir.source_line(initializer).is_none()
+            && matches!(self.ir.expr(conditional), IrExpr::When { .. }))
+        .then_some((conditional, *owner))
     }
 
     fn deferrable_initializer_coercion(
@@ -1266,6 +1322,10 @@ enum PendingInitializerAdaptation {
         arg: ExprId,
         type_operand: Ty,
         physical_arg: Ty,
+    },
+    Boxed {
+        conditional: ExprId,
+        value_class: TypeName,
     },
 }
 
