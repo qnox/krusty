@@ -1194,6 +1194,11 @@ fn a_range_comparison_walks_utf16_units_as_region_matches_does() {
 }
 
 #[test]
+fn a_string_is_hashed_once_even_when_its_hash_is_zero() {
+    run_driver("string_hash_kept");
+}
+
+#[test]
 fn a_bound_between_surrogate_halves_cuts_the_pair_and_a_search_finds_either_half() {
     run_driver("string_surrogate_halves");
 }
