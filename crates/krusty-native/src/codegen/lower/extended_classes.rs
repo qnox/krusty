@@ -9,7 +9,7 @@ use super::Unsupported;
 /// link to find. Of a support unit's classes, the dependency classes the module plan numbers are
 /// the ones a source file extends: through a named class, or through the local class of an inline
 /// template a call expands there.
-pub(super) fn extended_elsewhere(
+pub(in crate::codegen) fn extended_elsewhere(
     ir: &IrFile,
     unit_kind: krusty::backend::CheckedIrUnitKind,
     module_facts: &krusty::backend::BackendModuleFacts,
