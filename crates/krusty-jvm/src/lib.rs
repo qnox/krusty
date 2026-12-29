@@ -5,6 +5,7 @@ mod abstract_builtin_overrides;
 mod annotation_constructions;
 mod annotation_kclass;
 mod anonymous_context_labels;
+mod anonymous_spread_parameters;
 mod array_casts;
 pub mod backend;
 mod barrier_argument_checks;
