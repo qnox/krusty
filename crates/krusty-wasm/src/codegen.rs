@@ -72,6 +72,8 @@ pub struct WasmModule {
     library_floating_point_text: bool,
     /// A file was declined, so the module is incomplete and is never encoded.
     declined: bool,
+    /// The support units planned ahead of their lowering, by module name.
+    planned_units: std::collections::HashMap<String, PlannedUnit>,
     /// The function the program starts in, and the file that declares it, once one has.
     entry: Option<(u32, String)>,
     /// The function that initializes the file declaring the entry, which the program touches
@@ -92,6 +94,17 @@ pub struct WasmModule {
     initializers: Vec<u32>,
     /// Support initializers run before eager source initializers, including deferred support.
     support_initializers: Vec<u32>,
+}
+
+/// What planning a support unit decided, which lowering the same unit consumes.
+struct PlannedUnit {
+    properties: Vec<krusty::backend::local_properties::RealizedLocalPropertyAccess>,
+    planned: lower::PlannedFile,
+    /// The module's slot plan while the units this one selects are lowered, which replace it.
+    parked_slot_plan: (
+        String,
+        krusty::backend::class_tables::module_slots::ModuleSlotPlan,
+    ),
 }
 
 struct Started {
@@ -122,6 +135,222 @@ impl Started {
             classes: Default::default(),
             tables: Default::default(),
         }
+    }
+}
+
+impl WasmBackend {
+    fn file_input<'a>(
+        &self,
+        file: &'a CheckedIrFile<'_>,
+        properties: &'a classes::RealizedProperties,
+        plan: &'a krusty::backend::class_tables::module_slots::ModuleSlotPlan,
+    ) -> lower::FileInput<'a> {
+        lower::FileInput {
+            module_facts: file.classifiers.module(),
+            ir: &file.ir,
+            properties,
+            callables: &file.callables,
+            classifiers: &file.classifiers,
+            array_range_checks: self.array_range_checks.unwrap_or_else(|| {
+                super::array_access::default_range_checks(file.ir.reference.release())
+            }),
+            dependency_exports: &file.dependency_exports,
+            module_name: file.module_name,
+            program_module_name: file.program_module_name,
+            plan,
+            initialization: match file.kind {
+                krusty::backend::CheckedIrUnitKind::Source
+                    if !file
+                        .classifiers
+                        .module()
+                        .eager_initialization_files()
+                        .contains(&file.source) =>
+                {
+                    lower::FileInitialization::Lazy(file.source)
+                }
+                krusty::backend::CheckedIrUnitKind::Source => {
+                    lower::FileInitialization::EagerEntry(file.source)
+                }
+                krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                    lower::FileInitialization::Eager
+                }
+            },
+        }
+    }
+
+    /// Realize the common operations a unit's lowering reads, start the module, enter the unit's
+    /// registries and plan its module's slots. Done once per unit, before it is planned.
+    fn prepare_unit(
+        &self,
+        file: &mut CheckedIrFile<'_>,
+        state: &mut WasmModule,
+        diags: &mut DiagSink,
+    ) -> Option<Vec<krusty::backend::local_properties::RealizedLocalPropertyAccess>> {
+        let mut decline = |state: &mut WasmModule, construct: String| {
+            state.declined = true;
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("{DECLINE_PREFIX}{construct} yet"),
+            );
+        };
+        if self.target == WasmTarget::Js {
+            if let Err(construct) = source_js_externals::realize(&mut file.ir) {
+                decline(state, construct);
+                return None;
+            }
+        }
+        krusty::backend::construction_entries::publish_constructors(
+            &mut file.ir,
+            (file.module_name, file.classifiers.module()),
+            &mut file.dependency_exports,
+        );
+        krusty::backend::construction_entries::publish_type_tests(
+            &mut file.ir,
+            file.classifiers.module(),
+            &mut file.dependency_exports,
+        );
+        krusty::backend::construction_entries::realize(&mut file.ir, &mut file.dependency_exports);
+        if let Err(error) =
+            krusty::backend::property_entries::realize(&mut file.ir, &mut file.dependency_exports)
+        {
+            decline(state, error.to_string());
+            return None;
+        }
+        krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
+        let Ok(properties) = krusty::backend::local_properties::realize_with(
+            &mut file.ir,
+            krusty::backend::local_properties::MemberAccess::Resolved,
+        ) else {
+            decline(state, "a local delegated property".to_string());
+            return None;
+        };
+        // The common realizations above add type operations; record what each KLIB platform
+        // checks on them.
+        file.ir.record_klib_checks();
+        let library = library_behavior::of(file.ir.reference);
+        let library_floating_point_text = state.library_floating_point_text;
+        let started = state.started.get_or_insert_with(|| {
+            let mut started = Started::new(self.target, library);
+            if library_floating_point_text {
+                started.runtime.enable_library_floating_point_text();
+            }
+            started
+        });
+        if started.runtime.library() != library {
+            decline(
+                state,
+                "files of one module that reproduce different kotlinc library behaviour"
+                    .to_string(),
+            );
+            return None;
+        }
+        if file.kind == krusty::backend::CheckedIrUnitKind::Source {
+            started.callables.enter_source_module(file.module_name);
+            started.properties.enter_source_module(file.module_name);
+            started.classes.enter_source_module(
+                file.module_name,
+                &file.ir,
+                &file.callables,
+                &file.classifiers,
+                &mut started.module,
+            );
+        } else {
+            // A support unit names the declarations of the program module it is lowered into
+            // where a library body reaches a class that module redeclares, so it reserves them in
+            // that module's registry, which the module's own files then define.
+            started
+                .callables
+                .enter_source_module(file.program_module_name);
+            started
+                .properties
+                .enter_source_module(file.program_module_name);
+            started.classes.enter_dependency_support(
+                &file.ir,
+                &file.callables,
+                &file.classifiers,
+                &mut started.module,
+            );
+        }
+        if state
+            .slot_plan
+            .as_ref()
+            .is_none_or(|(module, _)| module != file.module_name)
+        {
+            let plan = classes::module_plan(
+                file.classifiers.module().classes(),
+                &file.classifiers,
+                &file.callables,
+                &started.classes,
+            );
+            state.slot_plan = Some((file.module_name.to_owned(), plan));
+            // The table types are built from the plan, so they are that module's too, except a
+            // dependency class's, which is the whole program's. A support unit reaches the tables
+            // of the program module it is lowered into, whose classes its bodies may dispatch on.
+            started.tables.enter_plan(
+                Some(file.program_module_name),
+                file.classifiers.module().classes(),
+                &file.classifiers,
+                &started.classes,
+            );
+        }
+        Some(properties)
+    }
+
+    /// Declare the unit's storage and class layouts in the program.
+    fn plan_unit_file(
+        &self,
+        file: &CheckedIrFile<'_>,
+        properties: &classes::RealizedProperties,
+        plan: &krusty::backend::class_tables::module_slots::ModuleSlotPlan,
+        started: &mut Started,
+    ) -> Result<lower::PlannedFile, String> {
+        lower::plan_file(
+            &self.file_input(file, properties, plan),
+            lower::ModuleState {
+                module: &mut started.module,
+                runtime: &mut started.runtime,
+                callables: &mut started.callables,
+                properties: &mut started.properties,
+                classes: &mut started.classes,
+                tables: &mut started.tables,
+            },
+        )
+    }
+
+    /// Enter a unit again after the units it selected were lowered, which replaced the module's
+    /// plan and registries.
+    fn resume_unit(
+        &self,
+        file: &CheckedIrFile<'_>,
+        state: &mut WasmModule,
+        parked: (
+            String,
+            krusty::backend::class_tables::module_slots::ModuleSlotPlan,
+        ),
+    ) -> bool {
+        let Some(started) = state.started.as_mut() else {
+            return false;
+        };
+        started
+            .callables
+            .enter_source_module(file.program_module_name);
+        started
+            .properties
+            .enter_source_module(file.program_module_name);
+        started.classes.enter_dependency_support(
+            &file.ir,
+            &file.callables,
+            &file.classifiers,
+            &mut started.module,
+        );
+        state.slot_plan = Some(parked);
+        started.tables.enter_plan(
+            Some(file.program_module_name),
+            file.classifiers.module().classes(),
+            &file.classifiers,
+            &started.classes,
+        );
+        true
     }
 }
 
@@ -156,7 +385,11 @@ impl Backend for WasmBackend {
             // that entry.
             property_reference_values: true,
             number_reads: krusty::backend::number_reads::NumberReads::UnderFix,
-            target_calls: None,
+            target_calls: Some(krusty::backend::target_calls::TargetCalls {
+                realize: krusty::backend::ktype_objects::realize,
+                bound_objects: None,
+                added_constructors: None,
+            }),
         })
     }
 
@@ -300,9 +533,10 @@ impl Backend for WasmBackend {
         let Some(started) = state.started.as_mut() else {
             return false;
         };
-        let Ok(Some((owner, _, signature))) = started
-            .classes
-            .published_initializer(&declaration.constructor, &started.module)
+        let Ok(Some((owner, _, signature))) =
+            started
+                .classes
+                .published_initializer(&declaration.constructor, false, &started.module)
         else {
             return false;
         };
@@ -314,6 +548,42 @@ impl Backend for WasmBackend {
             )
     }
 
+    fn plan_dependency_unit(
+        &self,
+        file: &mut CheckedIrFile<'_>,
+        state: &mut Self::State,
+        diags: &mut DiagSink,
+    ) {
+        if state.declined || file.kind != krusty::backend::CheckedIrUnitKind::DependencySupport {
+            return;
+        }
+        let Some(properties) = self.prepare_unit(file, state, diags) else {
+            return;
+        };
+        let started = state.started.as_mut().expect("started while preparing");
+        let plan = &state.slot_plan.as_ref().expect("planned while preparing").1;
+        match self.plan_unit_file(file, &properties, plan, started) {
+            Ok(planned) => {
+                let parked = state.slot_plan.take().expect("planned while preparing");
+                state.planned_units.insert(
+                    file.module_name.to_owned(),
+                    PlannedUnit {
+                        properties,
+                        planned,
+                        parked_slot_plan: parked,
+                    },
+                );
+            }
+            Err(construct) => {
+                state.declined = true;
+                diags.error(
+                    krusty::diag::Span::new(0, 0),
+                    format!("{DECLINE_PREFIX}{construct} yet"),
+                );
+            }
+        }
+    }
+
     fn lower_ir_file(
         &self,
         mut file: CheckedIrFile<'_>,
@@ -323,18 +593,12 @@ impl Backend for WasmBackend {
         if state.declined {
             return Vec::new();
         }
-        let mut decline = |state: &mut WasmModule, construct: String| {
+        fn decline(state: &mut WasmModule, diags: &mut DiagSink, construct: String) {
             state.declined = true;
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("{DECLINE_PREFIX}{construct} yet"),
             );
-        };
-        if self.target == WasmTarget::Js {
-            if let Err(construct) = source_js_externals::realize(&mut file.ir) {
-                decline(state, construct);
-                return Vec::new();
-            }
         }
         let selected = match file.kind {
             krusty::backend::CheckedIrUnitKind::Source => self
@@ -346,7 +610,11 @@ impl Backend for WasmBackend {
         if selected.is_some_and(|(_, parameters)| {
             parameters == krusty::backend::MainEntryParameters::Arguments
         }) {
-            decline(state, "a `main` that takes its arguments".to_string());
+            decline(
+                state,
+                diags,
+                "a `main` that takes its arguments".to_string(),
+            );
             return Vec::new();
         }
         if let Some(message) = krusty::backend::kotlinc_crashes::failed_lowering(
@@ -357,133 +625,37 @@ impl Backend for WasmBackend {
             diags.error(krusty::diag::Span::new(0, 0), message.to_string());
             return Vec::new();
         }
-        krusty::backend::construction_entries::publish_constructors(
-            &mut file.ir,
-            (file.module_name, file.classifiers.module()),
-            &mut file.dependency_exports,
-        );
-        krusty::backend::construction_entries::publish_type_tests(
-            &mut file.ir,
-            file.classifiers.module(),
-            &mut file.dependency_exports,
-        );
-        krusty::backend::construction_entries::realize(&mut file.ir, &mut file.dependency_exports);
-        if let Err(error) =
-            krusty::backend::property_entries::realize(&mut file.ir, &mut file.dependency_exports)
-        {
-            decline(state, error.to_string());
-            return Vec::new();
-        }
-        krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
-        let Ok(properties) = krusty::backend::local_properties::realize_with(
-            &mut file.ir,
-            krusty::backend::local_properties::MemberAccess::Resolved,
-        ) else {
-            decline(state, "a local delegated property".to_string());
-            return Vec::new();
-        };
-        // The common realizations above add type operations; record what each KLIB platform
-        // checks on them.
-        file.ir.record_klib_checks();
-        let library = library_behavior::of(file.ir.reference);
-        let library_floating_point_text = state.library_floating_point_text;
-        let started = state.started.get_or_insert_with(|| {
-            let mut started = Started::new(self.target, library);
-            if library_floating_point_text {
-                started.runtime.enable_library_floating_point_text();
+        let (properties, planned) = match state.planned_units.remove(file.module_name) {
+            Some(early) => {
+                if !self.resume_unit(&file, state, early.parked_slot_plan) {
+                    return Vec::new();
+                }
+                (early.properties, early.planned)
             }
-            started
-        });
-        if started.runtime.library() != library {
-            decline(
-                state,
-                "files of one module that reproduce different kotlinc library behaviour"
-                    .to_string(),
-            );
-            return Vec::new();
-        }
-        if file.kind == krusty::backend::CheckedIrUnitKind::Source {
-            started.callables.enter_source_module(file.module_name);
-            started.properties.enter_source_module(file.module_name);
-            started.classes.enter_source_module(
-                file.module_name,
-                &file.ir,
-                &file.callables,
-                &file.classifiers,
-                &mut started.module,
-            );
-        } else {
-            // A support unit names the declarations of the program module it is lowered into
-            // where a library body reaches a class that module redeclares, so it reserves them in
-            // that module's registry, which the module's own files then define.
-            started
-                .callables
-                .enter_source_module(file.program_module_name);
-            started
-                .properties
-                .enter_source_module(file.program_module_name);
-            started.classes.enter_dependency_support(
-                &file.ir,
-                &file.callables,
-                &file.classifiers,
-                &mut started.module,
-            );
-        }
-        if state
-            .slot_plan
-            .as_ref()
-            .is_none_or(|(module, _)| module != file.module_name)
-        {
-            let plan = classes::module_plan(
-                file.classifiers.module().classes(),
-                &file.classifiers,
-                &file.callables,
-                &started.classes,
-            );
-            state.slot_plan = Some((file.module_name.to_owned(), plan));
-            // The table types are built from the plan, so they are that module's too, except a
-            // dependency class's, which is the whole program's. A support unit reaches the tables
-            // of the program module it is lowered into, whose classes its bodies may dispatch on.
-            started.tables.enter_plan(
-                Some(file.program_module_name),
-                file.classifiers.module().classes(),
-                &file.classifiers,
-                &started.classes,
-            );
-        }
-        let plan = &state.slot_plan.as_ref().expect("planned just above").1;
+            None => {
+                let Some(properties) = self.prepare_unit(&mut file, state, diags) else {
+                    return Vec::new();
+                };
+                let started = state.started.as_mut().expect("started while preparing");
+                let plan = &state.slot_plan.as_ref().expect("planned while preparing").1;
+                match self.plan_unit_file(&file, &properties, plan, started) {
+                    Ok(planned) => (properties, planned),
+                    Err(construct) => {
+                        state.declined = true;
+                        diags.error(
+                            krusty::diag::Span::new(0, 0),
+                            format!("{DECLINE_PREFIX}{construct} yet"),
+                        );
+                        return Vec::new();
+                    }
+                }
+            }
+        };
+        let started = state.started.as_mut().expect("started while preparing");
+        let plan = &state.slot_plan.as_ref().expect("planned while preparing").1;
         let lowered = match lower::lower_file(
-            lower::FileInput {
-                module_facts: file.classifiers.module(),
-                ir: &file.ir,
-                properties: &properties,
-                callables: &file.callables,
-                classifiers: &file.classifiers,
-                array_range_checks: self.array_range_checks.unwrap_or_else(|| {
-                    super::array_access::default_range_checks(file.ir.reference.release())
-                }),
-                dependency_exports: &file.dependency_exports,
-                module_name: file.module_name,
-                program_module_name: file.program_module_name,
-                plan,
-                initialization: match file.kind {
-                    krusty::backend::CheckedIrUnitKind::Source
-                        if !file
-                            .classifiers
-                            .module()
-                            .eager_initialization_files()
-                            .contains(&file.source) =>
-                    {
-                        lower::FileInitialization::Lazy(file.source)
-                    }
-                    krusty::backend::CheckedIrUnitKind::Source => {
-                        lower::FileInitialization::EagerEntry(file.source)
-                    }
-                    krusty::backend::CheckedIrUnitKind::DependencySupport => {
-                        lower::FileInitialization::Eager
-                    }
-                },
-            },
+            self.file_input(&file, &properties, plan),
+            planned,
             lower::ModuleState {
                 module: &mut started.module,
                 runtime: &mut started.runtime,
@@ -495,12 +667,12 @@ impl Backend for WasmBackend {
         ) {
             Ok(lowered) => lowered,
             Err(construct) => {
-                decline(state, construct);
+                decline(state, diags, construct);
                 return Vec::new();
             }
         };
         if let Some(construct) = state.reach.add(lowered.reach) {
-            decline(state, construct);
+            decline(state, diags, construct);
             return Vec::new();
         }
         match file.kind {
@@ -515,11 +687,15 @@ impl Backend for WasmBackend {
             let entry = match lowered.functions.get(function as usize).copied() {
                 Some(Some(entry)) => entry,
                 Some(None) => {
-                    decline(state, "an inline-only entry function".to_string());
+                    decline(state, diags, "an inline-only entry function".to_string());
                     return Vec::new();
                 }
                 None => {
-                    decline(state, "an invalid entry function identity".to_string());
+                    decline(
+                        state,
+                        diags,
+                        "an invalid entry function identity".to_string(),
+                    );
                     return Vec::new();
                 }
             };
@@ -652,6 +828,7 @@ mod tests {
     mod companion_declarations;
     mod dependency_js_externals;
     mod laid_out_superclasses;
+    mod library_state_sharing;
     mod reference_array_size;
 
     use super::{WasmBackend, WasmTarget};
@@ -667,7 +844,7 @@ mod tests {
         let mut diags = DiagSink::new();
         backend.report_common_ir_preparation_error(
             &CommonIrPreparationError::Suspend(
-                krusty::backend::coroutines::ContinuationDecline::Suspends,
+                krusty::backend::coroutines::ContinuationDecline::Suspends { function: None },
             ),
             &mut diags,
         );
@@ -679,6 +856,30 @@ mod tests {
         assert_eq!(
             messages,
             ["krusty: the wasm backend does not support a suspend function that suspends yet"]
+        );
+    }
+
+    /// A decline that names its function reports it after the construct.
+    #[test]
+    fn a_suspend_decline_names_its_function() {
+        let backend = WasmBackend::new(WasmTarget::Js);
+        let mut diags = DiagSink::new();
+        backend.report_common_ir_preparation_error(
+            &CommonIrPreparationError::Suspend(
+                krusty::backend::coroutines::ContinuationDecline::Suspends {
+                    function: Some("query".to_owned()),
+                },
+            ),
+            &mut diags,
+        );
+        let messages = diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            ["krusty: the wasm backend does not support a suspend function that suspends yet, in the function `query`"]
         );
     }
 

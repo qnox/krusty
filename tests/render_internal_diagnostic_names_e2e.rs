@@ -838,6 +838,96 @@ val r = ::p
                 "val p: String",
             ],
         },
+        // An unresolved qualified type is reported at the segment that failed, wherever the type is
+        // written: a parameter, a local, a cast, a type argument, a base class or an interface.
+        Case {
+            file: "QualifiedPositions.kt",
+            source: "\
+open class S { class M }
+class D : S()
+object A { object B { class C } }
+fun f1(x: D.M) {}
+fun f2(x: A.B.Z) {}
+fun f3(x: A.Q.C) {}
+fun f4(x: Zz.B.C) {}
+fun f5(x: kotlin.collections.Nope) {}
+fun f6(x: A.A.A) {}
+fun g() { val a: D.M? = null; val b: A.Q.C? = null; val c = null as A.B.Z? }
+class H : A.Q.C()
+interface J
+class K : A.Q.C, J
+interface L : A.B.Z
+val p: List<A.Q.C> = TODO()
+",
+            arguments: &[],
+            diagnostics: &[
+                "QualifiedPositions.kt:4:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "QualifiedPositions.kt:5:15: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:6:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:7:11: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Zz'.",
+                "QualifiedPositions.kt:8:30: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Nope'.",
+                "QualifiedPositions.kt:9:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'A'.",
+                "QualifiedPositions.kt:10:20: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "QualifiedPositions.kt:10:40: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:10:73: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:11:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:13:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:14:19: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:15:15: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+            ],
+        },
+        // Two extension properties that import equally: kotlinc reports the ambiguity on the name
+        // and lists every candidate, for a read and for a write.
+        Case {
+            file: "ExtensionPropertyAmbiguity.kt",
+            source: "\
+import A.q
+import B.q
+import A.w
+import B.w
+object A {
+    val String.q: Int get() = 1
+    var String.w: Int
+        get() = 1
+        set(v) {}
+}
+object B {
+    val String.q: Int get() = 2
+    var String.w: Int
+        get() = 2
+        set(v) {}
+}
+fun f(s: String): Int = s.q
+fun g(s: String) { s.w = 1 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "ExtensionPropertyAmbiguity.kt:17:27: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val String.q: Int",
+                "val String.q: Int",
+                "ExtensionPropertyAmbiguity.kt:18:22: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "var String.w: Int",
+                "var String.w: Int",
+            ],
+        },
+        // The same ambiguity under an inferred return type: signature evaluation and the body check
+        // both reach it and publish one diagnostic, not an unresolved reference beside it.
+        Case {
+            file: "InferredAmbiguity.kt",
+            source: "\
+import A.q
+import B.q
+object A { val String.q: Int get() = 1 }
+object B { val String.q: Int get() = 2 }
+fun f(s: String) = s.q
+",
+            arguments: &[],
+            diagnostics: &[
+                "InferredAmbiguity.kt:5:22: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val String.q: Int",
+                "val String.q: Int",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
@@ -888,6 +978,47 @@ fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
                 "Exhaustive.kt:7:26: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
                 "Exhaustive.kt:8:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'false' branch or an 'else' branch.",
                 "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
+            ],
+        },
+        // kotlinc's `usedAsExpression` is syntactic: only a position that uses the value makes a
+        // missing `else` an error. A lambda tail, a statement and a loop body never do.
+        Case {
+            file: "UsedAsExpression.kt",
+            source: "\
+fun a(b: Boolean, x: Int, l: List<Int>) {
+    val v = if (b) 1
+    l.forEach { if (b) println(it) }
+    l.map { if (b) println(it) }
+    run { when (x) { 1 -> println() } }
+    for (i in l) if (b) println(i)
+    when (x) { 1 -> if (b) println() }
+    val w = when (x) { 1 -> if (b) 2 else 3 }
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "UsedAsExpression.kt:2:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "UsedAsExpression.kt:8:13: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+            ],
+        },
+        // kotlinc parses a missing then-branch (`else` or `;` right after the condition) and a
+        // missing else-branch (`;` right after `else`); used as a value, either is invalid.
+        Case {
+            file: "EmptyIfBranches.kt",
+            source: "\
+fun a(b: Boolean, x: Int?) {
+    if (x != null) else println()
+    if (b);
+    val p = if (b) else 1
+    val q = if (b) 1 else;
+    val r = if (b);
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "EmptyIfBranches.kt:4:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:5:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:6:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
             ],
         },
         // A runtime type test whose target's arguments the operand does not prove.

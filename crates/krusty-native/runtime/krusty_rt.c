@@ -516,7 +516,8 @@ kt_boolean kt_units_next(KUnits *units, kt_char *out) {
 #define KT_DEFAULT_LIBRARY_QUIRKS                                          \
     (KT_LIBRARY_STRING_ORDER_IS_SIGN |                                     \
      KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |                \
-     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER)
+     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER |                          \
+     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT)
 #endif
 static kt_int kt_library_quirks = KT_DEFAULT_LIBRARY_QUIRKS;
 
@@ -1250,6 +1251,26 @@ KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_off
     return destination;
 }
 
+/* Kotlin/Native's `Kotlin_String_replace`, behind `String.replace(oldChar, newChar)`: every UTF-16
+   unit equal to `old_char` becomes `new_char`. Units, not code points, so a surrogate half is
+   replaced like any other and the pair around it is cut. A string with no such unit comes back
+   as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char) {
+    kt_int length = kt_string_length(self);
+    if (kt_string_index_of_char(self, old_char, 0) < 0) {
+        return self;
+    }
+    KRef chars = kt_array_new(&kt_type_char_array, length);
+    kt_string_to_char_array(self, chars, 0, 0, length);
+    kt_char *units = (kt_char *)((KArray *)kt_array_storage(chars) + 1);
+    for (kt_int at = 0; at < length; at++) {
+        if (units[at] == old_char) {
+            units[at] = new_char;
+        }
+    }
+    return kt_string_from_char_array(chars, 0, length);
+}
+
 /* Render any value as bytes. `*storage` receives the heap object that owns the bytes (NULL when
    they are in static storage); a caller that allocates before it has finished with the bytes
    must keep it in a local, so the collector sees a root. */
@@ -1618,6 +1639,24 @@ void kt_string_builder_set_length(KRef self, kt_int length) {
     kt_builder_text_replaced(builder);
 }
 
+/* `sb[index] = value`: the UTF-16 unit at `index` replaced. An index outside `0 until length`
+   raises with the builder unchanged. The tail is cut and put back as `deleteAt` does, so a unit
+   written over half of a pair leaves the other half as the lone unit it becomes. */
+void kt_string_builder_set(KRef self, kt_int index, kt_char value) {
+    kt_int units = kt_string_length(self);
+    if (index < 0 || index >= units) {
+        kt_index_out_of_bounds(index, units);
+        return;
+    }
+    KRef tail = kt_string_substring_from(self, index + 1);
+    kt_string_builder_set_length(self, index);
+    char encoded[3];
+    kt_int width = kt_render_char(value, encoded);
+    kt_string_builder_reserve(self, width);
+    kt_string_builder_append_bytes(self, encoded, width);
+    (void)kt_string_builder_append(self, tail);
+}
+
 /* Whether `bytes` is the three-byte encoding of a surrogate code unit, and which half: `ED A0..AF`
    starts a HIGH (leading) one, `ED B0..BF` a LOW (trailing) one. */
 static kt_boolean kt_is_encoded_surrogate(const char *bytes, unsigned char second_high_bits) {
@@ -1715,10 +1754,38 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     kt_builder_units_grew(builder, appended_units);
 }
 
+/* A boxed number or character appended to a builder: its text is rendered into a buffer on the stack
+   and copied in, with no string or scratch array in between. Answers false for any other value,
+   which `kt_string_builder_append` renders through its own `toString`. The renderings are the ones
+   `kt_render` makes, so the text is what the generic path would have appended. */
+static bool kt_string_builder_append_scalar(KRef self, KRef value) {
+    if (value == NULL) {
+        return false;
+    }
+    const KType *type = value->header.type;
+    char buffer[24];
+    kt_int length;
+    if (type == &kt_type_int) {
+        length = kt_render_long(value->as.int_value, buffer);
+    } else if (type == &kt_type_long) {
+        length = kt_render_long(value->as.long_value, buffer);
+    } else if (type == &kt_type_char) {
+        length = kt_render_char(value->as.char_value, buffer);
+    } else {
+        return false;
+    }
+    kt_string_builder_reserve(self, length);
+    kt_string_builder_append_bytes(self, buffer, length);
+    return true;
+}
+
 KRef kt_string_builder_append(KRef self, KRef value) {
     /* The rendering goes through `kt_to_string` rather than `kt_render`, because a value whose type
        overrides `toString` must answer with ITS text and only the vtable knows that. It allocates,
        and the result is held in a local across the reserve below so the collector sees the root. */
+    if (kt_string_builder_append_scalar(self, value)) {
+        return self;
+    }
     KRef text = kt_to_string(value);
     /* An override that THREW came back with the exception pending and no string: the append stops
        there, leaving the builder as it was, and the caller finds the exception. */
@@ -2029,6 +2096,41 @@ KRef kt_class_literal(const KType *type) {
 }
 
 const KType *kt_class_type(KRef literal) { return ((const KClass *)literal)->described; }
+
+/* ---- associated objects ---------------------------------------------------------------------- */
+
+/* One row per class annotated with an `@AssociatedObjectKey` annotation naming an `object`: the
+   annotated class, the annotation class, and the function answering the object. The compiler
+   writes rows into the `kt_associated` section of every object file and the link lays them end to
+   end between these two symbols, so a lookup is a scan over exactly the rows the program declares
+   and a program with none scans nothing: the runtime declares one row of its own that no class
+   can match, so the section always exists and every linker defines both bounds, and the bounds
+   are hidden so every target reaches them directly, never through a GOT entry. A row names
+   descriptors by address, never by name. */
+typedef struct KAssociatedObject {
+    const KType *owner;
+    const KType *key;
+    KRef (*object)(void);
+} KAssociatedObject;
+
+/* The section's one row the runtime owns: no descriptor is null, so no lookup matches it. */
+__attribute__((used, section("kt_associated"))) static const KAssociatedObject kt_associated_anchor = {
+    NULL, NULL, NULL};
+
+extern const KAssociatedObject __start_kt_associated[] __attribute__((visibility("hidden")));
+extern const KAssociatedObject __stop_kt_associated[] __attribute__((visibility("hidden")));
+
+KRef kt_find_associated_object(KRef klass, KRef key) {
+    const KType *owner = ((const KClass *)klass)->described;
+    const KType *wanted = ((const KClass *)key)->described;
+    for (const KAssociatedObject *row = __start_kt_associated; row != __stop_kt_associated;
+         row++) {
+        if (row->owner == owner && row->key == wanted) {
+            return row->object();
+        }
+    }
+    return NULL;
+}
 
 KRef kt_class_of(KRef value) {
     if (value == NULL) {

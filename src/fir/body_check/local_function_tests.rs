@@ -623,7 +623,7 @@ fn bare_local_extension_call_falls_through_to_enclosing_rung() {
 }
 
 #[test]
-fn nearer_local_extension_beats_applicable_enclosing_direct_function() {
+fn enclosing_direct_function_beats_a_nearer_local_extension() {
     let (body, _) = checked_function_body(
         "class Receiver\n\
          fun Receiver.box(): String {\n\
@@ -639,9 +639,10 @@ fn nearer_local_extension_beats_applicable_enclosing_direct_function() {
 
     let mut selected = Vec::new();
     collect_local_call_shapes(&body, &mut selected);
-    assert!(
-        selected.contains(&(1, 0, true)),
-        "the nearer extension rung must win before an enclosing direct rung: {selected:?}"
+    assert_eq!(
+        selected,
+        [(1, 0, false)],
+        "a local function without a receiver precedes every implicit receiver's extensions"
     );
 }
 
@@ -1319,4 +1320,32 @@ fn local_function_and_parameter_annotations_align_with_lifted_parameters() {
     assert!(param_annotations[2]
         .applications()
         .any(|annotation| annotation.internal.matches("BIN")));
+}
+
+#[test]
+fn lambda_expression_annotations_are_the_annotations_of_its_lifted_function() {
+    let (body, index) = checked_function_body_with_platform(
+        "@kotlin.annotation.Target(kotlin.annotation.AnnotationTarget.EXPRESSION)\n\
+         @kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.SOURCE)\n\
+         annotation class RT(val value: String)\n\
+         fun hold(block: () -> Unit) {}\n\
+         fun outer() {\n\
+             hold(@RT(\"first\") { })\n\
+             val stored = @RT(\"second\") { }\n\
+             hold { }\n\
+         }\n",
+        "outer",
+        jvm_stdlib_semantics(),
+    );
+    let mut ir = crate::ir::IrFile::default();
+    crate::fir_lower::lower_body(body, &index, &mut ir).expect("lower outer body");
+    let rt = crate::types::type_name("RT");
+    let annotated = (0..ir.functions.len() as u32)
+        .filter(|function| {
+            ir.function_source_annotations
+                .get(function)
+                .is_some_and(|sources| sources.contains(&rt))
+        })
+        .count();
+    assert_eq!(annotated, 2, "the two annotated lambdas, not the plain one");
 }

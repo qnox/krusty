@@ -98,6 +98,19 @@ static void check_a_directory_round_trip(void) {
                  "fread did not read the whole file");
     DRIVER_CHECK(memcmp(everything, "first line\nsecond line\nthird\n", 29) == 0,
                  "fread's bytes are not what was written");
+    DRIVER_CHECK(ftell(in) == (long)(sizeof text - 1 + 6), "ftell after reading it all");
+    DRIVER_CHECK(fseek(in, 6, SEEK_SET) == 0 && ftell(in) == 6, "fseek to an offset");
+    DRIVER_CHECK(fread(word, 1, 4, in) == 4 && memcmp(word, "line", 4) == 0, "fread after fseek");
+    DRIVER_CHECK(ftell(in) == 10, "ftell counts what fread handed out, not what it buffered");
+    DRIVER_CHECK(fseek(in, 1, SEEK_CUR) == 0 && fread(word, 1, 3, in) == 3 &&
+                     memcmp(word, "sec", 3) == 0,
+                 "fseek from the current position");
+    DRIVER_CHECK(fseek(in, -3, SEEK_END) == 0 && fread(word, 1, 3, in) == 3 &&
+                     memcmp(word, "rd\n", 3) == 0,
+                 "fseek from the end");
+    DRIVER_CHECK(fread(word, 1, 1, in) == 0 && feof(in), "the end of the file after fseek");
+    DRIVER_CHECK(fseek(in, 0, SEEK_SET) == 0 && !feof(in), "fseek clears the end of the file");
+    DRIVER_CHECK(fseek(in, -1, SEEK_SET) == -1, "fseek before the start of the file");
     DRIVER_CHECK(fclose(in) == 0, "fclose after reading failed");
 
     DIR *listing = opendir(directory);

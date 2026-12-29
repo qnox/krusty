@@ -113,12 +113,41 @@ impl ResolvedContract {
 }
 
 /// A function's declared contract: the effects from its `contract { … }` block.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default, PartialEq)]
 pub struct Contract {
     pub effects: Vec<Effect>,
 }
 
 impl Contract {
+    /// The parameters the declaration promises are true once a call of it returns normally:
+    /// `returns() implies value`, as `require` declares.
+    pub fn true_after_return(&self) -> Vec<ParamRef> {
+        fn conclude(condition: &Condition, proven: &mut Vec<ParamRef>) {
+            match condition {
+                Condition::BoolParam {
+                    param,
+                    negated: false,
+                } => proven.push(*param),
+                Condition::And(left, right) => {
+                    conclude(left, proven);
+                    conclude(right, proven);
+                }
+                _ => {}
+            }
+        }
+        let mut proven = Vec::new();
+        for effect in &self.effects {
+            if let Effect::ConditionalReturns {
+                returns: ReturnsValue::Any,
+                conclusion,
+            } = effect
+            {
+                conclude(conclusion, &mut proven);
+            }
+        }
+        proven
+    }
+
     /// The parameters (or receiver) the declaration promises are not null once a call of it
     /// returns normally: `returns() implies (value != null)`, as `requireNotNull` declares.
     pub fn non_null_after_return(&self) -> Vec<ParamRef> {
@@ -205,7 +234,7 @@ impl Contract {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub enum Effect {
     /// `returns()`, `returnsNotNull()`, `returns(true|false|null)` — an unconditional effect.
     Returns(ReturnsValue),
@@ -232,7 +261,7 @@ pub enum Effect {
     ReturnsParameter { param: ParamRef },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnsValue {
     /// `returns()` — the call returns normally (any value).
     Any,
@@ -244,7 +273,7 @@ pub enum ReturnsValue {
     Bool(bool),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvocationKind {
     ExactlyOnce,
     AtLeastOnce,
@@ -291,7 +320,7 @@ impl InvocationKind {
 /// Which function input a condition talks about. Mirrors the proto
 /// `Expression.value_parameter_reference` convention: the extension receiver vs a 0-based
 /// value-parameter index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamRef {
     Receiver,
     Param(usize),
@@ -319,7 +348,7 @@ impl ParamRef {
 }
 
 /// A boolean condition over the function's inputs (the right side of `implies`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub enum Condition {
     /// `x == null` (`negated = false`) / `x != null` (`negated = true`).
     IsNull {
@@ -346,7 +375,7 @@ pub enum Condition {
 /// The type in an `is`-conclusion at the decoding boundary. Source DSL decoding temporarily carries
 /// an unresolved AST reference only until Pass 1 binds it in the declaring function's lexical type
 /// scope. Stable source contracts and metadata contracts both carry the semantic form.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub enum ConditionType {
     Source(TypeRef),
     Metadata(crate::types::Ty),
@@ -403,6 +432,30 @@ mod tests {
             vec![ParamRef::Receiver, ParamRef::Param(1)]
         );
     }
+
+    #[test]
+    fn a_boolean_conclusion_is_true_after_return() {
+        let contract = Contract {
+            effects: vec![
+                Effect::ConditionalReturns {
+                    returns: ReturnsValue::Any,
+                    conclusion: Condition::BoolParam {
+                        param: ParamRef::Param(0),
+                        negated: false,
+                    },
+                },
+                Effect::ConditionalReturns {
+                    returns: ReturnsValue::Any,
+                    conclusion: Condition::BoolParam {
+                        param: ParamRef::Param(1),
+                        negated: true,
+                    },
+                },
+            ],
+        };
+        assert_eq!(contract.true_after_return(), vec![ParamRef::Param(0)]);
+    }
+
     use crate::ast::Expr;
     use crate::diag::DiagSink;
     use crate::lexer::lex;

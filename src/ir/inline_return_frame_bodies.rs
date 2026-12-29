@@ -5,7 +5,7 @@
 //! Lowering marks the loop itself as a frame (`IrExpr::While::inline_return_frame`), so a copy of
 //! the template carries the mark, and a backend finds the body's own scope again from it.
 
-use super::{ExprId, IrExpr, IrFile};
+use super::{ExprId, IrExpr, IrFile, IrTypeOp};
 
 impl IrFile {
     /// The body the inline-return frame `template` wraps, when `template` is such a frame.
@@ -25,10 +25,21 @@ impl IrFile {
             let IrExpr::Block { stmts, .. } = self.expr(*body) else {
                 return None;
             };
-            Some(match self.expr(*stmts.first()?) {
+            let mut body = match self.expr(*stmts.first()?) {
                 IrExpr::SetValue { value, .. } => *value,
                 _ => *stmts.first()?,
-            })
+            };
+            // A result the lambda's declared type widens (`String` to `String?`) is coerced around
+            // the body's block, which is still the scope the lambda's locals belong to.
+            while let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.expr(body)
+            {
+                body = *arg;
+            }
+            Some(body)
         })
     }
 }
@@ -86,6 +97,22 @@ mod tests {
             let template = frame(&mut ir, evaluated, stored, true);
             assert_eq!(ir.inline_return_frame_body(template), Some(evaluated));
         }
+    }
+
+    #[test]
+    fn a_frame_names_the_block_beneath_the_coercion_of_its_result() {
+        let mut ir = IrFile::default();
+        let block = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        });
+        let coerced = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            block,
+            crate::types::Ty::Nothing,
+        ));
+        let template = frame(&mut ir, coerced, true, true);
+        assert_eq!(ir.inline_return_frame_body(template), Some(block));
     }
 
     #[test]

@@ -216,7 +216,12 @@ fn written_fragments(
     let fragments = archive
         .package_fragments()
         .iter()
-        .map(|fragment| archive.read(&fragment.entry).expect("read a fragment"))
+        .map(|fragment| {
+            archive
+                .read(&fragment.entry)
+                .expect("read a fragment")
+                .to_vec()
+        })
         .collect();
     std::fs::remove_dir_all(&root).expect("remove the library");
     (Vec::new(), fragments)
@@ -751,6 +756,7 @@ fn annotation_fields_match_kotlinc_native_and_round_trip() {
             archive
                 .read(&fragment.entry)
                 .expect("read the reference metadata")
+                .to_vec()
         })
         .collect::<Vec<_>>();
 
@@ -939,7 +945,8 @@ fn compile_native_fragment(
     };
     let bytes = archive
         .read(&fragment.entry)
-        .expect("read kotlinc-native's demo fragment");
+        .expect("read kotlinc-native's demo fragment")
+        .to_vec();
     std::fs::remove_dir_all(work).expect("remove the kotlinc-native oracle directory");
     Some(std::collections::BTreeMap::from([(
         "demo.knm".to_string(),
@@ -1204,6 +1211,56 @@ class Counter(start: Int, label: String, val step: Int) {
             "Counter: property shown",
             "Counter: init",
             "Counter: fun next()",
+        ]
+    );
+}
+
+/// A property of a generic class read after a null check is smart cast to `E & Any`, which
+/// kotlinc writes as a definitely-not-null type over the type parameter. A member that does so is
+/// written with its class.
+#[test]
+fn a_generic_class_property_smart_cast_to_definitely_not_null_is_written() {
+    let Some(lines) = written_class_ir(
+        r#"package plain
+class Slot<E>(val value: E) {
+    fun orElse(other: E): E = if (value == null) other else value
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lines,
+        [
+            "Slot: constructor <init>(value)",
+            "Slot: property value",
+            "Slot: fun orElse(other)",
+        ]
+    );
+}
+
+/// An inline member of a generic class is written with its class, as kotlinc writes it: the
+/// class's type parameter has no prepared copy to be remapped into, but the body is still
+/// serialized, so a library that declares one stays executable.
+#[test]
+fn an_inline_member_of_a_generic_class_is_written_with_its_class() {
+    let Some(lines) = written_class_ir(
+        r#"package plain
+class Slot<E>(val value: E) {
+    inline fun read(): E = value
+    inline fun <R> transform(block: (E) -> R): R = block(value)
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lines,
+        [
+            "Slot: constructor <init>(value)",
+            "Slot: property value",
+            "Slot: fun read()",
+            "Slot: fun transform(block)",
         ]
     );
 }

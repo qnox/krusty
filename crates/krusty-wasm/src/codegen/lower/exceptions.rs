@@ -166,10 +166,11 @@ fn finally_input(
     input: u32,
     discarded: bool,
 ) -> Result<bool, Unsupported> {
+    let endless = |leaf, _: &IrExpr| ir.loop_never_exits(leaf);
     let diverges = if discarded {
-        ir.expr_discarding_diverges_by(input, &|_, _| false)
+        ir.expr_discarding_diverges_by(input, &endless)
     } else {
-        ir.expr_diverges_by(input, &|_, _| false)
+        ir.expr_diverges_by(input, &endless)
     };
     if expression_type(ir, declared, input)?.is_none() && !diverges {
         return Err("a `finally` region without a proven completion carrier".into());

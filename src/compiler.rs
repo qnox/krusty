@@ -5,6 +5,7 @@ mod backend_handoff;
 mod builtin_implementations;
 mod capture_storage;
 mod checked_body_observer;
+pub(crate) mod checked_klib_bodies;
 mod declaration_metadata;
 mod dependency_body_emission;
 mod dependency_inline_serialization;
@@ -173,6 +174,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
         }
         ModuleTransformMode::None | ModuleTransformMode::Transform(_) => None,
     };
+    let phase_clock = crate::trace::Stopwatch::start();
     let checked = emit_analyzed_into(
         analysis,
         stems,
@@ -186,40 +188,40 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             artifacts: &mut *sink,
         },
     );
+    crate::trace_compiler!(
+        "phase",
+        "check and lower every source file {:?}",
+        phase_clock.elapsed()
+    );
+    let phase_clock = crate::trace::Stopwatch::start();
     let mut failures = DependencyDecodeFailures::default();
     failures.report(&*platform, diags);
     if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
         match mode {
             ModuleTransformMode::None => {}
             ModuleTransformMode::Transform(transform) => {
-                module.transform(
-                    transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    diags,
-                );
+                module.transform(transform, &index, backend, diags);
             }
             ModuleTransformMode::Observing {
                 observer,
                 into_transform,
             } => {
                 let mut transform = into_transform(observer);
-                module.transform(
-                    &mut transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    diags,
-                );
+                module.transform(&mut transform, &index, backend, diags);
             }
         }
+        crate::trace_compiler!("phase", "transform the module {:?}", phase_clock.elapsed());
+        let phase_clock = crate::trace::Stopwatch::start();
         if !diags.has_errors() {
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
+        crate::trace_compiler!(
+            "phase",
+            "emit the program (dependency bodies and code generation) {:?}",
+            phase_clock.elapsed()
+        );
     }
+    let phase_clock = crate::trace::Stopwatch::start();
     failures.report(&*platform, diags);
     if !diags.has_errors() {
         backend.check_module(&state, diags);
@@ -230,6 +232,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             .into_iter()
             .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
     }
+    crate::trace_compiler!("phase", "finalize {:?}", phase_clock.elapsed());
 }
 
 /// A dependency decodes a declaration the first time a compilation asks for it, so a declaration
@@ -359,7 +362,7 @@ fn emit_analyzed_into<B: Backend>(
             "fir",
             "production streaming state is unavailable after Pass 1"
         );
-        if !diags.has_errors() {
+        if !diags.has_errors() && !diags.report_unexplained_failures() {
             diags.internal_error(
                 Span::new(0, 0),
                 "internal error: module signatures were not finalized before body lowering",
@@ -513,6 +516,7 @@ fn emit_analyzed_into<B: Backend>(
         ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
+        ir.source_line_count = ir.source_debug.current_line_count();
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
             Ok(sink) => sink,
             Err(error) => {
@@ -747,10 +751,14 @@ fn emit_analyzed_into<B: Backend>(
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
+                index: &index,
                 source_annotation_defaults: source_annotation_defaults.as_ref(),
                 common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
+                added_constructors: common_ir_preparation
+                    .and_then(|preparation| preparation.target_calls)
+                    .and_then(|calls| calls.added_constructors),
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
                 klib_first_stage_inlining: features
                     .has("IrIntraModuleInlinerBeforeKlibSerialization"),

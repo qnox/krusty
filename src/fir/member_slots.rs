@@ -1,12 +1,14 @@
 //! The member function slots of a source classifier, for each name whose declarations fall into
-//! more than one slot.
+//! more than one slot, merge unrelated sibling supertypes into one inherited fake override, or
+//! include a hidden renamed Java method.
 //!
 //! A classifier's function members are its own declarations and, for every inherited declaration
 //! none of them overrides, one fake override that stands for each inherited declaration it merges.
 //! Pass 1 groups the declarations of the complete applied hierarchy by those override relations
 //! while the declaration providers are live. A target whose realization can make two distinct
-//! slots one physical member (for example, two signatures with the same JVM erasure) checks the
-//! records without comparing declarations again.
+//! slots one physical member (for example, two signatures with the same JVM erasure), or whose
+//! call-site realization selects a sibling fake override's descriptor in supertype preorder,
+//! checks the records without comparing declarations again.
 
 use super::{DeclarationId, ResolvedFunctionOverrideTarget, ResolvedModuleIndex};
 use super::{ResolvedParameterIdentity, ResolvedTy};
@@ -28,9 +30,14 @@ pub struct ResolvedSlotFunction {
     pub applied_result: ResolvedTy,
     pub parameter_identities: Box<[ResolvedParameterIdentity]>,
     pub suspend: bool,
+    /// An overridable Java method a builtin's rename covers, hidden because its class also
+    /// declares the builtin's Kotlin name (see [`crate::libraries::FnFlags::hidden_renamed`]). A
+    /// final one is not recorded: nothing may take its signature by overriding.
+    pub hidden_renamed: bool,
 }
 
-/// The slots of one function name. Each slot lists the classifier's own declaration first, when it
+/// The slots of one function name. A name is published when it holds more than one slot, or when a
+/// slot holds a hidden renamed declaration beside the classifier's own. Each slot lists the classifier's own declaration first, when it
 /// has one, and then the inherited declarations the slot stands for, nearest supertype first.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedFunctionSlotFamily {
@@ -39,8 +46,9 @@ pub struct ResolvedFunctionSlotFamily {
 }
 
 impl ResolvedModuleIndex {
-    /// The function names of `classifier` that hold more than one slot. Absence means the
-    /// classifier's override plan has not been finalized.
+    /// The function names of `classifier` that hold more than one slot or merge unrelated sibling
+    /// supertypes into one inherited fake override. Absence means the classifier's override plan
+    /// has not been finalized.
     pub fn function_slot_families(
         &self,
         classifier: DeclarationId,
@@ -61,8 +69,18 @@ impl ResolvedModuleIndex {
         );
         for family in &families {
             assert!(
-                family.slots.len() > 1 && family.slots.iter().all(|slot| !slot.is_empty()),
-                "a published function name holds several non-empty slots"
+                family.slots.iter().all(|slot| !slot.is_empty())
+                    && (family.slots.len() > 1
+                        || family
+                            .slots
+                            .iter()
+                            .any(|slot| slot.len() > 1 && !slot[0].declared_by_classifier)
+                        || family
+                            .slots
+                            .iter()
+                            .flatten()
+                            .any(|function| function.hidden_renamed)),
+                "a published function name holds several non-empty slots, a merged inherited fake override, or a hidden renamed one"
             );
             for function in family.slots.iter().flatten() {
                 assert_eq!(
@@ -191,6 +209,39 @@ mod tests {
              interface Sink<T> { fun put(value: T) }\n\
              class Strings : Sink<String> { override fun put(value: String) {} }\n",
             "Strings",
+        );
+        assert_eq!(slots, []);
+    }
+
+    #[test]
+    fn an_unrelated_sibling_fake_override_publishes_its_inherited_slot() {
+        let slots = published_slots(
+            "package sample\n\
+             interface IA { fun foo(): Any }\n\
+             interface IB { fun foo(): String }\n\
+             interface IC : IA, IB\n",
+            "IC",
+        );
+        assert_eq!(
+            slots,
+            [(
+                "foo".into(),
+                vec![vec![
+                    ("sample/IA".to_owned(), false),
+                    ("sample/IB".to_owned(), false),
+                ]],
+            )]
+        );
+    }
+
+    #[test]
+    fn a_single_chain_inherited_override_is_not_published() {
+        let slots = published_slots(
+            "package sample\n\
+             interface Sink<T> { fun put(value: T) }\n\
+             open class Strings : Sink<String> { override fun put(value: String) {} }\n\
+             class Sub : Strings()\n",
+            "Sub",
         );
         assert_eq!(slots, []);
     }

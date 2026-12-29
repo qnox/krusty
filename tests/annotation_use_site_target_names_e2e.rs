@@ -32,3 +32,15 @@ fn a_property_target_on_a_declaration_that_is_not_a_property_is_inapplicable_tar
          class C { @setparam:A fun h() {} }\nfun k() { @get:A val local = 1 }\n",
     );
 }
+
+#[test]
+fn a_field_target_on_a_delegated_property_has_no_backing_field() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "@Target(AnnotationTarget.CLASS)\nannotation class N\n\
+         @Target(AnnotationTarget.FIELD)\nannotation class F\n\
+         class C {\n    @field:N val a by lazy { 1 }\n    @field:F val b by lazy { 1 }\n\
+         \x20   @field:F var c by kotlin.properties.Delegates.notNull<Int>()\n}\n\
+         @field:F val t by lazy { 1 }\nclass K(@field:F val p: Int)\n",
+    )]);
+}

@@ -40,7 +40,7 @@ fn int_range_initialization_freezes_any_tostring() {
     let selected = constructor
         .klib_body_callable()
         .expect("IntRange constructor body");
-    let facts = crate::resolve::for_checked_klib_bodies(
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [selected],
@@ -103,7 +103,7 @@ fn a_reached_member_freezes_its_class_initialization() {
         .expect("Failure constructor body")
         .identity()
         .clone();
-    let facts = crate::resolve::for_checked_klib_bodies(
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [throw_on_failure
@@ -149,12 +149,13 @@ fn a_read_enum_freezes_its_inherited_dispatch_member() {
         .klib_body_callable()
         .expect("the comparison body")
         .identity();
-    let facts = crate::resolve::for_checked_klib_bodies_reading(
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
         &libraries,
         libraries.declaration_bodies(),
         [],
         &[],
         &[type_name("kotlin/time/DurationUnit")],
+        None,
     )
     .expect("freeze the enum's initialization and inherited dispatch");
     assert!(facts.member_edges().contains_key(compare));
@@ -186,7 +187,7 @@ fn successive_walks_extend_one_graph() {
     let progression = progression.klib_body_callable().expect("LongRange body");
 
     let together = libraries.for_compilation();
-    let both = crate::resolve::for_checked_klib_bodies(
+    let both = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &together,
         together.declaration_bodies(),
         [range, progression],
@@ -195,10 +196,14 @@ fn successive_walks_extend_one_graph() {
     .expect("both roots are checked");
 
     let shared = libraries.for_compilation();
-    let first =
-        crate::resolve::for_checked_klib_bodies(&shared, shared.declaration_bodies(), [range], &[])
-            .expect("the first root is checked");
-    let second = crate::resolve::for_checked_klib_bodies(
+    let first = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
+        &shared,
+        shared.declaration_bodies(),
+        [range],
+        &[],
+    )
+    .expect("the first root is checked");
+    let second = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &shared,
         shared.declaration_bodies(),
         [progression],
@@ -219,4 +224,62 @@ fn successive_walks_extend_one_graph() {
         second.builtin_implementations().len(),
         both.builtin_implementations().len()
     );
+}
+
+/// A class whose initialization the walk reads inherits the interface defaults it does not
+/// override, and a walked body calling the declaration one implements runs it. The checked graph
+/// holds those defaults as emission does, so `CoroutineContext.plus` calling `fold` freezes the
+/// `Element.fold` body an `AbstractCoroutineContextElement` inherits.
+#[test]
+fn a_constructed_class_releases_the_interface_default_a_walked_call_implements() {
+    let target = crate::compilation_target::CompilationTarget::WasmWasi;
+    let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+        return;
+    };
+    let libraries =
+        KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+            stdlib,
+            crate::klib_libraries::KlibStdlibSemantics::Wasm,
+        )])
+        .expect("open the Wasm WASI stdlib");
+    let member = |class: &str, name: &str| {
+        let class = libraries.classifier(type_name(class)).expect("class");
+        libraries
+            .external_callable(
+                class.declared_callables[name].functions()[0]
+                    .callable
+                    .external_identity
+                    .expect("provider identity"),
+            )
+            .expect("realization")
+    };
+    let element = libraries
+        .classifier(type_name(
+            "kotlin/coroutines/AbstractCoroutineContextElement",
+        ))
+        .expect("AbstractCoroutineContextElement");
+    let constructor = libraries
+        .external_callable(
+            element.constructors[0]
+                .external_identity
+                .expect("constructor identity"),
+        )
+        .expect("constructor realization");
+    let plus = member("kotlin/coroutines/CoroutineContext", "plus");
+    let fold = member("kotlin/coroutines/CoroutineContext.Element", "fold");
+    let fold = fold
+        .klib_body_callable()
+        .expect("Element.fold body")
+        .identity();
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        [
+            constructor.klib_body_callable().expect("constructor body"),
+            plus.klib_body_callable().expect("plus body"),
+        ],
+        &[],
+    )
+    .expect("the constructor and plus are checked");
+    assert!(facts.member_edges().contains_key(fold));
 }

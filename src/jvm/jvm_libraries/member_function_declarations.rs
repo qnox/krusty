@@ -61,7 +61,7 @@ impl JvmLibraries {
         if let Some(cn) = receiver.kotlin_class_internal() {
             if let Some(t) = self.classifier_record(cn) {
                 // Compute the provider-owned rename shapes once per hierarchy rung. A raw Java
-                // method is renamed only when its physical name AND full erased descriptor match a
+                // method is renamed only when its physical name AND erased parameters match a
                 // mapped interface obligation carried by this receiver's actual class hierarchy.
                 // This keeps overload identity precise without a classpath-only reverse-name table.
                 for m in &t.members {
@@ -89,7 +89,10 @@ impl JvmLibraries {
                         .then(|| {
                             function_renames.iter().find(|mapping| {
                                 mapping.physical_name == m.name
-                                    && mapping.descriptor == m.descriptor
+                                    && crate::jvm::mapped_builtin_declarations::same_descriptor_parameters(
+                                        &mapping.descriptor,
+                                        &m.descriptor,
+                                    )
                             })
                         })
                         .flatten();
@@ -442,6 +445,7 @@ impl JvmLibraries {
                                 is_abstract: m.is_abstract(),
                                 is_final: m.is_final(),
                                 deprecated_hidden: m.deprecated_hidden() || hidden_rename,
+                                hidden_renamed: hidden_rename,
                                 inherited_by_delegation: m.inherited_by_delegation(),
                                 signature_polymorphic: m.is_signature_polymorphic(),
                                 return_value_status: m.return_value_status,

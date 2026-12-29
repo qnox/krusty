@@ -71,7 +71,16 @@ impl<'t> Parser<'t> {
                 ty: operand.ty,
             });
         }
+        let pointer = matches!(
+            self.declarations
+                .ty(self.declarations.canonical(operand.ty)),
+            Type::Pointer(_)
+        );
         Some(match operand.number {
+            Some(Number::Int(value)) if pointer => MacroValue::Address {
+                value: value.value,
+                ty: operand.ty,
+            },
             Some(Number::Int(value)) => MacroValue::Integer {
                 value: value.value,
                 ty: operand.ty,
@@ -296,9 +305,15 @@ impl<'t> Parser<'t> {
                 return None;
             }
             let operand = self.cast_operand(evaluate)?;
+            let pointer = matches!(
+                self.declarations.ty(self.declarations.canonical(ty)),
+                Type::Pointer(_)
+            );
             let number = match (evaluate, self.arithmetic(ty), operand.number) {
                 (false, _, _) => None,
                 (true, Some(kind), Some(number)) => Some(convert(number, kind)),
+                // An integer cast to a pointer keeps its value: it is the address.
+                (true, None, Some(number @ Number::Int(_))) if pointer => Some(number),
                 _ => None,
             };
             if matches!(

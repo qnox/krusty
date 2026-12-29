@@ -24,12 +24,14 @@ pub(super) use package_facts::LoadedIntrinsics;
 use super::declaration_signatures::LoadedFunction;
 
 mod atomic_array_elements;
+mod bit_counts;
 mod char_array_text;
 mod ir_annotation_arguments;
 mod native_memory_access;
 pub(crate) use native_memory_access::is_native_memory_access_ir;
 mod package_facts;
 mod runtime_bindings;
+mod string_runtime;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
 };
@@ -990,65 +992,6 @@ fn radix_to_string(
     })
 }
 
-/// `String.unsafeRangeEquals(thisOffset: Int, other: String, otherOffset: Int, length: Int):
-/// Boolean` in `kotlin.text`.
-fn string_range_equals(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-) -> Option<KlibIntrinsicShape> {
-    let string = Ty::obj("kotlin/String");
-    let [this_offset, other, other_offset, length] = declaration.params.as_slice() else {
-        return None;
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
-        && declaration
-            .receiver
-            .as_ref()
-            .is_some_and(|receiver| exact_type(receiver, "kotlin/String"))
-        && semantic_type(this_offset) == Some(Ty::Int)
-        && exact_type(other, "kotlin/String")
-        && semantic_type(other_offset) == Some(Ty::Int)
-        && semantic_type(length) == Some(Ty::Int)
-        && exact_type(&declaration.ret, "kotlin/Boolean"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::StringRangeEquals,
-        kind: ExternalCallableKind::Extension,
-        receiver: Some(string),
-        params: vec![string, Ty::Int, string, Ty::Int, Ty::Int],
-        ret: Ty::Boolean,
-    })
-}
-
-/// `String.nativeIndexOf(sought, fromIndex: Int): Int` and `String.nativeLastIndexOf(sought,
-/// fromIndex: Int): Int` in `kotlin.text`, where `sought` is a `String` or a `Char`.
-fn string_index_of(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-    sought: Ty,
-    sought_name: &str,
-    last: bool,
-) -> Option<KlibIntrinsicShape> {
-    let string = Ty::obj("kotlin/String");
-    let [value, from] = declaration.params.as_slice() else {
-        return None;
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
-        && declaration
-            .receiver
-            .as_ref()
-            .is_some_and(|receiver| exact_type(receiver, "kotlin/String"))
-        && exact_type(value, sought_name)
-        && semantic_type(from) == Some(Ty::Int)
-        && exact_type(&declaration.ret, "kotlin/Int"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::StringIndexOf { sought, last },
-        kind: ExternalCallableKind::Extension,
-        receiver: Some(string),
-        params: vec![string, sought, Ty::Int],
-        ret: Ty::Int,
-    })
-}
-
 /// `arrayCopy(array, fromIndex: Int, destination, toIndex: Int, count: Int)` in
 /// `kotlin.collections`, where both arrays are `declared`, the array of `element`: a specialized
 /// primitive array, or `Array<Any?>`.
@@ -1138,30 +1081,6 @@ fn adjacent_floating(
     })
 }
 
-/// The external `countLeadingZeroBits(value: Int): Int` and `(value: Long): Int` in `kotlin` that
-/// the public `Int.countLeadingZeroBits()` and `Long.countLeadingZeroBits()` extensions call.
-fn count_leading_zero_bits(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-    operand: Ty,
-) -> Option<KlibIntrinsicShape> {
-    let classifier = match operand {
-        Ty::Int => "kotlin/Int",
-        Ty::Long => "kotlin/Long",
-        _ => return None,
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin"))
-        && declaration.receiver.is_none()
-        && exact_signature(declaration, classifier, "kotlin/Int"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::CountLeadingZeroBits { operand },
-        kind: ExternalCallableKind::TopLevel,
-        receiver: None,
-        params: vec![operand],
-        ret: Ty::Int,
-    })
-}
-
 fn native(
     placement: crate::libraries::CallablePlacement,
     declaration: &KotlinFunction,
@@ -1224,10 +1143,16 @@ fn native(
                 )
             }
             "Kotlin_Int_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Int)
+                return bit_counts::count_leading_zero_bits(placement, declaration, Ty::Int)
             }
             "Kotlin_Long_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Long)
+                return bit_counts::count_leading_zero_bits(placement, declaration, Ty::Long)
+            }
+            "Kotlin_Int_countOneBits" => {
+                return bit_counts::count_one_bits(placement, declaration, Ty::Int)
+            }
+            "Kotlin_Long_countOneBits" => {
+                return bit_counts::count_one_bits(placement, declaration, Ty::Long)
             }
             "Kotlin_Char_isHighSurrogate" => {
                 return char_is_surrogate(placement, declaration, SurrogateHalf::High)
@@ -1326,10 +1251,13 @@ fn native(
                 return radix_to_string(placement, declaration, Ty::Long)
             }
             "Kotlin_String_unsafeRangeEquals" => {
-                return string_range_equals(placement, declaration)
+                return string_runtime::string_range_equals(placement, declaration)
+            }
+            "Kotlin_String_replace" => {
+                return string_runtime::string_replace_char(placement, declaration)
             }
             "Kotlin_String_indexOfString" => {
-                return string_index_of(
+                return string_runtime::string_index_of(
                     placement,
                     declaration,
                     Ty::obj("kotlin/String"),
@@ -1338,10 +1266,22 @@ fn native(
                 )
             }
             "Kotlin_String_indexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", false)
+                return string_runtime::string_index_of(
+                    placement,
+                    declaration,
+                    Ty::Char,
+                    "kotlin/Char",
+                    false,
+                )
             }
             "Kotlin_String_lastIndexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", true)
+                return string_runtime::string_index_of(
+                    placement,
+                    declaration,
+                    Ty::Char,
+                    "kotlin/Char",
+                    true,
+                )
             }
             _ => return None,
         };
@@ -1442,7 +1382,7 @@ fn native(
         ("ARE_EQUAL_BY_VALUE", crate::libraries::CallablePlacement::Package(package))
             if package == type_name("kotlin/native/internal") =>
         {
-            let operand = integral_scalar_pair(declaration)?;
+            let operand = bit_counts::integral_scalar_pair(declaration)?;
             return Some(KlibIntrinsicShape {
                 operation: CompilerIntrinsic::ScalarInstruction(ScalarInstruction::Compare(
                     ScalarComparison::Equal,
@@ -1491,26 +1431,6 @@ fn assertion_switch(
         receiver: None,
         params: Vec::new(),
         ret: Ty::Boolean,
-    })
-}
-
-/// The one integral scalar both parameters of `declaration` are, when it answers `Boolean`.
-fn integral_scalar_pair(declaration: &KotlinFunction) -> Option<Ty> {
-    let [first, second] = declaration.params.as_slice() else {
-        return None;
-    };
-    if !exact_type(&declaration.ret, "kotlin/Boolean") {
-        return None;
-    }
-    [
-        ("kotlin/Byte", Ty::Byte),
-        ("kotlin/Short", Ty::Short),
-        ("kotlin/Int", Ty::Int),
-        ("kotlin/Long", Ty::Long),
-    ]
-    .into_iter()
-    .find_map(|(classifier, scalar)| {
-        (exact_type(first, classifier) && exact_type(second, classifier)).then_some(scalar)
     })
 }
 
@@ -2426,6 +2346,59 @@ mod tests {
                 )
                 .is_none(),
                 "the count is an `Int`"
+            );
+        }
+    }
+
+    #[test]
+    fn native_gc_unsafe_count_one_bits_requires_the_exact_entry_package_and_shape() {
+        let gc_unsafe = |callee: &str| AnnotationApplication {
+            identity: type_name("kotlin/native/internal/GCUnsafeCall"),
+            arguments: vec![(
+                "callee".to_owned(),
+                AnnotationArgument::String(callee.to_owned()),
+            )],
+        };
+        let native = Some(TargetIntrinsicPlatform::Native);
+        let kotlin = crate::libraries::CallablePlacement::Package(type_name("kotlin"));
+        let counter = |entry: &str, receiver: &str, result: &str| {
+            let mut function = declaration("countOneBits", &[], result, gc_unsafe(entry));
+            function.receiver = Some(KotlinType::class(receiver));
+            function
+        };
+        for (entry, receiver, operand) in [
+            ("Kotlin_Int_countOneBits", "kotlin/Int", Ty::Int),
+            ("Kotlin_Long_countOneBits", "kotlin/Long", Ty::Long),
+        ] {
+            assert_eq!(
+                authenticate(native, kotlin, &counter(entry, receiver, "kotlin/Int")),
+                Some(KlibIntrinsicShape {
+                    operation: CompilerIntrinsic::CountOneBits { operand },
+                    kind: ExternalCallableKind::Extension,
+                    receiver: Some(operand),
+                    params: vec![operand],
+                    ret: Ty::Int,
+                })
+            );
+            assert_eq!(
+                authenticate(
+                    native,
+                    crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                    &counter(entry, receiver, "kotlin/Int"),
+                ),
+                None
+            );
+            assert_eq!(
+                authenticate(
+                    native,
+                    kotlin,
+                    &counter(entry, "kotlin/Short", "kotlin/Int")
+                ),
+                None
+            );
+            assert_eq!(
+                authenticate(native, kotlin, &counter(entry, receiver, "kotlin/Long")),
+                None
             );
         }
     }

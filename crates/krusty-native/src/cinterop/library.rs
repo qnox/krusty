@@ -30,12 +30,13 @@ use std::path::PathBuf;
 use super::compiler_headers::preprocessor_for;
 use super::declarations::parse_with_macros;
 use super::def_file::{CompilerOptions, DefFile};
-use super::model::Origin;
+use super::model::{Origin, Storage};
 use super::preprocessor::IncludeDir;
 use crate::NativeTarget;
 use callables::{function_stubs, global_property, Definition};
 use headers::{header_id, header_name, HeaderFilter};
 use krusty::klib::write::{KlibPlatform, KlibStamp, KlibWriter};
+use krusty::kotlin_version::{Quirk, QuirkFixes};
 use mirror::{EnumStyles, Mapper};
 use registry::Registry;
 use stub::Package;
@@ -57,6 +58,22 @@ pub(crate) struct InteropRequest<'a> {
     pub(crate) extra_headers: Vec<String>,
     /// Compiler options given beside the `.def` file (`-compiler-option`), after its own.
     pub(crate) extra_compiler_options: Vec<String>,
+    /// The kotlinc quirks this library is built without: a fixed defect gives the behavior the
+    /// language and the C library say, and an unfixed one reproduces kotlinc-native's cinterop.
+    pub(crate) fixes: QuirkFixes,
+    /// The libraries the `.def` file's `depends` names, which declare their own headers' types.
+    pub(crate) dependencies: Vec<InteropDependency>,
+}
+
+/// An interop library this one depends on: what its headers declare is referred to, not declared
+/// again.
+pub(crate) struct InteropDependency {
+    /// The dependency's `unique_name`, recorded in this library's `depends`.
+    pub(crate) unique_name: String,
+    /// The dependency's package.
+    pub(crate) package: String,
+    /// The ids of the headers the dependency binds (`includedHeaders` of its manifest).
+    pub(crate) included_headers: HashSet<String>,
 }
 
 /// Why an interop library could not be built.
@@ -122,8 +139,32 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         .run(MAIN_FILE, &main)
         .map_err(|error| CinteropError(error.to_string()))?;
     let dirs = preprocessor.include_dirs().to_vec();
+    // The dependency whose headers include `file`, found by the manifest id of the file.
+    let dependency_ids =
+        std::cell::RefCell::new(std::collections::HashMap::<String, Option<usize>>::new());
+    let dependency_of = |file: &str| -> Option<usize> {
+        if file == MAIN_FILE || request.dependencies.is_empty() {
+            return None;
+        }
+        *dependency_ids
+            .borrow_mut()
+            .entry(file.to_string())
+            .or_insert_with(|| {
+                let id = header_id(&dirs, request.sysroot.as_deref(), file);
+                request
+                    .dependencies
+                    .iter()
+                    .position(|dependency| dependency.included_headers.contains(&id))
+            })
+    };
     let own_file = |file: &str| {
-        file == MAIN_FILE || header_name(&dirs, file).is_some_and(|name| filter.includes(&name))
+        file == MAIN_FILE
+            || (header_name(&dirs, file).is_some_and(|name| filter.includes(&name))
+                && dependency_of(file).is_none())
+    };
+    let foreign_package = |origin: &Origin| {
+        dependency_of(&origin.file)
+            .map(|index| request.dependencies[index].package.replace('.', "/"))
     };
 
     // Every name an own header or the `.def` code defines a macro by, read once at the end: an
@@ -165,17 +206,25 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             strict: &strict,
             non_strict: &non_strict,
         },
+        &foreign_package,
     );
 
     let mut contents = Package::default();
     for &id in &registry.records {
-        if declarations.record(id).fields.is_some() {
+        let record = declarations.record(id);
+        if record.fields.is_some() && !mapper.is_foreign(&record.origin) {
             if let Some(classes) = structs::record_classes(&mapper, &mut layouts, id) {
                 contents.classes.push(classes);
             }
         }
     }
-    for &id in &registry.enums {
+    let own_enums: Vec<_> = registry
+        .enums
+        .iter()
+        .copied()
+        .filter(|&id| !mapper.is_foreign(&declarations.enumeration(id).origin))
+        .collect();
+    for &id in &own_enums {
         if mapper.is_strict(id) {
             if let Ok(classes) = enums::enum_classes(&mapper, id) {
                 contents.classes.push(classes);
@@ -183,11 +232,19 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         }
     }
     for &id in &registry.typedefs {
+        if declarations
+            .typedef(id)
+            .origin
+            .as_ref()
+            .is_some_and(|origin| mapper.is_foreign(origin))
+        {
+            continue;
+        }
         contents
             .aliases
             .extend(typedefs::typedef_aliases(&mapper, id).unwrap_or_default());
     }
-    for &id in &registry.enums {
+    for &id in &own_enums {
         contents
             .aliases
             .extend(enums::enum_aliases(&mapper, id).unwrap_or_default());
@@ -197,13 +254,21 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         if excluded.contains(&*function.name) {
             continue;
         }
-        let definition = function.has_body.then(|| {
-            if &*function.origin.file == MAIN_FILE {
-                Definition::DefFile
-            } else {
-                Definition::Header
+        // A body in a header leaves a function without a symbol only when its linkage is internal.
+        // An `extern` one (glibc's `extern inline` of `stat`) is still defined by the C library the
+        // program links. `cinterop -Xccall-mode direct` marks it uncallable all the same.
+        let definition = match function.has_body {
+            false => None,
+            true if &*function.origin.file == MAIN_FILE => Some(Definition::DefFile),
+            true if function.storage == Storage::Extern
+                && request.fixes.fixes(
+                    Quirk::NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable,
+                ) =>
+            {
+                None
             }
-        });
+            true => Some(Definition::Header),
+        };
         if let Ok(stubs) = function_stubs(&mapper, function, definition) {
             contents.functions.extend(stubs);
         }
@@ -250,7 +315,7 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
     }
     // An enumerator a macro also names (glibc's `# define DT_DIR DT_DIR`) is that macro's
     // property: Kotlin/Native keeps the macro and drops the enumerator, whatever the macro's value.
-    for &id in &registry.enums {
+    for &id in &own_enums {
         contents.properties.extend(
             enums::enum_constants(&mapper, id)
                 .into_iter()
@@ -276,7 +341,10 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
     let forward: Vec<String> = registry
         .records
         .iter()
-        .filter(|&&id| declarations.record(id).fields.is_none())
+        .filter(|&&id| {
+            let record = declarations.record(id);
+            record.fields.is_none() && !mapper.is_foreign(&record.origin)
+        })
         .map(|&id| format!("cnames.structs.{}", registry.record_name(id)))
         .collect();
     let mut included: Vec<String> = preprocessor
@@ -285,10 +353,22 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         .filter(|file| &***file != MAIN_FILE && own_file(file))
         .map(|file| header_id(&dirs, request.sysroot.as_deref(), file))
         .collect();
-    if !filter.is_filtered() {
+    // The builtin headers belong to the first library that binds them.
+    if !filter.is_filtered()
+        && !request
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.included_headers.contains("builtins"))
+    {
         included.push("builtins".to_string());
     }
-    writer.set_property("depends", "stdlib");
+    let mut depends: Vec<&str> = request
+        .dependencies
+        .iter()
+        .map(|dependency| dependency.unique_name.as_str())
+        .collect();
+    depends.push("stdlib");
+    writer.set_property("depends", &depends.join(" "));
     writer.set_property("exportForwardDeclarations", &forward.join(" "));
     writer.set_property("includedForwardDeclarations", &forward.join(" "));
     writer.set_property("includedHeaders", &included.join(" "));

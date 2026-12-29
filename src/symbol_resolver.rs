@@ -22,7 +22,7 @@ mod candidate_access;
 mod classifier_associated;
 mod classifier_reference;
 pub(crate) use classifier_reference::ClassifierReferenceStep;
-mod classifier_scope;
+pub(crate) mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
 
@@ -31,7 +31,7 @@ pub(crate) use classifier_scope::{
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
     ClassifierImportLevel, ScopedClassifier,
 };
-mod declaration_specificity;
+pub(crate) mod declaration_specificity;
 mod default_call_shape;
 use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
@@ -41,7 +41,7 @@ mod builtin_overrides;
 pub(crate) use builtin_overrides::{
     builtin_implementation_facts, represented_implementation_facts,
 };
-mod hierarchy_projection;
+pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;
@@ -49,7 +49,7 @@ pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLev
 mod member_hierarchy;
 mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
-mod member_specialization;
+pub(crate) mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
 pub(crate) mod postponed_lambda_selection;
@@ -76,7 +76,7 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
+    call_has_bare_bounded_candidate, declaration_default_callable, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
@@ -150,8 +150,8 @@ use member_specialization::{
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
     best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
-    site_tower_rank, CallAdmission, CandidateSelectionWithTies, ReceiverFunctionSelection,
-    SelectedReceiverFunction,
+    site_tower_rank, tower_receiver_rank, CallAdmission, CandidateSelectionWithTies,
+    ReceiverFunctionSelection, SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
@@ -3372,15 +3372,15 @@ mod tests {
         let signature = expected_result_signature(owner);
         let mut bindings = GSigBinds::default();
         bindings.insert("T".into(), inferred);
-        let mut expected_bindings = GSigBinds::default();
-        expected_bindings.insert("T".into(), expected_argument);
+        let expected_bindings = GSigBinds::from_iter([("T".into(), expected_argument)]);
+        let expected = Ty::obj_args(owner, &[expected_argument]);
         widen_invariant_expected_bindings(
             &VarianceSource,
             &signature,
             explicit_type_argument_count,
+            &GSigBinds::default(),
             &mut bindings,
-            &expected_bindings,
-            Ty::obj_args(owner, &[expected_argument]),
+            ExpectedResult::new(&expected_bindings, expected),
             |actual, bound| bound == Ty::obj("kotlin/Any") || actual == bound,
         );
         bindings.get("T").copied()

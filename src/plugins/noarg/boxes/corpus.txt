@@ -1,0 +1,11 @@
+# The no-arg compiler plugin's box corpus descriptor. See src/conformance/plugin_corpus.rs for the
+# format. The annotation names are the ones the upstream test configurator registers
+# (`NoArgEnvironmentConfigurator`), and `// INVOKE_INITIALIZERS` is its directive.
+plugin = noarg
+directive = WITH_NOARG
+plugin-jar = dist:noarg-compiler-plugin.jar
+plugin-option = org.jetbrains.kotlin.noarg:annotation=NoArg
+plugin-option = org.jetbrains.kotlin.noarg:annotation=NoArg2
+plugin-option = org.jetbrains.kotlin.noarg:annotation=test.NoArg
+case-option = INVOKE_INITIALIZERS org.jetbrains.kotlin.noarg:invokeInitializers=true
+upstream = plugins/noarg/testData/box

@@ -220,6 +220,7 @@ pub(crate) fn declared_function(
         inherited_by_delegation: false,
         signature_polymorphic: false,
         return_value_status: Some(function.return_value_status),
+        hidden_renamed: false,
         realizes_kotlin_property: false,
     };
     normalized
@@ -357,6 +358,12 @@ pub(crate) fn declared_property(
             setter.generic_sig = Some(Box::new(setter_sig));
         }
         getter.generic_sig = Some(Box::new(generic_sig.clone()));
+    }
+    // A property typed by a bare type parameter declares it: once specialized to a primitive-bound
+    // argument (`Map.Entry<String, Int>.value`) only the declaration tells the erased slot from
+    // the applied type.
+    if matches!(ty.kind(), crate::types::TyKind::TyParam(..)) {
+        getter.declared_ret = Some(ty);
     }
 
     let compile_time_constant = property

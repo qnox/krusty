@@ -54,7 +54,6 @@ mod string_slices;
 pub(super) use shared_cells::cell_reference;
 pub(super) use string_builders::{declared_by_string_builder, is_string_builder};
 mod string_conversion;
-mod type_of;
 mod type_operations;
 
 #[cfg(test)]
@@ -162,23 +161,38 @@ pub(super) struct ModuleState<'a> {
 }
 
 /// Lower every function and class of `file` into the program.
-pub(super) fn lower_file(
-    file: FileInput<'_>,
+/// What planning one file decided: its storage, function indices and class layouts. A support
+/// unit's is made before the units its bodies select are lowered, so those units read the
+/// layouts; lowering the same file afterwards consumes it.
+pub(super) struct PlannedFile {
+    globals: Vec<u32>,
+    file_initialization: krusty::backend::file_initialization::FileInitializationPlan,
+    class_initializers: class_statics::ClassInitializers,
+    member_property_definitions: Vec<super::property_registry::MemberPropertyDefinition>,
+    accessor_property_definitions: Vec<super::property_registry::AccessorPropertyDefinition>,
+    signatures: Vec<Option<u32>>,
+    indices: Vec<Option<u32>>,
+    reference_file: u32,
+    classes: Option<FileClasses>,
+}
+
+/// Declare `file`'s storage, functions and class layouts in the program, and record the layouts
+/// other units read, without lowering any body.
+pub(super) fn plan_file(
+    file: &FileInput<'_>,
     state: ModuleState<'_>,
-) -> Result<LoweredFile, Unsupported> {
+) -> Result<PlannedFile, Unsupported> {
     let FileInput {
-        module_facts,
-        array_range_checks,
         classifiers,
         ir,
         properties,
         callables,
         dependency_exports,
         module_name,
-        program_module_name,
         plan,
         initialization,
-    } = file;
+        ..
+    } = *file;
     let ModuleState {
         module,
         runtime,
@@ -233,36 +247,6 @@ pub(super) fn lower_file(
         runtime
             .callable_references
             .begin_file(module_name, ir, dependency_exports)?;
-    let mut call_targets = callable_registry.file_calls(
-        ir,
-        callables,
-        module_facts,
-        classifiers,
-        laid_out_classes,
-        module,
-    )?;
-    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
-    let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
-        ir,
-        |expression| {
-            callables
-                .singleton_dispatch(expression)
-                .map(|dispatch| dispatch.classifier)
-        },
-        |target, classifier| {
-            call_targets
-                .singleton_member_receiver(target)
-                .is_some_and(|effect| {
-                    effect.classifier() == classifier && !effect.evaluate_source()
-                })
-                || call_targets
-                    .singleton_extension_unread_receiver(target)
-                    .is_some_and(|effect| {
-                        effect.semantic_type() == Ty::obj_name(classifier)
-                            && !effect.evaluate_source()
-                    })
-        },
-    );
     let classes = if ir.classes.is_empty() {
         None
     } else {
@@ -299,6 +283,91 @@ pub(super) fn lower_file(
         )?;
         Some(classes)
     };
+    if let Some(classes) = &classes {
+        for (identity, layout) in classes.planned_layouts(ir, dependency_exports, callables)? {
+            laid_out_classes.publish_planned(identity, layout);
+        }
+    }
+    Ok(PlannedFile {
+        globals,
+        file_initialization,
+        class_initializers,
+        member_property_definitions,
+        accessor_property_definitions,
+        signatures,
+        indices,
+        reference_file,
+        classes,
+    })
+}
+
+pub(super) fn lower_file(
+    file: FileInput<'_>,
+    planned: PlannedFile,
+    state: ModuleState<'_>,
+) -> Result<LoweredFile, Unsupported> {
+    let FileInput {
+        module_facts,
+        array_range_checks,
+        classifiers,
+        ir,
+        callables,
+        dependency_exports,
+        module_name,
+        program_module_name,
+        plan,
+        properties: _,
+        initialization: _,
+    } = file;
+    let ModuleState {
+        module,
+        runtime,
+        callables: callable_registry,
+        properties: property_registry,
+        classes: laid_out_classes,
+        tables: module_tables,
+    } = state;
+    let PlannedFile {
+        globals,
+        file_initialization,
+        class_initializers,
+        member_property_definitions,
+        accessor_property_definitions,
+        signatures,
+        indices,
+        reference_file,
+        classes,
+    } = planned;
+    let mut call_targets = callable_registry.file_calls(
+        ir,
+        callables,
+        module_facts,
+        classifiers,
+        laid_out_classes,
+        module,
+    )?;
+    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
+    let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
+        ir,
+        |expression| {
+            callables
+                .singleton_dispatch(expression)
+                .map(|dispatch| dispatch.classifier)
+        },
+        |target, classifier| {
+            call_targets
+                .singleton_member_receiver(target)
+                .is_some_and(|effect| {
+                    effect.classifier() == classifier && !effect.evaluate_source()
+                })
+                || call_targets
+                    .singleton_extension_unread_receiver(target)
+                    .is_some_and(|effect| {
+                        effect.semantic_type() == Ty::obj_name(classifier)
+                            && !effect.evaluate_source()
+                    })
+        },
+    );
     let planned_tables = planned_tables(ir, plan, module_tables, module, &runtime.objects);
     let reach = std::cell::RefCell::new(FileReach::default());
     let unprinted_values = objects::UnprintedValues::new(ir, callables);
@@ -1145,11 +1214,6 @@ impl<'a> Body<'a> {
     pub(super) fn argument(&mut self, id: u32, param: Ty) -> Result<(), Unsupported> {
         self.value(id, param)?;
         self.unit_argument(param);
-        // A `Nothing?` slot keeps its reference carrier, but an argument that is itself a
-        // `Nothing` produced no value, so the unreachable store is typed with a null.
-        if param != Ty::Nothing && param.non_null() == Ty::Nothing && self.type_of(id)?.is_none() {
-            self.code.ref_null(NULL);
-        }
         Ok(())
     }
 
@@ -1210,6 +1274,12 @@ impl<'a> Body<'a> {
             return Ok(());
         }
         let Some(source) = source_ty else {
+            // An operand of type `Nothing` completes with no value, so what consumes it at a
+            // carrier is unreachable. `unreachable` types the consumer: a store or a call is
+            // well formed over the polymorphic stack it leaves.
+            if carrier(target)?.is_some() {
+                self.code.unreachable();
+            }
             return Ok(());
         };
         if source == Ty::Unit && carrier(target)?.is_some() {
@@ -1305,6 +1375,7 @@ impl<'a> Body<'a> {
                             let is_cell = matches!(
                                 init,
                                 Some(init) if body.ir.shared_cell_element(*init).is_some()
+                                    || body.shared_cell_slot_read(*init).is_some()
                             );
                             if !is_cell && carrier(*ty)?.is_some() {
                                 let declared =
@@ -1540,6 +1611,13 @@ impl<'a> Body<'a> {
                 self.shared_cell_variable(index, init)?
             }
             IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } if self.shared_cell_slot_read(init).is_some() => {
+                self.shared_cell_alias(index, init)?
+            }
+            IrExpr::Variable {
                 index, ty, init, ..
             } => match carrier(ty)? {
                 None => {
@@ -1758,6 +1836,7 @@ impl<'a> Body<'a> {
                 provider,
                 params,
                 dispatch_receiver_ty,
+                continuation,
                 ..
             } = &**call_callee =>
             {
@@ -1774,6 +1853,8 @@ impl<'a> Body<'a> {
                     Ty::Int,
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
+                // A suspend entry's continuation follows the masks.
+                frame.extend(*continuation);
                 self.direct_call(function, &frame, &args)?;
             }
             // Only the file that declares the class lays its object out, so its entry for the
@@ -1840,23 +1921,6 @@ impl<'a> Body<'a> {
                 return Err("a `js(…)` call that is not its function's whole body".into());
             }
             // The target stdlib's own `typeOf` body only says it is a compiler intrinsic.
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver: None,
-                args,
-            } if let Callee::External {
-                target,
-                substitutions,
-                ..
-            } = &**call_callee
-                && args.is_empty()
-                && self.callables.callable(*target).is_some_and(|fact| {
-                    fact.compiler_operation()
-                        == Some(krusty::backend::BackendCompilerIntrinsic::TypeOf)
-                }) =>
-            {
-                self.type_of_call(*target, substitutions)?;
-            }
             IrExpr::Call {
                 callee: ref call_callee,
                 dispatch_receiver: None,
@@ -2910,6 +2974,8 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::AtomicArrayElement { .. } => "AtomicArrayElement",
         IrCheckedOperation::RangeLoop { .. } => "RangeLoop",
         IrCheckedOperation::PropertyReference { .. } => "PropertyReference",
+        IrCheckedOperation::ForeignStructCall { .. } => "ForeignStructCall",
+        IrCheckedOperation::StaticCStructEntry { .. } => "StaticCStructEntry",
     }
 }
 

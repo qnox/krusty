@@ -61,6 +61,8 @@ const SOURCES: &[&str] = &[
     "krusty_math_data.c",
     "krusty_math_exp.c",
     "krusty_math_expf.c",
+    "krusty_math_log.c",
+    "krusty_math_logf.c",
     "krusty_math_pow.c",
     "krusty_math_powf.c",
     "krusty_math_atan.c",
@@ -75,6 +77,7 @@ const SOURCES: &[&str] = &[
     "krusty_posix_net.c",
     "krusty_posix_process.c",
     "krusty_posix_string.c",
+    "krusty_posix_sort.c",
 ];
 const HEADERS: &[&str] = &[
     "krusty_sys.h",

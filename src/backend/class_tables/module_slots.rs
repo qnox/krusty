@@ -176,6 +176,14 @@ impl ModuleSlotPlan {
         Self::default()
     }
 
+    /// A plan holding one class's table, as a file that declares nothing else would see it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_table(class: TypeName, table: PlannedTable) -> Self {
+        let mut plan = Self::default();
+        plan.tables.insert(class, Ok(table));
+        plan
+    }
+
     /// Plan every class of `classes`, superclasses first.
     pub fn build(classes: &ModuleClasses, representation: &dyn Representation) -> Self {
         Self::build_with_tables(classes, representation, HashMap::default())
@@ -737,10 +745,11 @@ impl Planner<'_> {
                     slot,
                     edge.declared_type,
                     edge.implementation_type,
+                    // A member extension's receiver is an operand like any other.
                     super::accessor_operands(
                         &edge.declared_contexts,
                         &edge.implementation_contexts,
-                        None,
+                        edge.declared_receiver.zip(edge.implementation_receiver),
                     ),
                 )),
                 // A `val` overridden by a `var` adds a setter the base never had.

@@ -50,6 +50,8 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use krusty_core::file_digests::{ReadWitness, RememberedDigests};
+
 /// A klib's root directory tree, below which every entry path in this module is relative.
 const ARCHIVE_COMPONENT: &str = "default";
 /// A named package's fragments live under this, followed by the package's fully qualified name.
@@ -117,6 +119,8 @@ pub struct KlibArchive {
     /// it is opened; an unpacked KLIB's is kept once computed. Another instance of the same path,
     /// such as a reopen that checks the path is current, computes its own.
     fingerprint: OnceLock<[u8; 32]>,
+    /// The digests of files read before, so an unchanged one is not hashed again.
+    digests: &'static RememberedDigests,
     /// Native input assembly widens the selected snapshot with its target import facts. Other
     /// KLIB consumers do not let a Native-only entry perturb their semantic/body generation.
     native_imports_frozen: bool,
@@ -133,6 +137,8 @@ pub(crate) struct EntryRecord {
 struct SemanticEntry {
     record: OnceLock<EntryRecord>,
     bytes: OnceLock<Arc<[u8]>>,
+    /// What an unpacked KLIB's read of this entry's file proved about `bytes`.
+    witness: OnceLock<ReadWitness>,
 }
 
 enum Source {
@@ -330,8 +336,24 @@ impl KlibArchive {
         bytes: Arc<[u8]>,
         native_imports_frozen: bool,
     ) -> Result<Self, KlibError> {
-        let fingerprint = OnceLock::new();
-        let _ = fingerprint.set(archive_host::archive_host().sha256(&bytes));
+        let fingerprint = archive_host::archive_host().sha256(&bytes);
+        Self::open_digested(
+            path,
+            bytes,
+            fingerprint,
+            RememberedDigests::process(),
+            native_imports_frozen,
+        )
+    }
+
+    /// [`Self::open_bytes`] with the SHA-256 of `bytes` already known.
+    fn open_digested(
+        path: &Path,
+        bytes: Arc<[u8]>,
+        fingerprint: [u8; 32],
+        digests: &'static RememberedDigests,
+        native_imports_frozen: bool,
+    ) -> Result<Self, KlibError> {
         let mut reader = Cursor::new(bytes.clone());
         let directory = zip_container::census(path, &mut reader, bytes.len() as u64)?;
         let mut archive = crate::archive::open_shared_bytes(bytes)
@@ -342,7 +364,8 @@ impl KlibArchive {
             source: Source::MemoryZip(Mutex::new(archive)),
             entries,
             semantic_entries: BTreeMap::new(),
-            fingerprint,
+            fingerprint: OnceLock::from(fingerprint),
+            digests,
             native_imports_frozen,
         };
         archive.select_semantic_entries(&records);
@@ -355,6 +378,14 @@ impl KlibArchive {
     }
 
     fn open_snapshot(path: &Path, native_imports_frozen: bool) -> Result<Self, KlibError> {
+        Self::open_snapshot_remembering(path, native_imports_frozen, RememberedDigests::process())
+    }
+
+    fn open_snapshot_remembering(
+        path: &Path,
+        native_imports_frozen: bool,
+        digests: &'static RememberedDigests,
+    ) -> Result<Self, KlibError> {
         let metadata = std::fs::symlink_metadata(path).map_err(|source| KlibError::Io {
             operation: "inspect",
             path: path.to_path_buf(),
@@ -387,6 +418,7 @@ impl KlibArchive {
                 entries,
                 semantic_entries: BTreeMap::new(),
                 fingerprint: OnceLock::new(),
+                digests,
                 native_imports_frozen,
             };
             archive.select_semantic_entries(&BTreeMap::new());
@@ -401,15 +433,19 @@ impl KlibArchive {
         }
         // One read of the file is both digested and parsed, so the identity names exactly the
         // generation this archive serves, however the path changes afterwards.
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|mut file| file.read_to_end(&mut bytes))
-            .map_err(|source| KlibError::Io {
+        let (bytes, witness) = digests.witness(path, || {
+            read_shared_file(path).map_err(|source| KlibError::Io {
                 operation: "read",
                 path: path.to_path_buf(),
                 source,
-            })?;
-        Self::open_bytes(path, bytes.into(), native_imports_frozen)
+            })
+        })?;
+        let fingerprint = digests.digest(&witness).unwrap_or_else(|| {
+            let fingerprint = archive_host::archive_host().sha256(&bytes);
+            digests.remember(&witness, fingerprint);
+            fingerprint
+        });
+        Self::open_digested(path, bytes, fingerprint, digests, native_imports_frozen)
     }
 
     /// Where this klib was opened from, for diagnostics.
@@ -430,6 +466,9 @@ impl KlibArchive {
     /// bytes already determine every entry, so any change to any entry, its name or the container
     /// changes the digest.
     ///
+    /// A file read before under the same stamp is not hashed again: its digest is remembered for
+    /// the process, see [`krusty_core::file_digests`].
+    ///
     /// An unpacked KLIB has no container to digest, so it is identified by the SHA-256 of one
     /// record per selected entry, in sorted name order, of the name, the length and the SHA-256 of
     /// the entry's bytes, which it reads when it is opened. Its identity is not comparable with a
@@ -440,6 +479,7 @@ impl KlibArchive {
         }
         let mut names = Vec::new();
         let mut contents = Vec::new();
+        let mut witnesses = Vec::new();
         for (entry, selected) in &self.semantic_entries {
             let bytes = selected
                 .bytes
@@ -450,9 +490,33 @@ impl KlibArchive {
                 })?;
             names.push(entry);
             contents.push(&bytes[..]);
+            witnesses.push(selected.witness.get());
         }
+        let known = witnesses
+            .iter()
+            .map(|witness| witness.and_then(|witness| self.digests.digest(witness)))
+            .collect::<Vec<_>>();
+        let unknown = contents
+            .iter()
+            .zip(&known)
+            .filter(|(_, known)| known.is_none())
+            .map(|(bytes, _)| *bytes)
+            .collect::<Vec<_>>();
         let host = archive_host::archive_host();
-        let digests = host.sha256_many(&contents);
+        let mut hashed = host.sha256_many(&unknown).into_iter();
+        let digests = known
+            .into_iter()
+            .zip(witnesses)
+            .map(|(known, witness)| {
+                known.unwrap_or_else(|| {
+                    let digest = hashed.next().expect("one digest per unknown entry");
+                    if let Some(witness) = witness {
+                        self.digests.remember(witness, digest);
+                    }
+                    digest
+                })
+            })
+            .collect::<Vec<_>>();
         let mut records = Vec::new();
         for ((name, bytes), digest) in names.iter().zip(&contents).zip(&digests) {
             records.extend((name.len() as u64).to_le_bytes());
@@ -470,6 +534,17 @@ impl KlibArchive {
         self.semantic_entries
             .values()
             .filter_map(|selected| selected.record.get())
+            .map(|record| record.size as usize)
+            .sum()
+    }
+
+    /// The uncompressed bytes of the prepared-inline component, which is what keeping its trees
+    /// scales with.
+    pub(crate) fn inlinable_ir_bytes(&self) -> usize {
+        self.semantic_entries
+            .iter()
+            .filter(|(entry, _)| entry.starts_with(INLINABLE_IR_PREFIX))
+            .filter_map(|(_, selected)| selected.record.get())
             .map(|record| record.size as usize)
             .sum()
     }
@@ -529,6 +604,7 @@ impl KlibArchive {
                     SemanticEntry {
                         record,
                         bytes: OnceLock::new(),
+                        witness: OnceLock::new(),
                     },
                 )
             })
@@ -539,7 +615,10 @@ impl KlibArchive {
     /// later read could prove it came from the opened generation.
     fn freeze_semantic_entries(&self) -> Result<(), KlibError> {
         for (entry, selected) in &self.semantic_entries {
-            let bytes = self.read_source(entry)?;
+            let (bytes, witness) = self
+                .digests
+                .witness(&self.root.join(entry), || self.read_source(entry))?;
+            let _ = selected.witness.set(witness);
             let _ = selected.record.set(EntryRecord {
                 size: bytes.len() as u64,
             });
@@ -638,6 +717,22 @@ impl KlibArchive {
             .iter()
             .any(|entry| entry.starts_with(IR_PREFIX))
     }
+}
+
+/// A file's bytes read straight into the shared buffer the archive keeps, without a second copy.
+fn read_shared_file(path: &Path) -> std::io::Result<Arc<[u8]>> {
+    let mut file = std::fs::File::open(path)?;
+    let length = usize::try_from(file.metadata()?.len())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::FileTooLarge))?;
+    let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
+    file.read_exact(Arc::get_mut(&mut bytes).expect("the buffer is not shared yet"))?;
+    if file.read(&mut [0])? != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file grew while it was read",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The package a fragment declares into, from its entry path.
@@ -860,6 +955,15 @@ impl KlibManifest {
     /// silent about the library graph, not that the library stands alone.
     pub fn depends(&self) -> Vec<&str> {
         self.words("depends")
+    }
+
+    /// The C types this library forward-declares without defining, as dotted class names
+    /// (`cnames.structs.__dirstream`): what it exports to its dependents and what it includes
+    /// from its headers. Kotlin/Native synthesizes a class for each one.
+    pub fn forward_declarations(&self) -> Vec<&str> {
+        let mut names = self.words("exportForwardDeclarations");
+        names.extend(self.words("includedForwardDeclarations"));
+        names
     }
 
     /// The concrete targets this library was compiled for.
@@ -1485,6 +1589,68 @@ mod tests {
             memory.content_fingerprint().expect("fingerprint the bytes"),
             expected
         );
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    /// A memo whose clock is past the timestamp step of the fixtures just written.
+    fn settled_digests() -> &'static RememberedDigests {
+        fn later() -> std::time::SystemTime {
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60)
+        }
+        Box::leak(Box::new(RememberedDigests::new(later)))
+    }
+
+    fn fingerprint_with(path: &Path, digests: &'static RememberedDigests) -> [u8; 32] {
+        KlibArchive::open_snapshot_remembering(path, false, digests)
+            .expect("open the KLIB")
+            .content_fingerprint()
+            .expect("fingerprint")
+    }
+
+    /// Keeps `digest` as the one of the file at `path` as it is now.
+    fn plant(digests: &RememberedDigests, path: &Path, digest: [u8; 32]) {
+        let (_, witness) = digests
+            .witness(path, || std::fs::read(path))
+            .expect("read the file");
+        digests.remember(&witness, digest);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_zip_klib_is_not_hashed_again() {
+        let root = temp_dir("klib-digest-remembered");
+        let path = write_stored_zip(&root, "digest.klib", &[("default/manifest", b"a=1\n")]);
+        let digests = settled_digests();
+        let original = fingerprint_with(&path, digests);
+
+        plant(digests, &path, [7; 32]);
+        assert_eq!(fingerprint_with(&path, digests), [7; 32]);
+
+        write_stored_zip(&root, "digest.klib", &[("default/manifest", b"a=two\n")]);
+        let rewritten = fingerprint_with(&path, digests);
+        assert_ne!(rewritten, [7; 32]);
+        assert_ne!(rewritten, original);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_entry_of_an_unpacked_klib_is_not_hashed_again() {
+        let root = temp_dir("klib-entry-digest-remembered");
+        write(&root, "default/manifest", b"unique_name=fixture\n");
+        write(&root, "default/linkdata/module", b"first");
+        let digests = settled_digests();
+        let original = fingerprint_with(&root, digests);
+        assert_eq!(fingerprint_with(&root, digests), original);
+
+        let module = root.join("default/linkdata/module");
+        plant(digests, &module, [7; 32]);
+        assert_ne!(fingerprint_with(&root, digests), original);
+
+        write(&root, "default/linkdata/module", b"second");
+        let rewritten = fingerprint_with(&root, digests);
+        let unremembered = fingerprint_with(&root, settled_digests());
+        assert_eq!(rewritten, unremembered);
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 

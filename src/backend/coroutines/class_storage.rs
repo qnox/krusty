@@ -348,7 +348,9 @@ impl MachineStorage for ContinuationFields {
         };
         let source_declaration = if ir.suspend_calls.contains_key(&call) {
             match ir.expr(call) {
-                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::External { .. }) => {
+                IrExpr::Call { callee, .. }
+                    if matches!(&**callee, Callee::External { .. } | Callee::Super { .. }) =>
+                {
                     Some((**callee).clone())
                 }
                 _ => None,
@@ -381,6 +383,14 @@ impl MachineStorage for ContinuationFields {
                     // call of a declaration outside the current module's suspend set.
                     Callee::External { params, ret, .. } | Callee::Super { params, ret, .. } => {
                         params.push(continuation_ty);
+                        *ret = any;
+                    }
+                    // The entry's masks number the declaration's own parameters, so the
+                    // continuation follows them instead of joining the frame.
+                    Callee::ModuleDefaultEntry {
+                        continuation, ret, ..
+                    } => {
+                        *continuation = Some(continuation_ty);
                         *ret = any;
                     }
                     Callee::Module { params, ret, .. } | Callee::CrossFile { params, ret, .. } => {

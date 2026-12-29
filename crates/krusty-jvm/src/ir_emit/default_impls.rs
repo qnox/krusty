@@ -91,8 +91,9 @@ pub(super) fn emit_default_stub_forward(ir: &IrFile, fid: u32, owner: &str, cw: 
     code.ensure_locals(argument_words);
     code.link();
     cw.add_method(default_stub_access(ir, fid), &name, &desc, &code);
-    // kotlinc calls on the declaration's line and returns on its end line.
-    if let Some(line) = ir.function_position(fid).decl_line {
+    // kotlinc calls on the declaration's header line (not an expression body's line) and returns
+    // on the line the declaration ends on.
+    if let Some(line) = ir.function_position(fid).header_line() {
         let mut lines = vec![(0, line)];
         if let Some(end) = ir
             .function_position(fid)

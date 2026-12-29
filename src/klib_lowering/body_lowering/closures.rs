@@ -171,12 +171,12 @@ impl<'a> BodyLowering<'a> {
         self.publish_capture_facts(implementation, inputs, 0);
         // The body may return from this declaration when the closure is inlined into it, an
         // inline function included: its own inline calls are expanded in its body before any call
-        // of it is. A return from an object literal's member, or from a body whose result is not
-        // its declared one, stays unsupported.
+        // of it is. An object literal's member is such a declaration, returning its own result; a
+        // body whose result is not its declared one stays unsupported.
         let mut enclosing_returns = self.enclosing_returns.clone();
-        if self.member_return.is_none()
-            && !self.header.erases_result()
-            && self.header.body_result() == self.header.result()
+        if let (Some(member), Some(result)) = (&self.member_return, self.member_result) {
+            enclosing_returns.push((member.clone(), result));
+        } else if !self.header.erases_result() && self.header.body_result() == self.header.result()
         {
             enclosing_returns.push((self.function.symbol.clone(), self.header.result()));
         }
@@ -190,13 +190,24 @@ impl<'a> BodyLowering<'a> {
             enclosing_returns,
         )?;
         self.ir.functions[implementation as usize].body = Some(body);
-        Ok(self.ir.add_expr(IrExpr::Lambda {
+        let lambda = self.ir.add_expr(IrExpr::Lambda {
             impl_fn: implementation,
             arity,
             captures: operands,
             sam: None,
             inline_body: None,
-        }))
+        });
+        // The scope that declares the closure is the body that writes it, as for a source lambda:
+        // a reified operation in it belongs to the template of the declaration that owns that body.
+        let enclosure = if self.nested_closure {
+            crate::ir::IrEnclosure::Lambda(self.function.function)
+        } else {
+            crate::ir::IrEnclosure::Function(self.function.function)
+        };
+        self.ir
+            .callable_reference_enclosures
+            .insert(lambda, enclosure);
+        Ok(lambda)
     }
 
     /// The enclosing values the lifted closure or local function `function` captures, in the
@@ -406,6 +417,7 @@ impl<'a> BodyLowering<'a> {
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
+        lowering.nested_closure = true;
         lowering.body(statements)
     }
 

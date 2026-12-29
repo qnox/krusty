@@ -209,6 +209,41 @@ KRef kt_ktype_classifier(KRef self) {
     return type == NULL ? NULL : type->classifier_object;
 }
 
+/* The variance codes of the arguments of `self`, one `Int` each, as the stdlib's
+   `KTypeProjectionList` reads them: -1 for a star projection, 0 invariant, 1 `in`, 2 `out`. */
+KRef kt_ktype_argument_variances(KRef self) {
+    if (self == NULL) {
+        kt_null_receiver();
+        return NULL;
+    }
+    const KTypeOfObject *type = kt_ktype_of(self);
+    if (type == NULL) {
+        return NULL;
+    }
+    KRef variances = kt_array_new(&kt_type_int_array, (kt_int)type->argument_count);
+    for (kt_long index = 0; index < type->argument_count; index++) {
+        ((kt_int *)kt_elements_of(variances))[index] = (kt_int)type->arguments[index].variance;
+    }
+    return variances;
+}
+
+/* The argument types of `self`, `null` for a star projection, in the order of its variances. */
+KRef kt_ktype_argument_types(KRef self) {
+    if (self == NULL) {
+        kt_null_receiver();
+        return NULL;
+    }
+    const KTypeOfObject *type = kt_ktype_of(self);
+    if (type == NULL) {
+        return NULL;
+    }
+    KRef types = kt_array_new(&kt_type_array, (kt_int)type->argument_count);
+    for (kt_long index = 0; index < type->argument_count; index++) {
+        kt_elements_of(types)[index] = (KRef)type->arguments[index].type;
+    }
+    return types;
+}
+
 kt_boolean kt_ktype_is_marked_nullable(KRef self) {
     if (self == NULL) {
         kt_null_receiver();

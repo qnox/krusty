@@ -710,6 +710,7 @@ pub(super) fn member_extension_lambda_shape_with(
         };
         let mut lambda_shape = crate::symbol_resolver::LambdaCallShape {
             generic_formals: instantiated.open_formals,
+            expected_only_formals: instantiated.expected_only_formals,
             argument_parameters: vec![Ty::Error; arguments],
             ..Default::default()
         };
@@ -847,6 +848,8 @@ mod tests {
                         current: receiver_depth == 0,
                         receiver_depth,
                         dsl_shadowed: false,
+                        unavailable: false,
+                        proven_present: false,
                     }
                 },
             )

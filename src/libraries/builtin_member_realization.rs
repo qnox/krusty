@@ -156,6 +156,8 @@ fn unsigned_carrier_conversion(facts: &BuiltinMemberDeclaration<'_>) -> bool {
         return false;
     }
     match (facts.owner, facts.name, facts.ret) {
+        (owner, "toByte", Ty::Byte) => owner == crate::types::wk::ubyte(),
+        (owner, "toShort", Ty::Short) => owner == crate::types::wk::ushort(),
         (owner, "toInt", Ty::Int) => owner == crate::types::wk::uint(),
         (owner, "toLong", Ty::Long) => owner == crate::types::wk::ulong(),
         _ => false,
@@ -582,15 +584,15 @@ pub(crate) fn string_sub_sequence_intrinsic(
     .then_some(CompilerIntrinsic::StringSubSequence)
 }
 
-/// The binary bit combinations shared by constant evaluation and runtime realization.
+/// Binary unsigned bit combinations.
 #[derive(Clone, Copy)]
-pub(crate) enum UnsignedBitwiseCombination {
+enum UnsignedBitwiseCombination {
     And,
     Or,
     Xor,
 }
 
-pub(crate) fn unsigned_bitwise_combination(
+fn unsigned_bitwise_combination(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<UnsignedBitwiseCombination> {
     let element = unsigned_bitwise_element(facts)?;
@@ -1078,6 +1080,8 @@ mod tests {
     #[test]
     fn unsigned_carrier_conversion_requires_the_exact_builtin_signature() {
         for declaration in [
+            facts("kotlin/UByte", "toByte", &[], Ty::Byte),
+            facts("kotlin/UShort", "toShort", &[], Ty::Short),
             facts("kotlin/UInt", "toInt", &[], Ty::Int),
             facts("kotlin/ULong", "toLong", &[], Ty::Long),
         ] {
@@ -1092,6 +1096,9 @@ mod tests {
             facts("kotlin/UInt", "toInt", &[Ty::Int], Ty::Int),
             facts("kotlin/UInt", "toLong", &[], Ty::Long),
             facts("kotlin/ULong", "toLong", &[], Ty::Int),
+            facts("kotlin/UByte", "toShort", &[], Ty::Short),
+            facts("kotlin/UShort", "toByte", &[], Ty::Byte),
+            facts("sample/UShort", "toShort", &[], Ty::Short),
         ] {
             assert_eq!(realization(declaration), MemberRealization::Dispatch);
         }

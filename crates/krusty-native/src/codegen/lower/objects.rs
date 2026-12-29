@@ -606,14 +606,7 @@ impl<'a> FileLowering<'a> {
             }
             self.define_descriptor(class)?;
         }
-        let accessors: Vec<(Slot, FuncId)> = self
-            .accessors
-            .iter()
-            .map(|(slot, id)| (slot.clone(), *id))
-            .collect();
-        for (slot, id) in accessors {
-            self.define_accessor(&slot, id)?;
-        }
+        self.define_accessors()?;
         for class in 0..self.ir.classes.len() as ClassId {
             if self.classes[class as usize].constructor.is_some() {
                 self.define_constructor(class)?;
@@ -625,7 +618,7 @@ impl<'a> FileLowering<'a> {
                 self.define_singleton_getter(class)?;
             }
         }
-        Ok(())
+        self.define_associated_object_rows()
     }
 
     /// The Kotlin-facing qualified name of a class: what its default `toString` prints and what a
@@ -966,11 +959,11 @@ impl<'a> FileLowering<'a> {
         let base = self.class_base(class).to_string();
 
         let vtable = self.table_functions(&layout.vtable, layout.laid_out_superclass)?;
+        self.class_vtables.insert(class, vtable.clone());
         let declared = &self.ir.classes[class as usize];
         let instantiable = !(declared.is_interface || declared.is_abstract || declared.is_sealed);
         let itable = if self.ir.classes[class as usize].is_interface {
-            // An interface has no instances; its own table is the template a lambda converted to
-            // it starts from, and is read there rather than through this descriptor.
+            // An interface has no instances; a lambda converted to it starts from its own table.
             Vec::new()
         } else {
             self.table_functions(&layout.itable, layout.laid_out_superclass)?
@@ -1014,10 +1007,7 @@ impl<'a> FileLowering<'a> {
                     Some(base) => self.import_data(base.descriptor)?,
                     // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
                     // is still on this class's chain, by its declared identity.
-                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
-                        Some(descriptor) => descriptor,
-                        None => self.import_data("kt_type_any")?,
-                    },
+                    None => self.library_superclass_descriptor(parent)?,
                 }
             }
         };
@@ -1328,12 +1318,12 @@ impl<'a> FileLowering<'a> {
                                 .ir
                                 .external_secondary_super_constructors
                                 .get(&(declaration.fq_name, ordinal as u32))
-                                .map(|target| target.declaration)
+                                .cloned()
                                 .ok_or_else(|| declined!(
                                     "a delegation to a dependency superclass without its exact selected constructor (`{}`)",
                                     owner.render()
                                 ))?;
-                            self.dependency_super_constructor(class, selected, target_params)?
+                            self.dependency_super_constructor(class, &selected, target_params)?
                         };
                         (Some(constructor), parameters)
                     }
@@ -1527,7 +1517,7 @@ impl<'a> FileLowering<'a> {
 
     /// A synthesized accessor: the field load or store an open property without a source
     /// accessor dispatches to.
-    fn define_accessor(&mut self, slot: &Slot, id: FuncId) -> Result<(), Unsupported> {
+    pub(super) fn define_accessor(&mut self, slot: &Slot, id: FuncId) -> Result<(), Unsupported> {
         if let Slot::Bridge {
             declared,
             target_slot,
@@ -1757,7 +1747,7 @@ impl<'a> FileLowering<'a> {
                         .ir
                         .external_super_constructors
                         .get(&declaration.fq_name_id())
-                        .map(|target| target.declaration)
+                        .cloned()
                         .ok_or_else(|| {
                             declined!(
                                 "a dependency superclass without its exact selected constructor (`{}`)",
@@ -1766,7 +1756,7 @@ impl<'a> FileLowering<'a> {
                         })?;
                     self.dependency_super_constructor(
                         class,
-                        selected,
+                        &selected,
                         &declaration.super_ctor_params,
                     )?
                 };
@@ -2478,6 +2468,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
+        if self.constructs_as_its_value(class, ordinal, enum_base.is_some()) {
+            return self.value_of_construction(class, &arguments, params[0], &name);
+        }
         let object = match (&enum_base, placement) {
             // A constant published before its construction is constructed in place.
             (
@@ -2538,6 +2531,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return self.direct_method_call(fid, receiver, &arguments);
         }
+        if self.file.ir.is_final_class_member(class, fid) {
+            return self.final_class_member_call(fid, receiver, &arguments);
+        }
         let key = model::function_key(self.file.ir, class, fid);
         let Some(slot) = self.file.dispatch_of(class, &key) else {
             return Err(declined!(
@@ -2555,65 +2551,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         self.dispatch_through(object, slot, &params, ret, &arguments)
-    }
-
-    /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
-    /// receiver operand, a reference, is the class's box, whose value is read back out of it.
-    fn value_method_call(
-        &mut self,
-        class: ClassId,
-        fid: FunId,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!(
-                "a direct call of the abstract method `{}`",
-                self.file.ir.functions[fid as usize].name
-            ));
-        };
-        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
-        let classifier = self.file.ir.classes[class as usize].fq_name;
-        let value = self.unbox_value(object, classifier)?;
-        let mut arguments = vec![value];
-        arguments.extend(self.arguments(args, &params)?);
-        if self.terminated {
-            return Ok(None);
-        }
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, &arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
-    }
-
-    /// A call of a method its class's table does not dispatch: a member of a dependency class
-    /// that no subclass can override, such as its constructor initializer or a final member.
-    pub(super) fn direct_method_call(
-        &mut self,
-        fid: FunId,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!(
-                "a direct call of the abstract method `{}`",
-                self.file.ir.functions[fid as usize].name
-            ));
-        };
-        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
-        let mut arguments = vec![object];
-        arguments.extend(self.arguments(args, &params)?);
-        if self.terminated {
-            return Ok(None);
-        }
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, &arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// The member or top-level realization a checked property operation names.
@@ -2779,7 +2716,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let access = self.member_access(class, index, model::AccessorRole::Getter);
         if let Some(model::MemberPropertyAccess::Dispatch(slot)) = access {
             return Ok(self
-                .dispatch_through(object, slot, &[], property.ty, &[])?
+                .dispatch_in_class(class, object, slot, &[], property.ty, &[])?
                 .map(|value| (value, property.ty)));
         }
         if let Some(model::MemberPropertyAccess::Accessor(getter)) = access {
@@ -2851,7 +2788,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
         let field = match self.member_access(class, index, model::AccessorRole::Setter) {
             Some(model::MemberPropertyAccess::Dispatch(slot)) => {
-                self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
+                self.dispatch_in_class(class, object, slot, &[property.ty], Ty::Unit, &[value])?;
                 return Ok(());
             }
             Some(model::MemberPropertyAccess::Accessor(setter)) => {

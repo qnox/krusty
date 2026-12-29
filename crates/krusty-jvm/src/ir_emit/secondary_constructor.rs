@@ -85,7 +85,7 @@ impl SecondaryDeclaration {
                     .named_params
                     .iter()
                     .zip(jvm_tys(&constructor.params))
-                    .map(|((_, semantic), physical)| declared_annotation(*semantic, physical))
+                    .map(|((_, semantic), physical)| declared_annotation(ir, *semantic, physical))
                     .collect()
             };
         Self {
@@ -101,12 +101,12 @@ impl SecondaryDeclaration {
 pub(super) fn written_signature(
     ir: &IrFile,
     env: &EmitEnv<'_>,
-    constructor: &IrSecondaryCtor,
+    (class, constructor): (&IrClass, &IrSecondaryCtor),
     kept: Option<&[usize]>,
     owner_prefix_tys: &[Ty],
     access: u16,
 ) -> Option<String> {
-    let formatter = super::JvmSignatureFormatter::new(ir, env);
+    let formatter = super::JvmSignatureFormatter::new(ir, env).for_class(class);
     let source_tys = jvm_tys(&constructor.params);
     let all = (0..constructor.params.len()).collect::<Vec<_>>();
     let kept = kept.unwrap_or(&all);
@@ -218,7 +218,14 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         let sc_signature = if generated {
             None
         } else {
-            written_signature(ir, env, sc, None, &owner_prefix_tys, sc_access)
+            written_signature(
+                ir,
+                env,
+                (self.class, sc),
+                None,
+                &owner_prefix_tys,
+                sc_access,
+            )
         };
         // Reserve this constructor's header — its declared annotations included — before its body
         // interns anything, matching the order kotlinc's writer produces.
@@ -418,21 +425,23 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             if let Some(line) = delegation_line {
                 sctor.mark_line(line);
             }
-            for &statement in &sc.delegate_prelude {
-                e.emit(statement, &mut sctor);
-            }
             let forwarded = if forwards_owner_prefix {
                 forwarded_prefix_tys.as_slice()
             } else {
                 &[]
             };
-            e.emit_constructor_delegation_arguments(
-                &delegate_args,
-                &target_params,
-                forwarded,
-                None,
-                &mut sctor,
-            );
+            e.with_implicit_callable_scope(|e| {
+                for &statement in &sc.delegate_prelude {
+                    e.emit(statement, &mut sctor);
+                }
+                e.emit_constructor_delegation_arguments(
+                    &delegate_args,
+                    &target_params,
+                    forwarded,
+                    None,
+                    &mut sctor,
+                );
+            });
             target_jvm_tys.splice(0..0, forwarded.iter().copied());
             let target_prefix_count = if delegates_to_this {
                 forwarded.len()
@@ -632,6 +641,9 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         } else {
             Vec::new()
         };
+        if env.run.emission_failed() {
+            return;
+        }
         if let Some(locals) = &debug_locals {
             cw.reserve_ranged_local_names(&body_ranged_locals);
             cw.reserve_method_lvt(locals);

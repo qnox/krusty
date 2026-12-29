@@ -2,7 +2,8 @@
 //!
 //! A reference argument needs its expected function type before its own overload family can be
 //! selected, so the call's candidate is chosen first from the ordinary arguments. That choice walks
-//! the same scope tower as the final selection.
+//! the same scope tower as the final selection. A lambda needs the same walk when the candidate is
+//! a local extension, which no other shaping step reaches.
 
 use super::*;
 
@@ -10,13 +11,15 @@ impl Checker<'_> {
     /// Select the outer source call shape before contextually checking callable-reference arguments.
     /// Ordinary syntax/arity/non-reference argument scoring runs first; the selected signature then
     /// supplies the expected callable type to the single callable-reference resolver.
+    /// `local_extensions_only` answers only when a local extension wins the walk, for a call
+    /// whose lambdas every other candidate shapes elsewhere.
     pub(super) fn select_callable_ref_outer_signature(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
         name: &str,
         slots: ArgSlots<'_>,
-        expected_result: Option<Ty>,
+        (expected_result, local_extensions_only): (Option<Ty>, bool),
     ) -> Option<(
         Signature,
         crate::symbol_resolver::GSigBinds,
@@ -37,24 +40,13 @@ impl Checker<'_> {
             .iter()
             .map(|argument| self.type_ref_ty(scope, argument))
             .collect::<Vec<_>>();
-        let select_level = |functions: Vec<crate::libraries::FunctionInfo>,
-                            receiver: Option<Ty>| {
+        let select_level = |signatures: Vec<Signature>, receiver: Option<Ty>| {
             let mut candidates = Vec::new();
-            for function in functions {
-                if !self.source_callable_visible(&function) {
-                    continue;
-                }
-                let signature = signature_from_resolved_function(&function);
+            for signature in signatures {
                 crate::trace_compiler!(
                     "resolve",
-                    "callable-reference outer candidate name={name} source={:?} owner={} jvm_name={} descriptor={} visibility={:?} inline={:?} overload_rank={} params={:?} generic={:?}",
-                    function.source_key,
-                    function.callable.owner.render(),
-                    function.callable.name,
-                    function.callable.descriptor,
-                    function.visibility,
-                    function.flags.inline,
-                    function.overload_rank,
+                    "callable-reference outer candidate name={name} declaration={:?} params={:?} generic={:?}",
+                    signature.stable_declaration,
                     signature.params,
                     signature.generic_sig,
                 );
@@ -171,10 +163,7 @@ impl Checker<'_> {
                     crate::types::type_name("kotlin/internal/LowPriorityInOverloadResolution");
                 candidates.push((
                     score.rank,
-                    function
-                        .callable
-                        .annotations
-                        .contains(&low_priority_annotation),
+                    signature.annotations.contains(&low_priority_annotation),
                     signature,
                     bindings,
                 ));
@@ -224,11 +213,17 @@ impl Checker<'_> {
             Some((signature, bindings, invariant_expected_result_constraints))
         };
 
+        // A level holds only what the written arguments apply to, so a declaration they rule out
+        // neither ends the walk there nor outranks one that fits.
+        let applies = |signature: &Signature, receiver: Ty| {
+            select_level(vec![signature.clone()], Some(receiver)).is_some()
+        };
+
         // Callable-reference arguments need an expected signature before their own resolution, but
         // that does not change the ordinary scope tower. Probe one candidate level at a time: each
-        // implicit receiver's members, then the extensions applicable to it one scope level at a
-        // time, and only then package-level callables. Every provider supplies the same
-        // `FunctionInfo` structure here.
+        // implicit receiver's members, its local extensions, its member extensions, then the other
+        // extensions applicable to it one scope level at a time, and only then package-level
+        // callables. Every provider supplies the same `FunctionInfo` structure here.
         for receiver in self.implicit_receiver_types(scope) {
             let callables = self.stable_receiver_callables(receiver, name);
             let (members, extensions): (Vec<_>, Vec<_>) = callables
@@ -236,25 +231,119 @@ impl Checker<'_> {
                 .iter()
                 .cloned()
                 .partition(|function| function.kind == crate::libraries::FnKind::Member);
-            if let Some(selected) = select_level(members, None) {
+            if let Some(selected) = select_level(self.visible_signatures(&members), None) {
+                return (!local_extensions_only).then_some(selected);
+            }
+            let local = self.local_extension_level(scope, name, receiver, &applies);
+            if let Some(selected) = select_level(local, Some(receiver)) {
                 return Some(selected);
+            }
+            let member_extensions =
+                self.maximal_member_extension_signatures(scope, receiver, name, &applies);
+            if let Some(selected) = select_level(member_extensions, Some(receiver)) {
+                return (!local_extensions_only).then_some(selected);
             }
             for level in extensions.chunk_by(|left, right| {
                 (left.scope_rung, left.scope_rank) == (right.scope_rung, right.scope_rank)
             }) {
-                if let Some(selected) = select_level(level.to_vec(), Some(receiver)) {
-                    return Some(selected);
+                if let Some(selected) = select_level(self.visible_signatures(level), Some(receiver))
+                {
+                    return (!local_extensions_only).then_some(selected);
                 }
             }
+        }
+        if local_extensions_only {
+            return None;
         }
         // The level that owns the name is probed alone. This pre-selection is not the call's
         // applicability check, so a level it cannot pre-select is left to ordinary selection rather
         // than handed to a farther level.
-        select_level(
-            self.resolver()
-                .owning_level_top_level_functions(name)
-                .overloads,
-            None,
-        )
+        let top_level = self.resolver().owning_level_top_level_functions(name);
+        select_level(self.visible_signatures(&top_level.overloads), None)
+    }
+
+    /// The members, extensions and top-level callables among `functions` the site can see.
+    fn visible_signatures(&self, functions: &[crate::libraries::FunctionInfo]) -> Vec<Signature> {
+        functions
+            .iter()
+            .filter(|function| self.source_callable_visible(function))
+            .map(signature_from_resolved_function)
+            .collect()
+    }
+
+    /// The local extensions of the nearest block that declares any the call applies to.
+    fn local_extension_level(
+        &self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+        receiver: Ty,
+        applies: &impl Fn(&Signature, Ty) -> bool,
+    ) -> Vec<Signature> {
+        let source = self.fed_source();
+        self.lookup_local_fun_overload_rungs(scope, name)
+            .into_iter()
+            .map(|overloads| {
+                overloads
+                    .into_iter()
+                    .map(|(_, signature)| signature)
+                    .filter(|signature| {
+                        signature.source_receiver.is_some()
+                            && local_extension_applicability::applicable_local_extension_signature(
+                                &source,
+                                signature,
+                                receiver,
+                                |actual, bound| self.generic_bound_admits(actual, bound),
+                                |actual, expected| self.receiver_is_assignable(actual, expected),
+                            )
+                            .is_some()
+                            && applies(signature, receiver)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .find(|level| !level.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// The accessible member extensions of `receiver` the call applies to, ranked among
+    /// themselves as an ordinary member-extension call ranks them.
+    fn maximal_member_extension_signatures(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+        applies: &impl Fn(&Signature, Ty) -> bool,
+    ) -> Vec<Signature> {
+        let receivers = member_extension_selection::ordinary_dispatch_first(
+            scope,
+            self.implicit_receivers(scope),
+        );
+        let candidates =
+            member_extension_function_shapes_in(&self.fed_source(), &receivers, receiver, name)
+                .into_iter()
+                .filter(|shape| {
+                    // Accessible as the member it is, not as a file's extension.
+                    let candidate = &shape.diagnostic_candidate;
+                    self.receiver_callable_accessible(
+                        candidate.visibility,
+                        shape.owner,
+                        shape.dispatch_receiver.ty,
+                        candidate.callable.external_identity,
+                    )
+                })
+                .map(|shape| {
+                    let signature = signature_from_resolved_function(&shape.diagnostic_candidate);
+                    (shape.priority, signature)
+                })
+                .filter(|(_, signature)| applies(signature, receiver))
+                .collect::<Vec<_>>();
+        let maximal = member_extension_selection::maximal_member_extensions(
+            self,
+            &candidates,
+            |(priority, _)| *priority,
+        );
+        maximal
+            .into_iter()
+            .map(|index| candidates[index].1.clone())
+            .collect()
     }
 }

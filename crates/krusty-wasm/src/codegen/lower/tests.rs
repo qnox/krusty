@@ -48,22 +48,35 @@ pub(super) fn lower_with_classifiers(
     module_facts: &krusty::backend::BackendModuleFacts,
     classifiers: &dyn krusty::backend::BackendClassifierSource,
 ) -> Result<LoweredFile, Unsupported> {
-    lower_file(
-        FileInput {
-            module_facts,
-            array_range_checks: super::super::super::array_access::default_range_checks(
-                ir.reference.release(),
-            ),
-            classifiers,
-            ir,
-            properties,
-            callables: &CheckedBackendCallables::default(),
-            dependency_exports: &DependencyExportSignatures::default(),
-            module_name: "main",
-            program_module_name: "main",
-            plan: &ModuleSlotPlan::empty(),
-            initialization: FileInitialization::Eager,
+    let input = FileInput {
+        module_facts,
+        array_range_checks: super::super::super::array_access::default_range_checks(
+            ir.reference.release(),
+        ),
+        classifiers,
+        ir,
+        properties,
+        callables: &CheckedBackendCallables::default(),
+        dependency_exports: &DependencyExportSignatures::default(),
+        module_name: "main",
+        program_module_name: "main",
+        plan: &ModuleSlotPlan::empty(),
+        initialization: FileInitialization::Eager,
+    };
+    let planned = plan_file(
+        &input,
+        ModuleState {
+            module: &mut started.module,
+            runtime: &mut started.runtime,
+            callables: &mut started.callables,
+            properties: &mut started.properties,
+            classes: &mut started.classes,
+            tables: &mut started.tables,
         },
+    )?;
+    lower_file(
+        input,
+        planned,
         ModuleState {
             module: &mut started.module,
             runtime: &mut started.runtime,
