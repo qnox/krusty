@@ -3,6 +3,12 @@
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Count(val raw: Int)
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Label(val text: String?)
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Step(val size: Int = 7)
+
 fun returnedIf(c: Boolean): Count? = if (c) Count(1) else Count(2)
 
 fun returnedWhen(n: Int): Count? = when {
@@ -52,12 +58,41 @@ fun nestedWhen(n: Int): Count? = when {
 fun nested(): String =
     "${nestedIf(1)};${nestedIf(2)};${nestedThrow(1)};${nestedWhen(2)};${nestedWhen(0)}"
 
+// A `try` typed as the box, over a primitive and over a nullable carrier.
+fun tryBranches(c: Boolean): Any? {
+    val got: Count? =
+        try { if (c) Count(25) else throw RuntimeException("x") } catch (e: RuntimeException) { Count(26) }
+    return got
+}
+
+fun tryNullable(c: Boolean): Any? {
+    val got: Label? =
+        try { if (c) Label(null) else throw RuntimeException("x") } catch (e: RuntimeException) { Label("c") }
+    return got
+}
+
+fun tryFinally(): Any? {
+    val got: Label? = try { Label(null) } finally { }
+    return got
+}
+
+fun tryReturned(c: Boolean): Label? =
+    try { if (c) Label(null) else throw RuntimeException("x") } catch (e: RuntimeException) { Label("d") }
+
+fun defaulted(step: Step?): Any = step ?: Step()
+
+fun tried(): String =
+    "${tryBranches(true)};${tryBranches(false)};${tryNullable(true)};${tryNullable(false)};" +
+        "${tryFinally()};${tryReturned(true)};${tryReturned(false)};${defaulted(null)};${defaulted(Step(8))}"
+
 fun box(): String {
     val got = "${returnedIf(true)};${returnedWhen(1)};${returnedTry()};${local(true)};" +
-        "${elvisReturned(null)};${elvisNullable(Count(15))};${argument(false, null)};${nested()}"
+        "${elvisReturned(null)};${elvisNullable(Count(15))};${argument(false, null)};${nested()};${tried()}"
     val expected = "Count(raw=1);Count(raw=3);Count(raw=5);Count(raw=7);" +
         "Count(raw=9);Count(raw=15);Count(raw=13)Count(raw=14);" +
-        "Count(raw=17);Count(raw=18);Count(raw=20);Count(raw=23);Count(raw=24)"
+        "Count(raw=17);Count(raw=18);Count(raw=20);Count(raw=23);Count(raw=24);" +
+        "Count(raw=25);Count(raw=26);Label(text=null);Label(text=c);Label(text=null);" +
+        "Label(text=null);Label(text=d);Step(size=7);Step(size=8)"
     if (got != expected) return got
     val hashed = elvisLocal(Count(16))
     return if (hashed == "16Count(raw=16)") "OK" else hashed

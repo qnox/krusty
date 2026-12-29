@@ -199,9 +199,7 @@ fn elvis_over_a_box(ir: &IrFile, join: ExprId, value_class: TypeName) -> Option<
     merged.retain(|&tail| !ir.expr_diverges_by(tail, &|_, _| false));
     let constructed = !merged.is_empty()
         && merged.iter().all(|&tail| {
-            matches!(&ir.exprs[through_coercions(ir, tail) as usize], IrExpr::Call { callee, .. }
-                if matches!(&**callee, Callee::Static { owner, name, .. }
-                    if *owner == value_class && name == "constructor-impl"))
+            ir.erased_value_construction(through_coercions(ir, tail)) == Some(value_class)
         });
     boxed_side
         .filter(|_| constructed)
