@@ -24,7 +24,7 @@ impl crate::parser::Parser<'_> {
     /// Whether the token after a `return` and its label closes the return without a value. This is
     /// kotlinc's `parseReturn`: a value only when it starts on the same line and the token can
     /// start an expression. A closing bracket, a comma, an `else`, a `when` entry's arrow or an
-    /// operator that cannot begin an expression ends the return: in `if (c) return else alternative`
+    /// operator that cannot begin an expression or a statement ends the return: in `if (c) return else alternative`
     /// the `else` belongs to the `if`, and the enclosing construct reports a token really out of place.
     fn at_return_value_end(&self) -> bool {
         self.at_eol_or_semicolon()
@@ -63,9 +63,6 @@ impl crate::parser::Parser<'_> {
                     | TokenKind::KwElse
                     | TokenKind::KwIn
                     | TokenKind::KwPackage
-                    | TokenKind::KwClass
-                    | TokenKind::KwVal
-                    | TokenKind::KwVar
                     | TokenKind::TemplateEnd
                     | TokenKind::StrChunk
                     | TokenKind::Dollar
