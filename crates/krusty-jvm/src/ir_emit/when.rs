@@ -459,7 +459,13 @@ impl Emitter<'_> {
         let enclosing_terminal_target = self.terminal_statement_target.take();
         // Only an elvis's folded safe call distributes the consumer's conversion; any other safe
         // call leaves it to its consumer.
-        let guard_cast = if is_stmt || !self.ir.elvis_safe_call_guards.contains(&expression) {
+        // The checker types the elvis at the consumer's type when that type reaches it; an elvis
+        // typed narrower is converted once, after its join, as kotlinc does.
+        let guard_cast = if is_stmt
+            || !self.ir.elvis_safe_call_guards.contains(&expression)
+            || !self.branch_casts.get(&expression).is_some_and(|target| {
+                krusty::jvm::names::same_type_descriptor(ir_ty_to_jvm(&result_ty), *target)
+            }) {
             None
         } else {
             self.branch_casts.remove(&expression)
@@ -690,6 +696,31 @@ impl Emitter<'_> {
                 Some((operand, own)) => (operand, own),
                 None => (body, result_ty),
             };
+            // A nested conditional arm (`a ?: b ?: c`) takes the consumer's conversion in its own
+            // arms, as kotlinc types the whole chain at the consumer's type.
+            if let Some(target) = branch_cast {
+                if self
+                    .conditional_distributing_to(body, ir_ty_to_jvm(&target))
+                    .is_some_and(|conditional| {
+                        self.ir.whens.elvises.contains_key(&conditional)
+                            || self.ir.elvis_safe_call_guards.contains(&conditional)
+                    })
+                {
+                    let distributed = self.emit_value_distributing(body, target, code);
+                    let diverges = self.diverges(body);
+                    if !distributed && !diverges {
+                        implicit_reference_coercion::emit(
+                            self.ir.expr(body),
+                            result_ty,
+                            target,
+                            None,
+                            self.cw,
+                            code,
+                        );
+                    }
+                    return diverges;
+                }
+            }
             let mut kept_box = false;
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
