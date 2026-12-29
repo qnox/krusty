@@ -5,7 +5,7 @@
 
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::kotlin_version::Quirk;
-use krusty::types::{wk, Ty};
+use krusty::types::{wk, Ty, TypeName};
 
 use super::Under;
 
@@ -32,14 +32,19 @@ pub(super) fn fold(ir: &mut IrFile, under: &Under) {
         if !ir.written_casts.contains(&id) {
             continue;
         }
-        let mut operand = *arg;
+        let arg = *arg;
+        let non_null = !type_operand.is_nullable();
+        let mut operand = arg;
         while let Some(inner) = upcast_to_any(ir, operand) {
             operand = inner;
         }
         let same_class = ir
             .logical_type(operand)
             .is_some_and(|ty| ty.non_null().obj_internal() == Some(target));
-        if operand != *arg && same_class {
+        if non_null && ir.written_casts.contains(&id) {
+            narrow_generic_read(ir, operand, target);
+        }
+        if operand != arg && same_class {
             // The cast takes the form of a direct `x as X`, which the checker proves from the
             // operand's own class; the representation pass then treats the two alike.
             let IrExpr::TypeOp {
@@ -79,4 +84,31 @@ fn upcast_to_any(ir: &IrFile, id: ExprId) -> Option<ExprId> {
         && type_operand.non_null().obj_internal() == Some(wk::any())
         && keeps_no_check)
         .then_some(*arg)
+}
+
+/// A generic slot read cast to a non-null value class is that class from the read on: kotlinc
+/// unboxes it without the null test a read at the slot's own nullable type needs.
+fn narrow_generic_read(ir: &mut IrFile, read: ExprId, target: TypeName) {
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = &ir.exprs[read as usize]
+    else {
+        return;
+    };
+    let narrowed = type_operand.non_null();
+    let from_erased_slot = type_operand.is_nullable()
+        && narrowed.obj_internal() == Some(target)
+        && ir
+            .node_types()
+            .physical(*arg)
+            .is_some_and(|physical| physical.is_erased_top());
+    if !from_erased_slot {
+        return;
+    }
+    if let IrExpr::TypeOp { type_operand, .. } = &mut ir.exprs[read as usize] {
+        *type_operand = narrowed;
+    }
 }
