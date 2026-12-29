@@ -3949,6 +3949,9 @@ struct Emitter<'a> {
     /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
     /// folds its temporaries and each one stays a written `store`/`load` pair.
     keeps_marked_body: bool,
+    /// The marker-stream unit of each expression and the units whose stream is unparseable (see
+    /// [`Emitter::inline_arguments_poisoned`]); computed on first use.
+    inline_argument_units: std::cell::OnceCell<in_place_arguments::InlineArgumentUnits>,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4193,6 +4196,7 @@ impl<'a> Emitter<'a> {
             method_exports_private_access: false,
             finally_markers: false,
             keeps_marked_body: false,
+            inline_argument_units: std::cell::OnceCell::new(),
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
