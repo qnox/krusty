@@ -1555,6 +1555,12 @@ impl Emitter<'_> {
                     if self.reads_variable_of_block(opening.block, statement) {
                         self.mark_expression_line(opening.block, line, code);
                         self.operand_lines.receiver_line_written = Some(statement);
+                        // The inliner opens the body with its `nop` once the operand is stored,
+                        // and the parameter takes the operand inside it. The `nop` stays where
+                        // the operand's own store left a debug point ahead of it.
+                        code.nop();
+                        code.mark_unnamed_label();
+                        self.operand_lines.opening_nop_written = Some(opening.block);
                     } else if !self.binds_local_read(statement) {
                         self.operand_lines.value_class_receiver_line =
                             Some((statement, opening.block, line));
@@ -1562,10 +1568,9 @@ impl Emitter<'_> {
                 }
             } else if self.ir.debug_local_provenance(statement).is_none()
                 && self.ir.call_operand_bindings.contains(&statement)
-                && !self.binds_local_read(statement)
             {
                 // The call's receiver is evaluated first and stored into its parameter slot with
-                // no line of its own.
+                // no line of its own, a plain local's read included.
                 self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
@@ -1583,6 +1588,9 @@ impl Emitter<'_> {
             return;
         }
         if index != opening.marker_index || code.is_dead() {
+            return;
+        }
+        if self.operand_lines.opening_nop_written.take() == Some(opening.block) {
             return;
         }
         if let Some(line) = opening.line {
