@@ -173,7 +173,7 @@ pub struct AnnotationTargets {
 }
 
 /// Where an annotation written on a property declaration with no use-site prefix belongs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropertyAnnotationSite {
     /// A primary-constructor `val`/`var` parameter's own annotation — `RuntimeVisible…
     /// ParameterAnnotations` on the constructor.

@@ -22,7 +22,7 @@ pub enum AnnotationClassOrigin {
 }
 
 /// How a checked source application was written, beyond the values it folded to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct WrittenAnnotation {
     /// The annotation class's name as the source wrote it: its last segment, an import alias's
     /// name when the source used one. For rendering only; the application's identity is resolved.

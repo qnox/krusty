@@ -444,6 +444,27 @@ impl Checker<'_> {
         depth
     }
 
+    /// Check lambda `e` under the annotations written on it (`@Ann { … }`, `f @Ann { … }`): they
+    /// apply to it as to any expression, once its inputs are fixed and the check is the final one.
+    pub(super) fn check_lambda_under_written_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        shape: LambdaShape<'_>,
+        label: Option<&str>,
+        mode: LambdaCheckMode,
+        open_input: bool,
+    ) -> Ty {
+        let depth = (!open_input).then(|| self.push_expression_policies(scope, e));
+        let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
+            scope, e, shape, label, mode,
+        );
+        if let Some(depth) = depth {
+            self.active_lexical_policies.truncate(depth);
+        }
+        checked
+    }
+
     /// Open the policies of the file annotations (`@file:OptIn(Marker::class)`,
     /// `@file:Suppress("NAME")`) for the whole checking unit. A bounded unit reparses only its own
     /// declaration, so it seeds them from the fact Pass 1 published for its source.
