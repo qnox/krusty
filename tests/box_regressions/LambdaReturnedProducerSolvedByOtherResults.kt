@@ -7,7 +7,21 @@ var flag = true
 
 fun invoke(lambda: Any): Any = (lambda as () -> Any)()
 
+// As the tail of a lambda coerced to `Unit` the producer takes `Unit`, not the other value's type,
+// so nothing is cast to `String`.
+@Suppress("UNCHECKED_CAST")
+fun <T> unitProducer(): T = Unit as T
+
+inline fun <R> invokeInline(f: () -> R): R = f()
+
+fun runUnit(f: () -> Unit) = f()
+
+fun coercedToUnit() {
+    runUnit { invokeInline x@{ if (flag) return@x unitProducer(); "s" } }
+}
+
 fun box(): String {
+    coercedToUnit()
     val early = x@{
         if (flag) return@x none()
         listOf("OK")

@@ -699,6 +699,36 @@ impl Checker<'_> {
             .is_some()
     }
 
+    /// Whether a lambda among `arguments` returns an unconstrained producer, as its trailing value
+    /// or through a `return@`.
+    pub(super) fn lambda_values_include_open_producer(&self, arguments: &[ExprId]) -> bool {
+        arguments.iter().any(|&argument| {
+            let Expr::Lambda { body, .. } = self.file.expr(argument) else {
+                return false;
+            };
+            let mut values = Vec::new();
+            self.lambda_return_values(argument, *body, &mut values);
+            values
+                .into_iter()
+                .any(|value| self.is_result_only_producer(value))
+        })
+    }
+
+    /// Whether `value` is a call to a generic callable whose result variable no argument
+    /// constrains and no written type argument fixes (`make(): T`). Whether a later recheck has
+    /// recorded a solution for that variable does not change what the callable declares.
+    fn is_result_only_producer(&self, value: ExprId) -> bool {
+        let written = self
+            .file
+            .call_type_args
+            .get(&value.0)
+            .is_some_and(|arguments| !arguments.is_empty());
+        !written
+            && self
+                .selected_generic_call_signature(value)
+                .is_some_and(crate::symbol_resolver::has_result_only_formal)
+    }
+
     /// The unconstrained producer returned from one of `arguments`' lambdas whose completion is
     /// `solution` (see [`Self::lambda_result_completes_unconstrained_producer`]), as its declared
     /// signature.
