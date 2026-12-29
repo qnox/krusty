@@ -667,7 +667,8 @@ impl Emitter<'_> {
                     && matches!(
                         self.erased_reference_result(body),
                         Some(
-                            super::operand_representation::ErasedResult::SharedCell { .. }
+                            super::operand_representation::ErasedResult::Coerced { .. }
+                                | super::operand_representation::ErasedResult::SharedCell { .. }
                                 | super::operand_representation::ErasedResult::SharedCellAssertion,
                         )
                     )
