@@ -42,6 +42,17 @@ fun inLambda(shape: Shape): Int {
     return reader()
 }
 
+interface Source<T>
+
+class Names(val names: List<String>) : Source<String>
+
+fun <T> genericBaseInObject(source: Source<T>): Int {
+    if (source !is Names) return -1
+    val copy = source
+    val reader = object { fun size() = copy.names.size }
+    return reader.size()
+}
+
 fun box(): String {
     val circle = Holder(Circle(listOf("a", "b")))
     if (viaProperty(circle) != 2) return "Fail property"
@@ -51,5 +62,6 @@ fun box(): String {
     if (inObject(Circle(listOf("a"))) != 1) return "Fail object capture"
     if (castInObject(Circle(listOf("a", "b", "c"))) != 3) return "Fail cast in object capture"
     if (inLambda(Circle(listOf("a", "b"))) != 2) return "Fail lambda capture"
+    if (genericBaseInObject(Names(listOf("a", "b"))) != 2) return "Fail generic base capture"
     return "OK"
 }

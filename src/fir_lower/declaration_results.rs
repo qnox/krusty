@@ -145,10 +145,13 @@ impl BodyLowering<'_> {
 
 /// Whether `narrowed` is a class narrower than the type a capture field stores.
 fn narrows_stored_capture(stored: Ty, narrowed: Ty) -> bool {
-    stored != narrowed
-        && !stored.mentions_ty_param()
-        && !matches!(stored.kind(), TyKind::PlatformNullable(_))
-        && !narrowed.is_nullable()
-        && matches!(stored.non_null().kind(), TyKind::Obj(..))
-        && matches!(narrowed.kind(), TyKind::Obj(..))
+    match (stored.non_null().kind(), narrowed.kind()) {
+        // A class with type arguments stores its erased class, so only another class narrows it.
+        (TyKind::Obj(stored_class, _), TyKind::Obj(narrowed_class, _)) => {
+            !crate::types::same(stored_class, narrowed_class)
+                && !matches!(stored.kind(), TyKind::PlatformNullable(_))
+                && !narrowed.is_nullable()
+        }
+        _ => false,
+    }
 }
