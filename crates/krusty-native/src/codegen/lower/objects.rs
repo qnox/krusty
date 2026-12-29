@@ -66,7 +66,9 @@ pub(super) mod ktype {
     /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
     /// `KType`.
     pub const NOMINAL: u32 = 188;
-    pub const SIZE: usize = 192;
+    /// A `Map.Entry` implementor's member table; see the note on `KType`.
+    pub const ENTRY_MEMBERS: u32 = 192;
+    pub const SIZE: usize = 200;
 }
 
 const CLASS_NAMES_MEMBER: u32 = 1;
@@ -813,6 +815,7 @@ impl<'a> FileLowering<'a> {
             (ktype::QUALIFIED_NAME, qualified_name_data),
             (ktype::SIMPLE_NAME, simple_name_data),
             (ktype::MAP_MEMBERS, walk.map_members),
+            (ktype::ENTRY_MEMBERS, walk.entry_members),
         ] {
             let Some(data) = data else {
                 continue;

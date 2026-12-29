@@ -21,6 +21,8 @@ pub(in super::super) struct WalkMembers {
     pub(in super::super) collection_size: Option<FuncId>,
     /// The table of `Map` member thunks of a class implementing `kotlin.collections.Map`.
     pub(in super::super) map_members: Option<DataId>,
+    /// The table of `key` and `value` thunks of a class implementing `Map.Entry`.
+    pub(in super::super) entry_members: Option<DataId>,
 }
 
 /// The same, as the SLOTS the declaration pass reads out of the override edges, before the thunks
@@ -128,6 +130,7 @@ impl FileLowering<'_> {
         }
         members.collection_size = self.define_collection_size(class, base)?;
         members.map_members = self.define_map_members(class, base)?;
+        members.entry_members = self.define_entry_members(class, base)?;
         Ok(members)
     }
 

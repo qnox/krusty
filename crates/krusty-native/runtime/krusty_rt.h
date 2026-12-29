@@ -142,6 +142,9 @@ typedef struct KType {
        check against it also accepts any type on an object's chain that publishes the same
        qualified name. */
     uint32_t nominal;
+    /* On a class of the PROGRAM that implements `Map.Entry`: its `key` and `value`, through typed
+       virtual thunks, for a map of this runtime's to read an entry it did not make. */
+    const struct KEntryMembers *entry_members;
 } KType;
 
 /* The read-only members of `Map` a program class answers, each a thunk with the fixed signature
@@ -158,6 +161,12 @@ typedef struct KMapMembers {
     struct KObject *(*entries)(struct KObject *self);
 } KMapMembers;
 
+/* The two members of `Map.Entry` a program class answers, as `KMapMembers` answers a map's. */
+typedef struct KEntryMembers {
+    struct KObject *(*key)(struct KObject *self);
+    struct KObject *(*value)(struct KObject *self);
+} KEntryMembers;
+
 /* The compiler writes each descriptor field at a fixed offset (`ktype` in
    `codegen/lower/objects.rs`); these pin the C layout to the same numbers. */
 _Static_assert(offsetof(KType, class_names) == 148, "KType.class_names moved");
@@ -167,7 +176,8 @@ _Static_assert(offsetof(KType, map_members) == 168, "KType.map_members moved");
 _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.reference_context_offsets moved");
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
-_Static_assert(sizeof(KType) == 192, "KType changed size");
+_Static_assert(offsetof(KType, entry_members) == 192, "KType.entry_members moved");
+_Static_assert(sizeof(KType) == 200, "KType changed size");
 
 /* Marks a declaration whose function never leaves an exception pending: it does not call `kt_throw`
  * and nothing it calls does. Generated code skips the pending-exception check after a call to it.
