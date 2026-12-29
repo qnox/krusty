@@ -550,3 +550,18 @@ fn a_recursive_typealias_is_reported_like_kotlinc() {
         &[],
     );
 }
+
+/// A private member of an implicit receiver that fits the call is what the call names, ahead of a
+/// farther declaration that does not fit.
+#[test]
+fn a_fitting_hidden_member_outranks_a_farther_declaration_that_does_not_fit_like_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[(
+            "HiddenFittingMember.kt",
+            "class A { private fun f(x: Int) = 1 }\n\
+         fun f(x: String) = 2\n\
+         fun a() = A().run { f(1) }\n",
+        )],
+        &[],
+    );
+}

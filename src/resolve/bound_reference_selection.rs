@@ -15,18 +15,39 @@ pub(super) struct BoundReferenceSite<'a> {
     pub(super) constructor: Option<TypeName>,
 }
 
+/// The receiver a reference is named on.
+pub(super) struct NamedReceiver {
+    pub(super) ty: crate::fir::ResolvedTy,
+    pub(super) unbound: bool,
+    /// Not written at the site, so a member the site cannot see does not shadow farther names.
+    pub(super) implicit: bool,
+}
+
+impl NamedReceiver {
+    pub(super) fn written(ty: crate::fir::ResolvedTy, unbound: bool) -> Self {
+        Self {
+            ty,
+            unbound,
+            implicit: false,
+        }
+    }
+
+    pub(super) fn implicit(ty: crate::fir::ResolvedTy) -> Self {
+        Self {
+            ty,
+            unbound: false,
+            implicit: true,
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Whether `function` is a member the site cannot see: on an implicit receiver it does not
     /// shadow a farther declaration of the same name.
     pub(super) fn hidden_implicit_member(&self, function: &crate::libraries::FunctionInfo) -> bool {
-        function.kind == crate::libraries::FnKind::Member
-            && !self.suppresses_diagnostic("INVISIBLE_MEMBER")
+        !self.suppresses_diagnostic("INVISIBLE_MEMBER")
             && !self.suppresses_diagnostic("INVISIBLE_REFERENCE")
-            && !self.callable_accessible(
-                function.visibility,
-                function.callable.owner,
-                function.callable.external_identity,
-            )
+            && super::access_control::site_hides_member(self, function)
     }
 
     /// The candidates a bare reference finds on an implicit receiver.

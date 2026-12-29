@@ -12526,6 +12526,10 @@ impl<'a> Checker<'a> {
                 if self.report_deferred_invisible(call, &fname, deferred) {
                     return Ty::Error;
                 }
+                let hidden = &mut retained_receiver_call_rejections;
+                if let Some(ret) = self.commit_unseen_member_call(scope, call, args, hidden) {
+                    return ret;
+                }
                 let mut candidates = inapplicable_associated;
                 candidates.extend(self.resolver().top_level_candidates(&fname));
                 candidates.extend(competing_constructors.iter().cloned());
