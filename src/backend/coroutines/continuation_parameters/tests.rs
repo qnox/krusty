@@ -473,6 +473,7 @@ fn coroutine_runtime() -> crate::ir::IrCoroutineRuntime {
             "kotlin/coroutines/CoroutineContext",
         )),
         context_receiver_ty: Ty::obj_name(wk::continuation()),
+        launch_continuation: None,
         base: None,
     }
 }

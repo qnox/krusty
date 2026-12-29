@@ -238,6 +238,9 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
+    /// Start a `suspend fun main` from a plain function of its own
+    /// ([`coroutines::launch_suspend_entry`]), for a target whose entry code calls a function.
+    pub launches_suspend_entry: bool,
     /// Realize the read of a number out of an erased generic result as a `Number` conversion
     /// call ([`number_reads::realize`]) instead of leaving it to the target's own box reads.
     pub number_reads: number_reads::NumberReads,

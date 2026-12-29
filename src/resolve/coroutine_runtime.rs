@@ -1,6 +1,6 @@
 //! Declarations selected for suspend lowering's coroutine runtime operations.
 
-use crate::ir::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
+use crate::ir::{ExternalPropertyId, IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 use crate::libraries::{FnKind, PropKind};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
@@ -120,8 +120,26 @@ pub(super) fn selected(source: &dyn SymbolSource) -> Option<IrCoroutineRuntime> 
         context_getter: context.getter.external_identity?,
         context_ty: context.ty,
         context_receiver_ty: crate::types::Ty::obj_name(continuation),
+        launch_continuation: selected_launch_continuation(source),
         base: selected_base(source, continuation),
     })
+}
+
+/// The continuation the Wasm stdlib declares for the program's own `suspend fun main`.
+fn selected_launch_continuation(source: &dyn SymbolSource) -> Option<(ExternalPropertyId, Ty)> {
+    let symbols = source.symbols(
+        SymbolNamespace::Package(type_name("kotlin/wasm/internal")),
+        "EmptyContinuation",
+    );
+    let mut declarations = symbols
+        .callables
+        .properties()
+        .iter()
+        .filter(|property| property.kind == PropKind::TopLevel && property.receiver.is_none());
+    let (Some(property), None) = (declarations.next(), declarations.next()) else {
+        return None;
+    };
+    Some((property.getter.external_property_identity?, property.ty))
 }
 
 /// How one target's stdlib spells the abstract class its coroutine machines extend.

@@ -273,6 +273,8 @@ impl Backend for CraneliftBackend {
             counted_loops: COUNTED_LOOPS,
             enums: krusty::backend::enums::Contract::KotlinNative,
             property_reference_values: false,
+            // kotlinc-native starts no program in a `suspend fun main`.
+            launches_suspend_entry: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
                 realize: target_call_rewrites::realize_target_calls,

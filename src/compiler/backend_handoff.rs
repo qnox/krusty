@@ -422,6 +422,10 @@ pub(super) fn prepare_common_ir(
     }
     crate::backend::coroutines::add_continuation_parameters(&mut file.ir)
         .map_err(crate::backend::CommonIrPreparationError::Suspend)?;
+    if preparation.launches_suspend_entry {
+        crate::backend::coroutines::launch_suspend_entry(&mut file.ir)
+            .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+    }
     // The continuation is now part of every suspend adapter, so a suspend reference's physical
     // reflective arity counts it. The identities are recorded here, once, for every backend.
     crate::ir::record_reflective_classifiers(&mut file.ir);

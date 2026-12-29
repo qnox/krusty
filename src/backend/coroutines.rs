@@ -25,6 +25,7 @@ mod class_storage;
 mod continuation_parameters;
 mod control_flow;
 mod coroutine_context;
+mod entry_launcher;
 mod hoisting;
 mod label_reentry;
 mod machine_normalization;
@@ -40,6 +41,7 @@ pub use block_splicing::{diverging_control_core, splice_return_blocks};
 pub use bottom_completion::{suspension_completion, unwrap_suspend_cast, SuspensionCompletion};
 pub use continuation_parameters::{add_continuation_parameters, ContinuationDecline};
 pub use control_flow::{expr_contains_owned_loop_jump, expr_has_return, stmt_diverges};
+pub(crate) use entry_launcher::launch_suspend_entry;
 pub use hoisting::{hoist_spliced_inline_bodies, hoist_suspensions};
 pub use label_reentry::{split_at_suspensions, MachineStorage, ReentryDecline};
 pub use statement_normalization::{

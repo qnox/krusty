@@ -155,6 +155,7 @@ impl Backend for WasmBackend {
             // `KProperty` one included: its entry reads the property, and its `get` forwards to
             // that entry.
             property_reference_values: true,
+            launches_suspend_entry: true,
             number_reads: krusty::backend::number_reads::NumberReads::UnderFix,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
                 realize: krusty::backend::ktype_objects::realize,
