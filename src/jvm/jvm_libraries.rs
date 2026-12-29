@@ -11,7 +11,7 @@ mod catalog_presence;
 mod class_application_headers;
 mod classfile_member_facts;
 mod collection_barrier_role;
-use collection_barrier_role::collection_barrier_role;
+pub use collection_barrier_role::collection_barrier_role;
 mod classifier_facet;
 mod classifier_facts;
 pub(crate) use classfile_member_facts::inherited_by_delegation;

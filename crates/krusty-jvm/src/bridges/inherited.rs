@@ -7,12 +7,16 @@
 
 use super::{BridgeTargetClass, DerivedBridgeMeta, OverrideBridgeFacts, SuperclassSources};
 use crate::backend::SkipReason;
+use crate::read_only_collection_stubs::overridden_declaration_policy;
 use krusty::backend::SourceClassMembers;
 use krusty::fir::ResolvedDelegatedMember;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{Bridge, BridgeKind, IrFile, IrFunctionOverride, IrPropertyOverride};
 use krusty::jvm::bridge_erasure::bridge_erasure;
+use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::MethodSig;
+use krusty::jvm::jvm_libraries::collection_barrier_role;
+use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys};
 use krusty::jvm::names::method_descriptor;
 use krusty::types::{Ty, TypeName};
 use std::collections::hash_map::Entry;
@@ -353,6 +357,34 @@ fn other_file_class_bridges(
         specials,
         bridges: all_bridges,
     })
+}
+
+/// The type-safe role of the collection declaration each inherited interface default overrides.
+/// Such a bridge is that declaration's special bridge, as a declared override's is.
+pub(super) fn assign_inherited_default_barriers(
+    ir: &IrFile,
+    classpath: &Classpath,
+    bridges: &mut [Bridge],
+) {
+    for bridge in bridges {
+        let Some(interface) = bridge.overridden_owner else {
+            continue;
+        };
+        let descriptor = method_descriptor(
+            &jvm_tys(&bridge.erased_params),
+            jvm_declared_ty(&bridge.erased_ret),
+        );
+        bridge.collection_barrier = ir
+            .classifier_hierarchies
+            .get(&interface)
+            .into_iter()
+            .flatten()
+            .find_map(|entry| {
+                overridden_declaration_policy(classpath, entry.classifier, |owner| {
+                    collection_barrier_role(classpath, owner, &bridge.name, &descriptor)
+                })
+            });
+    }
 }
 
 fn mark_class_special_bridges(is_interface: bool, bridges: &mut [Bridge]) {
