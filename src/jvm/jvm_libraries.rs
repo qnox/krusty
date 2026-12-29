@@ -2763,7 +2763,7 @@ impl JvmLibraries {
                     field.descriptor.clone(),
                 );
                 getter.physical_name = getter_physical_name;
-                self.mark_instance_field_read(&mut getter, field, &ci);
+                self.mark_instance_field_read(&mut getter, field, field_ty, &ci);
                 getter.external_identity = Some(self.cp.intern_external_callable(
                     &getter,
                     super::classpath::ExternalCallableKind::InstanceFieldRead,

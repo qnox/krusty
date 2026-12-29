@@ -26,6 +26,12 @@ pub(super) fn java_field_type(
     } else {
         annotated
     };
+    // A `@NullMarked` container makes the field's own type not-null, but kotlinc leaves the types
+    // written inside it flexible.
+    if scope == JavaNullnessScope::Marked && !ty.is_ty_param() {
+        let nullability = nullability.or(Some(JavaNullability::NotNull));
+        return java_qualified_type(ty, nullability, qualifiers, JavaNullnessScope::Unmarked);
+    }
     java_qualified_type(ty, nullability, qualifiers, scope)
 }
 
