@@ -432,9 +432,7 @@ impl FileLowering<'_> {
             (&implemented.0, implemented.1),
             match target {
                 BridgeEntry::Slot(slot) => super::object_entries::BridgeTarget::Slot(slot),
-                BridgeEntry::Function(function) => {
-                    super::object_entries::BridgeTarget::Function(function)
-                }
+                BridgeEntry::Function(function) => self.method_target(function)?,
             },
             checks,
             &format!("bridge of `{}`", self.kotlin_name(class)),

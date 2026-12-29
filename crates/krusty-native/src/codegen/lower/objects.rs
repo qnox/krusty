@@ -13,6 +13,7 @@
 use super::super::super::captures;
 use super::type_checks::{is_runtime_constructed, ThrowableOperands};
 use super::*;
+use krusty::backend::class_tables::planned_itable::ModuleBody;
 use krusty::types::TypeName;
 
 mod annotation_members;
@@ -358,21 +359,9 @@ impl<'a> FileLowering<'a> {
             .model
             .layouts
             .iter()
-            .flat_map(|layout| layout.vtable.iter().chain(&layout.itable).cloned())
-            .filter(|slot| {
-                matches!(
-                    slot,
-                    Slot::FieldGetter { .. }
-                        | Slot::FieldSetter { .. }
-                        | Slot::AnnotationMember { .. }
-                        | Slot::ValueBridge { .. }
-                        | Slot::Bridge { .. }
-                        | Slot::DeclaredBridge { .. }
-                        | Slot::LaidOutBridge { .. }
-                        | Slot::FunctionBridge { .. }
-                        | Slot::AccessorBridge { .. }
-                )
-            })
+            .flat_map(|layout| layout.vtable.iter().chain(&layout.itable))
+            .filter(|slot| slot.is_synthesized())
+            .cloned()
             .collect();
         // A bridge a vtable of an exported class holds is inherited by a later file's subclass
         // by symbol, so it is linked under a name its owner makes unique; any other stays local.
@@ -386,8 +375,20 @@ impl<'a> FileLowering<'a> {
                 owners.entry(slot.clone()).or_insert(class);
             }
         }
-        for slot in synthesized {
-            if self.accessors.contains_key(&slot) {
+        self.declare_synthesized(synthesized, &owners)
+    }
+
+    /// Declares the function of every synthesized entry of a table that has none yet. A class's
+    /// tables bring theirs with the class; the table of an object a lambda is converted to brings
+    /// the bridges of the defaults its interface inherits, which no class of the file may need.
+    /// All of them are declared before [`Self::define_accessors`] defines what is recorded.
+    pub(super) fn declare_synthesized(
+        &mut self,
+        slots: impl IntoIterator<Item = Slot>,
+        owners: &HashMap<Slot, ClassId>,
+    ) -> Result<(), Unsupported> {
+        for slot in slots {
+            if !slot.is_synthesized() || self.accessors.contains_key(&slot) {
                 continue;
             }
             if let Slot::Bridge {
@@ -406,7 +407,7 @@ impl<'a> FileLowering<'a> {
                 let ret = base.ret;
                 let id = self.declare_slot_function(
                     &slot,
-                    &owners,
+                    owners,
                     &match target_slot {
                         Some(slot) => format!("kt_bridge_{declared}_{target}_{slot}"),
                         None => format!("kt_bridge_{declared}_{target}_direct"),
@@ -420,20 +421,34 @@ impl<'a> FileLowering<'a> {
             if let Slot::DeclaredBridge {
                 parameters,
                 result,
-                target_slot,
                 target,
+                ..
             } = &slot
             {
-                // The BASE's signature, as the plan recorded it for a base no file declares.
+                // The BASE's signature, as the plan recorded it. An override narrowing two bases'
+                // signatures has a bridge for each, so the name counts them.
                 let mut params = vec![any()];
                 params.extend(parameters.iter().copied());
                 let id = self.declare_slot_function(
                     &slot,
-                    &owners,
-                    &match target_slot {
-                        Some(slot) => format!("kt_declared_bridge_{target}_{slot}"),
-                        None => format!("kt_declared_bridge_{target}_direct"),
-                    },
+                    owners,
+                    &format!("kt_declared_bridge_{target}_{}", self.accessors.len()),
+                    &params,
+                    *result,
+                )?;
+                self.accessors.insert(slot, id);
+                continue;
+            }
+            if let Slot::ModuleBridge {
+                parameters, result, ..
+            } = &slot
+            {
+                let mut params = vec![any()];
+                params.extend(parameters.iter().copied());
+                let id = self.declare_slot_function(
+                    &slot,
+                    owners,
+                    &format!("kt_module_bridge_{}", self.accessors.len()),
                     &params,
                     *result,
                 )?;
@@ -452,7 +467,7 @@ impl<'a> FileLowering<'a> {
                 params.extend(declared.iter().copied());
                 let id = self.declare_slot_function(
                     &slot,
-                    &owners,
+                    owners,
                     &format!("kt_laid_out_bridge_{}", self.accessors.len()),
                     &params,
                     *declared_result,
@@ -467,7 +482,7 @@ impl<'a> FileLowering<'a> {
                 let params = vec![any(); arity + 1];
                 let id = self.declare_slot_function(
                     &slot,
-                    &owners,
+                    owners,
                     &format!("kt_function_bridge_{}", self.accessors.len()),
                     &params,
                     any(),
@@ -494,7 +509,7 @@ impl<'a> FileLowering<'a> {
                 // need one for the same slot number.
                 let id = self.declare_slot_function(
                     &slot,
-                    &owners,
+                    owners,
                     &format!("kt_accessor_bridge_{}", self.accessors.len()),
                     &params,
                     ret,
@@ -513,7 +528,7 @@ impl<'a> FileLowering<'a> {
                 let ret = self.ir.functions[*function as usize].ret;
                 let id = self.declare_slot_function(
                     &slot,
-                    &owners,
+                    owners,
                     &format!("kt_{base}__boxed_{function}"),
                     &params,
                     ret,
@@ -531,7 +546,7 @@ impl<'a> FileLowering<'a> {
                 };
                 let id = self.declare_slot_function(
                     &slot,
-                    &owners,
+                    owners,
                     &format!("kt_{base}__{prefix}_{suffix}"),
                     &params,
                     ret,
@@ -874,10 +889,7 @@ impl<'a> FileLowering<'a> {
                     }
                 },
                 Slot::Abstract => self.import("kt_abstract_method_called", &[], Ty::Unit)?,
-                Slot::ModuleFunction(callable) => self.interface_default_import(*callable)?,
-                Slot::ModuleAccessor { property, setter } => {
-                    self.interface_accessor_import(*property, *setter)?
-                }
+                Slot::Module(body) => self.module_body_import(*body)?,
                 Slot::Inherited { slot } => self.inherited_entry(laid_out, Some(*slot), None)?,
                 Slot::InheritedInterface { number } => {
                     self.inherited_entry(laid_out, None, Some(*number))?
@@ -888,6 +900,7 @@ impl<'a> FileLowering<'a> {
                 | Slot::ValueBridge { .. }
                 | Slot::Bridge { .. }
                 | Slot::DeclaredBridge { .. }
+                | Slot::ModuleBridge { .. }
                 | Slot::LaidOutBridge { .. }
                 | Slot::FunctionBridge { .. }
                 | Slot::AccessorBridge { .. } => self.accessors[slot],
@@ -896,61 +909,33 @@ impl<'a> FileLowering<'a> {
         Ok(functions)
     }
 
-    /// The body an interface another file of the module declares, under the member's module
-    /// symbol, which that file exports: it takes the receiver as an object and the member's
-    /// declared carriers.
-    fn interface_default_import(
-        &mut self,
-        callable: krusty::fir::CallableId,
-    ) -> Result<FuncId, Unsupported> {
-        let (parameters, result) = self
-            .slot_plan
-            .interfaces()
-            .function_carriers(
-                krusty::backend::class_tables::module_slots::PlanKey::Callable(callable),
-            )
-            .ok_or("an interface default with no module-wide carriers")?;
+    /// The body an interface another file of the module declares, under the symbol that file
+    /// exports it by: it takes the receiver as an object, then what the member declares.
+    fn module_body_import(&mut self, body: ModuleBody) -> Result<FuncId, Unsupported> {
+        let (parameters, result) = self.module_body_carriers(body)?;
         let mut params = vec![any()];
-        params.extend_from_slice(parameters);
-        let symbol = super::super::super::symbols::module_function_symbol(
-            self.program_module_name,
-            callable,
-        );
+        params.extend_from_slice(&parameters);
+        let symbol = match body {
+            ModuleBody::Function(callable) => super::super::super::symbols::module_function_symbol(
+                self.program_module_name,
+                callable,
+            ),
+            ModuleBody::Accessor { property, setter } => {
+                super::super::super::symbols::module_property_accessor_symbol(
+                    self.module_name,
+                    property,
+                    setter,
+                )
+            }
+        };
         self.import(&symbol, &params, result)
     }
 
-    /// The body of an interface property accessor another file of the module declares, under the
-    /// accessor's module symbol, which that file exports: it takes the receiver as an object and
-    /// the member's accessor operands, then (for a setter) the value.
-    fn interface_accessor_import(
-        &mut self,
-        property: krusty::fir::PropertyId,
-        setter: bool,
-    ) -> Result<FuncId, Unsupported> {
-        use krusty::backend::class_tables::module_slots::PlanKey;
-        let (operands, value) = self
-            .slot_plan
+    fn module_body_carriers(&self, body: ModuleBody) -> Result<(Box<[Ty]>, Ty), Unsupported> {
+        self.slot_plan
             .interfaces()
-            .property_carriers(if setter {
-                PlanKey::Setter(property)
-            } else {
-                PlanKey::Getter(property)
-            })
-            .ok_or("an interface property default with no module-wide carriers")?;
-        let mut params = vec![any()];
-        params.extend_from_slice(operands);
-        let result = if setter {
-            params.push(value);
-            Ty::Unit
-        } else {
-            value
-        };
-        let symbol = super::super::super::symbols::module_property_accessor_symbol(
-            self.module_name,
-            property,
-            setter,
-        );
-        self.import(&symbol, &params, result)
+            .member_carriers(body.member())
+            .ok_or_else(|| "an interface default with no module-wide carriers".into())
     }
 
     /// The reference-offset table, the vtable and the `KType` of one class.
@@ -1524,7 +1509,7 @@ impl<'a> FileLowering<'a> {
             let forwarded_ret = self.ir.functions[*target as usize].ret;
             let bridge_target = match *target_slot {
                 Some(slot) => super::object_entries::BridgeTarget::Slot(slot),
-                None => super::object_entries::BridgeTarget::Function(*target),
+                None => self.method_target(*target)?,
             };
             return self.define_converting_bridge(
                 (parameters, *result),
@@ -1532,6 +1517,23 @@ impl<'a> FileLowering<'a> {
                 bridge_target,
                 &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
+                id,
+            );
+        }
+        if let Slot::ModuleBridge {
+            parameters,
+            result,
+            body,
+        } = slot
+        {
+            let (implemented, implemented_result) = self.module_body_carriers(*body)?;
+            let target = self.module_body_import(*body)?;
+            return self.define_converting_bridge(
+                (parameters, *result),
+                (&implemented, implemented_result),
+                super::object_entries::BridgeTarget::Function(target),
+                &[],
+                "bridge to an interface default of another file",
                 id,
             );
         }

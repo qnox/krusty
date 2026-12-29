@@ -10,6 +10,8 @@ use crate::callable_references::{AccessorShape, PropertyAccess};
 use crate::encode::{CompositeType, SubType};
 use crate::function_value_names;
 use crate::objects::immutable;
+use krusty::backend::class_tables::planned_itable::{InterfaceEntry, ModuleBody};
+use krusty::backend::class_tables::Slot;
 
 /// Whether the dependency call `expression` is, by its checked selection, the invocation of a
 /// function value: its declaration or its call edge carries the Kotlin function invocation role.
@@ -74,6 +76,9 @@ pub(super) enum FunctionEquality {
         contexts: usize,
     },
 }
+
+/// A member's operands after its receiver, and its result.
+type MemberShape<'a> = (&'a [Ty], Ty);
 
 impl Body<'_> {
     /// A new function value, created by the expression `site`, whose body is `function`, carrying
@@ -678,7 +683,6 @@ impl Body<'_> {
     ) -> Result<(), Unsupported> {
         use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
         use krusty::backend::class_tables::module_slots::PlanKey;
-        use krusty::backend::class_tables::Slot;
         let object = lambda_object(self.ir, self.numbers, target)?;
         if object.any_slot.is_some() {
             return Err("a functional interface whose method is a `kotlin.Any` member".into());
@@ -694,15 +698,7 @@ impl Body<'_> {
             .function_carriers(PlanKey::Callable(method))
             .map(|(params, result)| (params.to_vec(), result))
             .ok_or("an interface member with no carriers")?;
-        let ir = self.ir;
         for (number, entry) in object.entries {
-            let function = |index: u32| {
-                self.functions
-                    .get(index as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or("an interface default with no emitted body")
-            };
             let (member, function) = match entry {
                 LambdaEntry::Lambda => {
                     let member =
@@ -732,72 +728,7 @@ impl Body<'_> {
                         self.sam_dispatch_thunk(invoke, member, forwarded, result, target.suspend)?;
                     (member, thunk)
                 }
-                LambdaEntry::Body(Slot::Function(id)) => {
-                    let declaration = &ir.functions[id as usize];
-                    let body = function(id)?;
-                    let member = self.sam_numbered_member(
-                        number,
-                        declaration.params.clone(),
-                        declaration.ret,
-                    )?;
-                    (member, body)
-                }
-                LambdaEntry::Body(Slot::Bridge {
-                    declared,
-                    target_slot: None,
-                    target,
-                }) => {
-                    let body = function(target)?;
-                    let (declared, target) = (
-                        &ir.functions[declared as usize],
-                        &ir.functions[target as usize],
-                    );
-                    let member =
-                        self.sam_numbered_member(number, declared.params.clone(), declared.ret)?;
-                    let bridge = self.sam_default_bridge(
-                        body,
-                        member,
-                        (&declared.params, declared.ret),
-                        (&target.params, target.ret),
-                    )?;
-                    (member, bridge)
-                }
-                LambdaEntry::Body(_) => {
-                    return Err("a functional interface member whose body is no function".into())
-                }
-                LambdaEntry::ModuleAccessor { property, setter } => {
-                    let key = if setter {
-                        PlanKey::Setter(property)
-                    } else {
-                        PlanKey::Getter(property)
-                    };
-                    let (operands, value) = self
-                        .numbers
-                        .property_carriers(key)
-                        .ok_or("an interface property default of another file with no carriers")?;
-                    let (params, result) = super::super::interface_members::operand_accessor_types(
-                        operands.iter().copied(),
-                        value,
-                        setter,
-                    );
-                    let body = self
-                        .calls
-                        .module_accessor(property, setter)
-                        .ok_or("an interface property default with no emitted body")?;
-                    (self.sam_numbered_member(number, params, result)?, body)
-                }
-                LambdaEntry::ModuleFunction(callable) => {
-                    let (params, result) = self
-                        .numbers
-                        .function_carriers(PlanKey::Callable(callable))
-                        .map(|(params, result)| (params.to_vec(), result))
-                        .ok_or("an interface default of another file with no carriers")?;
-                    let body = self
-                        .calls
-                        .module(callable)
-                        .ok_or("an interface default with no emitted body")?;
-                    (self.sam_numbered_member(number, params, result)?, body)
-                }
+                LambdaEntry::Supplied(entry) => self.sam_default(number, entry)?,
             };
             self.runtime
                 .objects
@@ -805,6 +736,85 @@ impl Body<'_> {
                 .implement(record, member, function)?;
         }
         Ok(())
+    }
+
+    /// The member at `number` of an object a lambda becomes, and the function of the interface
+    /// default `entry` holds there.
+    fn sam_default(
+        &mut self,
+        number: u32,
+        entry: InterfaceEntry,
+    ) -> Result<(crate::interface_dispatch::MemberRef, u32), Unsupported> {
+        let ir = self.ir;
+        let local = |function: krusty::ir::FunId| {
+            let declaration = &ir.functions[function as usize];
+            (declaration.params.as_slice(), declaration.ret)
+        };
+        let bridged;
+        let (body, declared, carried): (_, MemberShape<'_>, MemberShape<'_>) = match &entry {
+            InterfaceEntry::Slot(Slot::Function(id)) => {
+                (self.sam_default_body(*id)?, local(*id), local(*id))
+            }
+            InterfaceEntry::Slot(Slot::DeclaredBridge {
+                parameters,
+                result,
+                target_slot: None,
+                target,
+            }) => (
+                self.sam_default_body(*target)?,
+                (parameters, *result),
+                local(*target),
+            ),
+            InterfaceEntry::Module(body) => {
+                bridged = self.sam_module_carriers(*body)?;
+                let carried: MemberShape<'_> = (&bridged.0, bridged.1);
+                (self.sam_module_body(*body)?, carried, carried)
+            }
+            InterfaceEntry::ModuleBridge {
+                parameters,
+                result,
+                body,
+            } => {
+                bridged = self.sam_module_carriers(*body)?;
+                (
+                    self.sam_module_body(*body)?,
+                    (parameters, *result),
+                    (&bridged.0, bridged.1),
+                )
+            }
+            _ => return Err("a functional interface member whose body is no function".into()),
+        };
+        let member = self.sam_numbered_member(number, declared.0.to_vec(), declared.1)?;
+        let function = if declared == carried {
+            body
+        } else {
+            self.sam_default_bridge(body, member, declared, carried)?
+        };
+        Ok((member, function))
+    }
+
+    fn sam_default_body(&self, function: krusty::ir::FunId) -> Result<u32, Unsupported> {
+        self.functions
+            .get(function as usize)
+            .copied()
+            .flatten()
+            .ok_or_else(|| "an interface default with no emitted body".into())
+    }
+
+    fn sam_module_carriers(&self, body: ModuleBody) -> Result<(Box<[Ty]>, Ty), Unsupported> {
+        self.numbers
+            .member_carriers(body.member())
+            .ok_or_else(|| "an interface default of another file with no carriers".into())
+    }
+
+    fn sam_module_body(&self, body: ModuleBody) -> Result<u32, Unsupported> {
+        match body {
+            ModuleBody::Function(callable) => self.calls.module(callable),
+            ModuleBody::Accessor { property, setter } => {
+                self.calls.module_accessor(property, setter)
+            }
+        }
+        .ok_or_else(|| "an interface default with no emitted body".into())
     }
 
     /// Bind each checked family declaration without reselecting a method or equating numbers,
@@ -862,8 +872,8 @@ impl Body<'_> {
         &mut self,
         function: u32,
         member: crate::interface_dispatch::MemberRef,
-        ancestor: (&[Ty], Ty),
-        default: (&[Ty], Ty),
+        ancestor: MemberShape<'_>,
+        default: MemberShape<'_>,
     ) -> Result<u32, Unsupported> {
         if ancestor.0.len() != default.0.len() {
             return Err(

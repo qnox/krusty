@@ -10,14 +10,14 @@
 //! the interface's class table, so the object is built the same way whichever file of the module
 //! declares the interface.
 
-use crate::fir::{CallableId, PropertyId};
+use crate::fir::CallableId;
 use crate::fx_hash::HashSet;
 use crate::ir::{IrFile, IrSamMethod, IrSamTarget};
 use crate::types::TypeName;
 
 use super::module_interfaces::ModuleInterfaces;
 use super::module_slots::PlanKey;
-use super::planned_itable::{supplied, InterfaceEntry};
+use super::planned_itable::{supplied, InterfaceEntry, ModuleBody};
 use super::{Slot, Unsupported};
 
 /// What one number of the object holds.
@@ -28,14 +28,9 @@ pub enum LambdaEntry {
     /// A declaration the converted member overrides at other carriers (a generic parent's erased
     /// member), which the lambda answers at that declaration's carriers.
     LambdaAt(CallableId),
-    /// A default body of this file, or a bridge to one.
-    Body(Slot),
-    /// A default body another file of the module declares, which that file defines under the
-    /// member's module symbol.
-    ModuleFunction(CallableId),
-    /// A property accessor default another file of the module declares, which that file defines
-    /// under the accessor's module symbol.
-    ModuleAccessor { property: PropertyId, setter: bool },
+    /// The default body the interface supplies, or a bridge to it: an entry an implementor
+    /// overriding nothing would hold.
+    Supplied(InterfaceEntry),
 }
 
 /// An object a lambda becomes.
@@ -147,37 +142,30 @@ pub fn lambda_object(
                         qualified()
                     ))
                 }
-                InterfaceEntry::Slot(slot) => LambdaEntry::Body(slot),
-                InterfaceEntry::ModuleFunction(callable) => LambdaEntry::ModuleFunction(callable),
-                InterfaceEntry::ModuleAccessor { property, setter } => {
-                    LambdaEntry::ModuleAccessor { property, setter }
-                }
                 InterfaceEntry::Inherited => {
                     unreachable!("an interface's own table inherits no class's")
                 }
+                entry => LambdaEntry::Supplied(entry),
             },
-            [(callable, None)] => match ir.checked_callable_functions.get(callable) {
-                Some(&function) => LambdaEntry::Body(Slot::Function(function)),
-                None => LambdaEntry::ModuleFunction(*callable),
-            },
-            [(callable, Some(PlanKey::Callable(declared)))] => {
-                let (Some(&target), Some(&declared)) = (
-                    ir.checked_callable_functions.get(callable),
-                    ir.checked_callable_functions.get(declared),
-                ) else {
-                    return Err(format!(
-                        "a functional interface default reached through a bridge, declared in \
-                         another file (number {number} of `{}`)",
-                        qualified()
-                    ));
-                };
-                LambdaEntry::Body(Slot::Bridge {
-                    declared,
-                    target_slot: None,
-                    target,
+            &[(callable, bridged_from)] => {
+                LambdaEntry::Supplied(match ir.checked_callable_functions.get(&callable) {
+                    None => ModuleBody::Function(callable).entry(numbers, bridged_from)?,
+                    Some(&target) => InterfaceEntry::Slot(match bridged_from {
+                        None => Slot::Function(target),
+                        Some(declared) => {
+                            let (parameters, result) = numbers.member_carriers(declared).ok_or(
+                                "a functional interface default bridged to a member with no carriers",
+                            )?;
+                            Slot::DeclaredBridge {
+                                parameters,
+                                result,
+                                target_slot: None,
+                                target,
+                            }
+                        }
+                    }),
                 })
             }
-            [(_, Some(_))] => unreachable!("a function is bridged from a function"),
             [] => {
                 return Err(format!(
                     "a functional interface member the lambda answers only through a bridge \

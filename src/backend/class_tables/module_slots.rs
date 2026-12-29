@@ -90,13 +90,8 @@ pub(crate) enum PlannedSlot {
     Inherited { slot: u32 },
     /// The member's implementation: its own, or the one it inherits.
     Member(PlanKey),
-    /// See [`super::Slot::Bridge`].
-    Bridge {
-        declared: CallableId,
-        target_slot: u32,
-        target: CallableId,
-    },
-    /// See [`super::Slot::DeclaredBridge`].
+    /// See [`super::Slot::DeclaredBridge`]. The base's carriers are the plan's, so the bridge is
+    /// the same whichever file declares the base.
     DeclaredBridge {
         parameters: Box<[Ty]>,
         result: Ty,
@@ -348,7 +343,6 @@ impl ModuleSlotPlan {
                 result: *result,
             }),
             PlannedSlot::Member(key) => member(key),
-            PlannedSlot::Bridge { declared, .. } => member(&PlanKey::Callable(*declared)),
             PlannedSlot::AccessorBridge {
                 declared,
                 parameters,
@@ -643,7 +637,7 @@ impl Planner<'_> {
                 && matches!(edge.overridden, ResolvedFunctionOverrideTarget::External(_))
         });
         let mut class_replaces = None;
-        let mut bridged: Vec<(_, _, Box<[Ty]>, Ty)> = Vec::new();
+        let mut bridged: Vec<(_, Box<[Ty]>, Ty)> = Vec::new();
         for edge in &edges {
             if edge.overridden_is_interface {
                 continue;
@@ -666,7 +660,7 @@ impl Planner<'_> {
             if self.same(carriers, declared) {
                 class_replaces = Some(slot);
             } else {
-                bridged.push((slot, overridden, declared.0.into(), declared.1));
+                bridged.push((slot, declared.0.into(), declared.1));
             }
         }
         let slot = place(
@@ -694,20 +688,12 @@ impl Planner<'_> {
                 target,
             });
         }
-        for (base_slot, declared, parameters, result) in bridged {
-            entries[base_slot as usize] = match declared {
-                ResolvedFunctionOverrideTarget::Module(declared) => PlannedSlot::Bridge {
-                    declared,
-                    target_slot: slot,
-                    target,
-                },
-                // A base no file of the module declares wears the carriers the plan recorded.
-                ResolvedFunctionOverrideTarget::External(_) => PlannedSlot::DeclaredBridge {
-                    parameters,
-                    result,
-                    target_slot: slot,
-                    target,
-                },
+        for (base_slot, parameters, result) in bridged {
+            entries[base_slot as usize] = PlannedSlot::DeclaredBridge {
+                parameters,
+                result,
+                target_slot: slot,
+                target,
             };
         }
         Ok(())

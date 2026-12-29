@@ -32,9 +32,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::{ModuleSlotPlan, PlanKey};
-use krusty::backend::class_tables::planned_itable::InterfaceEntry;
+use krusty::backend::class_tables::planned_itable::{InterfaceEntry, ModuleBody};
 use krusty::backend::class_tables::{self, ClassTable, LaidOutSuperclass, Representation};
-use krusty::fir::{CallableId, PropertyId, ResolvedPropertyOverrideTarget};
+use krusty::fir::{CallableId, ResolvedPropertyOverrideTarget};
 use krusty::ir::{ClassId, FunId, IrClass, IrFile};
 use krusty::types::{Ty, TypeName};
 
@@ -331,11 +331,14 @@ pub(super) enum Slot {
         setter: bool,
         target_slot: u32,
     },
-    /// See [`InterfaceEntry::ModuleFunction`]: an interface's body another file defines.
-    ModuleFunction(CallableId),
-    /// See [`InterfaceEntry::ModuleAccessor`]: an interface property accessor's body another file
-    /// defines.
-    ModuleAccessor { property: PropertyId, setter: bool },
+    /// See [`InterfaceEntry::Module`]: an interface's body another file defines.
+    Module(ModuleBody),
+    /// See [`InterfaceEntry::ModuleBridge`].
+    ModuleBridge {
+        parameters: Box<[Ty]>,
+        result: Ty,
+        body: ModuleBody,
+    },
     /// What the vtable of the nearest superclass an earlier file laid out holds at `slot`.
     Inherited { slot: u32 },
     /// What the interface table of the nearest superclass an earlier file laid out holds at
@@ -348,18 +351,42 @@ impl Slot {
     fn interface_entry(entry: InterfaceEntry, root: Root<'_>, number: u32) -> Self {
         match entry {
             InterfaceEntry::Slot(slot) => Self::realized(slot, root),
-            InterfaceEntry::ModuleFunction(callable) => Self::ModuleFunction(callable),
-            InterfaceEntry::ModuleAccessor { property, setter } => {
-                Self::ModuleAccessor { property, setter }
-            }
+            InterfaceEntry::Module(body) => Self::Module(body),
+            InterfaceEntry::ModuleBridge {
+                parameters,
+                result,
+                body,
+            } => Self::ModuleBridge {
+                parameters,
+                result,
+                body,
+            },
             InterfaceEntry::Inherited => Self::InheritedInterface { number },
         }
     }
 
+    /// Whether the entry is a function this file synthesizes for the table: an accessor, a bridge
+    /// or a member of an annotation, which no declaration of the source is.
+    pub(super) fn is_synthesized(&self) -> bool {
+        matches!(
+            self,
+            Self::FieldGetter { .. }
+                | Self::FieldSetter { .. }
+                | Self::AnnotationMember { .. }
+                | Self::ValueBridge { .. }
+                | Self::Bridge { .. }
+                | Self::DeclaredBridge { .. }
+                | Self::ModuleBridge { .. }
+                | Self::LaidOutBridge { .. }
+                | Self::FunctionBridge { .. }
+                | Self::AccessorBridge { .. }
+        )
+    }
+
     /// A default body (or a bridge to one) a `fun interface` supplies to an object a lambda
     /// becomes. Such a body is never one of `kotlin.Any`'s members, the only slots `root` decides.
-    pub(super) fn lambda_object_body(slot: class_tables::Slot) -> Self {
-        Self::realized(slot, Root::LaidOut)
+    pub(super) fn lambda_object_body(entry: InterfaceEntry, number: u32) -> Self {
+        Self::interface_entry(entry, Root::LaidOut, number)
     }
 
     /// A shared table's slot as Native realizes it, where `kotlin.Any`'s members are those of the
