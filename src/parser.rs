@@ -38,6 +38,7 @@ mod label_syntax;
 mod lambda_literals;
 mod lexical_type_parameters;
 mod line_breaks;
+mod membership_checks;
 mod missing_tokens;
 mod nesting;
 mod primary_constructor_parameters;

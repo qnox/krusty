@@ -360,73 +360,7 @@ impl Parser<'_> {
                     self.bump(); // 'in'
                     self.skip_semicolons();
                     self.relabel_left_operand(label_mark, None);
-                    // the range start binds tighter than `in` (and `..`)
-                    let rstart = self.with_lambda_label(None, |parser| parser.parse_bp(9));
-                    let range_token = self.tok().span;
-                    let kind = if self.eat(TokenKind::DotDot) {
-                        Some(RangeKind::Through)
-                    } else if self.eat(TokenKind::DotDotLt) {
-                        Some(RangeKind::OpenEnd)
-                    } else if self.at(TokenKind::Ident) && self.text() == "until" {
-                        self.bump();
-                        Some(RangeKind::Until)
-                    } else if self.at(TokenKind::Ident) && self.text() == "downTo" {
-                        self.bump();
-                        Some(RangeKind::DownTo)
-                    } else {
-                        None
-                    };
-                    match kind {
-                        Some(kind) => {
-                            let rend = self.with_lambda_label(None, |parser| parser.parse_bp(9));
-                            let end = self.file.expr_spans[rend.0 as usize];
-                            lhs = self.file.add_expr(
-                                Expr::InRange {
-                                    value: lhs,
-                                    start: rstart,
-                                    end: rend,
-                                    kind,
-                                    negated,
-                                },
-                                Span::new(lspan.lo, end.hi),
-                            );
-                            self.file.operator_token_spans.insert(lhs.0, range_token);
-                        }
-                        None => {
-                            // `value in container` → `container.contains(value)`.
-                            let cspan = self.file.expr_spans[rstart.0 as usize];
-                            let callee = self.file.add_expr(
-                                Expr::Member {
-                                    receiver: rstart,
-                                    name: "contains".to_string(),
-                                },
-                                Span::new(lspan.lo, cspan.hi),
-                            );
-                            let call = self.file.add_expr(
-                                Expr::Call {
-                                    callee,
-                                    args: vec![lhs],
-                                },
-                                Span::new(lspan.lo, cspan.hi),
-                            );
-                            self.file.operator_token_spans.insert(call.0, membership);
-                            lhs = if negated {
-                                let negation = self.file.add_expr(
-                                    Expr::Unary {
-                                        op: UnOp::Not,
-                                        operand: call,
-                                    },
-                                    Span::new(lspan.lo, cspan.hi),
-                                );
-                                self.file
-                                    .operator_token_spans
-                                    .insert(negation.0, membership);
-                                negation
-                            } else {
-                                call
-                            };
-                        }
-                    }
+                    lhs = self.parse_membership(lhs, lspan.lo, negated, membership);
                     continue;
                 }
             }
@@ -1827,74 +1761,7 @@ impl Parser<'_> {
             let membership = Span::new(start.lo, self.tok().span.hi);
             self.bump(); // 'in'
             self.skip_semicolons();
-            let rstart = self.parse_bp(9);
-            let range_token = self.tok().span;
-            let kind = if self.eat(TokenKind::DotDot) {
-                Some(RangeKind::Through)
-            } else if self.eat(TokenKind::DotDotLt) {
-                Some(RangeKind::OpenEnd)
-            } else if self.at(TokenKind::Ident) && self.text() == "until" {
-                self.bump();
-                Some(RangeKind::Until)
-            } else if self.at(TokenKind::Ident) && self.text() == "downTo" {
-                self.bump();
-                Some(RangeKind::DownTo)
-            } else {
-                None
-            };
-            let expression = match kind {
-                Some(kind) => {
-                    let rend = self.parse_bp(9);
-                    let end = self.file.expr_spans[rend.0 as usize];
-                    let membership = self.file.add_expr(
-                        Expr::InRange {
-                            value: subj,
-                            start: rstart,
-                            end: rend,
-                            kind,
-                            negated,
-                        },
-                        Span::new(start.lo, end.hi),
-                    );
-                    self.file
-                        .operator_token_spans
-                        .insert(membership.0, range_token);
-                    membership
-                }
-                None => {
-                    let cspan = self.file.expr_spans[rstart.0 as usize];
-                    let callee = self.file.add_expr(
-                        Expr::Member {
-                            receiver: rstart,
-                            name: "contains".to_string(),
-                        },
-                        Span::new(start.lo, cspan.hi),
-                    );
-                    let call = self.file.add_expr(
-                        Expr::Call {
-                            callee,
-                            args: vec![subj],
-                        },
-                        Span::new(start.lo, cspan.hi),
-                    );
-                    self.file.operator_token_spans.insert(call.0, membership);
-                    if negated {
-                        let negation = self.file.add_expr(
-                            Expr::Unary {
-                                op: UnOp::Not,
-                                operand: call,
-                            },
-                            Span::new(start.lo, cspan.hi),
-                        );
-                        self.file
-                            .operator_token_spans
-                            .insert(negation.0, membership);
-                        negation
-                    } else {
-                        call
-                    }
-                }
-            };
+            let expression = self.parse_membership(subj, start.lo, negated, membership);
             return WhenCondition::Predicate(expression);
         }
         let expression = self.parse_expr();
