@@ -41,6 +41,11 @@ impl LineNumberMapper {
         }
     }
 
+    /// Set `lastLineNumber` back to what it was, writing nothing.
+    pub(crate) fn resume(&mut self, line: Option<u16>) {
+        self.last_line = line;
+    }
+
     /// `lastLineNumber`.
     pub(crate) fn last_line(&self) -> Option<u16> {
         self.last_line
