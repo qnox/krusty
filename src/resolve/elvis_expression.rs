@@ -56,13 +56,11 @@ impl Checker<'_> {
                 // `null ?: run { statement }` infers `run` from its lambda as `Unit`.
                 None => {
                     let left = lt0.not_null_operator_result(self.file.language.reference);
-                    let ty = if left == Ty::Nothing || self.branch_result_is_open(lhs) {
+                    if left == Ty::Nothing || self.branch_result_is_open(lhs) {
                         self.expr(&rhs_scope, rhs)
                     } else {
                         self.elvis_fallback(&rhs_scope, rhs, left)
-                    };
-                    self.check_declared_unit_value(&rhs_scope, rhs, rhs)
-                        .unwrap_or(ty)
+                    }
                 }
             };
             let fixed = self.expectation_fixes_branches(scope, e, conditional_expected);
