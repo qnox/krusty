@@ -86,6 +86,8 @@ mod native_dependency_default_lambda_twice;
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_file_private_class_properties.rs"]
 mod native_dependency_file_private_class_properties;
+#[path = "native_dependency_generic_member_reference.rs"]
+mod native_dependency_generic_member_reference;
 #[path = "native_dependency_inherited_stable_property.rs"]
 mod native_dependency_inherited_stable_property;
 #[path = "native_dependency_initializer_captures.rs"]
