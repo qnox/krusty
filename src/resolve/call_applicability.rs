@@ -471,6 +471,13 @@ pub(super) fn score_with_declaration(
                     note_reference_result(argument, expected);
                     Some(2)
                 }
+                // A reference the SAM method's shape cannot take rules the candidate out, as a
+                // function-typed parameter does.
+                Expr::CallableRef { .. }
+                    if !checker.sam_method_takes_reference(scope, argument, expected) =>
+                {
+                    None
+                }
                 _ => {
                     if checker.sam_discards_reference_result(scope, expected, argument) {
                         discards_reference_result.set(true);

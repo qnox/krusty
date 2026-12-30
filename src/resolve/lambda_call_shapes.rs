@@ -896,7 +896,7 @@ impl Checker<'_> {
     /// reference the selected overload resolves. Any other argument, or a shape that still mentions
     /// a currently unbound callee formal, constrains nothing here. That fact is read from the
     /// declared shape before substitution can erase the formal to its upper bound.
-    fn postponed_callable_reference_fits(
+    pub(super) fn postponed_callable_reference_fits(
         &self,
         scope: &CheckerScope<'_>,
         argument: ExprId,
