@@ -161,6 +161,10 @@ pub struct Options {
     /// `-jvm-default <mode>` (or legacy `-Xjvm-default <mode>`): how an interface's members with
     /// bodies are realized on the JVM.
     pub jvm_default: JvmDefaultMode,
+    /// A `-jvm-default` / `-Xjvm-default` argument chose [`Self::jvm_default`], rather than
+    /// kotlinc's own default leaving it. An explicit mode decides whether the frontend sees the
+    /// JVM-default language feature, as it does in kotlinc.
+    pub jvm_default_explicit: bool,
     /// `-java-parameters`: write a `MethodParameters` attribute naming each declared parameter, so a
     /// reflection-driven framework can read the names without a debug table.
     pub java_parameters: bool,
@@ -296,6 +300,7 @@ impl Default for Options {
             kotlinc_compatible: false,
             metadata_version: None,
             jvm_default: JvmDefaultMode::default(),
+            jvm_default_explicit: false,
             java_parameters: false,
             lambda_modes: LambdaModes::default(),
             no_param_assertions: false,
@@ -840,6 +845,12 @@ impl Options {
         }
         for marker in &self.opt_in {
             settings.features.opt_in(marker);
+        }
+        if self.jvm_default_explicit {
+            settings.features.set(
+                "JvmDefaultEnableByDefault",
+                self.jvm_default != JvmDefaultMode::Disable,
+            );
         }
         settings.features = settings.features.with_fixes(self.quirk_fixes);
         self.language_settings = settings;
@@ -1453,6 +1464,31 @@ mod tests {
             let opts = parse_args(&[&format!("-Xbackend-threads={value}"), "x.kt"]);
             assert_eq!(opts.errors, [error], "-Xbackend-threads={value}");
             assert_eq!(opts.worker_threads, None);
+        }
+    }
+
+    /// An explicit `-jvm-default` mode decides whether the frontend sees JVM default methods as on,
+    /// which is what lets a Kotlin interface call a Java default member through `super` when
+    /// `AllowSuperCallToJavaInterface` is off; with no mode, the language version's own switch stays.
+    #[test]
+    fn an_explicit_jvm_default_mode_sets_the_jvm_default_language_feature() {
+        let feature = |args: &[&str]| {
+            parse_args(args)
+                .language_settings
+                .features
+                .has("JvmDefaultEnableByDefault")
+        };
+        let default = feature(&["x.kt"]);
+        assert!(default, "enabled by default on the newest language version");
+        for (flag, enabled) in [
+            ("-jvm-default=enable", true),
+            ("-jvm-default=no-compatibility", true),
+            ("-jvm-default=disable", false),
+            ("-Xjvm-default=all", true),
+            ("-Xjvm-default=all-compatibility", true),
+            ("-Xjvm-default=disable", false),
+        ] {
+            assert_eq!(feature(&[flag, "x.kt"]), enabled, "{flag}");
         }
     }
 

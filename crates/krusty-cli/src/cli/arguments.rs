@@ -28,7 +28,10 @@ fn apply_jvm_default(
     // continue with `Enable`, silently emitting a different interface shape than the invocation
     // requested. Every value kotlinc accepts is emitted, so there is no second rejection class.
     match parse_value(value) {
-        Some(mode) => opts.jvm_default = mode,
+        Some(mode) => {
+            opts.jvm_default = mode;
+            opts.jvm_default_explicit = true;
+        }
         None => opts
             .errors
             .push(format!("invalid value '{value}' for {flag}")),
