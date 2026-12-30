@@ -20,11 +20,7 @@ impl Checker<'_> {
         }
     }
 
-    /// The flow-narrowed type of a stable property READ (`a.b`, `a?.b`, `this.b`): when an
-    /// enclosing condition proved this exact access path non-null or `is T`, the read sees the
-    /// narrowed type, and the lowerer emits the `checkcast`/unbox from its generic per-expression
-    /// coercion (`info.ty(e)` against the property's physical type). Re-validated against the
-    /// CURRENT scope state — a changed binding or an unstable step drops the narrowing.
+    /// Report what an `infix` modifier requires of its function.
     pub(super) fn check_infix_declaration(&mut self, function: &FunDecl, member: bool) {
         for diagnostic in
             crate::declaration_validation::infix_declaration_diagnostics(function, member)

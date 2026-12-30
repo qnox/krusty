@@ -40,7 +40,12 @@ impl Checker<'_> {
         let stable_declaration = stable_declaration.or_else(|| {
             source_member.and_then(|source| self.active_source_member_declaration(source))
         });
-        let private_inline = self.enter_private_inline_body(f, stable_declaration);
+        let private_inline = self.enter_private_inline_body(
+            stable_declaration,
+            private_inline_exposure::InlinedBody::Function,
+            f.is_inline() && f.visibility == Visibility::Private,
+            f.span,
+        );
         let selected_default_container =
             self.selected_signature_default_container(stable_declaration);
         let demanded_local_method = self.signature_defaults_only
@@ -640,7 +645,12 @@ impl Checker<'_> {
             self.active_declarations
                 .and_then(|active| active.file_declaration(self.file, source))
         });
-        let private_inline = self.enter_private_inline_body(f, stable_declaration);
+        let private_inline = self.enter_private_inline_body(
+            stable_declaration,
+            private_inline_exposure::InlinedBody::Function,
+            f.is_inline() && f.visibility == Visibility::Private,
+            f.span,
+        );
         let deferred_local_header = self.has_deferred_local_header(stable_declaration);
         let finalized_local_header =
             stable_declaration

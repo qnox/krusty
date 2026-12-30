@@ -4,9 +4,10 @@
 //! applications written for that use-site (`@get:OptIn(M::class)`) and the accessor's own
 //! (`@OptIn(M::class) get()`), nested in the property's declaration policies.
 
-use crate::ast::{ExprId, FunBody, PropAccessor, PropDecl};
+use crate::ast::{ExprId, FunBody, PropAccessor, PropDecl, Visibility};
 use crate::types::{PropertyAnnotationSite, Ty};
 
+use super::private_inline_exposure::InlinedBody;
 use super::scope::PathRoot;
 use super::{Checker, CheckerScope, ExprLowering, NarrowPath, ScopeKind};
 
@@ -34,6 +35,12 @@ impl Checker<'_> {
         let policy_depth =
             self.push_accessor_policies(scope, property, PropertyAnnotationSite::Getter);
         let inline_frame = self.enter_inline_getter(scope, property);
+        let private_inline = self.enter_private_inline_body(
+            result.declaration,
+            InlinedBody::Getter,
+            property.getter_inline && property.visibility == Visibility::Private,
+            property.span,
+        );
         self.with_ret_field(
             result.ty,
             result.field,
@@ -65,6 +72,7 @@ impl Checker<'_> {
                 FunBody::None => {}
             },
         );
+        self.leave_private_inline_body(private_inline);
         self.leave_inline_body(inline_frame);
         self.active_lexical_policies.truncate(policy_depth);
     }

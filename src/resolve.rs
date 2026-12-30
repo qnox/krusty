@@ -27217,7 +27217,7 @@ impl<'a> Checker<'a> {
         }
         self.expr_types[e.0 as usize] = t;
         self.note_open_postponed_type(e, t);
-        self.note_private_inline_use(&[t]);
+        self.note_private_inline_use(self.span(e), &[t]);
         t
     }
     fn span(&self, e: ExprId) -> Span {
@@ -29289,7 +29289,7 @@ impl<'a> Checker<'a> {
         // Nullability on the written use is part of the intermediate type kotlinc quotes. The
         // conflict spans belong to this application; nested alias arguments already reported theirs.
         self.report_alias_projection_conflicts(&conflicts, resolved);
-        self.note_private_inline_use(&[resolved]);
+        self.note_private_inline_use(r.span, &[resolved]);
         resolved
     }
 
