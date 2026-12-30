@@ -175,7 +175,11 @@ impl Emitter<'_> {
         stmts: &[u32],
         value: u32,
     ) -> Option<CopiedFrameResult> {
-        if !self.opens_spliced_lambda_frame(stmts) {
+        // A callable reference's adapter returns the substitution itself, so the conversion is
+        // part of its body and runs before the frame's locals end.
+        if !self.opens_spliced_lambda_frame(stmts)
+            || crate::reference_frames::expands_adapter(self.ir, stmts)
+        {
             return None;
         }
         let IrExpr::TypeOp {
