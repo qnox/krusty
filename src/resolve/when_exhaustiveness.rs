@@ -524,9 +524,14 @@ impl Checker<'_> {
         }
     }
 
-    /// An actual can add sealed descendants that the common fragment cannot know about.
+    /// An actual can add sealed descendants that the common fragment cannot know about. A type
+    /// parameter is not itself such a subject, whatever bounds it: kotlinc treats its `when` as any
+    /// other non-exhaustive one.
     fn is_expect_sealed_subject(&self, ty: Ty) -> bool {
         use crate::fir::DeclarationFlags;
+        if ty.through_upper_bounds() != ty {
+            return false;
+        }
         let Some(index) = self.resolved_index else {
             return false;
         };
@@ -567,8 +572,11 @@ impl Checker<'_> {
         arms: &[WhenArm],
     ) -> Option<Vec<String>> {
         // A subject of a type parameter has the branches its upper bound has; only a type check
-        // is read against the parameter itself.
-        let bounded = subject_ty.map(Ty::through_upper_bounds);
+        // is read against the parameter itself. An `expect sealed` bound lends it none: the
+        // actual may add subclasses the common fragment cannot name.
+        let bounded = subject_ty
+            .map(Ty::through_upper_bounds)
+            .filter(|&bound| subject_ty == Some(bound) || !self.is_expect_sealed_subject(bound));
         self.when_type_check_missing_branches(subject_ty, arms)
             .or_else(|| self.when_sealed_missing_branches(scope, subject_expression, bounded, arms))
             .or_else(|| self.when_enum_missing_branches(scope, subject_expression, bounded, arms))

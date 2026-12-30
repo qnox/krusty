@@ -1948,6 +1948,16 @@ fun statement(token: Token) {
         is Common -> Unit
     }
 }
+
+fun <T : Token> bounded(token: T): String = when (token) {
+    is Common -> "OK"
+}
+
+fun <T : Token> boundedStatement(token: T) {
+    when (token) {
+        is Common -> Unit
+    }
+}
 "#
     );
     let platform = r#"actual typealias Token = PlatformToken
@@ -1967,11 +1977,22 @@ fun accepted(token: Token): String = when (token) {
         ]);
         args
     };
-    let expected = [(4, 40), (9, 5)].map(|(line, column)| common::CompilerError {
+    // A parameter bounded by the `expect sealed` class is not exhaustive either, but kotlinc does
+    // not name the expectation there.
+    let plain = "[NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch";
+    let on_expect = format!(
+        "{plain} ('when' with expect sealed subject cannot be exhaustive without else branch)."
+    );
+    let expected = [
+        (4, 40, on_expect.clone()),
+        (9, 5, on_expect),
+        (14, 45, format!("{plain}.")),
+    ]
+    .map(|(line, column, message)| common::CompilerError {
         file: "First.kt".to_string(),
         line,
         column,
-        message: "[NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).".to_string(),
+        message,
     });
     assert_classifier_diagnostics(compile_sources(&common, platform, arguments), &expected);
     assert_classifier_diagnostics(compile_sources(declarations, platform, arguments), &[]);
