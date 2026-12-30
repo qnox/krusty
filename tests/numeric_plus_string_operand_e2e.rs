@@ -51,6 +51,7 @@ fn a_numeric_receiver_has_no_plus_for_a_string_operand() {
 
 #[test]
 fn string_receivers_and_char_plus_string_still_concatenate() {
-    let source = include_str!("box_regressions/PlusConcatenatesOnlyThroughStringAndCharReceivers.kt");
+    let source =
+        include_str!("box_regressions/PlusConcatenatesOnlyThroughStringAndCharReceivers.kt");
     assert_eq!(common::expect_box_run_with_stdlib(source, "Main"), "OK");
 }
