@@ -14,6 +14,7 @@
 //!   KRUSTY_PLUGIN_CORPUS_DIR   root holding `<plugin>/<kotlin version>/` checkouts
 //!                              (default `target/cache/plugin-corpus`; `just plugin-corpus <plugin>`)
 //!   KRUSTY_PLUGIN_CORPUS_REPORT=1    print why each case that does not pass fails
+//!   KRUSTY_PLUGIN_CORPUS_FAILURES=<dir>  save each plugin's non-passing cases and reasons
 //!   KRUSTY_PLUGIN_CORPUS_SUMMARY=<file>  write each corpus's counts there, for the metrics page
 //!   KRUSTY_BLESS_BOX_EXPECTATIONS=1  rewrite the plugin's inventories (full local run only)
 
@@ -413,12 +414,16 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         );
         return (Some(summary), Ok(()));
     }
-    for line in not_passing_report(
-        &corpus.plugin,
-        &reasons,
-        std::env::var_os("KRUSTY_PLUGIN_CORPUS_REPORT").is_some(),
-    ) {
-        eprintln!("{line}");
+    let print = std::env::var_os("KRUSTY_PLUGIN_CORPUS_REPORT").is_some();
+    let directory = std::env::var_os("KRUSTY_PLUGIN_CORPUS_FAILURES");
+    let lines = not_passing_report(&corpus.plugin, &reasons, print || directory.is_some());
+    if let Some(directory) = directory {
+        write_failure_report(&PathBuf::from(directory), &corpus.plugin, &lines);
+    }
+    if print {
+        for line in lines {
+            eprintln!("{line}");
+        }
     }
     let root = boxes_dir(corpus);
     let included = box_ratchet::load_path(
@@ -496,7 +501,33 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
     (Some(summary), Ok(()))
 }
 
-/// Every compiler plugin's box corpus matches its committed inventories.
+fn write_failure_report(directory: &Path, plugin: &str, lines: &[String]) {
+    std::fs::create_dir_all(directory)
+        .unwrap_or_else(|error| panic!("cannot create {directory:?}: {error}"));
+    let path = directory.join(format!("{plugin}.txt"));
+    std::fs::write(&path, lines.join("\n"))
+        .unwrap_or_else(|error| panic!("cannot write the corpus failures {path:?}: {error}"));
+}
+
+#[test]
+fn failure_reports_keep_plugins_separate_and_clear_old_failures() {
+    let dir = common::scratch_dir()
+        .expect("a scratch directory")
+        .join("reports");
+    let lines = [
+        "a.kt: first difference\nexpected bytes".to_string(),
+        "b.kt: declined".to_string(),
+    ];
+    write_failure_report(&dir, "demo", &lines);
+    write_failure_report(&dir, "other", &lines);
+    write_failure_report(&dir, "other", &[]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("demo.txt")).unwrap(),
+        "a.kt: first difference\nexpected bytes\nb.kt: declined"
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("other.txt")).unwrap(), "");
+}
+
 /// The lines `KRUSTY_PLUGIN_CORPUS_REPORT` prints: one per case that does not pass, with its reason;
 /// nothing unless the report is enabled.
 fn not_passing_report(plugin: &str, reasons: &BTreeMap<&str, &str>, enabled: bool) -> Vec<String> {
@@ -525,6 +556,7 @@ fn the_report_names_each_non_passing_case_with_its_reason_only_when_enabled() {
     );
 }
 
+/// Every compiler plugin's box corpus matches its committed inventories.
 #[test]
 fn plugin_box_corpora_match_their_inventories() {
     let runnable: Vec<&PluginCorpus> = plugin_corpus::all()

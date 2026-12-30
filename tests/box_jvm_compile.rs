@@ -12,7 +12,7 @@ use krusty::diag::{DiagSink, DiagnosticKind, DiagnosticName, Severity, Span};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::parse_class;
 
-use krusty::conformance::split_modules;
+use krusty::conformance::source_modules;
 
 use super::box_byte_score;
 use super::box_plugin_host;
@@ -975,7 +975,7 @@ pub(super) fn compile_module_test(
     progress: &dyn Fn(&str),
 ) -> Compiled<CompiledClasses> {
     static UID: AtomicU64 = AtomicU64::new(0);
-    let mut modules = split_modules(src).ok_or_else(|| harness("unsupported // MODULE: shape"))?;
+    let mut modules = source_modules(src).ok_or_else(|| harness("unsupported // MODULE: shape"))?;
     // kotlinc's `// WITH_COROUTINES` helpers live in an implicit `support` module every module sees.
     if krusty::conformance::directive(src, "WITH_COROUTINES") {
         krusty::conformance::inject_coroutine_support(&mut modules, src, COROUTINE_HELPERS)
@@ -1167,6 +1167,24 @@ pub(super) fn compile_box_case(
         compile_source(src, stem, cp_jars, jdk_modules, progress)
             .map(CompiledClasses::single_module)
     }
+}
+
+#[test]
+fn one_named_module_keeps_its_identity_for_class_comparison() {
+    let source = "// MODULE: sample\n// FILE: Entry.kt\nfun answer() = 42\n";
+    let compiled = compile_box_case(source, "case", &[], None, &|_| {}).expect("one named module");
+    assert_eq!(
+        compiled.module_ranges,
+        [("sample".to_string(), 0..compiled.flat.len())]
+    );
+    assert_eq!(
+        compiled
+            .flat
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["EntryKt"]
+    );
 }
 
 #[test]

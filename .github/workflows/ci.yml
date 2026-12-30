@@ -1756,6 +1756,7 @@ jobs:
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE: "1"
           # Each plugin corpus's counts, for the metrics page's plugin table.
+          KRUSTY_PLUGIN_CORPUS_FAILURES: ${{ github.workspace }}/plugin-failures
           KRUSTY_PLUGIN_CORPUS_SUMMARY: ${{ github.workspace }}/plugins.txt
         run: just conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
       - name: upload plugin corpus results
@@ -1765,6 +1766,13 @@ jobs:
           name: plugin-pct-${{ matrix.version }}
           path: plugins.txt
           # A passing corpora step must have written it; a failed one may have stopped first.
+          if-no-files-found: ${{ steps.non_box.outcome == 'success' && 'error' || 'ignore' }}
+      - name: upload plugin corpus failure reasons
+        if: always() && matrix.target == 'jvm'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-failures-${{ matrix.version }}
+          path: plugin-failures/*.txt
           if-no-files-found: ${{ steps.non_box.outcome == 'success' && 'error' || 'ignore' }}
       # kotlinc's diagnostics test data, scored by false accepts against
       # tests/diagnostics_false_accepts and by reported diagnostics against
