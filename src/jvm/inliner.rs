@@ -270,7 +270,9 @@ fn preprocess_lambda_before_inline(
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
     let mut node = editable.finish();
-    temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
+    // kotlinc leaves a lambda body that carries suspension markers as it is: only a called
+    // function's own body forwards the copies its inlined calls made.
+    temporaries::eliminate_lambda_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)
 }
 
