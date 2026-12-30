@@ -188,7 +188,8 @@ impl Checker<'_> {
         let declared = if proof.is_nullable() {
             declared
         } else {
-            declared.non_null()
+            // A type parameter with a nullable bound has no `?` to strip: it stays as `T & Any`.
+            declared.definitely_non_null()
         };
         let context = crate::assignable::TyCtx::new();
         let comparable = crate::assignable::is_subtype(&context, self, declared, proof)
