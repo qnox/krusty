@@ -107,6 +107,10 @@ pub struct ResolvedInheritedDefault {
     pub annotation_origin: Option<InheritedDefaultAnnotationOrigin>,
     /// The interface that declares the selected member.
     pub declaring_interface: TypeName,
+    /// The first declared direct superinterface of the classifier whose hierarchy carries this
+    /// override slot, or `None` when the superclass's member scope already carries it. Forwarder
+    /// ordering uses this supertype position while dispatch continues to name `dispatch_interface`.
+    pub first_superinterface: Option<TypeName>,
     /// The first declared direct superinterface of the classifier through which the member is
     /// inherited (the declaring interface itself when the classifier lists it).
     pub dispatch_interface: TypeName,

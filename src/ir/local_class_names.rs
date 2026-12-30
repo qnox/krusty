@@ -1695,6 +1695,9 @@ impl super::IrFile {
         for defaults in self.inherited_defaults.values_mut() {
             for default in defaults {
                 name(&mut default.declaring_interface, names);
+                if let Some(first) = &mut default.first_superinterface {
+                    name(first, names);
+                }
                 name(&mut default.dispatch_interface, names);
                 tys(&mut default.parameters, names);
                 default.result = ty(default.result, names);

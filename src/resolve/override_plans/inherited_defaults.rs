@@ -113,18 +113,53 @@ pub(super) fn inherited_defaults(
             )
         })
         .collect::<Vec<_>>();
-    // kotlinc builds a class's fake overrides from its superclass's member scope first, then from
-    // the interfaces' own members: a default the superclass's scope already carries a slot for
-    // precedes one only an interface contributes.
-    let superclass_slots = plan
-        .superclass_interfaces
-        .iter()
-        .flat_map(|&inherited| {
-            let inherited = actualized(source, inherited);
-            interface_surface(index, source, inherited, applied(inherited))
-        })
-        .map(|member| member.slot)
-        .collect::<Vec<_>>();
+    // Record every override slot's first position in kotlinc's fake-override walk: superclass
+    // member scope first (`supertype_rank = 0`, `first_superinterface = None`), then each declared
+    // direct superinterface's hierarchy in supertype order (`supertype_rank = index + 1`). When a
+    // later supertype overrides a member body, its forwarder still belongs at the first supertype
+    // that carried the slot.
+    struct SlotPosition {
+        supertype_rank: usize,
+        first_superinterface: Option<TypeName>,
+        member_ordinal: usize,
+        slot: Slot,
+    }
+    let mut slot_positions: Vec<SlotPosition> = Vec::new();
+    for &inherited in plan.superclass_interfaces {
+        let inherited = actualized(source, inherited);
+        for member in interface_surface(index, source, inherited, applied(inherited)) {
+            if !slot_positions
+                .iter()
+                .any(|entry| entry.slot.same_slot(source, &member.slot))
+            {
+                let member_ordinal = slot_positions.len();
+                slot_positions.push(SlotPosition {
+                    supertype_rank: 0,
+                    first_superinterface: None,
+                    member_ordinal,
+                    slot: member.slot,
+                });
+            }
+        }
+    }
+    for (direct_index, &direct_interface) in direct.iter().enumerate() {
+        for ancestor in sorted_closure(source, &[direct_interface]) {
+            for member in interface_surface(index, source, ancestor, applied(ancestor)) {
+                if !slot_positions
+                    .iter()
+                    .any(|entry| entry.slot.same_slot(source, &member.slot))
+                {
+                    let member_ordinal = slot_positions.len();
+                    slot_positions.push(SlotPosition {
+                        supertype_rank: direct_index + 1,
+                        first_superinterface: Some(direct_interface),
+                        member_ordinal,
+                        slot: member.slot,
+                    });
+                }
+            }
+        }
+    }
     let mut defaults = Vec::new();
     for interface in closure {
         let receiver = applied(interface);
@@ -174,9 +209,19 @@ pub(super) fn inherited_defaults(
                 selected.push(slot);
                 continue;
             }
-            let in_superclass_scope = superclass_slots
+            let (supertype_rank, first_superinterface, member_ordinal) = slot_positions
                 .iter()
-                .any(|inherited| inherited.same_slot(source, &slot));
+                .find(|entry| entry.slot.same_slot(source, &slot))
+                .map(|entry| {
+                    (
+                        entry.supertype_rank,
+                        entry.first_superinterface,
+                        entry.member_ordinal,
+                    )
+                })
+                .expect(
+                    "a selected interface slot appears in superclass or superinterface closure",
+                );
             let annotation_origins = accessors
                 .iter()
                 .map(|accessor| {
@@ -212,13 +257,14 @@ pub(super) fn inherited_defaults(
                     applied_result,
                 );
                 defaults.push((
-                    !in_superclass_scope,
+                    (supertype_rank, member_ordinal),
                     ResolvedInheritedDefault {
                         name: accessor.name,
                         function: accessor.function,
                         accessor: accessor.target,
                         annotation_origin,
                         declaring_interface: interface,
+                        first_superinterface,
                         dispatch_interface,
                         parameters: accessor.parameters,
                         parameter_identities: accessor.parameter_identities,
@@ -234,8 +280,7 @@ pub(super) fn inherited_defaults(
             }
         }
     }
-    // The sort is stable: each group keeps its closure order.
-    defaults.sort_by_key(|(after_superclass_scope, _)| *after_superclass_scope);
+    defaults.sort_by_key(|(order, _)| *order);
     defaults.into_iter().map(|(_, default)| default).collect()
 }
 

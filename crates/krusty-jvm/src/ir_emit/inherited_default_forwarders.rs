@@ -26,8 +26,9 @@ enum ForwarderDispatch {
 /// One inherited interface member the class realizes with a forwarder, with the parameter
 /// identities its declaration publishes.
 struct InheritedForwarder {
-    /// The direct superinterface of the class the member is inherited through.
-    dispatch_interface: TypeName,
+    /// The first declared direct superinterface whose hierarchy carries this override slot, or
+    /// `None` when the superclass's member scope already carries it.
+    first_superinterface: Option<TypeName>,
     /// The kotlinc profile the compilation reproduces.
     /// The interface the forwarder's target belongs to: the holder's interface, or the direct
     /// superinterface an `invokespecial` names.
@@ -165,9 +166,10 @@ pub(super) fn emit_default_impls_forwarders(
     emit_default_impls_forwarders_matching(ir, c, cw, env, |_| true);
 }
 
-/// The position of the direct superinterface `dispatch_interface` among the class's supertypes,
-/// which orders its forwarders against interface-delegation members: kotlinc writes both as the
-/// fake overrides of one supertype, in supertype order. An interface the class does not list
+/// The position of the first declared direct superinterface whose hierarchy carries each
+/// forwarder (`None` for superclass-scope defaults sorts at `0`, listed direct superinterfaces at
+/// `index + 1`), which orders forwarders against interface-delegation members: kotlinc writes both
+/// as the fake overrides of one supertype, in supertype order. An interface the class does not list
 /// directly sorts last.
 pub(super) fn forwarder_supertype_positions(
     ir: &IrFile,
@@ -177,11 +179,12 @@ pub(super) fn forwarder_supertype_positions(
     let supertypes: Vec<TypeName> = c.interfaces.iter().collect();
     forwarders(ir, c, env)
         .iter()
-        .map(|forwarder| {
-            supertypes
+        .map(|forwarder| match forwarder.first_superinterface {
+            None => 0,
+            Some(interface) => supertypes
                 .iter()
-                .position(|&interface| interface == forwarder.dispatch_interface)
-                .unwrap_or(usize::MAX)
+                .position(|&supertype| supertype == interface)
+                .map_or(usize::MAX, |index| index + 1),
         })
         .collect()
 }
@@ -437,7 +440,7 @@ fn forwarder(
         0
     };
     Some(InheritedForwarder {
-        dispatch_interface,
+        first_superinterface: default.first_superinterface,
         target_interface,
         property_name: match &default.name {
             krusty::fir::InheritedMemberName::Function(_) => None,

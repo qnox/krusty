@@ -170,6 +170,7 @@ fn an_interface_reached_through_the_superclass_publishes_no_inherited_default() 
                 function.expect("function target")
             )),
             declaring_interface: direct,
+            first_superinterface: Some(direct),
             dispatch_interface: direct,
             parameters: Box::new([]),
             parameter_identities: Box::new([]),
@@ -209,6 +210,7 @@ fn the_nearest_declaration_of_a_slot_wins_and_names_its_direct_superinterface() 
                 function.expect("function target")
             )),
             declaring_interface: left,
+            first_superinterface: Some(left),
             dispatch_interface: left,
             parameters: Box::new([]),
             parameter_identities: Box::new([]),
@@ -373,6 +375,57 @@ class PrivateOnly : PrivateDecoy(), C
             default.annotation_origin, body.annotation_origin,
             "private superclass decoys do not supply inherited metadata"
         );
+    }
+}
+
+#[test]
+fn overridden_default_keeps_first_superinterface_position() {
+    let [defaults_f, defaults_i] = published_inherited_defaults(
+        r#"package sample
+interface V {
+    fun u(): Any
+    fun t(): String = "t"
+    fun n(): Int = 1
+}
+interface S {
+    fun r(): Int
+    val q: String
+}
+interface V2 : V {
+    override fun t() = "2"
+    fun z() = 1
+}
+class F(val c: S) : V, S by c, V2 {
+    override fun u(): Any = 1
+}
+class I(val c: S) : V, V2, S by c {
+    override fun u(): Any = 1
+}
+"#,
+        "OverriddenDefaultPosition",
+        &["F", "I"],
+    )
+    .try_into()
+    .expect("two classifiers");
+    let v = crate::types::type_name("sample/V");
+    let v2 = crate::types::type_name("sample/V2");
+    for defaults in [&defaults_f, &defaults_i] {
+        assert_eq!(
+            defaults
+                .iter()
+                .map(|default| &default.name)
+                .collect::<Vec<_>>(),
+            [
+                &InheritedMemberName::Function("t".into()),
+                &InheritedMemberName::Function("n".into()),
+                &InheritedMemberName::Function("z".into()),
+            ]
+        );
+        assert_eq!(defaults[0].first_superinterface, Some(v));
+        assert_eq!(defaults[0].dispatch_interface, v2);
+        assert_eq!(defaults[0].declaring_interface, v2);
+        assert_eq!(defaults[1].first_superinterface, Some(v));
+        assert_eq!(defaults[2].first_superinterface, Some(v2));
     }
 }
 

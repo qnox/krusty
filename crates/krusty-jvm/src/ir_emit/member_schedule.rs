@@ -884,6 +884,16 @@ pub(super) struct ForwarderSchedule {
     tail_position: Option<usize>,
 }
 
+pub(super) fn emit_declared<'a>(
+    context: (&'a IrFile, &'a IrClass, &EmitEnv<'_>),
+    members: Vec<SourceOrderedMember<'a>>,
+    cw: &mut super::ClassWriter,
+    emit_member: impl FnMut(SourceOrderedMember<'a>, &mut super::ClassWriter),
+) {
+    let (ir, class, env) = context;
+    ForwarderSchedule::new(ir, class, env).emit_members(context, members, cw, emit_member);
+}
+
 impl ForwarderSchedule {
     pub(super) fn new(ir: &IrFile, class: &IrClass, env: &EmitEnv<'_>) -> Self {
         let positions =
@@ -907,7 +917,7 @@ impl ForwarderSchedule {
             self.supertypes
                 .iter()
                 .position(|&interface| interface == origin.interface)
-                .unwrap_or(usize::MAX),
+                .map_or(usize::MAX, |index| index + 1),
         )
     }
 
