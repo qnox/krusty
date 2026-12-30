@@ -646,6 +646,7 @@ void kt_list_iterator_add(KRef iterator, KRef element);
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`
    answers a reference because an interface-typed receiver has its element type erased. */
 KRef kt_iterable_iterator(KRef iterable);
+KRef kt_iterable_iterator_in_frame(void *frame, KRef iterable);
 kt_boolean kt_iterator_has_next(KRef iterator);
 KRef kt_iterator_next(KRef iterator);
 
@@ -959,6 +960,10 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
                              kt_int size);
 
+/* Kotlin/Native's `Kotlin_String_replace`: `self` with every UTF-16 unit equal to `old_char`
+   replaced by `new_char`; a string holding none comes back as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -980,6 +985,8 @@ enum {
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
     /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
+    /* `Quirk::ArrayListAddAllAsksItsArgumentsSize`. */
+    KT_LIBRARY_ADD_ALL_ASKS_ITS_ARGUMENTS_SIZE = 32,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1469,6 +1476,8 @@ kt_double kt_abs_double(kt_double value);
    does not link: `krusty_math_*.c` carries them under the entry names the standard library binds
    them to with `@GCUnsafeCall`. Each takes and answers its own width. */
 kt_double Kotlin_math_exp(kt_double x);
+kt_double Kotlin_math_ln(kt_double x);
+kt_float Kotlin_math_lnf(kt_float x);
 kt_float Kotlin_math_expf(kt_float x);
 kt_double Kotlin_math_Double_pow(kt_double x, kt_double y);
 kt_float Kotlin_math_Float_pow(kt_float x, kt_float y);
@@ -1523,6 +1532,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
 KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
+kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */

@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -76,6 +76,10 @@ attribution-tests:
 # Clippy findings: a finding in an unchanged member is reported again, a dependency is not re-linted.
 clippy-findings-tests:
     bash scripts/test-clippy-findings.sh
+
+# The smoke check's up-front checks, against disposable clones and stand-in tools.
+smoke-preflight-tests:
+    bash scripts/test-smoke-preflight.sh
 
 # The smoke check's lane selection, against a disposable repository with deleted and renamed paths.
 smoke-selection-tests:
@@ -114,6 +118,10 @@ memory-workers-tests:
 rustc-without-pipelining-tests:
     bash scripts/test-rustc-without-pipelining.sh
 
+# The wrapper that holds a compile back until its memory fits, with stand-in compilers.
+rustc-memory-admission-tests:
+    bash scripts/test-rustc-memory-admission.sh
+
 # A test binary's CI log: progress while it runs, every failure in full, no passing-test lines.
 quiet-test-binary-tests:
     bash scripts/test-quiet-test-binary.sh
@@ -140,15 +148,16 @@ test-lsp:
 
 # rustfmt must be clean (the repo is fully formatted; `just fmt` fixes any drift). The e2e target
 # declares its `tests/*_e2e.rs` modules through a macro, which `cargo fmt` does not follow, so those
-# files are passed to rustfmt directly.
+# files are passed to rustfmt directly. So are the modules the Native conformance test declares
+# from tests/kotlin_box_native_conformance/ the same way.
 fmt-check:
     cargo fmt --all --check
-    rustfmt --edition 2021 --check tests/*_e2e.rs
+    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Apply rustfmt across the workspace.
 fmt:
     cargo fmt --all
-    rustfmt --edition 2021 tests/*_e2e.rs
+    rustfmt --edition 2021 tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Emit current clippy findings as a stable, line-number-independent fingerprint set:
 #   <count><TAB><file><TAB><message>   (one per file+message, so a new occurrence bumps the count)

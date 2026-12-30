@@ -7,10 +7,10 @@
 //! chooses that representation for the delegated references checked common IR records; the
 //! emitter declares and fills the arrays it publishes.
 
-use krusty::fx_hash::HashMap;
+use krusty::fx_hash::{HashMap, HashSet};
 
-use krusty::fir::{LocalDelegatedPropertyId, PropertyId};
-use krusty::ir::{Callee, ExprId, IrConst, IrExpr, IrFile, IrIntrinsic};
+use krusty::fir::{FirPropertyReferenceTarget, LocalDelegatedPropertyId, PropertyId};
+use krusty::ir::{Callee, ExprId, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIntrinsic};
 use krusty::jvm::inline::MethodBodies;
 use krusty::jvm::method_node::MethodNode;
 use krusty::types::{Ty, TypeName};
@@ -89,6 +89,42 @@ fn generated_field_name(ir: &IrFile, owner: TypeName) -> String {
         .map(|suffix| format!("{FIELD}${suffix}"))
         .find(|candidate| !occupied.contains(&candidate.as_str()))
         .expect("an unused delegated-property array suffix always exists")
+}
+
+/// The delegated references a compiler plugin copied after [`super::realize`] collected
+/// `operands`, such as a delegate's `provideDelegate` call in a generated constructor. Each reads
+/// the slot of the property it names.
+fn copied_operands(ir: &IrFile, operands: &[DelegatedOperand]) -> Vec<DelegatedOperand> {
+    let collected: HashSet<ExprId> = operands.iter().map(|operand| operand.operand).collect();
+    (0..ir.exprs.len() as ExprId)
+        .filter(|raw| !collected.contains(raw))
+        .filter_map(|raw| {
+            let property = match ir.expr(raw) {
+                IrExpr::LocalPropertyReference(reference) => {
+                    DelegatedProperty::Local(reference.declaration)
+                }
+                IrExpr::Checked(operation) => match &**operation {
+                    IrCheckedOperation::PropertyReference {
+                        target: FirPropertyReferenceTarget::Module(target),
+                        delegated: true,
+                        ..
+                    } => DelegatedProperty::Declared(*target),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let original = operands
+                .iter()
+                .find(|operand| operand.property == property)?;
+            Some(DelegatedOperand {
+                operand: raw,
+                owner: original.owner,
+                property,
+                source_order: original.source_order,
+                element: original.element.clone(),
+            })
+        })
+        .collect()
 }
 
 /// One delegated reference operand awaiting its slot.
@@ -256,10 +292,12 @@ fn dependency_unread_arguments(
 /// Give every property one slot in its owner's array, in declaration order, and rewrite each
 /// operand to read it. An operand [`elide_unread`] replaced with `null` takes no slot.
 pub(super) fn place(ir: &mut IrFile, operands: Vec<DelegatedOperand>) -> DelegatedPropertyArrays {
-    let operands: Vec<_> = operands
+    let mut operands: Vec<_> = operands
         .into_iter()
         .filter(|operand| ir.is_delegated_property_operand(operand.operand))
         .collect();
+    let copies = copied_operands(ir, &operands);
+    operands.extend(copies);
     // Owners in first-operand order, so the element expressions are allocated deterministically;
     // each property once, however many operands read it.
     let mut slots: Vec<(TypeName, Vec<&DelegatedOperand>)> = Vec::new();
