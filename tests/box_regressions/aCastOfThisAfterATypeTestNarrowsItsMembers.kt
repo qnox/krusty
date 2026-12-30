@@ -103,7 +103,35 @@ fun localUnrelatedCastAfterTest(value: Any): String {
     return ""
 }
 
+// A cast that names the argument of a contravariant type replaces the star projection the test left.
+interface Consumer<in T> { fun consume(value: T) }
+class Recorder : Consumer<Any?> {
+    var seen: Any? = null
+    override fun consume(value: Any?) { seen = value }
+}
+
+fun <E> consumeAfterTest(target: Any, value: E) {
+    if (target is Consumer<*>) {
+        @Suppress("UNCHECKED_CAST")
+        target as Consumer<E>
+        target.consume(value)
+    }
+}
+
+fun <E> Any.consumeThisAfterTest(value: E) {
+    if (this is Consumer<*>) {
+        @Suppress("UNCHECKED_CAST")
+        this as Consumer<E>
+        consume(value)
+    }
+}
+
 fun box(): String {
+    val recorder = Recorder()
+    consumeAfterTest(recorder, "a")
+    if (recorder.seen != "a") return "consumeAfterTest"
+    recorder.consumeThisAfterTest("b")
+    if (recorder.seen != "b") return "consumeThisAfterTest"
     if (Derived().nullThenIs() != 2) return "nullThenIs"
     if (Derived().isThenNullCheck() != 2) return "isThenNullCheck"
     val c = Cont<String>()

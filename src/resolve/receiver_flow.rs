@@ -541,7 +541,7 @@ impl Checker<'_> {
             }
         }
         scope.narrow_intersection(path.clone(), proof);
-        if !earlier.is_some_and(|earlier| self.receiver_is_assignable(earlier, proof)) {
+        if !earlier.is_some_and(|earlier| self.proof_covers(path.root.clone(), earlier, proof)) {
             self.apply_narrowing_unchecked(scope, path, proof);
         }
     }

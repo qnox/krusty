@@ -105,6 +105,14 @@ impl Checker<'_> {
         self.capture_projected_arguments(&site, ty)
     }
 
+    /// Whether a value of `root` proven `earlier` is a `proof` already. Its projected arguments
+    /// are captured first, as for any subtype check of a value: a contravariant classifier's
+    /// `Sink<*>` is no `Sink<E>`.
+    pub(super) fn proof_covers(&self, root: PathRoot, earlier: Ty, proof: Ty) -> bool {
+        let earlier = self.capture_projected_arguments(&CaptureSite::Stable(root), earlier);
+        crate::assignable::is_assignable(&crate::assignable::TyCtx::new(), self, earlier, proof)
+    }
+
     /// Capture every implicit receiver's projected arguments; see [`Self::capture_implicit_receiver`].
     pub(super) fn capture_implicit_receivers(&self, receivers: &mut [super::ImplicitReceiver]) {
         for receiver in receivers {
