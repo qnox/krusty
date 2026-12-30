@@ -27,8 +27,10 @@ mod classes;
 mod codegen;
 mod compiler_tool;
 mod dependency_references;
+mod included_archives;
 mod interface_calls;
 mod interop_libraries;
+mod interop_stubs;
 mod intrinsics;
 mod laid_out_classes;
 mod linker;
@@ -51,6 +53,7 @@ pub use compiler_tool::{
     NativeSource,
 };
 pub use interop_libraries::{signature_link, NativeKlibInputs, NativeKlibInputsOpenError};
+pub use interop_stubs::BitcodeStubs;
 pub use linker::{
     can_link, link_program, link_program_with_libraries, runtime_symbols, runtime_weak_symbols,
     Export, ExportKind, ImportLibrary, ProgramLinkError,
