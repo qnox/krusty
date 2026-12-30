@@ -20,6 +20,17 @@ public class RawReader implements Reader {
     }
 }
 
+// FILE: Listing.java
+public interface Listing<T> {
+    default java.util.List<T> all() {
+        return null;
+    }
+}
+
+// FILE: RawListing.java
+@SuppressWarnings("rawtypes")
+public class RawListing implements Listing {}
+
 // FILE: middle.kt
 open class Middle : RawReader()
 
@@ -30,8 +41,13 @@ class Leaf : Middle() {
     }
 }
 
+// The erased `List` an override has to refine accepts any list.
+class Words : RawListing() {
+    override fun all(): List<String> = listOf("OK")
+}
+
 fun box(): String {
     val leaf = Leaf()
     leaf.read(leaf.echo("OK"))
-    return leaf.seen as String
+    return if (Words().all()[0] == "OK") leaf.seen as String else "fail"
 }
