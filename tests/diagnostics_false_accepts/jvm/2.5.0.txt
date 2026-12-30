@@ -173,7 +173,6 @@ compiler/testData/diagnostics/tests/compilerRequiredAnnotationGetClassResolution
 compiler/testData/diagnostics/tests/constantEvaluator/constant/trim.kt
 compiler/testData/diagnostics/tests/contextParameters/ambiguityBetweenReceiverAndContext.kt
 compiler/testData/diagnostics/tests/contextParameters/contextLambda.kt
-compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/inFunctionalType.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/multipleContextsWithTheSameType.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/parameterModifiersOnContextParameter.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/parameterWithDefault.kt
@@ -854,7 +853,6 @@ compiler/testData/diagnostics/tests/strictEquals/enabled/declarationSiteChecks/p
 compiler/testData/diagnostics/tests/strictEquals/enabled/smartcasts/typeParameterInLhs_fail.kt
 compiler/testData/diagnostics/tests/subtyping/findClosestCorrespondingSupertype.kt
 compiler/testData/diagnostics/tests/subtyping/kt3159.kt
-compiler/testData/diagnostics/tests/subtyping/suspendExtFunctionTypeAsSuperType.kt
 compiler/testData/diagnostics/tests/supertypesForAnnotationClass.kt
 compiler/testData/diagnostics/tests/suppress/oneWarning/onBlockStatementSameLine.kt
 compiler/testData/diagnostics/tests/suppressExposedPropertyTypeInConstructor.kt

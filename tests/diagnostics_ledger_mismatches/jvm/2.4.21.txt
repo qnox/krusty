@@ -887,7 +887,6 @@ compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/conte
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/emptyContextName.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/emptyListOfContextParameters.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/funWithContextWithTypeParameter.kt
-compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/inFunctionalType.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/initializerInProperty.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/inlineForTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/multipleContextsWithTheSameType.kt
@@ -4742,7 +4741,6 @@ compiler/testData/diagnostics/tests/subtyping/kFunctionalCST.kt
 compiler/testData/diagnostics/tests/subtyping/kt3159.kt
 compiler/testData/diagnostics/tests/subtyping/localClasses.kt
 compiler/testData/diagnostics/tests/subtyping/nestedLocalClasses.kt
-compiler/testData/diagnostics/tests/subtyping/suspendExtFunctionTypeAsSuperType.kt
 compiler/testData/diagnostics/tests/subtyping/unresolvedSupertype.kt
 compiler/testData/diagnostics/tests/superCallsWithDefaultArguments.kt
 compiler/testData/diagnostics/tests/superQualifierTypeArgsInDelegatedConstructorCall.kt
