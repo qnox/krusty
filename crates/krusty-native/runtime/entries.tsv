@@ -143,6 +143,8 @@ kt_div_uint	yields
 kt_div_ulong	yields
 kt_end_on_uncaught_callback	yields
 kt_enum_entries_of	allocates
+kt_exit	yields
+kt_exit_process	yields
 kt_gc_add_global_root	locked
 kt_gc_allocate	allocates
 kt_gc_allocate_in_window	locked
@@ -340,6 +342,7 @@ kt_println_ubyte	yields
 kt_println_uint	yields
 kt_println_ulong	yields
 kt_println_ushort	yields
+kt_process_start	yields
 kt_program_arguments	yields
 kt_range_contains	yields
 kt_range_iterator	yields
