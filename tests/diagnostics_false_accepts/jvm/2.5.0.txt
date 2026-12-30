@@ -1,6 +1,6 @@
 # Kotlin 2.5.0 diagnostics test data (compiler/testData/diagnostics, relative to the
-# checkout) that kotlinc rejects and krusty compiles without an error. The list only shrinks.
 # Regenerate with KRUSTY_BLESS_DIAGNOSTICS_EXPECTATIONS=1 on a full local run.
+# checkout) that kotlinc rejects and krusty compiles without an error. The list only shrinks.
 compiler/testData/diagnostics/tests/AbstractAccessor.kt
 compiler/testData/diagnostics/tests/BacktickNames.kt
 compiler/testData/diagnostics/tests/BacktickNamesOld.kt
