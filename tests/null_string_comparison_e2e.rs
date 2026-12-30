@@ -13,5 +13,9 @@ fn a_string_built_over_null_is_compared_at_run_time() {
 #[test]
 fn the_comparison_is_byte_identical_to_kotlinc() {
     let source = include_str!("box_regressions/StringBuiltOverNullIsNoOperandOfAComparison.kt");
-    common::assert_classes_identical_to_kotlinc("NullStringComparison", source, &["NullStringComparisonKt"]);
+    common::assert_classes_identical_to_kotlinc(
+        "NullStringComparison",
+        source,
+        &["NullStringComparisonKt"],
+    );
 }
