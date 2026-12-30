@@ -2,9 +2,7 @@
 //! without one. The plugins record where the fields they rewrite are, so they see the final layout.
 
 use super::common;
-use super::compiler_plugin_fixture::{
-    assert_same_classes_and_box, plugin_switches, PluginFixture,
-};
+use super::compiler_plugin_fixture::{assert_same_classes_and_box, plugin_switches, PluginFixture};
 
 /// A capture read only during initialization: an object in a method of an inner class, an object
 /// in an initializer of a class nested in that inner class, and a local class in a local class's
