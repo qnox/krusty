@@ -44,6 +44,6 @@ fun box(): String {
         run { planner.observe(empty) }, run { planner.observe(full) },
         run { planner.whenForm(empty) }, run { planner.whenForm(full) },
         run { planner.expressionBody(empty) }, run { planner.expressionBody(full) },
-    ).map { (it as Observed.Sudoers).present }
+    ).map { if (it is Observed.Sudoers) it.present else null }
     return if (seen == listOf(false, true, false, true, false, true)) "OK" else "$seen"
 }
