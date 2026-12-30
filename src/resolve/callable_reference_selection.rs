@@ -986,7 +986,7 @@ pub(super) fn input_parameter_fits_with_bounds(
     }
 }
 
-/// [`parameter_plan`] for a reference that binds no context arguments.
+/// [`parameter_plan_with_bounds`] for a reference that binds no context arguments.
 pub(super) fn plain_parameter_plan(
     params: &[Ty],
     call_sig: &CallSig,
@@ -1003,44 +1003,44 @@ pub(super) fn plain_parameter_plan(
     )
 }
 
-pub(super) fn parameter_plan(
-    params: &[Ty],
-    call_sig: &CallSig,
-    context_count: usize,
-    expected_params: &[Ty],
-    is_assignable: impl FnMut(Ty, Ty) -> bool,
-) -> Option<Vec<AdaptedRefArgument>> {
-    parameter_plan_with_bounds(
-        params,
-        call_sig,
-        context_count,
-        expected_params,
-        crate::fir::IntegerLiteralBounds::empty(),
-        is_assignable,
-    )
-}
-
-struct ParameterPlan<'a, F> {
+struct ParameterPlan<'a, F, G> {
     params: &'a [Ty],
     call_sig: &'a CallSig,
     expected_params: &'a [Ty],
     bounds: &'a crate::fir::IntegerLiteralBounds,
     is_assignable: F,
+    /// Evidence beyond assignability that an expected input still admits a declaration input; a
+    /// placement it vetoes is not taken, so the mapping falls through to the next one.
+    admits: G,
 }
 
-impl<F: FnMut(Ty, Ty) -> bool> ParameterPlan<'_, F> {
+impl<F: FnMut(Ty, Ty) -> bool, G: FnMut(Ty, Ty) -> bool> ParameterPlan<'_, F, G> {
     fn fits(&mut self, actual: Ty, target: Ty) -> bool {
         input_parameter_fits_with_bounds(actual, target, self.bounds, &mut self.is_assignable)
+            && (self.admits)(actual, target)
     }
 
     fn whole_vararg_array_fits(&mut self, actual: Ty, target: Ty) -> bool {
-        self.fits(actual, target)
-            || (actual.is_reference_array()
+        let admitted = (self.admits)(actual, vararg_input_type(target, true));
+        admitted
+            && (input_parameter_fits_with_bounds(
+                actual,
+                target,
+                self.bounds,
+                &mut self.is_assignable,
+            ) || (actual.is_reference_array()
                 && target.is_reference_array()
                 && actual
                     .array_read_elem()
                     .zip(target.array_read_elem())
-                    .is_some_and(|(actual, target)| self.fits(actual, target)))
+                    .is_some_and(|(actual, target)| {
+                        input_parameter_fits_with_bounds(
+                            actual,
+                            target,
+                            self.bounds,
+                            &mut self.is_assignable,
+                        )
+                    })))
     }
 
     fn map_from(&mut self, target: usize, value: usize, out: &mut Vec<AdaptedRefArgument>) -> bool {
@@ -1136,6 +1136,28 @@ pub(super) fn parameter_plan_with_bounds(
     bounds: &crate::fir::IntegerLiteralBounds,
     is_assignable: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<Vec<AdaptedRefArgument>> {
+    parameter_plan_admitting(
+        params,
+        call_sig,
+        context_count,
+        expected_params,
+        bounds,
+        is_assignable,
+        |_, _| true,
+    )
+}
+
+/// [`parameter_plan_with_bounds`] where `admits` may also veto the placement of an expected input
+/// onto a declaration input (the whole array of a vararg, or one element of it).
+pub(super) fn parameter_plan_admitting(
+    params: &[Ty],
+    call_sig: &CallSig,
+    context_count: usize,
+    expected_params: &[Ty],
+    bounds: &crate::fir::IntegerLiteralBounds,
+    is_assignable: impl FnMut(Ty, Ty) -> bool,
+    admits: impl FnMut(Ty, Ty) -> bool,
+) -> Option<Vec<AdaptedRefArgument>> {
     // Leading context parameters are filled from the reference site; the expected shape maps onto
     // the remaining declaration inputs only.
     let context_count = context_count.min(params.len());
@@ -1150,6 +1172,7 @@ pub(super) fn parameter_plan_with_bounds(
         expected_params,
         bounds,
         is_assignable,
+        admits,
     };
     mapper.map_from(context_count, 0, &mut plan).then_some(plan)
 }

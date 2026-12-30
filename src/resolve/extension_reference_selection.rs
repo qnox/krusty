@@ -7,9 +7,9 @@
 //! checked body holds for a still-postponed outer call.
 
 use super::callable_reference_selection::{
-    erased_declared_parameters, maximal_adapted_references, parameter_plan, shift_plan_values_from,
-    specialize_candidate_with_type_arguments, AdaptedRefArgument, AdaptedReferenceSpecificity,
-    ReferenceExpectation, TypeVariableInputs,
+    erased_declared_parameters, maximal_adapted_references, parameter_plan_admitting,
+    shift_plan_values_from, specialize_candidate_with_type_arguments, AdaptedRefArgument,
+    AdaptedReferenceSpecificity, ReferenceExpectation, TypeVariableInputs,
 };
 use crate::libraries::{CallSig, FunctionInfo};
 use crate::symbol_source::SymbolSource;
@@ -257,8 +257,8 @@ fn applicable_extension(
     })
 }
 
-/// Map a declaration's `params` onto an expected callable shape's inputs, then let the caller's
-/// postponed-call evidence veto any input slot.
+/// Map a declaration's `params` onto an expected callable shape's inputs, where the caller's
+/// postponed-call evidence may veto any placement of an input.
 pub(super) fn checked_parameter_plan(
     params: &[Ty],
     call_sig: &CallSig,
@@ -266,40 +266,15 @@ pub(super) fn checked_parameter_plan(
     expected_params: &[Ty],
     rules: &impl ExtensionReferenceRules,
 ) -> Option<Vec<AdaptedRefArgument>> {
-    let plan = parameter_plan(
+    parameter_plan_admitting(
         params,
         call_sig,
         context_count,
         expected_params,
+        crate::fir::IntegerLiteralBounds::empty(),
         |actual, target| rules.assignable(actual, target),
-    )?;
-    for (target, argument) in plan.iter().enumerate() {
-        let declared = *params.get(target)?;
-        match argument {
-            AdaptedRefArgument::Value(value) => {
-                if !rules.input_fits(*expected_params.get(*value)?, declared) {
-                    return None;
-                }
-            }
-            AdaptedRefArgument::Vararg {
-                values,
-                whole_array,
-                ..
-            } => {
-                let target =
-                    super::callable_reference_selection::vararg_input_type(declared, *whole_array);
-                if values.iter().any(|value| {
-                    expected_params
-                        .get(*value)
-                        .is_none_or(|expected| !rules.input_fits(*expected, target))
-                }) {
-                    return None;
-                }
-            }
-            AdaptedRefArgument::Context | AdaptedRefArgument::Default => {}
-        }
-    }
-    Some(plan)
+        |expected, target| rules.input_fits(expected, target),
+    )
 }
 
 impl ExtensionReferenceRules for super::Checker<'_> {
