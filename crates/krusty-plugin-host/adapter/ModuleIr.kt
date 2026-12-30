@@ -263,8 +263,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     }
 
     /**
-     * A property with a backing field and the default accessors fir2ir gives it, its initializer
-     * left to [initializers] so it can read any declaration of the module.
+     * A property with the default accessors fir2ir gives it: over a backing field, whose
+     * initializer is left to [initializers] so it can read any declaration of the module, or, when
+     * it is abstract, without bodies.
      */
     private fun buildPropertyShell(
         pending: PendingProperty,
@@ -278,15 +279,36 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             endOffset = pending.end
             name = Name.identifier(pending.name)
             visibility = pending.visibility
+            modality = pending.modality
             isVar = pending.mutable
             isConst = pending.constant
             origin = IrDeclarationOrigin.DEFINED
-            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) modality = Modality.OPEN
         }
         property.parent = parent
         property.annotations = pending.annotations.map { it() }
         val getter = buildAccessor(pending, property, parent, ownerClass, "<get-${pending.name}>")
         val type = pending.type(getter)
+        getter.returnType = type
+        getter.annotations = pending.getterAnnotations.map { it() }
+        property.getter = getter
+        val setter = if (pending.mutable) {
+            buildAccessor(pending, property, parent, ownerClass, "<set-${pending.name}>")
+        } else {
+            null
+        }
+        val value = setter?.addValueParameter {
+            startOffset = pending.accessorStart
+            endOffset = pending.accessorEnd
+            name = Name.special("<set-?>")
+            this.type = type
+            origin = IrDeclarationOrigin.DEFINED
+        }
+        if (setter != null) {
+            setter.returnType = builtIns.unitType
+            setter.annotations = pending.setterAnnotations.map { it() }
+            property.setter = setter
+        }
+        val initializer = pending.initializer ?: return property
         val field = factory.buildField {
             startOffset = pending.start
             endOffset = pending.end
@@ -302,7 +324,6 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         field.annotations = pending.fieldAnnotations.map { it() }
         field.correspondingPropertySymbol = property.symbol
         property.backingField = field
-        getter.returnType = type
         getter.body = factory.createBlockBody(pending.accessorStart, pending.accessorEnd).also { block ->
             block.statements += IrReturnImpl(
                 pending.accessorStart,
@@ -314,18 +335,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 ),
             )
         }
-        getter.annotations = pending.getterAnnotations.map { it() }
-        property.getter = getter
-        if (pending.mutable) {
-            val setter = buildAccessor(pending, property, parent, ownerClass, "<set-${pending.name}>")
-            val value = setter.addValueParameter {
-                startOffset = pending.accessorStart
-                endOffset = pending.accessorEnd
-                name = Name.special("<set-?>")
-                this.type = type
-                origin = IrDeclarationOrigin.DEFINED
-            }
-            setter.returnType = builtIns.unitType
+        if (setter != null && value != null) {
             setter.body = factory.createBlockBody(pending.accessorStart, pending.accessorEnd).also { block ->
                 block.statements += IrSetFieldImpl(
                     pending.accessorStart,
@@ -336,10 +346,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     builtIns.unitType,
                 )
             }
-            setter.annotations = pending.setterAnnotations.map { it() }
-            property.setter = setter
         }
-        initializers += PendingInitializer(field, getter, scope, pending.initializer)
+        initializers += PendingInitializer(field, getter, scope, initializer)
         return property
     }
 
@@ -356,7 +364,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             name = Name.special(accessorName)
             visibility = pending.visibility
             origin = IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
-            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) modality = Modality.OPEN
+            modality = pending.modality
         }
         accessor.parent = parent
         accessor.correspondingPropertySymbol = property.symbol
@@ -397,10 +405,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val accessorEnd: Int,
         val name: String,
         val visibility: DescriptorVisibility,
+        val modality: Modality,
         val mutable: Boolean,
         val constant: Boolean,
         val type: (IrSimpleFunction?) -> IrType,
-        val initializer: Node,
+        val initializer: Node?,
         val annotations: List<() -> IrAnnotation>,
         val fieldAnnotations: List<() -> IrAnnotation>,
         val getterAnnotations: List<() -> IrAnnotation>,
@@ -414,13 +423,14 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val accessorEnd = readInt()
         val name = readString()
         val visibility = readVisibility()
+        val modality = readModality()
         val mutable = readBoolean()
         val constant = readBoolean()
         val type = readTypeNode()
-        val initializer = readExpression()
+        val initializer = readOptionalExpression()
         fun annotations() = readList { readAnnotation(start, end) }
         return PendingProperty(
-            start, end, accessorStart, accessorEnd, name, visibility, mutable, constant, type,
+            start, end, accessorStart, accessorEnd, name, visibility, modality, mutable, constant, type,
             initializer,
             annotations(), annotations(), annotations(), annotations(),
         )
@@ -606,7 +616,10 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         fun overrides(function: IrSimpleFunction): Boolean = function.overriddenSymbols.any {
             it == declared.symbol || overrides(it.owner)
         }
-        return heir.declarations.filterIsInstance<IrSimpleFunction>()
+        val functions = heir.declarations.filterIsInstance<IrSimpleFunction>()
+        val accessors = heir.declarations.filterIsInstance<IrProperty>()
+            .flatMap { listOfNotNull(it.getter, it.setter) }
+        return (functions + accessors)
             .singleOrNull { it.isFakeOverride && overrides(it) }?.symbol
             ?: throw Refused("${heir.name} inherits no ${declared.name}")
     }
@@ -972,6 +985,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 val classIdx = if (readBoolean()) readInt() else null
                 val index = readInt()
                 val setter = readBoolean()
+                val inheritedBy = if (readBoolean()) readInt() to readInt() else null
                 ({
                     val declared = if (classIdx == null) {
                         properties.getOrNull(file)
@@ -980,7 +994,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     }
                     val property = declared?.getOrNull(index) ?: throw Refused("the module has no property $index in file $file")
                     val accessor = if (setter) property.setter else property.getter
-                    accessor?.symbol ?: throw Refused("the module's property ${property.name} has no setter")
+                    if (accessor == null) throw Refused("the module's property ${property.name} has no setter")
+                    if (inheritedBy == null) accessor.symbol else inherited(accessor, inheritedBy)
                 })
             }
             4 -> {

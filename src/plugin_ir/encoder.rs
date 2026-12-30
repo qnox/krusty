@@ -20,7 +20,7 @@ use super::function::{
     encode_declared_function, encode_function, plugin_span, BodyScope, FunctionDeclaration,
     OwnerClass,
 };
-use super::property::encode_property;
+use super::property::{encode_declared_property, encode_property, PropertyDeclaration};
 use super::types::package_name;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
@@ -210,6 +210,23 @@ impl<'p> ModuleIrEncoder<'p> {
     }
 }
 
+/// The positions of bodiless members are unordered; the first refusal in the source is kept.
+fn keep_first_in_source(kept: &mut Option<Refusal>, refusal: Refusal) {
+    if kept
+        .as_ref()
+        .is_none_or(|known| refusal.span.lo < known.span.lo)
+    {
+        *kept = Some(refusal);
+    }
+}
+
+fn owner_class(header: &ClassHeaderData) -> OwnerClass {
+    OwnerClass {
+        kind: header.kind,
+        modality: header.modality,
+    }
+}
+
 fn finish_functions(
     source: SourceFileId,
     raw: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
@@ -318,22 +335,51 @@ impl ModuleIrEncoder<'_> {
                 offsets: &state.offsets,
                 declaration,
                 syntax,
-                owner_class: Some(OwnerClass {
-                    kind: header.kind,
-                    modality: header.modality,
-                }),
+                owner_class: Some(owner_class(header)),
             }) {
                 Ok(encoded) => class.functions[function as usize].1 = Some(encoded),
-                // The positions are unordered; report the first refusal in the source.
-                Err(refusal) => {
-                    if self
-                        .refusal
-                        .as_ref()
-                        .is_none_or(|known| refusal.span.lo < known.span.lo)
-                    {
-                        self.refusal = Some(refusal);
-                    }
+                Err(refusal) => keep_first_in_source(&mut self.refusal, refusal),
+            }
+        }
+    }
+
+    /// Encodes the member properties of `unit` that have no initializer to be checked.
+    fn encode_bodiless_properties(&mut self, unit: &ObservedDeclarationUnit<'_>) {
+        for (&declaration, &position) in &self.property_positions {
+            let Some(class) = position.class else {
+                continue;
+            };
+            let state = &mut self.files[position.file as usize];
+            if state.source != unit.source {
+                continue;
+            }
+            let Some(syntax) = unit.declarations.property(unit.file, declaration) else {
+                continue;
+            };
+            let class = &mut state.classes[class as usize];
+            let Some(header) = &class.header else {
+                continue;
+            };
+            if syntax.init.is_some()
+                || syntax.delegate.is_some()
+                || syntax.getter.is_some()
+                || !(syntax.is_abstract || header.kind == ClassKind::Interface)
+            {
+                continue;
+            }
+            match encode_declared_property(PropertyDeclaration {
+                index: unit.index,
+                file: unit.file,
+                source: unit.source,
+                offsets: &state.offsets,
+                declaration,
+                syntax,
+                owner_class: Some(owner_class(header)),
+            }) {
+                Ok(encoded) => {
+                    class.properties[position.property as usize].2 = Some(encoded);
                 }
+                Err(refusal) => keep_first_in_source(&mut self.refusal, refusal),
             }
         }
     }
@@ -345,6 +391,10 @@ impl ModuleIrEncoder<'_> {
         position: PropertyPosition,
     ) {
         let state = &self.files[position.file as usize];
+        let owner = position
+            .class
+            .and_then(|class| state.classes[class as usize].header.as_ref())
+            .map(owner_class);
         let calls = CallSpans::new(observed.file);
         let scope = BodyScope {
             observed: &observed,
@@ -357,7 +407,7 @@ impl ModuleIrEncoder<'_> {
             classes: &self.class_slots,
             owner_is_class: position.class.is_some(),
         };
-        match encode_property(scope, declaration) {
+        match encode_property(scope, declaration, owner) {
             Ok(property) => {
                 let file = &mut self.files[position.file as usize];
                 let slots = match position.class {
@@ -378,12 +428,15 @@ impl ModuleIrEncoder<'_> {
         let state = &self.files[file as usize];
         let class_state = &state.classes[class as usize];
         let class_declaration = class_state.declaration;
-        let header_span = class_state.header.as_ref().map(|header| header.span);
-        let (Some((decl, syntax)), Some(class_span)) = (
+        let header = class_state
+            .header
+            .as_ref()
+            .map(|header| (header.span, owner_class(header)));
+        let (Some((decl, syntax)), Some((class_span, owner))) = (
             observed
                 .declarations
                 .class(observed.file, class_declaration),
-            header_span,
+            header,
         ) else {
             self.refuse(Refusal {
                 source: observed.source,
@@ -404,7 +457,7 @@ impl ModuleIrEncoder<'_> {
             classes: &self.class_slots,
             owner_is_class: true,
         };
-        match encode_primary_constructor(scope, decl, syntax, class_span) {
+        match encode_primary_constructor(scope, decl, syntax, class_span, owner) {
             Ok(primary) => {
                 for (declaration, property) in primary.properties {
                     let Some(position) = self.property_positions.get(&declaration) else {
@@ -652,6 +705,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             }
         }
         self.encode_bodiless_functions(&unit);
+        self.encode_bodiless_properties(&unit);
     }
 
     fn observe(&mut self, observed: ObservedBody<'_>) {

@@ -124,12 +124,13 @@ pub struct PropertyIr {
     pub accessors: Span,
     pub name: String,
     pub visibility: Visibility,
+    pub modality: Modality,
     pub mutable: bool,
     /// A `const val`.
     pub constant: bool,
     pub ty: TypeIdentity,
-    /// The backing field's initializer.
-    pub initializer: ExpressionIr,
+    /// The backing field's initializer; `None` for an abstract property, which has no field.
+    pub initializer: Option<ExpressionIr>,
     /// The annotations on the property, its backing field, its getter and its setter, each in
     /// source order.
     pub annotations: Vec<AnnotationIr>,
@@ -349,6 +350,9 @@ pub enum Callee {
         class: Option<u32>,
         property: u32,
         setter: bool,
+        /// The file and class of the receiver when its class inherits the property: kotlinc's IR
+        /// calls that class's fake override.
+        inherited_by: Option<(u32, u32)>,
     },
     /// The primary constructor of the `class`th top-level class of the `file`th file.
     ModuleConstructor { file: u32, class: u32 },

@@ -73,10 +73,11 @@ fn put_property(payload: &mut Vec<u8>, property: &PropertyIr) {
     put_span(payload, property.accessors);
     put_str(payload, &property.name);
     put_visibility(payload, property.visibility);
+    put_modality(payload, property.modality);
     payload.push(u8::from(property.mutable));
     payload.push(u8::from(property.constant));
     put_type(payload, &property.ty);
-    put_expression(payload, &property.initializer);
+    put_optional_expression(payload, &property.initializer);
     put_list(payload, &property.annotations, put_annotation);
     put_list(payload, &property.field_annotations, put_annotation);
     put_list(payload, &property.getter_annotations, put_annotation);
@@ -147,6 +148,14 @@ fn put_variable(payload: &mut Vec<u8>, variable: &VariableIr) {
     put_optional_expression(payload, &variable.initializer);
 }
 
+fn put_heir(payload: &mut Vec<u8>, inherited_by: Option<(u32, u32)>) {
+    payload.push(u8::from(inherited_by.is_some()));
+    if let Some((file, class)) = inherited_by {
+        put_u32(payload, file);
+        put_u32(payload, class);
+    }
+}
+
 fn put_optional_expression(payload: &mut Vec<u8>, expression: &Option<ExpressionIr>) {
     match expression {
         Some(expression) => {
@@ -207,17 +216,14 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                     put_u32(payload, *file);
                     put_u32(payload, *class);
                     put_u32(payload, *function);
-                    payload.push(u8::from(inherited_by.is_some()));
-                    if let Some((file, class)) = inherited_by {
-                        put_u32(payload, *file);
-                        put_u32(payload, *class);
-                    }
+                    put_heir(payload, *inherited_by);
                 }
                 Callee::ModuleAccessor {
                     file,
                     class,
                     property,
                     setter,
+                    inherited_by,
                 } => {
                     payload.push(3);
                     put_u32(payload, *file);
@@ -227,6 +233,7 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                     }
                     put_u32(payload, *property);
                     payload.push(u8::from(*setter));
+                    put_heir(payload, *inherited_by);
                 }
                 Callee::ModuleConstructor { file, class } => {
                     payload.push(4);
@@ -446,10 +453,11 @@ fn read_property(payload: &mut Payload) -> io::Result<PropertyIr> {
         accessors: read_span(payload)?,
         name: payload.string()?,
         visibility: read_visibility(payload)?,
+        modality: read_modality(payload)?,
         mutable: payload.byte()? != 0,
         constant: payload.byte()? != 0,
         ty: read_type(payload)?,
-        initializer: read_expression(payload)?,
+        initializer: read_optional_expression(payload)?,
         annotations: payload.list(read_annotation)?,
         field_annotations: payload.list(read_annotation)?,
         getter_annotations: payload.list(read_annotation)?,
@@ -521,6 +529,13 @@ fn read_statement(payload: &mut Payload) -> io::Result<StatementIr> {
     })
 }
 
+fn read_heir(payload: &mut Payload) -> io::Result<Option<(u32, u32)>> {
+    Ok(match payload.byte()? {
+        0 => None,
+        _ => Some((payload.u32()?, payload.u32()?)),
+    })
+}
+
 fn read_optional_expression(payload: &mut Payload) -> io::Result<Option<ExpressionIr>> {
     match payload.byte()? {
         0 => Ok(None),
@@ -549,10 +564,7 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                     file: payload.u32()?,
                     class: payload.u32()?,
                     function: payload.u32()?,
-                    inherited_by: match payload.byte()? {
-                        0 => None,
-                        _ => Some((payload.u32()?, payload.u32()?)),
-                    },
+                    inherited_by: read_heir(payload)?,
                 },
                 3 => Callee::ModuleAccessor {
                     file: payload.u32()?,
@@ -562,6 +574,7 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                     },
                     property: payload.u32()?,
                     setter: payload.byte()? != 0,
+                    inherited_by: read_heir(payload)?,
                 },
                 4 => Callee::ModuleConstructor {
                     file: payload.u32()?,
@@ -937,13 +950,14 @@ mod tests {
             accessors: Span { start: 3, end: 8 },
             name: "count".into(),
             visibility: Visibility::Private,
+            modality: Modality::Final,
             mutable: true,
             constant: false,
             ty: int.clone(),
-            initializer: ExpressionIr {
+            initializer: Some(ExpressionIr {
                 span: Span { start: 11, end: 12 },
                 kind: ExpressionKind::Constant(Constant::Int(1)),
-            },
+            }),
             annotations: Vec::new(),
             field_annotations: Vec::new(),
             getter_annotations: Vec::new(),

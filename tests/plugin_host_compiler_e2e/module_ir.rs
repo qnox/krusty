@@ -102,6 +102,17 @@ fn supertypes_path() -> &'static str {
     &PATH
 }
 
+fn abstract_properties_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/AbstractProperties.kt"
+        )
+    });
+    &PATH
+}
+
 fn constants_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -581,10 +592,11 @@ fn members() -> ModuleIr {
         accessors: span(start, accessors_end),
         name: name.into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
         mutable,
         constant: false,
         ty: kotlin(ty, false),
-        initializer,
+        initializer: Some(initializer),
     };
     let string = |start: i32, end: i32, value: &str| {
         expression(
@@ -613,10 +625,11 @@ fn members() -> ModuleIr {
         accessors: span(136, 156),
         name: "maker".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
         mutable: false,
         constant: false,
         ty: function_of_int.clone(),
-        initializer: expression(
+        initializer: Some(expression(
             159,
             164,
             ExpressionKind::FunctionExpression(Box::new(FunctionExpressionIr {
@@ -633,7 +646,7 @@ fn members() -> ModuleIr {
                     ))],
                 },
             })),
-        ),
+        )),
     };
     ModuleIr {
         files: vec![FileIr {
@@ -1160,6 +1173,23 @@ fn krusty_refuses_a_superclass() {
         messages,
         ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the superclass of `Derived`"]
     );
+}
+
+/// Abstract, open and overridden properties, and the calls of their accessors, inherited ones
+/// included.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_abstract_properties_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, abstract_properties_path());
+    let expected = kotlinc_dump(&runtime, abstract_properties_path());
+    let out = temporary("krusty-abstract-properties-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
 }
 
 /// `const val`s at the top level and in objects, and the reads of them.

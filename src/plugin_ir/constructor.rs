@@ -1,7 +1,7 @@
 //! A primary constructor as kotlinc's IR keeps it, with the property each `val` or `var` parameter
 //! declares: its initializer is the parameter.
 
-use super::function::{plugin_span, BodyScope};
+use super::function::{member_modality, plugin_span, BodyScope, OwnerClass, WrittenModality};
 use super::Refusal;
 use crate::ast::{ClassDecl, DeclId, PropParam};
 use crate::diag::Span;
@@ -24,6 +24,7 @@ pub(super) fn encode_primary_constructor(
     declaration: DeclId,
     class: &ClassDecl,
     class_span: krusty_plugin_api::ir::Span,
+    owner_class: OwnerClass,
 ) -> Result<PrimaryConstructor, Refusal> {
     let observed = scope.observed;
     let index = observed.index;
@@ -146,14 +147,25 @@ pub(super) fn encode_primary_constructor(
                 accessors: span,
                 name: written.name.clone(),
                 visibility: property_visibility,
+                modality: member_modality(
+                    Some(owner_class),
+                    property_visibility,
+                    &WrittenModality {
+                        bodiless: false,
+                        is_abstract: false,
+                        is_open: written.is_open,
+                        is_override: written.is_override,
+                        is_final: written.is_final,
+                    },
+                ),
                 mutable: written.is_var,
                 constant: false,
                 ty,
-                initializer: ExpressionIr {
+                initializer: Some(ExpressionIr {
                     span: plugin_span(scope.offsets, written.declaration_span),
                     // Slot 0 is the class's `this`; the constructor's parameters follow it.
                     kind: ExpressionKind::GetInitializerParameter(ValueId(ordinal as u32 + 1)),
-                },
+                }),
             },
         ));
     }
@@ -179,7 +191,7 @@ fn parameter_shape(parameter: &PropParam) -> Option<&'static str> {
         Some("the `vararg` modifier")
     } else if parameter.default.is_some() {
         Some("the default value")
-    } else if parameter.is_override || parameter.has_open_modifier || parameter.is_actual {
+    } else if parameter.is_actual {
         Some("the modifiers")
     } else {
         None

@@ -278,15 +278,16 @@ internal class ModuleWriter(
             "expect".takeIf { property.isExpect },
         )
         if (flags.isNotEmpty()) throw uncovered(property, "a ${flags.joinToString(" ")} property")
-        val expectedModality =
-            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) Modality.OPEN else Modality.FINAL
-        if (property.modality != expectedModality) throw uncovered(property, "a ${property.modality} property")
-        val field = property.backingField ?: throw uncovered(property, "a property without a backing field")
-        if (field.name != property.name ||
-            field.origin != IrDeclarationOrigin.PROPERTY_BACKING_FIELD ||
-            field.visibility != (if (property.isConst) property.visibility else DescriptorVisibilities.PRIVATE) ||
-            field.isFinal == property.isVar ||
-            field.isStatic != (ownerClass == null)
+        val field = property.backingField
+        if (field == null && property.modality != Modality.ABSTRACT) {
+            throw uncovered(property, "a property without a backing field")
+        }
+        if (field != null &&
+            (field.name != property.name ||
+                field.origin != IrDeclarationOrigin.PROPERTY_BACKING_FIELD ||
+                field.visibility != (if (property.isConst) property.visibility else DescriptorVisibilities.PRIVATE) ||
+                field.isFinal == property.isVar ||
+                field.isStatic != (ownerClass == null))
         ) {
             throw uncovered(field, "a backing field other than the default one")
         }
@@ -295,7 +296,6 @@ internal class ModuleWriter(
                 accessor.visibility != property.visibility ||
                 accessor.modality != property.modality ||
                 accessor.isInline ||
-                accessor.overriddenSymbols.isNotEmpty() ||
                 !hasDefaultBody(accessor, field, accessor === property.getter, ownerClass)
             ) {
                 throw uncovered(accessor, "an accessor other than the default one")
@@ -304,8 +304,9 @@ internal class ModuleWriter(
         if (property.getter == null || (property.setter != null) != property.isVar) {
             throw uncovered(property, "a property without its default accessors")
         }
-        val initializer = field.initializer?.expression
-            ?: throw uncovered(property, "a property without an initializer")
+        val initializer = field?.let {
+            it.initializer?.expression ?: throw uncovered(property, "a property without an initializer")
+        }
         val getter = property.getter!!
         val setter = property.setter
         if (setter != null && (setter.startOffset != getter.startOffset || setter.endOffset != getter.endOffset)) {
@@ -315,17 +316,18 @@ internal class ModuleWriter(
         writeOffsets(getter)
         writeString(property.name.asString())
         writeVisibility(property, property.visibility)
+        writeModality(property, property.modality)
         writeBoolean(property.isVar)
         writeBoolean(property.isConst)
-        writeType(field.type, getter)
+        writeType(field?.type ?: getter.returnType, getter)
         val scope = mutableListOf<IrValueDeclaration>()
         if (ownerClass != null) {
             scope += ownerClass.thisReceiver ?: throw uncovered(ownerClass, "a class without a this receiver")
             primaryConstructors[ownerClass]?.let { scope += it.parameters }
         }
-        writeExpression(initializer, getter, scope)
+        writeOptionalExpression(initializer, getter, scope)
         writeAnnotations(property.annotations)
-        writeAnnotations(field.annotations)
+        writeAnnotations(field?.annotations.orEmpty())
         writeAnnotations(getter.annotations)
         writeAnnotations(setter?.annotations.orEmpty())
     }
@@ -336,7 +338,7 @@ internal class ModuleWriter(
      */
     private fun hasDefaultBody(
         accessor: IrSimpleFunction,
-        field: IrField,
+        field: IrField?,
         isGetter: Boolean,
         ownerClass: IrClass?,
     ): Boolean {
@@ -346,6 +348,11 @@ internal class ModuleWriter(
         if (receivers.size != (if (ownerClass == null) 0 else 1)) return false
         if (accessor.typeParameters.isNotEmpty()) return false
         if (values.any { it.defaultValue != null || it.annotations.isNotEmpty() }) return false
+        // An abstract property's accessors have no body.
+        if (field == null) {
+            val written = if (isGetter) 0 else 1
+            return accessor.body == null && values.size == written
+        }
         fun isReceiver(expression: IrExpression?) =
             if (ownerClass == null) expression == null
             else (expression as? IrGetValue)?.symbol == receivers.single().symbol
@@ -720,7 +727,7 @@ internal class ModuleWriter(
         fake.overriddenSymbols.firstNotNullOfOrNull { symbol ->
             val overridden = symbol.owner
             if (overridden.isFakeOverride) moduleDeclaration(overridden)
-            else overridden.takeIf { functions[it] is ModuleCallee.Member }
+            else overridden.takeIf { functions[it] is ModuleCallee.Member || functions[it] is ModuleCallee.Accessor }
         }
 
     private fun DataOutputStream.writeCall(
@@ -757,6 +764,11 @@ internal class ModuleWriter(
                 module.classIndex?.let(::writeInt)
                 writeInt(module.property)
                 writeBoolean(module.setter)
+                writeBoolean(inheritedBy != null)
+                inheritedBy?.let { (file, classIndex) ->
+                    writeInt(file)
+                    writeInt(classIndex)
+                }
             }
             // A constructor is not a simple function, so no call names one.
             is ModuleCallee.Constructor -> throw uncovered(call, "a constructor called as a function")
