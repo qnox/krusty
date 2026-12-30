@@ -203,7 +203,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 endOffset = parameter.end
                 name = Name.identifier(parameter.name)
                 type = parameter.type(function)
-            }
+            }.annotations = parameter.annotations.map { it() }
         }
         function.returnType = pending.returnType(function)
         return function
@@ -220,13 +220,14 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             isPrimary = true
         }
         constructor.parent = irClass
+        constructor.annotations = pending.annotations.map { it() }
         for (parameter in pending.parameters) {
             constructor.addValueParameter {
                 startOffset = parameter.start
                 endOffset = parameter.end
                 name = Name.identifier(parameter.name)
                 type = parameter.type(null)
-            }
+            }.annotations = parameter.annotations.map { it() }
         }
         val anyConstructor = builtIns.anyClass.owner.constructors.single().symbol
         constructor.body = factory.createBlockBody(pending.start, pending.end).also { block ->
@@ -408,6 +409,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val end: Int,
         val visibility: DescriptorVisibility,
         val parameters: List<Parameter>,
+        val annotations: List<() -> IrAnnotation>,
     )
 
     private class PendingFunction(
@@ -458,7 +460,15 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val superTypes = readList { readTypeNode() }
         val annotations = readList { readAnnotation(start, end) }
         val constructor = if (readBoolean()) {
-            PendingConstructor(readInt(), readInt(), readVisibility(), readParameters())
+            val constructorStart = readInt()
+            val constructorEnd = readInt()
+            PendingConstructor(
+                constructorStart,
+                constructorEnd,
+                readVisibility(),
+                readParameters(),
+                readList { readAnnotation(constructorStart, constructorEnd) },
+            )
         } else {
             null
         }
@@ -492,9 +502,19 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     }
 
     private fun DataInputStream.readParameters(): List<Parameter> =
-        readList { Parameter(readInt(), readInt(), readString(), readTypeNode()) }
+        readList {
+            val start = readInt()
+            val end = readInt()
+            Parameter(start, end, readString(), readTypeNode(), readList { readAnnotation(start, end) })
+        }
 
-    private class Parameter(val start: Int, val end: Int, val name: String, val type: (IrSimpleFunction?) -> IrType)
+    private class Parameter(
+        val start: Int,
+        val end: Int,
+        val name: String,
+        val type: (IrSimpleFunction?) -> IrType,
+        val annotations: List<() -> IrAnnotation>,
+    )
 
     private fun DataInputStream.readVisibility(): DescriptorVisibility = when (val tag = readByte().toInt()) {
         0 -> DescriptorVisibilities.PUBLIC
@@ -728,7 +748,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     endOffset = parameter.end
                     name = Name.identifier(parameter.name)
                     type = parameter.type(lambda)
-                }
+                }.annotations = parameter.annotations.map { it() }
             }
             lambda.returnType = returnType(lambda)
             lambda.body = withScope(values) {

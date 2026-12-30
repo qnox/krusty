@@ -19,3 +19,11 @@ class Holder {
     @Deprecated("member")
     fun member(): String = "m"
 }
+
+class Taken @Deprecated("old constructor") constructor(@java.lang.Deprecated size: Int)
+
+fun scaled(@java.lang.Deprecated(since = "1") by: Int, plain: Int): Int = by
+
+class Sizer(@java.lang.Deprecated(forRemoval = true) size: Int) {
+    fun sized(@java.lang.Deprecated by: Int): Int = by
+}

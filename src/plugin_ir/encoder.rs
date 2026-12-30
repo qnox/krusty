@@ -666,15 +666,6 @@ fn encode_class_header(
     if syntax.base_class.is_some() || !syntax.supertypes.is_empty() {
         return Err(refuse(format!("the supertypes of `{name}`")));
     }
-    if syntax
-        .primary_ctor_annotations
-        .as_ref()
-        .is_some_and(|annotations| !annotations.is_empty())
-    {
-        return Err(refuse(format!(
-            "the primary constructor annotations of `{name}`"
-        )));
-    }
     let kind = if syntax.singleton && syntax.kind == AstClassKind::Class {
         ClassKind::Object
     } else if !syntax.singleton && syntax.kind == AstClassKind::Interface {

@@ -45,10 +45,16 @@ pub(super) fn encode_primary_constructor(
     } else {
         class.primary_ctor_modifiers.visibility
     };
+    let span = class
+        .primary_constructor_signature_span
+        .map_or(class_span, |span| plugin_span(scope.offsets, span));
+    let callable = DeclarationId::from_raw(observed.owner.raw());
+    let written = class.primary_ctor_annotations.as_ref().map_or(0, Vec::len);
+    let annotations = super::annotations::encode_annotations(index, callable, written, span)
+        .map_err(|what| refuse(class.span, what))?;
     let mut constructor = ConstructorIr {
-        span: class
-            .primary_constructor_signature_span
-            .map_or(class_span, |span| plugin_span(scope.offsets, span)),
+        span,
+        annotations,
         visibility: visibility(declared_visibility).ok_or_else(|| {
             refuse(
                 class.span,
@@ -73,14 +79,26 @@ pub(super) fn encode_primary_constructor(
         }
         let ty = super::types::identity(parameter.ty.get(), super::types::TypeParameters::NONE)
             .map_err(|what| refuse(written.span, what))?;
-        // kotlinc starts the parameter, and the property it declares, at `val` or `var`, past the
-        // modifiers; the property's initializer keeps them.
-        let span = plugin_span(
-            scope.offsets,
-            Span::new(written.binding_start, written.declaration_span.hi),
-        );
+        // kotlinc starts a parameter that declares a property, and that property, at `val` or
+        // `var`, past the modifiers; the property's initializer keeps them. Any other parameter
+        // is its whole declaration.
+        let start = if written.is_property {
+            written.binding_start
+        } else {
+            written.declaration_span.lo
+        };
+        let span = plugin_span(scope.offsets, Span::new(start, written.declaration_span.hi));
+        let annotations = super::annotations::encode_parameter_annotations(
+            index,
+            callable,
+            ordinal as u32,
+            written.annotations.len(),
+            span,
+        )
+        .map_err(|what| refuse(written.span, what))?;
         constructor.parameters.push(ParameterIr {
             span,
+            annotations,
             name: written.name.clone(),
             ty: ty.clone(),
         });
@@ -135,7 +153,8 @@ fn visibility(visibility: SourceVisibility) -> Option<Visibility> {
 
 /// What `parameter` has that neither [`ParameterIr`] nor [`PropertyIr`] carries.
 fn parameter_shape(parameter: &PropParam) -> Option<&'static str> {
-    if !parameter.annotations.is_empty() {
+    // A property splits its parameter's annotations between itself, its field and its accessors.
+    if parameter.is_property && !parameter.annotations.is_empty() {
         Some("the annotations")
     } else if parameter.is_vararg {
         Some("the `vararg` modifier")

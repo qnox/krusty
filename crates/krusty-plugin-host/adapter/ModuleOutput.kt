@@ -185,7 +185,6 @@ internal class ModuleWriter(
             throw uncovered(constructor, "a constructor of a ${irClass.kind}")
         }
         if (constructor.typeParameters.isNotEmpty()) throw uncovered(constructor, "a constructor with type parameters")
-        if (constructor.annotations.isNotEmpty()) throw uncovered(constructor, "an annotated constructor")
         if (constructor.parameters.any { it.kind != IrParameterKind.Regular }) {
             throw uncovered(constructor, "a constructor with a receiver")
         }
@@ -244,6 +243,7 @@ internal class ModuleWriter(
             writeOffsets(constructor)
             writeVisibility(constructor, constructor.visibility)
             writeParameters(constructor)
+            writeAnnotations(constructor.annotations)
         }
         writeInt(memberFunctions.size)
         for (function in memberFunctions) writeFunction(function, ownerClass = irClass)
@@ -414,13 +414,13 @@ internal class ModuleWriter(
         for (parameter in regular) {
             if (parameter.defaultValue != null) throw uncovered(parameter, "a parameter with a default value")
             if (parameter.varargElementType != null) throw uncovered(parameter, "a vararg parameter")
-            if (parameter.annotations.isNotEmpty()) throw uncovered(parameter, "an annotated parameter")
             if (parameter.isCrossinline || parameter.isNoinline) {
                 throw uncovered(parameter, "a crossinline or noinline parameter")
             }
             writeOffsets(parameter)
             writeString(parameter.name.asString())
             writeType(parameter.type, function)
+            writeAnnotations(parameter.annotations)
         }
         return regular.size
     }
