@@ -100,16 +100,35 @@ mod tests {
     }
 
     #[test]
-    fn current_profile_dir_resolves_the_running_test_profile() {
+    fn the_running_test_executable_is_in_its_profile_or_outside_the_target_directory() {
+        // The CI runner copies the prebuilt test binary out of the target directory, where there
+        // is no profile to find; a binary run in place sits under `target/<profile>`.
         let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .parent()
             .expect("CARGO_TARGET_TMPDIR has a parent");
-        let profile_dir = current_profile_dir();
-        assert_eq!(profile_dir.parent(), Some(target_dir));
-        let profile_name = profile_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("profile directory name is UTF-8");
-        assert!(!profile_name.is_empty());
+        let executable = std::env::current_exe().expect("locate current test executable");
+        match profile_dir_in(target_dir, &executable) {
+            Some(profile_dir) => {
+                assert_eq!(profile_dir.parent(), Some(target_dir));
+                let profile_name = profile_dir
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .expect("profile directory name is UTF-8");
+                assert!(!profile_name.is_empty());
+            }
+            None => {
+                let in_target = |base: &Path| {
+                    base.canonicalize()
+                        .ok()
+                        .zip(executable.canonicalize().ok())
+                        .is_some_and(|(base, executable)| executable.starts_with(base))
+                };
+                assert!(
+                    !in_target(target_dir),
+                    "{} is inside the target directory but not under a profile",
+                    executable.display()
+                );
+            }
+        }
     }
 }
