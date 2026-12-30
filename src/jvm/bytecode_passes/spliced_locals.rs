@@ -83,6 +83,18 @@ fn remap_range(
 ) -> Option<Remap> {
     let body = positions.instructions(nodes.clone());
     let mut sorter = Sorter::new(first_local);
+    // The slots a saved operand stack holds stay put, and no body local moves onto them.
+    for index in nodes
+        .clone()
+        .filter(|&index| restores_saved_before(saved_stacks, &nodes, index))
+    {
+        let Node::Insn(original) = &method.nodes[index] else {
+            continue;
+        };
+        if let Some((slot, width)) = instruction_slot(&mut original.clone()) {
+            sorter.pin(*slot, width);
+        }
+    }
     // The inliner's sorter first meets the body as `preprocessNodeBeforeInline` left it.
     for &(slot, width) in preprocessed_order.unwrap_or_default() {
         sorter.remap(slot, width)?;
@@ -95,10 +107,7 @@ fn remap_range(
         // are not the body's locals: they keep the slots FixStack gave them, above everything the
         // body uses.
         let index = nodes.start + offset;
-        if saved_stacks
-            .iter()
-            .any(|stack| stack.saved_at < nodes.start && stack.restored.contains(&index))
-        {
+        if restores_saved_before(saved_stacks, &nodes, index) {
             continue;
         }
         let mut changed = original.clone();
@@ -191,6 +200,7 @@ fn sort_ranges(
     method: &mut MethodNode,
     preprocess: bool,
     saved_stacks: &[SavedStack],
+    in_access_order: &BTreeSet<LabelId>,
 ) -> (bool, BTreeSet<LabelId>) {
     let ranges = std::mem::take(&mut method.inline_local_ranges);
     if ranges.is_empty() {
@@ -220,7 +230,8 @@ fn sort_ranges(
         }) {
             continue;
         }
-        let order = preprocess.then(|| preprocessed_slot_order(method, &scope));
+        let order = (preprocess && !in_access_order.contains(&scope.start))
+            .then(|| preprocessed_slot_order(method, &scope));
         let Some(remap) = remap_range(
             method,
             &positions,
@@ -245,7 +256,7 @@ fn sort_ranges(
 }
 
 fn sort_scoped_locals_with_mode(method: &mut MethodNode, preprocess: bool) -> bool {
-    let (changed, boundaries) = sort_ranges(method, preprocess, &[]);
+    let (changed, boundaries) = sort_ranges(method, preprocess, &[], &BTreeSet::new());
     if !boundaries.is_empty() {
         method
             .nodes
@@ -437,6 +448,13 @@ struct SavedStack {
     restored: BTreeSet<usize>,
 }
 
+/// Whether `index` restores a stack that was saved before the splice over `nodes` opened.
+fn restores_saved_before(saved_stacks: &[SavedStack], nodes: &Range<usize>, index: usize) -> bool {
+    saved_stacks
+        .iter()
+        .any(|stack| stack.saved_at < nodes.start && stack.restored.contains(&index))
+}
+
 fn saved_stacks(body: &EditableMethod, spills: &[InlineSpill]) -> Vec<SavedStack> {
     spills
         .iter()
@@ -467,45 +485,52 @@ pub(super) fn sort_after_fix_stack(
     }
     let mut method = body.snapshot();
     let saved_stacks = saved_stacks(body, spills);
-    let (changed, boundaries) = sort_ranges(&mut method, false, &saved_stacks);
-    if !changed {
-        // No splice moved its locals here. A splice whose temporaries are not folded yet kept the
-        // accesses kotlinc's preprocessed body no longer has, so the layout sorts it once they
-        // are. A splice around a saved operand stack is laid out as FixStack left it: the saved
-        // slots stay above the folded temporaries' gap, which only compaction closes.
-        let ids = body.insns.ids();
-        let positions = Positions::new(&method);
-        let (laid_out, pending): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut body.method.inline_local_ranges)
-                .into_iter()
-                .partition(|range| {
-                    ids[positions.nodes(range.start, range.end)]
-                        .iter()
-                        .any(|id| saved.contains(id))
-                });
-        let closed: BTreeSet<LabelId> = laid_out
-            .iter()
-            .flat_map(|range| [range.start, range.end])
-            .filter(|label| boundaries.contains(label))
-            .collect();
-        body.method.inline_local_ranges = pending;
-        for (id, node) in ids.into_iter().zip(method.nodes) {
-            if matches!(&node, Node::Label(label) if closed.contains(label)) {
-                body.insns.remove(id);
-            }
+    let ids = body.insns.ids();
+    let positions = Positions::new(&method);
+    // A splice that saves a stack inside itself is numbered in plain access order, the order
+    // FixStack's own slots were handed out in; one that restores a stack saved before it opened
+    // keeps those slots (see `remap_range`). Both are laid out once, here. Every other splice
+    // stays pending afterwards: kotlinc folds an inlined body's temporaries before its locals are
+    // sorted, so the fold and the sort that precede the optimizer still have to run over it.
+    let mut in_access_order = BTreeSet::new();
+    let mut laid_out = BTreeSet::new();
+    for range in &body.method.inline_local_ranges {
+        let nodes = positions.nodes(range.start, range.end);
+        if !nodes.clone().any(|index| saved.contains(&ids[index])) {
+            continue;
         }
-        return;
+        laid_out.insert(range.start);
+        if !nodes
+            .clone()
+            .any(|index| restores_saved_before(&saved_stacks, &nodes, index))
+        {
+            in_access_order.insert(range.start);
+        }
     }
-    body.method.inline_local_ranges.clear();
-    for (id, node) in body.insns.ids().into_iter().zip(method.nodes) {
-        if matches!(&node, Node::Label(label) if boundaries.contains(label)) {
+    let ranges = std::mem::take(&mut body.method.inline_local_ranges);
+    method.inline_local_ranges = ranges.clone();
+    let (changed, boundaries) = sort_ranges(&mut method, true, &saved_stacks, &in_access_order);
+    let closed: BTreeSet<LabelId> = ranges
+        .iter()
+        .filter(|range| laid_out.contains(&range.start))
+        .flat_map(|range| [range.start, range.end])
+        .filter(|label| boundaries.contains(label))
+        .collect();
+    body.method.inline_local_ranges = ranges
+        .into_iter()
+        .filter(|range| !laid_out.contains(&range.start))
+        .collect();
+    for (id, node) in ids.into_iter().zip(method.nodes) {
+        if matches!(&node, Node::Label(label) if closed.contains(label)) {
             body.insns.remove(id);
         } else if changed && *body.insns.node(id) != node {
             body.insns.set(id, node);
         }
     }
-    body.method.local_variables = method.local_variables;
-    body.method.max_locals = method.max_locals;
+    if changed {
+        body.method.local_variables = method.local_variables;
+        body.method.max_locals = method.max_locals;
+    }
 }
 
 #[cfg(test)]
