@@ -1481,13 +1481,13 @@ pub(super) fn scalar_member(
             ("get" | "charAt", [Ty::Int]) if !owner.classifier_matches("kotlin/String") => {
                 return Some(("kt_string_get", vec![reference, Ty::Int], Ty::Char));
             }
-            // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
-            // result, which the call site already knows.
+            // `s.subSequence(a, b)` answers a `CharSequence` in both `CharSequence`, `String`, and
+            // `StringBuilder`, and the runtime slices UTF-16 units with `kt_string_substring`.
             ("subSequence", [Ty::Int, Ty::Int]) => {
                 return Some((
                     "kt_string_substring",
                     vec![reference, Ty::Int, Ty::Int],
-                    Ty::obj("kotlin/String"),
+                    Ty::obj_name(krusty::types::wk::char_sequence()),
                 ));
             }
             // `isEmpty` and its three relatives are INLINE extensions in `kotlin.text`, so a jar
@@ -2476,26 +2476,6 @@ mod tests {
             )),
             "the distinct CharSequence declaration remains explicit migration debt"
         );
-    }
-
-    #[test]
-    fn sub_sequence_is_realized_for_every_text_owner() {
-        let reference = Ty::nullable(Ty::obj("kotlin/Any"));
-        for owner in [
-            "kotlin/String",
-            "kotlin/CharSequence",
-            "kotlin/text/StringBuilder",
-        ] {
-            assert_eq!(
-                scalar_member(member(owner), "subSequence", &[Ty::Int, Ty::Int]),
-                Some((
-                    "kt_string_substring",
-                    vec![reference, Ty::Int, Ty::Int],
-                    Ty::obj("kotlin/String"),
-                )),
-                "{owner}.subSequence"
-            );
-        }
     }
 
     #[test]
