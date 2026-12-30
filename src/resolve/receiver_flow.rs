@@ -55,7 +55,11 @@ impl Checker<'_> {
     ) -> Ty {
         let proofs = self.lookup_intersection_narrowing(scope, path);
         if proofs.len() > 1 {
-            self.intersection_of(&proofs)
+            // The read type leads, as it does when it is the only proof: a member it overrides
+            // covariantly keeps its narrower type.
+            let mut parts = vec![narrowed];
+            parts.extend(proofs.into_iter().filter(|proof| *proof != narrowed));
+            self.intersection_of(&parts)
         } else {
             self.receiver_view_with_proof(declared, narrowed)
         }
