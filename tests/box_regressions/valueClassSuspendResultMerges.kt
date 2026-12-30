@@ -9,7 +9,24 @@ value class V(val raw: Int)
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class S(val text: String)
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class A(val held: Any?)
+
 suspend fun made(raw: Int): V = V(raw)
+
+suspend fun held(text: String): A = A(text)
+
+suspend fun heldOfIf(n: Int): Any? = (if (n > 9) held("a") else A("z")).held
+
+fun plain(text: String): A = A(text)
+
+fun heldOfPlainIf(n: Int): Any? = (if (n > 9) plain("p") else A("q")).held
+
+suspend fun forwarded(n: Int): V = if (n > 9) made(n) else V(5)
+
+suspend fun forwardedReturn(n: Int): V {
+    return if (n > 9) made(n) else V(6)
+}
 
 suspend fun named(text: String): S = S(text)
 
@@ -132,9 +149,13 @@ fun box(): String {
         run { propertyOfTryThenIf(1) + propertyOfTryThenIf(10) },
         run { "${equalToIf(1)}${equalToIf(10)}" },
         run { "${rawSuspendFirst(1)}${rawSuspendFirst(10)}" },
+        run { "${heldOfIf(1)}${heldOfIf(10)}${heldOfPlainIf(1)}${heldOfPlainIf(10)}" },
+        run { "${forwarded(1)}${forwarded(10)}" },
+        run { "${forwardedReturn(1)}${forwardedReturn(10)}" },
     ).joinToString(";")
     val want = "V(raw=1);V(raw=3);V(raw=1)V(raw=4);V(raw=1)V(raw=5);" +
         "V(raw=1)V(raw=6);V(raw=7)V(raw=10);" +
-        "V(raw=1)V(raw=7);V(raw=1)V(raw=33);V(raw=1)V(raw=2);14;15;V(raw=1)V(raw=6);s2s10;falsetrue;510"
+        "V(raw=1)V(raw=7);V(raw=1)V(raw=33);V(raw=1)V(raw=2);14;15;V(raw=1)V(raw=6);s2s10;falsetrue;510;" +
+        "zaqp;V(raw=5)V(raw=10);V(raw=6)V(raw=10)"
     return if (got == want) "OK" else got
 }

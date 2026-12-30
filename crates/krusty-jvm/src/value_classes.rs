@@ -101,7 +101,7 @@ use sole_property_concat::property_has_erased_generic_slot;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use tail_boxing::{
     box_lambda_tail, box_nullable_vc_tail, box_ref_results, box_tail,
-    restore_boxed_suspension_tails,
+    restore_boxed_suspension_results,
 };
 use unboxing_rewrites::{narrow_wrap, unbox_call, unbox_wrap, unbox_wrap_nullable};
 use value_boundaries::{
@@ -3262,7 +3262,7 @@ pub(crate) fn lower_value_classes(
     substitution_coercions::drop_unmaterialized(&mut ops, ir);
     // Each `unbox-impl` realized over a suspend call whose CPS result is the value class's box, as
     // recorded for that exact call. A suspend function returning the same box hands that value
-    // back as it is (see `restore_boxed_suspension_tails`).
+    // back as it is (see `restore_boxed_suspension_results`).
     let mut boxed_suspension_unboxes = HashSet::default();
     ops.sort_by_key(|&(id, _)| per_branch_boxing::waits_for_branches(ir, id));
     for (id, op) in ops {
@@ -3399,7 +3399,7 @@ pub(crate) fn lower_value_classes(
                     match representation {
                         krusty::ir::IrValueClassSuspendResult::Boxed { .. } => {
                             ir.functions[fid].ret = boxed_value_ty(x);
-                            restore_boxed_suspension_tails(ir, body, &boxed_suspension_unboxes);
+                            restore_boxed_suspension_results(ir, body, &boxed_suspension_unboxes);
                             box_ref_results(
                                 ir,
                                 body,
@@ -3893,20 +3893,7 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
             repr_of_ty(array_type, under)
         }
         IrExpr::Block { value: Some(v), .. } => repr(context, *v),
-        // A `when`/safe-call or a `try` selects one of its branch values (`s?.foo()` → `when {
-        // s!=null -> foo(s); else -> null }`): its representation is the FIRST value-class branch's,
-        // so a boxed result out of a `?.` is recognized and a diverging `try` body is skipped,
-        // unless the merge holds the carrier whatever the branches hand over.
-        IrExpr::When { .. } | IrExpr::Try { .. } => value_boundaries::merge_carrier(context, id)
-            .map_or_else(
-                || {
-                    krusty::ir::selected_values(&exprs[id as usize])
-                        .map(|v| repr(context, v))
-                        .find(|r| !matches!(r, Repr::NotVc))
-                        .unwrap_or(Repr::NotVc)
-                },
-                Repr::Unboxed,
-            ),
+        IrExpr::When { .. } | IrExpr::Try { .. } => value_boundaries::merged_repr(context, id),
         // A function value's `invoke` returns its declared type through the `FunctionN` `Object` slot — a
         // value-class result is therefore the BOXED value class (the callable-ref adapter / lambda tail box
         // it). So a `.member` on the result unboxes it.

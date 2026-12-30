@@ -71,6 +71,10 @@ impl ReprCtx<'_> {
                 return false;
             }
         }
+        // A merge of carriers is unboxed, even where the carrier is itself `Object`.
+        if super::value_boundaries::merges_carriers(self, id, x) {
+            return false;
+        }
         // An erased-top physical slot holds the box only for a generic result. A carrier that is itself
         // `Object` (`value class Box(val item: Any)`) records the same physical type once this pass has
         // unboxed that result, so the recorded unbox of `x` decides. A property declared as `x`

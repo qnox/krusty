@@ -60,15 +60,23 @@ pub(super) fn box_tail(ir: &mut IrFile, id: ExprId, x: TypeName) {
     }
 }
 
+/// Hand every boxed suspension result `body` returns back as it is.
+pub(super) fn restore_boxed_suspension_results(
+    ir: &mut IrFile,
+    body: ExprId,
+    unboxes: &HashSet<ExprId>,
+) {
+    for value in super::return_unboxing::returned_values(ir, body) {
+        restore_boxed_suspension_tails(ir, value, unboxes);
+    }
+    restore_boxed_suspension_tails(ir, body, unboxes);
+}
+
 /// In a suspend function whose CPS result is the box of its value class, return a tail that unboxes
 /// a suspend call with that same boxed result (`= delegate.parcel()`) as the box it already is,
 /// before [`box_ref_tail`] would box it again: kotlinc returns the callee's `Object` untouched, so
 /// the call stays a tail call. `unboxes` holds the exact `unbox-impl` nodes realized over such calls.
-pub(super) fn restore_boxed_suspension_tails(
-    ir: &mut IrFile,
-    id: ExprId,
-    unboxes: &HashSet<ExprId>,
-) {
+fn restore_boxed_suspension_tails(ir: &mut IrFile, id: ExprId, unboxes: &HashSet<ExprId>) {
     match &ir.exprs[id as usize] {
         IrExpr::When { branches, .. } => {
             let tails: Vec<ExprId> = branches.iter().map(|(_, tail)| *tail).collect();
@@ -93,31 +101,39 @@ pub(super) fn restore_boxed_suspension_tails(
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             ..
-        } if unboxes.contains(arg) => {
-            let IrExpr::Call {
-                dispatch_receiver: Some(boxed),
-                ..
-            } = ir.exprs[*arg as usize]
-            else {
-                return;
-            };
-            // The CPS result is already the box, so it needs no cast to it either. The call keeps
-            // its own identity, which its suspension and representation facts are keyed by.
-            let value = match ir.exprs[boxed as usize] {
-                IrExpr::TypeOp {
-                    op: krusty::ir::IrTypeOp::Cast,
-                    arg,
-                    ..
-                } => arg,
-                _ => boxed,
-            };
-            ir.exprs[id as usize] = IrExpr::Block {
-                stmts: Vec::new(),
-                value: Some(value),
-            };
+        } if unboxes.contains(arg) => hand_back_box(ir, id, *arg),
+        // The unbox a merge in this position recorded on the call itself.
+        IrExpr::Call { .. } if unboxes.contains(&id) => {
+            super::type_operation_roles::retire_unbox_type_operation_edge(ir, id);
+            hand_back_box(ir, id, id);
         }
         _ => {}
     }
+}
+
+/// Replace `id` with the box the `unbox-impl` call at `unbox` reads.
+fn hand_back_box(ir: &mut IrFile, id: ExprId, unbox: ExprId) {
+    let IrExpr::Call {
+        dispatch_receiver: Some(boxed),
+        ..
+    } = ir.exprs[unbox as usize]
+    else {
+        return;
+    };
+    // The CPS result is already the box, so it needs no cast to it either. The call keeps its own
+    // identity, which its suspension and representation facts are keyed by.
+    let value = match ir.exprs[boxed as usize] {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::Cast,
+            arg,
+            ..
+        } => arg,
+        _ => boxed,
+    };
+    ir.exprs[id as usize] = IrExpr::Block {
+        stmts: Vec::new(),
+        value: Some(value),
+    };
 }
 
 /// The expressions a `when` in tail position can complete with: the values it merges, and the

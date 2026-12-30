@@ -274,6 +274,22 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
     }
 }
 
+/// How a `when`/safe-call or a `try` holds the value it selects (`s?.foo()` → `when { s!=null ->
+/// foo(s); else -> null }`): as the FIRST value-class branch does, so a boxed result out of a `?.`
+/// is recognized and a diverging `try` body is skipped, unless the merge holds the carrier whatever
+/// the branches hand over.
+pub(super) fn merged_repr(repr_ctx: &ReprCtx<'_>, merge: ExprId) -> Repr {
+    merge_carrier(repr_ctx, merge).map_or_else(
+        || {
+            selected_values(&repr_ctx.exprs[merge as usize])
+                .map(|value| repr_ctx.repr(value))
+                .find(|held| !matches!(held, Repr::NotVc))
+                .unwrap_or(Repr::NotVc)
+        },
+        Repr::Unboxed,
+    )
+}
+
 /// The value class a merge holds as its carrier although what a branch hands over says
 /// otherwise. A `try` of one value class always does. A conditional does when a branch is a suspend
 /// call handing over the box and its own result, where it records one, is that carrier; any other
@@ -316,6 +332,23 @@ pub(super) fn merge_carrier(repr_ctx: &ReprCtx<'_>, merge: ExprId) -> Option<Typ
         }
     }
     Some(class)
+}
+
+/// Whether `merge` is a `when` or `try` holding `value_class`'s carrier: it takes the carrier
+/// whatever a branch hands over, or every branch that reaches it already brings the carrier.
+pub(super) fn merges_carriers(
+    repr_ctx: &ReprCtx<'_>,
+    merge: ExprId,
+    value_class: TypeName,
+) -> bool {
+    matches!(
+        repr_ctx.exprs[merge as usize],
+        IrExpr::When { .. } | IrExpr::Try { .. }
+    ) && (merge_carrier(repr_ctx, merge) == Some(value_class)
+        || merged_tails(repr_ctx, merge)
+            .into_iter()
+            .filter(|&tail| !repr_ctx.types.never_completes(tail))
+            .all(|tail| matches!(repr_ctx.repr(tail), Repr::Unboxed(held) if held == value_class)))
 }
 
 /// The suspend calls of a carrier merge that still hand over the box there: each is unboxed where
