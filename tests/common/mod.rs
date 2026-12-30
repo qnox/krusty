@@ -120,10 +120,17 @@ pub fn krusty_binary() -> PathBuf {
             }
 
             let current = std::env::current_exe().expect("locate current test executable");
+            // The profile directory is the child of the target directory (the one holding
+            // `CACHEDIR.TAG`), whether cargo lays test binaries out under `<profile>/deps` or
+            // under `<profile>/build/<package>/<hash>/out`.
             let profile_dir = current
-                .parent()
-                .and_then(Path::parent)
-                .expect("test executable must be under target/<profile>/deps");
+                .ancestors()
+                .find(|ancestor| {
+                    ancestor
+                        .parent()
+                        .is_some_and(|target| target.join("CACHEDIR.TAG").exists())
+                })
+                .expect("test executable must be under target/<profile>");
             let binary = profile_dir.join(format!("krusty{}", std::env::consts::EXE_SUFFIX));
             let profile = profile_dir
                 .file_name()
