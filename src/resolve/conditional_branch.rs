@@ -269,11 +269,7 @@ pub(super) fn declared_conditional_result(
     let Some(expected) = fixed_expected else {
         return joined;
     };
-    if checker
-        .lambda_returns
-        .fixed_result_tails
-        .contains(&expression)
-    {
+    if checker.is_lambda_result(expression) {
         return joined;
     }
     if matches!(joined, Ty::Nothing | Ty::Error)
