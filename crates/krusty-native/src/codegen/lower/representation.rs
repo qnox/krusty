@@ -590,6 +590,63 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
+    /// The payload of a runtime box read in place. A box is the header followed by its value, so
+    /// the read is one load, once the object is known to be that box: a `null` and an object of
+    /// another type both take the runtime's own unbox, which raises Kotlin's `NullPointerException`
+    /// or `ClassCastException` and is followed by the pending check every runtime call carries.
+    fn unbox_payload(
+        &mut self,
+        object: Value,
+        ty: Ty,
+        suffix: &str,
+    ) -> Result<Option<Value>, Unsupported> {
+        let clif = self.carrier(ty).clif().expect("a box holds a value");
+        let Some(descriptor) = self.file.type_descriptor(ty)? else {
+            return Ok(None);
+        };
+        let is_null = self.is_null(object);
+        let typed = self.builder.create_block();
+        let present = self.builder.create_block();
+        let absent = self.builder.create_block();
+        let merge = self.builder.create_block();
+        self.builder.append_block_param(merge, clif);
+        self.builder.set_cold_block(absent);
+        self.builder.ins().brif(is_null, absent, &[], typed, &[]);
+        self.continue_in(typed);
+        self.builder.seal_block(typed);
+        let actual = self
+            .builder
+            .ins()
+            .load(super::types::I64, trusted(), object, 0);
+        let expected = self.data_address(descriptor);
+        let is_box = self
+            .builder
+            .ins()
+            .icmp(super::IntCC::Equal, actual, expected);
+        self.builder.ins().brif(is_box, present, &[], absent, &[]);
+        self.continue_in(present);
+        self.builder.seal_block(present);
+        let payload = self
+            .builder
+            .ins()
+            .load(clif, trusted(), object, model::HEADER_SIZE as i32);
+        self.builder.ins().jump(merge, &[BlockArg::Value(payload)]);
+        self.continue_in(absent);
+        self.builder.seal_block(absent);
+        let raised = self
+            .runtime_call(
+                &format!("kt_unbox_{suffix}"),
+                &[Ty::obj("kotlin/Any")],
+                ty,
+                &[object],
+            )?
+            .expect("a runtime unbox answers its value");
+        self.builder.ins().jump(merge, &[BlockArg::Value(raised)]);
+        self.continue_in(merge);
+        self.builder.seal_block(merge);
+        Ok(Some(self.builder.block_params(merge)[0]))
+    }
+
     /// A representation change between carriers of types already PROJECTED: boxing a scalar into
     /// a reference, unboxing one out, or widening/narrowing between scalars. An undetermined
     /// source leaves the value alone.
@@ -669,12 +726,16 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(suffix) = box_suffix(ty) else {
                     return Err(declined!("an unboxing to `{ty:?}`"));
                 };
-                let unboxed = self.runtime_call(
-                    &format!("kt_unbox_{suffix}"),
-                    &[Ty::obj("kotlin/Any")],
-                    ty,
-                    &[value],
-                )?;
+                let unboxed = if is_runtime_payload_box(ty) {
+                    self.unbox_payload(value, ty, suffix)?
+                } else {
+                    self.runtime_call(
+                        &format!("kt_unbox_{suffix}"),
+                        &[Ty::obj("kotlin/Any")],
+                        ty,
+                        &[value],
+                    )?
+                };
                 if let Some(scalar) = unboxed {
                     self.unboxed_from.insert(scalar, (value, ty));
                 }
@@ -695,6 +756,15 @@ impl BodyLowering<'_, '_, '_> {
             (Some(Carrier::Void), _) => Err("a coercion from `Unit`".into()),
         }
     }
+}
+
+/// Whether the runtime boxes `ty` as the header followed by the bare value: the signed integers,
+/// `Char`, `Boolean` and the floating-point types. The unsigned boxes are descriptors of their own.
+fn is_runtime_payload_box(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Boolean | Ty::Byte | Ty::Short | Ty::Char | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+    )
 }
 
 /// The file whose layout a boxed value class has: this one, or another, reached through the box
