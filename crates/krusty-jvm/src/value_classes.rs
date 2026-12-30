@@ -3678,6 +3678,8 @@ fn array_element_type(
 }
 
 fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
+    // A type parameter bounded by a value class is that class's own occurrence.
+    let t = member_names::value_class_bound_occurrence(*t, under);
     if let Some(fq_name) = t.non_null().obj_internal() {
         let nullable = t.is_nullable();
         if under.contains_key(&fq_name) {
@@ -3713,6 +3715,8 @@ fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
 }
 
 fn target(t: &Ty, under: &Under) -> Target {
+    // A type parameter bounded by a value class is that class's own occurrence.
+    let t = member_names::value_class_bound_occurrence(*t, under);
     if let Some(fq_name) = t.non_null().obj_internal() {
         let nullable = t.is_nullable();
         if under.contains_key(&fq_name) {
