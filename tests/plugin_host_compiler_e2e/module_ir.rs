@@ -113,6 +113,17 @@ fn abstract_properties_path() -> &'static str {
     &PATH
 }
 
+fn whens_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Whens.kt"
+        )
+    });
+    &PATH
+}
+
 fn constants_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -450,6 +461,7 @@ fn sample() -> ModuleIr {
                     name: "y".into(),
                     ty: kotlin("Int", false),
                     mutable: false,
+                    temporary: false,
                     initializer: get(53, 54, 0),
                 }),
                 StatementIr::Expression(expression(
@@ -536,6 +548,7 @@ fn sample() -> ModuleIr {
                     name: "n".into(),
                     ty: kotlin("Int", false),
                     mutable: true,
+                    temporary: false,
                     initializer: Some(int(169, 170, 1)),
                 }),
                 StatementIr::Expression(expression(
@@ -1184,6 +1197,22 @@ fn krusty_builds_the_ir_of_abstract_properties_as_kotlinc_does() {
     let module = krusty_ir(&runtime, abstract_properties_path());
     let expected = kotlinc_dump(&runtime, abstract_properties_path());
     let out = temporary("krusty-abstract-properties-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// `when` with and without a subject.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_when_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, whens_path());
+    let module = krusty_ir(&runtime, whens_path());
+    let out = temporary("krusty-whens-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

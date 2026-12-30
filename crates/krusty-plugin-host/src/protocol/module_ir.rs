@@ -9,9 +9,9 @@ use super::{
     read_class_name, read_type, Payload,
 };
 use krusty_plugin_api::ir::{
-    AnnotationArgumentIr, AnnotationIr, BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee,
-    CatchIr, ClassIr, ClassKind, Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr,
-    FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
+    AnnotationArgumentIr, AnnotationIr, BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin,
+    Callee, CatchIr, ClassIr, ClassKind, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
+    FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
     StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
@@ -145,6 +145,7 @@ fn put_variable(payload: &mut Vec<u8>, variable: &VariableIr) {
     put_str(payload, &variable.name);
     put_type(payload, &variable.ty);
     payload.push(u8::from(variable.mutable));
+    payload.push(u8::from(variable.temporary));
     put_optional_expression(payload, &variable.initializer);
 }
 
@@ -249,6 +250,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
         ExpressionKind::Block(block) => {
             payload.push(5);
             put_type(payload, &block.ty);
+            payload.push(match block.origin {
+                BlockOrigin::None => 0,
+                BlockOrigin::When => 1,
+            });
             put_list(payload, &block.statements, put_statement);
         }
         ExpressionKind::StringConcatenation(parts) => {
@@ -487,6 +492,7 @@ fn read_variable(payload: &mut Payload) -> io::Result<VariableIr> {
         name: payload.string()?,
         ty: read_type(payload)?,
         mutable: payload.byte()? != 0,
+        temporary: payload.byte()? != 0,
         initializer: read_optional_expression(payload)?,
     })
 }
@@ -592,6 +598,11 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
         }
         5 => ExpressionKind::Block(Box::new(BlockIr {
             ty: read_type(payload)?,
+            origin: match payload.byte()? {
+                0 => BlockOrigin::None,
+                1 => BlockOrigin::When,
+                tag => return Err(malformed(format!("unknown block origin {tag}"))),
+            },
             statements: payload.list(read_statement)?,
         })),
         6 => ExpressionKind::StringConcatenation(payload.list(read_expression)?),
@@ -787,6 +798,7 @@ mod tests {
                 name: "tmp0".into(),
                 ty: int(),
                 mutable: true,
+                temporary: false,
                 initializer: Some(ExpressionIr {
                     span: Span::SYNTHETIC,
                     kind: ExpressionKind::Constant(Constant::Long(-1 << 40)),
@@ -822,6 +834,7 @@ mod tests {
                 span: Span::UNDEFINED,
                 kind: ExpressionKind::Block(Box::new(BlockIr {
                     ty: int(),
+                    origin: BlockOrigin::None,
                     statements: vec![StatementIr::Expression(ExpressionIr {
                         span: Span::UNDEFINED,
                         kind: ExpressionKind::StringConcatenation(vec![
@@ -897,6 +910,7 @@ mod tests {
                             name: "e".into(),
                             ty: int(),
                             mutable: false,
+                            temporary: false,
                             initializer: None,
                         },
                         result: ExpressionIr {

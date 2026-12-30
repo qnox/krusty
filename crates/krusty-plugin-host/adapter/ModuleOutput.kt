@@ -507,6 +507,7 @@ internal class ModuleWriter(
         writeString(variable.name.asString())
         writeType(variable.type, function)
         writeBoolean(variable.isVar)
+        writeBoolean(variable.origin == IrDeclarationOrigin.IR_TEMPORARY_VARIABLE)
         writeOptionalExpression(variable.initializer, function, values)
         values += variable
     }
@@ -568,6 +569,9 @@ internal class ModuleWriter(
             is IrBlock -> {
                 writeByte(5)
                 writeType(expression.type, function)
+                // krusty lowers a block the same whatever its origin, so an origin a plugin chose
+                // for its own blocks is not sent back.
+                writeByte(if (expression.origin == IrStatementOrigin.WHEN) 1 else 0)
                 withScope(values) {
                     writeStatements(expression.statements, function, values)
                 }

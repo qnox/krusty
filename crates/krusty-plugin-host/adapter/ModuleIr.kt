@@ -713,10 +713,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val name = readString()
         val type = readTypeNode()
         val mutable = readBoolean()
+        val temporary = readBoolean()
         val initializer = readOptionalExpression()
         return { function, values ->
+            val written = if (temporary) IrDeclarationOrigin.IR_TEMPORARY_VARIABLE else origin
             val variable = buildVariable(
-                function, start, end, origin, Name.identifier(name), type(function), mutable,
+                function, start, end, written, Name.identifier(name), type(function), mutable,
             )
             variable.initializer = initializer?.expression(function, values)
             values += variable
@@ -784,10 +786,15 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     private fun DataInputStream.readBlock(start: Int, end: Int): Node {
         val type = readTypeNode()
+        val origin = when (val tag = readByte().toInt()) {
+            0 -> null
+            1 -> IrStatementOrigin.WHEN
+            else -> throw Refused("unknown block origin $tag")
+        }
         val statements = readList { readStatement() }
         return Node { function, values ->
             withScope(values) {
-                IrBlockImpl(start, end, type(function), null, statements.map { it.build(function, values) })
+                IrBlockImpl(start, end, type(function), origin, statements.map { it.build(function, values) })
             }
         }
     }

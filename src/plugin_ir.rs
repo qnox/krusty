@@ -14,6 +14,7 @@ mod function;
 mod operators;
 mod property;
 pub(crate) mod types;
+mod when;
 
 pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};
 pub(crate) use function::{external_callable_identity, Layout};

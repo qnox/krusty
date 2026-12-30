@@ -2,9 +2,10 @@
 //! and the index, its statements and expressions from checked FIR.
 
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, CatchIr,
-    ClassKind as PluginClassKind, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr,
-    Modality, ParameterIr, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind,
+    Callee, CatchIr, ClassKind as PluginClassKind, Classifier, Constant, ExpressionIr,
+    ExpressionKind, FunctionIr, Modality, ParameterIr, StatementIr, TryIr, ValueId, VariableIr,
+    Visibility, WhenIr, WhenOrigin,
 };
 
 use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
@@ -27,6 +28,7 @@ use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
 use super::types::{class_name, identity, package_name, TypeParameters};
+use super::when::CheckedWhen;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
 
@@ -263,6 +265,8 @@ pub(super) fn encode_function(
         classes,
         has_dispatch_receiver,
         values: Vec::new(),
+        subject_reads: Vec::new(),
+        temporaries: 0,
     };
     if has_dispatch_receiver {
         encoder.values.push(ValueSlot::DispatchReceiver);
@@ -337,7 +341,7 @@ fn parameter_shape(parameter: &Param) -> Option<&'static str> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ValueSlot {
+pub(super) enum ValueSlot {
     DispatchReceiver,
     Local(LocalValueId),
     Temporary,
@@ -377,7 +381,11 @@ pub(super) struct BodyEncoder<'a, 'o> {
     has_dispatch_receiver: bool,
     /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
     /// active scopes.
-    values: Vec<ValueSlot>,
+    pub(super) values: Vec<ValueSlot>,
+    /// The `when` subjects whose reads are their variables, with where each read is.
+    pub(super) subject_reads: Vec<(FirExprId, ValueId, krusty_plugin_api::ir::Span)>,
+    /// How many temporaries the body has named.
+    pub(super) temporaries: u32,
 }
 
 impl<'a, 'o> BodyEncoder<'a, 'o> {
@@ -413,6 +421,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             classes: scope.classes,
             has_dispatch_receiver: false,
             values: Vec::new(),
+            subject_reads: Vec::new(),
+            temporaries: 0,
         }
     }
 
@@ -536,6 +546,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     name: name.to_string(),
                     ty: self.ty(ty.get(), span)?,
                     mutable: *mutable,
+                    temporary: false,
                     initializer,
                 }))
             }
@@ -664,7 +675,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         }
     }
 
-    fn value(&self, value: LocalValueId, span: Span) -> Result<ValueId, Refusal> {
+    pub(super) fn value(&self, value: LocalValueId, span: Span) -> Result<ValueId, Refusal> {
         self.values
             .iter()
             .rposition(|&slot| slot == ValueSlot::Local(value))
@@ -677,6 +688,17 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let Some(expression) = body.expr(id) else {
             return Err(self.refuse(Span::new(0, 0), "an expression missing from its body"));
         };
+        if let Some(&(_, value, span)) = self
+            .subject_reads
+            .iter()
+            .rev()
+            .find(|(subject, ..)| *subject == id)
+        {
+            return Ok(ExpressionIr {
+                span,
+                kind: ExpressionKind::GetValue(value),
+            });
+        }
         if matches!(
             &expression.kind,
             FirExprKind::ImplicitReceiver {
@@ -865,15 +887,23 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 let saved = self.values.len();
                 let mut block_stmts =
                     Vec::with_capacity(statements.len() + usize::from(result.is_some()));
+                let subject = self.declared_when_subject(statements, *result);
                 let encoded = (|| {
                     for &statement in statements.iter() {
                         block_stmts.push(self.statement(statement)?);
                     }
+                    let mut origin = BlockOrigin::None;
                     if let Some(result) = result {
-                        block_stmts.push(StatementIr::Expression(self.expression(*result)?));
+                        let result = self.expression(*result)?;
+                        // fir2ir holds a declared subject and its `when` in one block.
+                        if subject {
+                            origin = BlockOrigin::When;
+                        }
+                        block_stmts.push(StatementIr::Expression(result));
                     }
                     Ok(ExpressionKind::Block(Box::new(BlockIr {
                         ty: self.ty(expression.ty.get(), span)?,
+                        origin,
                         statements: block_stmts,
                     })))
                 })();
@@ -913,7 +943,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 deeply_exhaustive,
             } => {
                 let cond_ir = self.expression(*condition)?;
-                let mut then_ir = self.converted(*then_branch, *then_conversion, span)?;
+                let mut then_ir = self.branch_result(*then_branch, *then_conversion, span)?;
                 let when_ty = self.ty(expression.ty.get(), span)?;
                 if !*deeply_exhaustive {
                     if let ExpressionKind::Block(block) = &mut then_ir.kind {
@@ -937,7 +967,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     result: then_ir,
                 }];
                 if *deeply_exhaustive {
-                    let else_ir = self.converted(*else_branch, *else_conversion, span)?;
+                    let else_ir = self.branch_result(*else_branch, *else_conversion, span)?;
                     branches.push(BranchIr {
                         span: else_ir.span,
                         condition: bool_const(else_ir.span, true),
@@ -949,6 +979,23 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     origin: WhenOrigin::If,
                     branches,
                 }))
+            }
+            FirExprKind::When {
+                subject,
+                subject_variable,
+                branches,
+                deeply_exhaustive,
+                subject_failure,
+            } => {
+                let when = CheckedWhen {
+                    subject: *subject,
+                    subject_variable: *subject_variable,
+                    branches,
+                    result_ty: expression.ty.get(),
+                    deeply_exhaustive: *deeply_exhaustive,
+                    subject_failure: subject_failure.as_ref(),
+                };
+                return self.when_expression(when, span);
             }
             FirExprKind::Throw(value) => ExpressionKind::Throw(Box::new(self.expression(*value)?)),
             FirExprKind::Try {
@@ -988,6 +1035,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                             name: param_name,
                             ty: param_ty,
                             mutable: false,
+                            temporary: false,
                             initializer: None,
                         },
                         result,
@@ -1218,6 +1266,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             name,
             ty,
             mutable: false,
+            temporary: true,
             initializer: Some(init_ir),
         }));
         Ok(ExpressionIr {
@@ -1316,6 +1365,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 span: plugin_span(self.offsets, span),
                 kind: ExpressionKind::Block(Box::new(BlockIr {
                     ty: result_ty,
+                    origin: BlockOrigin::None,
                     statements,
                 })),
             })

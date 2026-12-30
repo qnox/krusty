@@ -186,6 +186,8 @@ pub struct VariableIr {
     pub name: String,
     pub ty: TypeIdentity,
     pub mutable: bool,
+    /// A variable the compiler introduced, `IrDeclarationOrigin.IR_TEMPORARY_VARIABLE`.
+    pub temporary: bool,
     pub initializer: Option<ExpressionIr>,
 }
 
@@ -226,10 +228,19 @@ pub enum ExpressionKind {
     GetObject(ClassName),
 }
 
+/// Which construct a block stands for, as kotlinc's IR records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockOrigin {
+    None,
+    /// A `when` with its subject's variable.
+    When,
+}
+
 /// A lexical block of statements whose final expression (when not `Unit`) produces the block value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockIr {
     pub ty: TypeIdentity,
+    pub origin: BlockOrigin,
     pub statements: Vec<StatementIr>,
 }
 
