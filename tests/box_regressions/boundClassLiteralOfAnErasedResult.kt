@@ -1,3 +1,5 @@
+// TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: `KClass.java` is a JVM-only extension.
 class Row(val n: Int)
 
 class Wide(val n: Int)
