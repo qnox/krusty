@@ -1066,12 +1066,13 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 "the selected callable resolves another accessor of the property".to_owned(),
             )));
         }
-        let mut linked = super::accessor_calls::authenticate(selected, self.callees.declarations)?
-            .ok_or_else(|| {
-                declined(KlibBodyDeclineReason::UnsupportedOperation(
-                    "an inline-template property accessor without an exact selected contract",
-                ))
-            })?;
+        let mut linked =
+            super::accessor_calls::authenticate_export(selected, self.callees.declarations)?
+                .ok_or_else(|| {
+                    declined(KlibBodyDeclineReason::UnsupportedOperation(
+                        "an inline-template property accessor without an exact selected contract",
+                    ))
+                })?;
         linked.callable = Some(target);
         Ok(LinkedAccessorCall::Property(linked))
     }
