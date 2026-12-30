@@ -1477,7 +1477,6 @@ fn realize_class(
         .get(&fid)
         .is_some_and(|specialization| specialization.consumed_inline_capture);
     let sam = role.sam.clone();
-    super::shared_captures::realize_lambda_capture_parameters(ir, fid, captures.len());
     let class = declare_class(ir, fid, site, signature, captures, role);
     adopt_lifted_declarations(ir, fid, class);
     // `invoke` takes `this` and the lambda's own parameters; each captured value is read from its

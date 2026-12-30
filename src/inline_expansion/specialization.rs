@@ -8,7 +8,7 @@ use crate::fir::{
 };
 use crate::ir::{
     Callee, ExprId, IrCheckedArgument, IrCheckedOperation, IrCheckedSubstitution, IrExpr,
-    IrIntrinsic, IrSamTarget, IrValueClassSuspendResult,
+    IrIntrinsic, IrSamTarget, IrTypeOp, IrValueClassSuspendResult,
 };
 use crate::types::{ty_subst_keep_unbound, Ty, TyKind};
 
@@ -68,12 +68,63 @@ pub(crate) fn specialize_inline_copy(
         ir.record_inline_declared_type(expression, declared);
     }
     specialize_recorded_facts(ir, expression, bindings, runtime);
+    adapt_erased_cell_access(ir, expression, bindings);
     {
         let expression = ir.exprs.get_mut(expression as usize)?;
         specialize_typed_expression(expression, bindings, runtime);
         specialize_dependency_substitutions(expression, bindings, runtime);
     }
     Some(())
+}
+
+fn is_type_parameter(ty: Ty) -> bool {
+    match ty.non_null().kind() {
+        TyKind::TyParam(..) => true,
+        TyKind::DefinitelyNotNull(inner) => inner.ty_param_name().is_some(),
+        _ => false,
+    }
+}
+
+/// A captured `var` of a type parameter keeps its erased cell across an inline copy, as kotlinc's
+/// copied bytecode does: code the expansion does not copy, such as a member of the declaration's
+/// own anonymous object, reads and writes the same cell. So the value is converted at each copied
+/// access: into the cell's element on a write, and to the call's type argument on a read.
+fn adapt_erased_cell_access(
+    ir: &mut crate::ir::IrFile,
+    expression: ExprId,
+    bindings: &HashMap<String, Ty>,
+) {
+    let (IrExpr::RefNew { elem, .. } | IrExpr::RefGet { elem, .. } | IrExpr::RefSet { elem, .. }) =
+        *ir.expr(expression)
+    else {
+        return;
+    };
+    let specialized = ty_subst_keep_unbound(elem, bindings).canonical_semantic();
+    if !is_type_parameter(elem) || specialized == elem {
+        return;
+    }
+    let coerce = |ir: &mut crate::ir::IrFile, value, target| {
+        ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, target))
+    };
+    match *ir.expr(expression) {
+        IrExpr::RefNew {
+            init: Some(value), ..
+        }
+        | IrExpr::RefSet { value, .. } => {
+            let stored = coerce(ir, value, elem);
+            match &mut ir.exprs[expression as usize] {
+                IrExpr::RefNew { init, .. } => *init = Some(stored),
+                IrExpr::RefSet { value, .. } => *value = stored,
+                _ => unreachable!("the access was just read"),
+            }
+        }
+        IrExpr::RefGet { .. } => {
+            let read = ir.add_expr(ir.expr(expression).clone());
+            ir.exprs[expression as usize] =
+                IrExpr::type_op(IrTypeOp::ImplicitCoercion, read, specialized);
+        }
+        _ => {}
+    }
 }
 
 /// `bindings` substitutes static signatures. `runtime` substitutes operations that execute at run
@@ -110,6 +161,12 @@ fn specialize_typed_expression(
             specialize_ty(&mut reference.property_type, bindings)
         }
         IrExpr::LocalDelegateAccess(_) => {}
+        IrExpr::RefNew { elem, .. } | IrExpr::RefGet { elem, .. } | IrExpr::RefSet { elem, .. } => {
+            // A cell of a type parameter is not specialized; see `adapt_erased_cell_access`.
+            if !is_type_parameter(*elem) {
+                specialize_ty(elem, bindings);
+            }
+        }
         IrExpr::Call { callee, .. } => specialize_callee(callee, bindings, runtime),
         IrExpr::TypeOp {
             op, type_operand, ..
@@ -141,15 +198,6 @@ fn specialize_typed_expression(
             ty: type_operand, ..
         }
         | IrExpr::AbsentArgument { ty: type_operand }
-        | IrExpr::RefNew {
-            elem: type_operand, ..
-        }
-        | IrExpr::RefGet {
-            elem: type_operand, ..
-        }
-        | IrExpr::RefSet {
-            elem: type_operand, ..
-        }
         | IrExpr::Vararg {
             array_type: type_operand,
             ..
@@ -783,7 +831,7 @@ mod tests {
     use crate::fx_hash::HashMap;
     use crate::ir::{
         clone_expression_dag, IrCheckedSubstitution, IrConst, IrExpr, IrFile,
-        IrIntrinsicSuspensionPoint, IrKeptSuspensionCall,
+        IrIntrinsicSuspensionPoint, IrKeptSuspensionCall, IrTypeOp,
     };
     use crate::types::Ty;
 
@@ -896,5 +944,60 @@ mod tests {
             panic!("method call stays MethodCall");
         };
         assert_eq!(type_arguments.as_ref(), [Ty::String]);
+    }
+
+    #[test]
+    fn a_type_parameter_cell_stays_erased_and_its_copied_accesses_convert() {
+        let formal = Ty::ty_param("held::R", Ty::nullable(Ty::obj("kotlin/Any")));
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let value = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let read = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: formal,
+        });
+        let write = ir.add_expr(IrExpr::RefSet {
+            holder,
+            elem: formal,
+            value,
+        });
+        let mut bindings = HashMap::default();
+        bindings.insert("held::R".to_owned(), Ty::Int);
+        let runtime = HashMap::default();
+        specialize_inline_copy(&mut ir, read, &bindings, &runtime).expect("copied read");
+        specialize_inline_copy(&mut ir, write, &bindings, &runtime).expect("copied write");
+
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *ir.expr(read)
+        else {
+            panic!(
+                "the read converts to the type argument: {:?}",
+                ir.expr(read)
+            )
+        };
+        assert_eq!(type_operand, Ty::Int);
+        assert!(matches!(ir.expr(arg), IrExpr::RefGet { elem, .. } if *elem == formal));
+        let IrExpr::RefSet {
+            elem,
+            value: stored,
+            ..
+        } = *ir.expr(write)
+        else {
+            panic!("the write stays a cell write: {:?}", ir.expr(write))
+        };
+        assert_eq!(elem, formal);
+        assert!(matches!(
+            ir.expr(stored),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if *arg == value && *type_operand == formal
+        ));
     }
 }
