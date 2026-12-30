@@ -226,6 +226,7 @@ impl Selection<'_> {
             return false;
         };
         let Some(result) = applied_function_result(self.source, self.index, self.root, obligation)
+            .map(|result| canonical_formals(obligation, result))
         else {
             return false;
         };
@@ -240,6 +241,7 @@ impl Selection<'_> {
                     obligation,
                     function,
                 ) && applied_function_result(self.source, self.index, self.root, function)
+                    .map(|forwarded| canonical_formals(function, forwarded))
                     .is_some_and(|forwarded| {
                         crate::symbol_resolver::resolution_subtype(self.source, forwarded, result)
                     })
@@ -371,4 +373,15 @@ fn lookup(declaration: &ResolvedDelegatedPropertyDeclaration) -> Option<Delegate
             .external_property
             .map(DelegatedPropertyLookup::External),
     }
+}
+
+/// `ty` with the function's own type parameters renamed by position, so two generic members
+/// compare up to the names of their type parameters.
+fn canonical_formals(function: &FunctionInfo, ty: Ty) -> Ty {
+    let formals = function
+        .generic_sig
+        .as_ref()
+        .map(|signature| signature.formals.as_slice())
+        .unwrap_or_default();
+    crate::types::ty_canonicalize_params(ty, formals)
 }

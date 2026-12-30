@@ -61,3 +61,11 @@ fn an_inherited_delegation_implements_a_member_of_an_added_interface() {
         "source_abstract_member_inherited_delegation",
     );
 }
+
+#[test]
+fn a_generic_delegation_implements_a_member_of_an_added_interface() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/genericDelegationImplementsAbstractMemberOfAddedInterface.kt"),
+        "source_abstract_member_generic_inherited_delegation",
+    );
+}
