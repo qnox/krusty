@@ -18,7 +18,8 @@ test("releases come from the manifest, newest first, without comments and modele
 test("the repository's descriptors and manifest read", () => {
   const suites = readPluginSuites(PLUGINS.map(([id]) => id), repo);
   assert.deepEqual(suites.get("parcelize"), ["plugins/parcelize/parcelize-compiler/testData/box"]);
-  assert.deepEqual(suites.get("assignment"), []);
+  assert.deepEqual(suites.get("assignment"), ["plugins/assign-plugin/testData/codegen"]);
+  assert.deepEqual(suites.get("sam-with-receiver"), []);
   assert.ok(readSupportedReleases(repo).length > 0);
   assert.equal(suiteUrl("a/box", "2.5.0"), "https://github.com/JetBrains/kotlin/tree/v2.5.0/a/box");
 });
