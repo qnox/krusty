@@ -631,15 +631,24 @@ fn unimplemented_abstract_members_in_source(
                     .external_identity
                     .is_none_or(|identity| !property_accessor_targets.contains(&identity))
         }) {
-            if functions.iter().chain(local).any(|implementation| {
-                !implementation.flags.is_abstract
-                    && implements_abstract_function(
-                        source,
-                        libraries,
-                        &hierarchy_classifiers,
-                        implementation,
-                        function,
-                    )
+            // Overriding is transitive: implementing a declaration that itself overrides this
+            // one implements it too.
+            let overriders = functions.iter().filter(|overrider| {
+                crate::symbol_resolver::function_override_input_slots_match(
+                    source, function, overrider,
+                )
+            });
+            if std::iter::once(function).chain(overriders).any(|declared| {
+                functions.iter().chain(local).any(|implementation| {
+                    !implementation.flags.is_abstract
+                        && implements_abstract_function(
+                            source,
+                            libraries,
+                            &hierarchy_classifiers,
+                            implementation,
+                            declared,
+                        )
+                })
             }) {
                 continue;
             }
@@ -1105,12 +1114,13 @@ fn implements_abstract_function(
     {
         return false;
     }
-    let ordinary_implementation = implementation.kind == declaration.kind
-        && (crate::symbol_resolver::function_input_shapes_match(
-            source,
-            declaration,
-            implementation,
-        ) || flexible_function_keys_match(implementation, declaration));
+    // The shared override rule also relates a Java method to a Kotlin extension it overrides.
+    let ordinary_implementation = crate::symbol_resolver::function_override_input_slots_match(
+        source,
+        declaration,
+        implementation,
+    ) || implementation.kind == declaration.kind
+        && flexible_function_keys_match(implementation, declaration);
     // An override whose inputs match the declaration implements it: kotlinc reports a result that
     // does not refine the declaration's as its own error, not as a missing implementation.
     ordinary_implementation
