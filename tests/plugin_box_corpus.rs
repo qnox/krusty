@@ -243,7 +243,11 @@ fn host_summary_line(
         .filter(|case| !not_applicable.contains(&case.key))
         .map(|case| Case {
             key: case.key.clone(),
-            source: format!("{HOSTED_PLUGINS}\n{}", case.source),
+            // On the corpus directive's line, so the program and its line numbers stay the
+            // rewrite lane's and both lanes compare with one reference compile.
+            source: case
+                .source
+                .replacen('\n', &format!("{HOSTED_PLUGINS}\n"), 1),
             stem: case.stem.clone(),
         })
         .collect();
