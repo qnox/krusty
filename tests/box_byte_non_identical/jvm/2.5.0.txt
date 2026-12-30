@@ -455,7 +455,6 @@ regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayListIteratorInterfaces.kt
 regressions/arrayListListIteratorInterfaces.kt
-regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/callableReferenceNameReadsEvaluateTheirBoundValue.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt

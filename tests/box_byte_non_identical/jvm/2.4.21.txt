@@ -446,7 +446,6 @@ regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayListIteratorInterfaces.kt
 regressions/arrayListListIteratorInterfaces.kt
-regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
