@@ -838,27 +838,6 @@ impl Emitter<'_> {
         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16)
     }
 
-    /// kotlinc splices a library inline function's body and then reads its result at the call's
-    /// type, so a generic result typed as a scalar is unboxed, inside the call's frame, even when
-    /// nothing consumes it.
-    fn unbox_library_inline_result(&mut self, block: u32, value: u32, code: &mut CodeBuilder) {
-        if code.is_dead() || !self.ir.external_inline_expansions.contains(&block) {
-            return;
-        }
-        let Some(result) = self
-            .ir
-            .logical_type(block)
-            .map(|logical| super::ir_ty_to_jvm(&logical))
-            .filter(|result| result.is_jvm_scalar())
-        else {
-            return;
-        };
-        let physical = self.value_ty(value);
-        if physical.is_reference() {
-            self.adapt_physical_operand_for(value, physical, result, code);
-        }
-    }
-
     /// The implicit `return` of an inlined lambda's trailing value. kotlinc marks a return's line
     /// once its value is on the stack, at the expression's end, and the inliner turns the return
     /// into a `nop`. The mark repeats the line in effect, so it writes nothing, unless the value
