@@ -68,7 +68,6 @@ callableReference/generticReferences.kt
 callableReference/kt47988.kt
 callableReference/kt49526a.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
-callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
 casts/asForConstants.kt
@@ -510,7 +509,6 @@ safeCall/safeCallOnLong.kt
 sam/constructors/sameWrapperClass2.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
-sam/topLevelConversions.kt
 secondaryConstructors/localClasses.kt
 smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt
