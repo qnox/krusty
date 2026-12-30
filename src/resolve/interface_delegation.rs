@@ -1432,14 +1432,14 @@ fn resolve_delegation<Module: SymbolSource>(
     delegation: InterfaceDelegationInput,
     module_for_file: impl Fn(u32) -> Module,
 ) -> Option<ResolvedInterfaceDelegation> {
+    // A function type is delegated as the function classifier it is an instance of, which declares
+    // the `invoke` to forward.
+    let interface =
+        crate::libraries::function_classifiers::supertype_classifier(delegation.interface);
     let source_module = module_for_file(source_file);
     let source_symbols = CompositeSource::new(vec![&source_module, platform]);
-    let actual_surface_source = actual_interface_surface_source(
-        &source_symbols,
-        fragments,
-        source_file,
-        delegation.interface,
-    );
+    let actual_surface_source =
+        actual_interface_surface_source(&source_symbols, fragments, source_file, interface);
     let actual_module = actual_surface_source.map(module_for_file);
     let actual_symbols = actual_module
         .as_ref()
@@ -1448,10 +1448,10 @@ fn resolve_delegation<Module: SymbolSource>(
         actual_symbols.as_ref().unwrap_or(&source_symbols),
         index,
         delegating_classifier,
-        delegation.interface,
+        interface,
     )?;
     Some(ResolvedInterfaceDelegation {
-        interface: ResolvedTy::new(delegation.interface).ok()?,
+        interface: ResolvedTy::new(interface).ok()?,
         source: delegation.source,
         delegate_line: delegation.delegate_line,
         actual_surface_source,
