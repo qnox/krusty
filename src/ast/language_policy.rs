@@ -97,6 +97,10 @@ pub struct FileLanguagePolicy {
     /// `+EagerLambdaAnalysis`: a lambda that does not discriminate applicable candidates by its
     /// shape is analyzed before the most specific candidate is chosen.
     pub eager_lambda_analysis: bool,
+    /// `+ResolveTopLevelLambdasAsSyntheticCallArgument`: a lambda that is no call argument shares
+    /// its returns' constraint system as a call argument does; without it each return is checked
+    /// on its own.
+    pub resolve_top_level_lambdas_as_synthetic_call_argument: bool,
     /// `+PreciseSimplificationToFlexibleLowerConstraint`: `Foo? <: T!` contributes the flexible
     /// non-null face `(Foo .. Foo?)` rather than the rigid nullable `Foo?`.
     pub precise_simplification_to_flexible_lower_constraint: bool,

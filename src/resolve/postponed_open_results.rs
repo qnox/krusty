@@ -68,6 +68,9 @@ impl Checker<'_> {
         checked: Ty,
         label: Option<&str>,
     ) -> Ty {
+        if !self.lambda_shares_constraint_system(lambda) {
+            return checked;
+        }
         let Expr::Lambda { body, .. } = self.file.expr(lambda) else {
             return checked;
         };

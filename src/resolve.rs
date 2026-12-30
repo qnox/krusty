@@ -13976,8 +13976,7 @@ impl<'a> Checker<'a> {
                     self.check_lambda_valueless_return(lambda, self.file.stmt_spans[s.0 as usize])
                 }
             };
-            let states_result = e.is_none_or(|value| !self.returns_open_producer(value));
-            self.record_lambda_returned_type(lambda, returned, states_result);
+            self.record_lambda_return(scope, lambda, e, returned);
             return;
         }
         let rt = self.ret_ty;
@@ -35700,8 +35699,7 @@ impl<'a> Checker<'a> {
                         }
                     };
                     if let ReturnTarget::Lambda(lambda) = target {
-                        let states_result = !self.returns_open_producer(v);
-                        self.record_lambda_returned_type(lambda, returned, states_result);
+                        self.record_lambda_return(scope, lambda, Some(v), returned);
                     }
                 } else if let ReturnTarget::Lambda(lambda) = target {
                     let returned = self.check_lambda_valueless_return(lambda, self.span(e));

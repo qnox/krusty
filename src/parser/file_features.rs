@@ -60,6 +60,9 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language
         .precise_simplification_to_flexible_lower_constraint =
         features.has("PreciseSimplificationToFlexibleLowerConstraint");
+    file.language
+        .resolve_top_level_lambdas_as_synthetic_call_argument =
+        features.has("ResolveTopLevelLambdasAsSyntheticCallArgument");
     file.language.fix_applicability_of_empty_intersection =
         features.has("FixApplicabilityOfEmptyIntersection");
     file.language

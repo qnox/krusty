@@ -473,6 +473,7 @@ impl Checker<'_> {
         returned: Ty,
         states_result: bool,
     ) {
+        let states_result = states_result || !self.lambda_shares_constraint_system(lambda);
         if let Some((collected, returns)) = &mut self.lambda_returns.collected_returns {
             if *collected == lambda {
                 returns.push(returned);
@@ -509,6 +510,34 @@ impl Checker<'_> {
                 )
             }
         }
+    }
+
+    /// Record the value, if any, a `return@lambda` yields. A producer that leaves its own result
+    /// formal open states no result; a lambda whose returns do not share a constraint system
+    /// completes it on its own, where nothing can still infer that formal.
+    pub(super) fn record_lambda_return(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        value: Option<ExprId>,
+        returned: Ty,
+    ) {
+        let open_producer = value.is_some_and(|value| self.returns_open_producer(value));
+        let reported = value
+            .filter(|_| open_producer && !self.lambda_shares_constraint_system(lambda))
+            .is_some_and(|value| self.report_unbound_call_result_type_parameter(scope, value));
+        let returned = if reported { Ty::Error } else { returned };
+        self.record_lambda_returned_type(lambda, returned, !open_producer);
+    }
+
+    /// Whether the returns of `lambda` share one constraint system: a call argument's always do,
+    /// and a lambda that is no argument's only with
+    /// `+ResolveTopLevelLambdasAsSyntheticCallArgument`.
+    pub(super) fn lambda_shares_constraint_system(&self, lambda: ExprId) -> bool {
+        self.file
+            .language
+            .resolve_top_level_lambdas_as_synthetic_call_argument
+            || self.is_call_argument(lambda)
     }
 
     /// Whether `value` is an unconstrained producer: it states no result of its own.
