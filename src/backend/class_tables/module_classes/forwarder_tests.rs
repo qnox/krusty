@@ -52,6 +52,7 @@ fn plan(members: Vec<ModuleMember>, forwarders: Vec<ModuleForwarder>) -> ModuleS
 
 fn forwarder(parameters: Vec<Ty>, result: Ty, realizes: ForwardedMember) -> ModuleForwarder {
     ModuleForwarder {
+        invoke: false,
         source: None,
         parameters: parameters.into_boxed_slice(),
         result,
@@ -108,6 +109,7 @@ fn a_suspend_forwarder_is_compared_by_its_continuation_carried_signature() {
             suspend: true,
         }],
         vec![ModuleForwarder {
+            invoke: false,
             suspend: true,
             ..forwarder(
                 vec![Ty::String],
@@ -152,6 +154,7 @@ fn a_forwarder_cannot_choose_between_distinct_inherited_class_slots() {
             })
             .collect(),
         vec![ModuleForwarder {
+            invoke: false,
             source: None,
             parameters: Box::default(),
             result: Ty::String,
@@ -236,6 +239,7 @@ fn a_forwarder_of_a_redeclared_any_member_answers_at_its_fixed_slot() {
     let plan = plan(
         Vec::new(),
         vec![ModuleForwarder {
+            invoke: false,
             source: None,
             parameters: vec![Ty::nullable(Ty::obj("kotlin/Any"))].into_boxed_slice(),
             result: Ty::Boolean,
@@ -274,6 +278,7 @@ fn delegated_forwarder_keys_resolve_to_their_planned_forwarder_slots() {
         Vec::new(),
         vec![
             ModuleForwarder {
+                invoke: false,
                 source: Some(DelegatedForwarderKey::Function(function_id)),
                 ..forwarder(
                     vec![],
@@ -282,10 +287,12 @@ fn delegated_forwarder_keys_resolve_to_their_planned_forwarder_slots() {
                 )
             },
             ModuleForwarder {
+                invoke: false,
                 source: Some(DelegatedForwarderKey::PropertyGetter(property_id)),
                 ..forwarder(vec![], Ty::String, ForwardedMember::Getter(property_target))
             },
             ModuleForwarder {
+                invoke: false,
                 source: Some(DelegatedForwarderKey::PropertySetter(property_id)),
                 ..forwarder(
                     vec![Ty::String],
