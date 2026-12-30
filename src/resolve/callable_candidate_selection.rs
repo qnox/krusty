@@ -1311,6 +1311,7 @@ impl Checker<'_> {
                 arg_tys,
                 whole_arrays: &named_whole_arrays,
                 args,
+                explicit_type_arguments: !type_args.is_empty(),
             });
             let ret = candidate.ret.apply(
                 candidate
