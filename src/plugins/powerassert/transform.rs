@@ -737,23 +737,57 @@ impl<'a, 'b> Extraction<'a, 'b> {
 
     /// The diagram of the call at `call`, as the value of a `() -> String` body whose parameters
     /// are the drawn values.
-    pub fn message(&mut self, call: crate::diag::Span, prefix: Option<ExprId>) -> ExprId {
+    pub fn message(
+        &mut self,
+        call: crate::diag::Span,
+        prefix: Vec<ExprId>,
+        values: ValuesIn,
+    ) -> ExprId {
         let pieces = diagram::render(self.source.text, call, &self.marks);
-        let mut parts = Vec::new();
-        parts.extend(prefix);
+        let mut parts = prefix;
         for piece in pieces {
-            parts.push(match piece {
-                Piece::Text(text) => self
-                    .ir
-                    .add_expr(IrExpr::Const(IrConst::String(text.as_str().into()))),
-                Piece::Value(value) => self.ir.add_expr(IrExpr::GetValue(value as u32)),
-            });
+            let part = match piece {
+                Piece::Text(text) => {
+                    // kotlinc's IR keeps neighbouring constants of a concatenation as one.
+                    let written =
+                        parts
+                            .last()
+                            .and_then(|&last| match &self.ir.exprs[last as usize] {
+                                IrExpr::Const(IrConst::String(written)) => Some(written.clone()),
+                                _ => None,
+                            });
+                    let text = match written {
+                        Some(written) => {
+                            parts.pop();
+                            crate::kt_string::KtString::from_units(
+                                written.units().chain(text.encode_utf16()).collect(),
+                            )
+                        }
+                        None => text.as_str().into(),
+                    };
+                    IrExpr::Const(IrConst::String(text))
+                }
+                Piece::Value(value) => IrExpr::GetValue(match values {
+                    ValuesIn::Lambda => value as u32,
+                    ValuesIn::Caller => self.values[value].0,
+                }),
+            };
+            parts.push(self.ir.add_expr(part));
         }
         self.ir.add_expr(IrExpr::StringConcat(
             parts,
             crate::ir::IrConcatForm::Template,
         ))
     }
+}
+
+/// Where a diagram reads the values it draws.
+#[derive(Clone, Copy)]
+pub(super) enum ValuesIn {
+    /// The parameters of the message lambda, which captures them.
+    Lambda,
+    /// The caller's locals that hold them.
+    Caller,
 }
 
 /// How the source spells a type operation that it can write.
