@@ -350,6 +350,7 @@ mod lexical_bindings;
 mod lexical_policies;
 mod library_constructor_failure;
 mod library_default_realization;
+mod literal_argument_adaptation;
 mod local_call_applicability;
 mod local_call_arguments;
 mod local_callable_reference_selection;
