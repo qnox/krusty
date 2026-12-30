@@ -1,9 +1,11 @@
 //! Selection of one semantic member-property declaration through an applied receiver hierarchy.
 
 use super::{
-    direct_supertypes, hierarchy_projection, hierarchy_projection::override_ordered_hierarchy,
-    member_hierarchy::declared_callables, member_is_inheritable, Callables, PropKind,
-    PropertyAccess, PropertyInfo, SelectedMemberProperty, SymbolResolver, Ty,
+    direct_supertypes, hierarchy_projection,
+    hierarchy_projection::{override_ordered_hierarchy, AnyRung},
+    member_hierarchy::declared_callables,
+    member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo,
+    SelectedMemberProperty, SymbolResolver, Ty,
 };
 use crate::symbol_source::SymbolSource;
 use crate::types::TyKind;
@@ -111,7 +113,7 @@ impl SymbolResolver<'_> {
         let mut synthetic_fallback: Option<(SelectedMemberProperty, bool)> = None;
         let mut inaccessible_declaration: Option<SelectedMemberProperty> = None;
         let mut hiding_kotlin_property: Option<ShadowingKotlinProperty> = None;
-        let hierarchy = override_ordered_hierarchy(recv, |ty| {
+        let hierarchy = override_ordered_hierarchy(recv, AnyRung::Nearest, |ty| {
             let shape = ty
                 .kotlin_class_internal()
                 .and_then(|internal| self.src.classifier_for_hierarchy(internal));

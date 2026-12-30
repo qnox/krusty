@@ -816,7 +816,12 @@ fn members_in_hierarchy_for(
     // The same classifier reached through distinct applied supertypes is a distinct hierarchy
     // rung: its substituted parameter and result types can differ. Declaration-aware
     // normalization below decides whether those members override each other.
-    let hierarchy = super::hierarchy_projection::override_ordered_hierarchy(receiver, |current| {
+    use super::hierarchy_projection::{override_ordered_hierarchy, AnyRung};
+    let any = match view {
+        HierarchyMemberView::CallCandidates => AnyRung::Nearest,
+        HierarchyMemberView::Declarations => AnyRung::Farthest,
+    };
+    let hierarchy = override_ordered_hierarchy(receiver, any, |current| {
         let classifier = current
             .kotlin_class_internal()
             .and_then(|internal| source.classifier_for_hierarchy(internal));

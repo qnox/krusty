@@ -86,6 +86,18 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
     source.project_nominal_supertypes(ty).unwrap_or_default()
 }
 
+/// The rung of `kotlin.Any`, which follows every other type wherever it stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnyRung {
+    /// Past every type that lists it, so a redeclaration of one of its members hides `Any`'s: what
+    /// a class has to implement is read this way.
+    Farthest,
+    /// The nearest rung that lists it: a call reads `Any`'s member beside a redeclaration that
+    /// only some supertypes inherit. kotlinc calls `Object.toString` for `I3 : I1, I2` where only
+    /// `I2` redeclares it.
+    Nearest,
+}
+
 /// `root` and its applied supertypes in override order: every type comes before all of its
 /// supertypes, and its rung is the longest chain that reaches it from `root`. A member lookup that
 /// takes the nearest rung therefore never prefers a declaration over one that overrides it, however
@@ -97,6 +109,7 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
 /// supertypes; the answer comes back beside the type.
 pub(crate) fn override_ordered_hierarchy<D>(
     root: Ty,
+    any: AnyRung,
     mut declaration_of: impl FnMut(Ty) -> (D, Vec<Ty>),
 ) -> Vec<(Ty, u32, D)> {
     fn components(ty: Ty) -> Vec<Ty> {
@@ -134,8 +147,18 @@ pub(crate) fn override_ordered_hierarchy<D>(
             let (declaration, direct) = declarations.remove(&current)?;
             let rung = rungs.get(&current).copied().unwrap_or(0);
             for parent in direct {
-                let parent_rung = rungs.entry(parent).or_insert(0);
-                *parent_rung = (*parent_rung).max(rung + 1);
+                let universal =
+                    parent.non_null().kotlin_class_internal() == Some(crate::types::wk::any());
+                rungs
+                    .entry(parent)
+                    .and_modify(|listed: &mut u32| {
+                        *listed = if universal && any == AnyRung::Nearest {
+                            (*listed).min(rung + 1)
+                        } else {
+                            (*listed).max(rung + 1)
+                        };
+                    })
+                    .or_insert(rung + 1);
             }
             Some((current, rung, declaration))
         })
