@@ -294,7 +294,7 @@ fn reserved_first_local(method: &EditableMethod, opening: NodeId, words: u16) ->
 pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
     let existing: std::collections::HashSet<NodeId> = method.insns.ids().into_iter().collect();
     let spills = normalize_inline_stacks(method, owner)?;
-    let spills: Vec<InlineSpill> = spills.into_iter().map(|(_, spill)| spill).collect();
+    let spills: Vec<InlineSpill> = spills.into_values().collect();
     let saved: std::collections::HashSet<NodeId> = method
         .insns
         .ids()
