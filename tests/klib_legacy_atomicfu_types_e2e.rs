@@ -290,7 +290,10 @@ impl Compilation {
         )
     }
 
-    pub(crate) fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
+    pub(crate) fn emit<B: krusty::backend::Backend>(
+        &self,
+        backend: &B,
+    ) -> Vec<krusty::backend::Artifact> {
         let (artifacts, diagnostics) = self.emit_with_diagnostics(backend);
         assert_eq!(diagnostics, Vec::<String>::new());
         artifacts
