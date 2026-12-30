@@ -97,12 +97,20 @@ fn inlined_references<'ir>(
         .filter_map(|argument| match ir.exprs.get(argument as usize) {
             Some(IrExpr::CallableReference(reference)) => {
                 let place = reference.lifting.as_deref()?;
-                Some((
-                    (&place.sequence, place.position),
-                    crate::function_references::referenced_declaration_name(
-                        ir, callables, reference,
-                    ),
-                ))
+                let unnamed = matches!(
+                    reference.target,
+                    krusty::ir::IrCallableReferenceTarget::Property(_)
+                ) && ir
+                    .reference
+                    .has(krusty::kotlin_version::Quirk::InlinedPropertyReferenceTakesNoName);
+                let name = (!unnamed)
+                    .then(|| {
+                        crate::function_references::referenced_declaration_name(
+                            ir, callables, reference,
+                        )
+                    })
+                    .flatten();
+                Some(((&place.sequence, place.position), name))
             }
             _ => None,
         })

@@ -459,6 +459,15 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A property reference an inline call takes always takes a number in the lambda sequence and
+    /// leaves its property's name free. From 2.5 it is named like a function reference: it claims
+    /// the property's name, and takes a number only when that name is already taken.
+    InlinedPropertyReferenceTakesNoName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
     BoxedValueClassEqualsSuggestsTypedOverload {
