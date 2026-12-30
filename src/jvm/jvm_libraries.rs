@@ -3057,7 +3057,7 @@ impl JvmLibraries {
         if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
             return cached;
         }
-        let facet = self.classifier_symbols(namespace, name);
+        let facet = self.classifier_facet_record(namespace, name);
         // Callable namespace, receiver-AGNOSTIC (resolution is by fqn; the receiver binds later, in the
         // consumer). Top-level functions of the source name declared in the fqn's package, plus the
         // package's extensions (source-keyed via the tree, so a `@JvmName`-mangled extension `sum` →

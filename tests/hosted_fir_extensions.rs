@@ -169,39 +169,52 @@ fn front_end_diagnostics_over_library(
     let jdk = common::jdk_modules();
     common::on_compiler_thread(|| {
         let cp = common::fresh_classpath(&cp, Some(jdk.as_path()));
-        let platform = Box::new(
-            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-        );
-        let provider = krusty::frontend::PlatformProvider::new(
-            krusty::compilation_target::CompilationTarget::Jvm,
-            platform,
-        )
-        .with_native_plugins(
+        front_end_diagnostics_on(
+            cp,
+            sources,
             krusty::plugins::registry::NativePlugins::default().with_query_plugin(plugin),
-        );
-        let inputs: Vec<_> = sources
-            .iter()
-            .map(|source| krusty::frontend::SourceInput::kotlin(source))
-            .collect();
-        let mut diags = krusty::diag::DiagSink::new();
-        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-            &inputs,
-            provider,
-            &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
-            |_, _| {},
-            &mut diags,
-        );
-        let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
-        diags
-            .diags
-            .iter()
-            .map(|d| {
-                let (line, column) = krusty::diag::line_col(sources[d.file as usize], d.span.lo);
-                let message = d.message(krusty::diag::DiagnosticNames::Hidden);
-                (line, column, message.into_owned())
-            })
-            .collect()
+        )
     })
+}
+
+/// The frontend's diagnostics for `sources` over `classpath`, running `plugins`. Call it on the
+/// compiler thread.
+fn front_end_diagnostics_on(
+    classpath: std::sync::Arc<krusty::jvm::classpath::Classpath>,
+    sources: &[&str],
+    plugins: krusty::plugins::registry::NativePlugins,
+) -> Vec<(usize, usize, String)> {
+    let platform = Box::new(
+        krusty::jvm::jvm_libraries::JvmLibraries::new(classpath)
+            .expect("JVM provider initialization"),
+    );
+    let provider = krusty::frontend::PlatformProvider::new(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        platform,
+    )
+    .with_native_plugins(plugins);
+    let inputs: Vec<_> = sources
+        .iter()
+        .map(|source| krusty::frontend::SourceInput::kotlin(source))
+        .collect();
+    let mut diags = krusty::diag::DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        provider,
+        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        |_, _| {},
+        &mut diags,
+    );
+    let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    diags
+        .diags
+        .iter()
+        .map(|d| {
+            let (line, column) = krusty::diag::line_col(sources[d.file as usize], d.span.lo);
+            let message = d.message(krusty::diag::DiagnosticNames::Hidden);
+            (line, column, message.into_owned())
+        })
+        .collect()
 }
 
 /// kotlinc offers its assignment alterers a `var` as it does a `val`, so krusty asks about every
@@ -627,4 +640,55 @@ fun pass(kinded: @Composable () -> Unit, regular: () -> Unit) {
 }
 ";
     assert_kinds_match_kotlinc("argument", PROGRAM, 2);
+}
+
+/// Compilations share a classpath's records, so one compilation's kinds must not reach another
+/// that runs without the plugin.
+#[test]
+fn a_shared_classpath_keeps_no_compilation_s_function_type_kinds() {
+    const LIBRARY: &str = "\
+package widgets
+
+import androidx.compose.runtime.Composable
+
+class Panel(val header: @Composable () -> Unit) {
+    fun footer(): @Composable () -> Unit = {}
+}
+
+fun frame(): @Composable () -> Unit = {}
+";
+    const PROGRAM: &str = "\
+package p
+
+import widgets.Panel
+import widgets.frame
+
+fun read(panel: Panel) {
+    val header: () -> Unit = panel.header
+    val footer: () -> Unit = panel.footer()
+    val top: () -> Unit = frame()
+}
+";
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    let mut arguments = plugin_switches(
+        "compose-compiler-plugin.jar",
+        "androidx.compose.compiler.plugins.kotlin",
+        &[],
+    );
+    arguments.extend(["-cp".to_string(), joined_classpath(&classpath)]);
+    let library = common::kotlinc_lib::kotlinc_lib_out_with(&[("Widgets.kt", LIBRARY)], &arguments)
+        .expect("the reference compiler builds the library");
+    classpath.push(library);
+    classpath.push(common::stdlib_jar());
+    let jdk = common::jdk_modules();
+    common::on_compiler_thread(|| {
+        let shared = common::fresh_classpath(&classpath, Some(jdk.as_path()));
+        let with_plugin = krusty::plugins::registry::NativePlugins::default()
+            .with_query_plugin(std::sync::Arc::new(ComposableKind));
+        let kinded = front_end_diagnostics_on(shared.clone(), &[PROGRAM], with_plugin);
+        assert_eq!(kinded.len(), 3, "{kinded:#?}");
+        let plain = front_end_diagnostics_on(shared, &[PROGRAM], Default::default());
+        assert_eq!(plain, Vec::new());
+    });
 }
