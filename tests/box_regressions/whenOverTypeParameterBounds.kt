@@ -28,6 +28,10 @@ fun <T> nonNullBound(x: T): Int where T : Any?, T : P = when (x) { PA -> 1; PB -
 fun <T> entries(x: T): Int where T : M, T : C = when (x) { C.R -> 1; C.G -> 2 }
 fun <T> flags(x: T): Int where T : Boolean, T : Comparable<Boolean> = when (x) { true -> 1; false -> 2 }
 
+// `T & Any` has no `null`, however nullable the parameter's bound is.
+fun <T : S?> narrowedSealed(x: T & Any): Int = when (x) { is A -> 1; B -> 2 }
+fun <T : Color?> narrowedEnum(x: T & Any): Int = when (x) { Color.RED -> 1; Color.GREEN -> 2 }
+
 fun box(): String {
     if (e1(Color.GREEN) != 2 || e2<Color?>(null) != 3 || e2(Color.RED) != 1) return "enum"
     if (s1(B) != 2 || s2<S?>(null) != 3 || s2(A) != 1) return "sealed"
@@ -36,5 +40,6 @@ fun box(): String {
     if (c<Char?>('a') != 1 || c('b') != 4 || c<Char?>(null) != 2) return "char"
     if (later(PB) != 2 || earlier(QX) != 1 || nonNullBound(PA) != 1) return "sealed bounds"
     if (entries(C.G) != 2 || flags(false) != 2) return "other bounds"
+    if (narrowedSealed<S?>(B) != 2 || narrowedEnum<Color?>(Color.RED) != 1) return "narrowed"
     return "OK"
 }

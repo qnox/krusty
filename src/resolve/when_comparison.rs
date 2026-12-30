@@ -61,8 +61,17 @@ impl Checker<'_> {
                 if declared.is_empty() {
                     declared.push(first);
                 }
+                // `T & Any` is spelled as `T` over its narrowed first bound.
+                let narrowed =
+                    !first.upper_bound_admits_null() && declared[0].upper_bound_admits_null();
+                let start = bounds.len();
                 for bound in declared {
                     self.collect_when_subject_bounds(bound, visiting, bounds);
+                }
+                if narrowed {
+                    for bound in &mut bounds[start..] {
+                        *bound = bound.definitely_non_null();
+                    }
                 }
                 visiting.pop();
             }
