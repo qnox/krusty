@@ -4612,7 +4612,6 @@ compiler/testData/diagnostics/tests/smartCasts/inference/unstableSmartCastUnneed
 compiler/testData/diagnostics/tests/smartCasts/inference/unstableSmartCastUnneededForGenericPropertyB.kt
 compiler/testData/diagnostics/tests/smartCasts/intersectionScope/capturedSpecificity.kt
 compiler/testData/diagnostics/tests/smartCasts/intersectionScope/intersectReturnType.kt
-compiler/testData/diagnostics/tests/smartCasts/intersectionScope/moreSpecificVisibility.kt
 compiler/testData/diagnostics/tests/smartCasts/intersectionScope/unstableSmartCast.kt
 compiler/testData/diagnostics/tests/smartCasts/kt10232.kt
 compiler/testData/diagnostics/tests/smartCasts/kt10240.kt
