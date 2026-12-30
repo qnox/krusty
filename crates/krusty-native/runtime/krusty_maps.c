@@ -1565,6 +1565,19 @@ static kt_boolean kt_contains_all_entries(KMap *map, KRef entries) {
     return false;
 }
 
+/* A `Map` this runtime did not make answers through the members its class publishes. A descriptor
+   that publishes none cannot be asked anything, so comparing with it fails loudly, naming it. */
+static void kt_require_map_members(KRef value) {
+    static const char before[] = "krusty: comparing with the program's Map ";
+    static const char after[] = ", whose members this runtime cannot call\n";
+    if (kt_is_map(value) || kt_program_map(value) != NULL) {
+        return;
+    }
+    kt_sys_write(2, before, sizeof(before) - 1);
+    kt_sys_write(2, value->header.type->name, value->header.type->name_length);
+    kt_sys_fail(after, sizeof(after) - 1);
+}
+
 static kt_boolean kt_map_equals(KRef self, KRef other) {
     if (self == other) {
         return true;
@@ -1572,6 +1585,7 @@ static kt_boolean kt_map_equals(KRef self, KRef other) {
     if (!kt_is_instance(other, &kt_type_map_interface)) {
         return false;
     }
+    kt_require_map_members(other);
     KMap *map = (KMap *)self;
     kt_int size = kt_map_size(other);
     if (kt_map_raised() || map->size != size) {
@@ -1734,7 +1748,11 @@ static KRef kt_set_to_string(KRef self) {
 /* `EmptyMap.equals`: `other is Map<*, *> && other.isEmpty()`. */
 static kt_boolean kt_empty_map_equals(KRef self, KRef other) {
     (void)self;
-    return kt_is_instance(other, &kt_type_map_interface) && kt_map_is_empty(other);
+    if (!kt_is_instance(other, &kt_type_map_interface)) {
+        return false;
+    }
+    kt_require_map_members(other);
+    return kt_map_is_empty(other);
 }
 
 /* `EmptySet.equals`: `other is Set<*> && other.isEmpty()`. */
