@@ -228,6 +228,15 @@ pub(super) fn box_ref_tail(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: Rep
     }
 }
 
+/// Box everything a body with a boxed result hands back: each `return`ed value, wherever the
+/// `return` stands, and the body's own tail.
+pub(super) fn box_ref_results(ir: &mut IrFile, body: ExprId, x: TypeName, inputs: ReprInputs<'_>) {
+    for value in super::return_unboxing::returned_values(ir, body) {
+        box_ref_tail(ir, value, x, inputs);
+    }
+    box_ref_tail(ir, body, x, inputs);
+}
+
 /// A suspend producer's checked logical result still names the value class after lowering.
 /// Its recorded transport decides what the tail holds, including a coercion to that carrier.
 fn reference_tail_carrier(ir: &IrFile, id: ExprId, target: TypeName) -> Option<Ty> {
@@ -295,7 +304,7 @@ pub(super) fn box_lambda_tail(
             box_nullable_vc_tail(ir, body, x, inputs, fresh, true);
         } else {
             ir.functions[impl_fn as usize].ret = boxed;
-            box_ref_tail(ir, body, x, inputs);
+            box_ref_results(ir, body, x, inputs);
         }
     } else {
         super::result_tail_boxing::box_vc_tail(ir, body, inputs.under, inputs.rets, false);

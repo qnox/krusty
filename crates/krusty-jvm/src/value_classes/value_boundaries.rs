@@ -274,10 +274,28 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
     }
 }
 
+/// The value class a `try` of one value class merges on the carrier of, whatever its branches
+/// hand over.
+pub(super) fn try_carrier(repr_ctx: &ReprCtx<'_>, value: ExprId) -> Option<TypeName> {
+    if !matches!(repr_ctx.exprs[value as usize], IrExpr::Try { .. }) {
+        return None;
+    }
+    let mut branches = Vec::new();
+    for branch in selected_values(&repr_ctx.exprs[value as usize]) {
+        merge_tails(repr_ctx.exprs, repr_ctx, branch, &mut branches);
+    }
+    if !one_value_class(repr_ctx, &branches) {
+        return None;
+    }
+    branches
+        .iter()
+        .find_map(|&branch| carried_class(repr_ctx, branch))
+}
+
 /// The value class whose carrier `tail` brings to a merge. A suspend call hands the class over as
 /// its box, which kotlinc unboxes where the merge holds the carrier. A nullable result may be `null`
 /// instead of a box, so it stays a box of its own.
-fn carried_class(repr_ctx: &ReprCtx<'_>, tail: ExprId) -> Option<TypeName> {
+pub(super) fn carried_class(repr_ctx: &ReprCtx<'_>, tail: ExprId) -> Option<TypeName> {
     match repr_ctx.repr(tail) {
         Repr::Unboxed(value_class) => Some(value_class),
         Repr::Boxed(value_class)

@@ -100,7 +100,8 @@ use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use sole_property_concat::property_has_erased_generic_slot;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use tail_boxing::{
-    box_lambda_tail, box_nullable_vc_tail, box_ref_tail, box_tail, restore_boxed_suspension_tails,
+    box_lambda_tail, box_nullable_vc_tail, box_ref_results, box_tail,
+    restore_boxed_suspension_tails,
 };
 use unboxing_rewrites::{narrow_wrap, unbox_call, unbox_wrap, unbox_wrap_nullable};
 use value_boundaries::{
@@ -3396,7 +3397,7 @@ pub(crate) fn lower_value_classes(
                         krusty::ir::IrValueClassSuspendResult::Boxed { .. } => {
                             ir.functions[fid].ret = boxed_value_ty(x);
                             restore_boxed_suspension_tails(ir, body, &boxed_suspension_unboxes);
-                            box_ref_tail(
+                            box_ref_results(
                                 ir,
                                 body,
                                 x,
@@ -3577,6 +3578,9 @@ impl ReprCtx<'_> {
     /// A value recorded as yielding a value class's carrier is that value class, unboxed.
     fn repr(&self, id: ExprId) -> Repr {
         if let Some(&value_class) = self.carrier_unboxes.get(&id) {
+            return Repr::Unboxed(value_class);
+        }
+        if let Some(value_class) = value_boundaries::try_carrier(self, id) {
             return Repr::Unboxed(value_class);
         }
         repr(self, id)

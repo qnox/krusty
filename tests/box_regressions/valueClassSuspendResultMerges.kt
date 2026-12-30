@@ -1,5 +1,6 @@
 // A suspend call hands a value class over as its box. A `try` or `if` over it is one value of the
-// class, and a suspend lambda returning it as `Any?` hands the box on.
+// class, and a suspend lambda returning it as `Any?` hands the box on. A `return` anywhere in the
+// function hands the box back too.
 import kotlin.coroutines.*
 
 OPTIONAL_JVM_INLINE_ANNOTATION
@@ -42,6 +43,57 @@ suspend fun chosen(n: Int): String {
     return "$got"
 }
 
+fun none(chosen: Boolean): V? = if (chosen) V(2) else null
+
+inline suspend fun inlined(block: suspend () -> Any): Any = block()
+
+suspend fun returnedFromCatch(n: Int): V {
+    val got = try {
+        if (n > 9) error("x")
+        made(n)
+    } catch (e: Exception) {
+        return V(7)
+    }
+    return got
+}
+
+suspend fun returnedFromLoop(n: Int): V {
+    while (true) {
+        val got = try {
+            if (n > 9) error("x")
+            made(n)
+        } catch (e: Exception) {
+            break
+        }
+        return got
+    }
+    return V(33)
+}
+
+suspend fun eitherOr(n: Int): V = none(n > 9) ?: try {
+    made(n)
+} catch (e: Exception) {
+    V(3)
+}
+
+suspend fun rawOfIf(n: Int): Any = (if (n > 9) V(4) else made(n)).raw
+
+suspend fun rawOfTry(n: Int): Any = (try {
+    if (n > 9) error("x")
+    made(n)
+} catch (e: Exception) {
+    V(5)
+}).raw
+
+suspend fun throughInline(n: Int): Any = inlined {
+    try {
+        if (n > 9) error("x")
+        made(n)
+    } catch (e: Exception) {
+        V(6)
+    }
+}
+
 fun run(body: suspend () -> Any?): String {
     var got = ""
     body.startCoroutine(Continuation(EmptyCoroutineContext) { got = "${it.getOrThrow()}" })
@@ -56,8 +108,15 @@ fun box(): String {
         run { triedBoth(1) + triedBoth(10) },
         run { triedSecond(1) + triedSecond(10) },
         run { chosen(1) + chosen(10) },
+        run { "${returnedFromCatch(1)}${returnedFromCatch(10)}" },
+        run { "${returnedFromLoop(1)}${returnedFromLoop(10)}" },
+        run { "${eitherOr(1)}${eitherOr(10)}" },
+        run { "${rawOfIf(1)}${rawOfIf(10)}" },
+        run { "${rawOfTry(1)}${rawOfTry(10)}" },
+        run { "${throughInline(1)}${throughInline(10)}" },
     ).joinToString(";")
     val want = "V(raw=1);V(raw=3);V(raw=1)V(raw=4);V(raw=1)V(raw=5);" +
-        "V(raw=1)V(raw=6);V(raw=7)V(raw=10)"
+        "V(raw=1)V(raw=6);V(raw=7)V(raw=10);" +
+        "V(raw=1)V(raw=7);V(raw=1)V(raw=33);V(raw=1)V(raw=2);14;15;V(raw=1)V(raw=6)"
     return if (got == want) "OK" else got
 }
