@@ -2723,7 +2723,7 @@ typedef struct KRangeIterator {
    its own, and the two unsigned ones subclass nothing but `kotlin.Any`. Every one implements
    `kotlin.collections.Iterator`, which the classes subclassing `Any` list themselves and the others
    find on their abstract superclass. */
-static const KType *const kt_range_iterator_interfaces[] = {&kt_type_iterator_interface, &kt_type_platform_mutable_iterator_interface};
+static const KType *const kt_range_iterator_interfaces[] = {&kt_type_iterator_interface};
 #define KT_ITERATOR_TYPE(identifier, package, simple, shape)                                       \
     const KType identifier = {KT_NAMED(package, simple),                                           \
                               .instance_size = sizeof(shape),                                      \

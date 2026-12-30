@@ -1366,28 +1366,37 @@ fn a_program_class_is_no_mutable_collection_by_default_on_native() {
     }
 }
 
-/// The Native default's JVM answer for the collections the runtime builds reaches each kind of
-/// them, iterators included, and `-Xkotlinc-compatible` reverses it. `emptyMap()` is the standard
-/// library's own class, which implements only `Map` and so is no `MutableMap` on the JVM either.
+/// The Native default's JVM answer for the collections the runtime builds, kind by kind, and
+/// `-Xkotlinc-compatible` giving kotlinc-native's. Each answer is the one its target's kotlinc gives
+/// for the same value; a value where the default still differs from the JVM's (`asList()`,
+/// `Map.values`, `emptyList()`) is not in the list.
 #[test]
-fn the_runtime_collections_are_mutable_by_default_on_native_only() {
-    let source = "fun box(): String {\n\
-        val all: List<Any> = listOf(\n\
-            listOf(1, 2), listOf(1, 2).iterator(), arrayOf(1).iterator(), (1..3).iterator(),\n\
-            mapOf(1 to 2).entries.iterator(), emptyMap<Int, Int>(), emptySet<Int>(),\n\
-            setOf(1, 2).iterator(), mapOf(1 to 2), mapOf(1 to 2).entries.first(),\n\
-        )\n\
-        return all.joinToString(\",\") { when {\n\
-            it is MutableList<*> -> \"L\"\n\
-            it is MutableMap<*, *> -> \"M\"\n\
-            it is MutableSet<*> -> \"S\"\n\
-            it is MutableIterator<*> -> \"I\"\n\
-            it is MutableMap.MutableEntry<*, *> -> \"E\"\n\
-            else -> \"-\" } }\n\
-    }\n";
+fn the_runtime_collections_follow_the_jvm_by_default_on_native_only() {
+    let source = "@file:OptIn(kotlin.ExperimentalUnsignedTypes::class)\n\
+        fun tag(value: Any): String = when {\n\
+            value is MutableList<*> -> \"L\"\n\
+            value is MutableMap<*, *> -> \"M\"\n\
+            value is MutableSet<*> -> \"S\"\n\
+            value is MutableCollection<*> -> \"C\"\n\
+            value is MutableIterator<*> -> \"I\"\n\
+            value is MutableIterable<*> -> \"T\"\n\
+            value is MutableMap.MutableEntry<*, *> -> \"E\"\n\
+            else -> \"-\"\n\
+        }\n\
+        fun box(): String {\n\
+            val values: List<Any> = listOf(\n\
+                listOf(1, 2), listOf(1, 2).iterator(), arrayOf(1).iterator(), (1..3).iterator(),\n\
+                mapOf(1 to 2).entries.iterator(), setOf(1, 2).iterator(), mapOf(1 to 2),\n\
+                mapOf(1 to 2).entries.first(), uintArrayOf(1u), mapOf(1 to 2).keys,\n\
+                mapOf(1 to 2).entries, setOf(1, 2), listOf(1, 2).listIterator(),\n\
+                listOf(1, 2, 3).subList(0, 1), emptyMap<Int, Int>(),\n\
+                object : Iterator<Int> { override fun hasNext() = false; override fun next() = 0 },\n\
+            )\n\
+            return values.joinToString(\",\") { tag(it) }\n\
+        }\n";
     for (compatible, expected) in [
-        (false, "L,I,I,I,I,-,S,I,M,E"),
-        (true, "-,-,-,-,I,-,-,I,M,E"),
+        (false, "L,I,-,-,I,I,M,E,-,S,S,S,I,L,-,-"),
+        (true, "-,-,-,-,I,I,M,E,-,S,S,S,-,-,-,-"),
     ] {
         if let Some((outcome, _)) = native_outcome_and_diagnostics(
             source,

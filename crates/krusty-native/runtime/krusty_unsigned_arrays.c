@@ -87,7 +87,7 @@ static const kt_fn kt_unsigned_array_vtable[3] = {
 static kt_int kt_unsigned_array_size(KRef self) { return kt_length_of(self); }
 
 static const KType *const kt_unsigned_array_interfaces[] = {&kt_type_collection_interface,
-                                                           &kt_type_iterable_interface, &kt_type_platform_mutable_iterable_interface, &kt_type_platform_mutable_collection_interface};
+                                                           &kt_type_iterable_interface};
 
 #define KT_UNSIGNED_ARRAY_TYPE(identifier, simple)                                                 \
     const KType identifier = {KT_NAMED("kotlin.", simple),                                         \
