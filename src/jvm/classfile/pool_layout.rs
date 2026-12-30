@@ -113,6 +113,17 @@ fn relaid_class(
     rewrite(class, &read, &order, tied_rows).map(Some)
 }
 
+/// The constants one rewritten method's code names.
+struct Sequence {
+    /// The index the constants are placed before.
+    anchor: usize,
+    /// The method has no movable entry of its own, so `anchor` is the end of its range, where a
+    /// later method's entries start.
+    past_method: bool,
+    /// The entries the code names, in ASM's order.
+    entries: Vec<u16>,
+}
+
 /// What the class names, and where each rewritten method's constants go.
 struct Layout<'a> {
     read: &'a ClassSlots,
@@ -122,9 +133,8 @@ struct Layout<'a> {
     /// Kept entries that only rewritten code reaches and that a rewritten method interned: they
     /// are placed by the code that names them.
     movable: Vec<bool>,
-    /// Per rewritten method: the index its constants are placed before, and the entries its code
-    /// names in ASM's order.
-    sequences: Vec<(usize, Vec<u16>)>,
+    /// Where each rewritten method's constants go.
+    sequences: Vec<Sequence>,
     /// Entries a rewrite left only to code emitted as it was, with where each is placed (see
     /// [`orphan_anchors`]).
     anchored: Vec<Option<Anchor>>,
@@ -268,10 +278,11 @@ impl<'a> Layout<'a> {
                     .iter()
                     .copied()
                     .filter(|&index| leading.get(usize::from(index)).copied().unwrap_or(false));
-                (
-                    first.unwrap_or(usize::from(method.added.end)),
-                    leading.chain(parts.concat()).collect(),
-                )
+                Sequence {
+                    anchor: first.unwrap_or(usize::from(method.added.end)),
+                    past_method: first.is_none(),
+                    entries: leading.chain(parts.concat()).collect(),
+                }
             })
             .collect();
         Layout {
@@ -288,8 +299,8 @@ impl<'a> Layout<'a> {
         let count = self.read.entries.len();
         let mut placed = vec![false; count];
         let mut order = Vec::new();
-        let mut anchors: Vec<&(usize, Vec<u16>)> = self.sequences.iter().collect();
-        anchors.sort_by_key(|(anchor, _)| *anchor);
+        let mut anchors: Vec<&Sequence> = self.sequences.iter().collect();
+        anchors.sort_by_key(|sequence| sequence.anchor);
         let mut anchors = anchors.into_iter().peekable();
         let orphans: Vec<(usize, bool, u16)> = {
             let mut anchored: Vec<(Anchor, u16)> = (0..count)
@@ -303,22 +314,25 @@ impl<'a> Layout<'a> {
         };
         let mut orphans = orphans.into_iter().peekable();
         // A sequence goes before an orphan with the same anchor, unless a method header named the
-        // orphan: that header precedes the code. An anchor past the last entry places its
+        // orphan: that header precedes the code. A sequence anchored past its method is the
+        // exception, as the header at that point is a later method's. An anchor past the last entry places its
         // sequence or orphan at the end, still in anchor order.
         for index in 1..=count {
             let bound = if index == count { usize::MAX } else { index };
             loop {
-                let sequence = anchors.peek().map(|(anchor, _)| *anchor);
+                let sequence = anchors
+                    .peek()
+                    .map(|sequence| (sequence.anchor, sequence.past_method));
                 let orphan = orphans.peek().map(|&(anchor, header, _)| (anchor, header));
                 match (sequence, orphan) {
-                    (Some(sequence), orphan)
+                    (Some((sequence, past_method)), orphan)
                         if sequence <= bound
                             && orphan.is_none_or(|(anchor, header)| {
-                                sequence < anchor || sequence == anchor && !header
+                                sequence < anchor || sequence == anchor && (past_method || !header)
                             }) =>
                     {
-                        let (_, sequence) = anchors.next().expect("a peeked sequence");
-                        for &entry in sequence {
+                        let sequence = anchors.next().expect("a peeked sequence");
+                        for &entry in &sequence.entries {
                             self.place(entry, &mut placed, &mut order);
                         }
                     }
