@@ -26,6 +26,8 @@ pub(super) struct SafeCallChainState {
     /// The declarations of the temporaries of the later links of folded elvis chains, found on
     /// first use.
     elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
+    /// The outermost blocks of chains whose start line was already written.
+    started: HashSet<u32>,
 }
 
 impl SafeCallChainState {
@@ -93,6 +95,11 @@ impl SafeCallChainState {
 
     pub(super) fn is_member(&self, block: u32) -> bool {
         self.members.contains(&block)
+    }
+
+    /// Record that the chain `block` heads has its start line written; `false` when it had.
+    pub(super) fn start_chain(&mut self, block: u32) -> bool {
+        self.started.insert(block)
     }
 }
 
@@ -482,6 +489,9 @@ impl Emitter<'_> {
             current = next;
         }
         if members.is_empty() {
+            return;
+        }
+        if !self.safe_call_chains.start_chain(block) {
             return;
         }
         self.safe_call_chains.mark_members(members);
