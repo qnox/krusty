@@ -692,14 +692,18 @@ impl DiagSink {
     /// Kotlinc orders diagnostics at the same range by factory name. If a factory has no name yet,
     /// keep the range's existing order. Actualization diagnostics keep their later-phase order.
     pub(crate) fn sort_source_order(&mut self) {
-        let source_key = |diagnostic: &Diagnostic| match diagnostic.kind {
+        let start_key = |diagnostic: &Diagnostic| match diagnostic.kind {
+            DiagnosticKind::Actualization => (1, 0, 0),
+            _ => (0, diagnostic.file, diagnostic.span.lo),
+        };
+        let range_key = |diagnostic: &Diagnostic| match diagnostic.kind {
             DiagnosticKind::Actualization => (1, 0, 0, 0),
             _ => (0, diagnostic.file, diagnostic.span.lo, diagnostic.span.hi),
         };
-        self.diags.sort_by_key(source_key);
+        self.diags.sort_by_key(start_key);
         for at_range in self
             .diags
-            .chunk_by_mut(|left, right| source_key(left) == source_key(right))
+            .chunk_by_mut(|left, right| range_key(left) == range_key(right))
         {
             if at_range.len() > 1
                 && at_range[0].kind != DiagnosticKind::Actualization

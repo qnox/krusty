@@ -1928,7 +1928,6 @@ compiler/testData/diagnostics/tests/expresssions/invoke/incorrectInvokeReceiver.
 compiler/testData/diagnostics/tests/expresssions/invoke/safeCallsWithImplicitInvoke.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/threeReceivers.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/threeReceiversCorrect.kt
-compiler/testData/diagnostics/tests/expresssions/localObjects.kt
 compiler/testData/diagnostics/tests/expresssions/nestedObjects.kt
 compiler/testData/diagnostics/tests/expresssions/nestedVisibility.kt
 compiler/testData/diagnostics/tests/expresssions/objectVsProperty.kt
@@ -2834,7 +2833,6 @@ compiler/testData/diagnostics/tests/inline/privateOperatorsInInline.kt
 compiler/testData/diagnostics/tests/inline/privateOperatorsInInlineAfterOld.kt
 compiler/testData/diagnostics/tests/inline/property/invoke.kt
 compiler/testData/diagnostics/tests/inline/property/propertyWithBackingField.kt
-compiler/testData/diagnostics/tests/inline/property/unsupportedConstruction.kt
 compiler/testData/diagnostics/tests/inline/protectedCallError.kt
 compiler/testData/diagnostics/tests/inline/protectedJavaFieldInInline.kt
 compiler/testData/diagnostics/tests/inline/protectedMembers.kt
@@ -2918,7 +2916,6 @@ compiler/testData/diagnostics/tests/inner/noTypeArgumentsOnInner.kt
 compiler/testData/diagnostics/tests/inner/outerSuperClassMember.kt
 compiler/testData/diagnostics/tests/inner/qualifiedExpression/constructNestedClass.kt
 compiler/testData/diagnostics/tests/inner/qualifiedExpression/genericNestedClass.kt
-compiler/testData/diagnostics/tests/inner/referenceToSelfInLocal.kt
 compiler/testData/diagnostics/tests/inner/uninitializedSuperType.kt
 compiler/testData/diagnostics/tests/inner/visibility.kt
 compiler/testData/diagnostics/tests/innerClasses/inCallableReferenceLHS/adaptedReference.kt
@@ -3801,7 +3798,6 @@ compiler/testData/diagnostics/tests/numbers/numbersInSimpleConstraints.kt
 compiler/testData/diagnostics/tests/numericExpectClassAnnotations.kt
 compiler/testData/diagnostics/tests/objectInnerClass.kt
 compiler/testData/diagnostics/tests/objects/Objects.kt
-compiler/testData/diagnostics/tests/objects/ObjectsLocal.kt
 compiler/testData/diagnostics/tests/objects/ObjectsNested.kt
 compiler/testData/diagnostics/tests/objects/OpenInObject.kt
 compiler/testData/diagnostics/tests/objects/invokeOnInnerObject.kt
@@ -4314,7 +4310,6 @@ compiler/testData/diagnostics/tests/resolve/invoke/reportFunctionExpectedWhenOne
 compiler/testData/diagnostics/tests/resolve/invoke/wrongInvokeExtension.kt
 compiler/testData/diagnostics/tests/resolve/kt28109.kt
 compiler/testData/diagnostics/tests/resolve/lambdaAgainstTypeVariableWithConstraintAfter.kt
-compiler/testData/diagnostics/tests/resolve/localObject.kt
 compiler/testData/diagnostics/tests/resolve/missingOuterClassReceiver.kt
 compiler/testData/diagnostics/tests/resolve/nestedCalls/analyzeUnmappedArguments.kt
 compiler/testData/diagnostics/tests/resolve/nestedCalls/completeTypeInferenceForNestedInNoneApplicable.kt
@@ -4956,7 +4951,6 @@ compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/unqualifiedSup
 compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/unqualifiedSuperWithAbstractMembers.kt
 compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/unqualifiedSuperWithCallableProperty.kt
 compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/unqualifiedSuperWithInterfaces.kt
-compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/unqualifiedSuperWithLocalClass.kt
 compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/unqualifiedSuperWithUnresolvedBase.kt
 compiler/testData/diagnostics/tests/thisAndSuper/unqualifiedSuper/withMethodOverriddenInAnotherSupertype.kt
 compiler/testData/diagnostics/tests/throwableSubclass.kt

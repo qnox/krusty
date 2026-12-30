@@ -81,6 +81,8 @@ fn a_local_class_in_an_inline_function_is_rejected_with_its_member_functions() {
          \x20   class L { fun m() {} }\n\
          \x20   abstract class B { fun n() {} ; fun o() {} }\n\
          \x20   val anonymous = object { fun p() {} }\n\
-         }\n",
+         }\n\
+         inline fun b() { interface I { fun q() } }\n\
+         inline fun d() { run { class L2 { inner class M { fun k() {} } } } }\n",
     );
 }

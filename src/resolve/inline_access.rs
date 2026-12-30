@@ -275,7 +275,9 @@ impl Checker<'_> {
     /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
     /// the `fun` keyword, which starts the declaration's span.
     pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
-        if !self.in_inline_body() {
+        if !self.in_inline_body()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
             return;
         }
         let keyword = Span {
@@ -292,7 +294,10 @@ impl Checker<'_> {
     /// functions of that class. The class report spans its `class` or `interface` keyword, which
     /// starts the declaration's span; each member function is reported like a local function.
     pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
-        if !self.in_inline_body() {
+        if !self.in_inline_body()
+            || class.is_singleton()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
             return;
         }
         let keyword_len = match class.kind {
