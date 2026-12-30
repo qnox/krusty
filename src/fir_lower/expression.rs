@@ -1104,6 +1104,7 @@ impl BodyLowering<'_> {
                 self.safe_call_expression(expression_id, receiver, *selector, expression.ty.get())?
             }
             FirExprKind::Elvis { lhs, rhs } => {
+                let discarded = self.discarded_expression == Some(expression_id);
                 // Set only while this elvis is the next link of an enclosing chain.
                 let chain_link = self.elvis_chain_start.take();
                 let chain_start = chain_link.map(|link| link.start);
@@ -1121,7 +1122,8 @@ impl BodyLowering<'_> {
                                 && self.safe_call_selects_non_null_reference(lhs_expression)
                         }
                         None => {
-                            self.safe_call_selects_non_null_scalar(lhs_expression)
+                            !discarded
+                                && self.safe_call_selects_non_null_scalar(lhs_expression)
                                 && !self.safe_call_selects_inline_call(lhs_value)
                         }
                     };
@@ -1795,7 +1797,14 @@ impl BodyLowering<'_> {
             self.record_expression_origins(first_generated, lowered, origin);
             return Ok(lowered);
         }
-        let expression = self.expression(value)?;
+        let expression = if matches!(
+            conversion.map(|conversion| conversion.kind),
+            Some(FirConversionKind::CoerceToUnit)
+        ) {
+            self.discarded_expression(value)?
+        } else {
+            self.expression(value)?
+        };
         let first_conversion = self.ir.exprs.len();
         let (converted, generated_class) =
             self.converted_operand(expression, source_type, conversion)?;

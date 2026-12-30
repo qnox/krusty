@@ -381,8 +381,9 @@ pub(crate) fn lower_body_with_context(
     };
     lowering.in_default_argument = root_is_default;
     let mut roots = lowering.equality_bound_prologue(declaration)?;
-    for root in body.roots().iter().copied() {
-        let lowered = lowering.statement(root)?;
+    for (index, root) in body.roots().iter().copied().enumerate() {
+        let discarded = lowering.root_statement_discarded(index);
+        let lowered = lowering.statement(root, discarded)?;
         // A destructuring declaration lowers to several declarations in the surrounding lexical
         // scope. `IrExpr::Block` deliberately scopes its locals, so retaining the wrapper would
         // make the component locals disappear before the following source statement. Flatten only
@@ -526,6 +527,8 @@ struct BodyLowering<'a> {
     /// `Unit`: its implementation returns nothing, as the interface method does, rather than the
     /// `Unit` value a function type's `invoke` returns.
     unit_method_lambda: Option<FirExprId>,
+    /// Expression currently lowered in discarded statement position, so an elvis skips folding.
+    discarded_expression: Option<FirExprId>,
     /// Unnamed compiler temporaries whose constant initializers fold into their reads.
     folded_constant_temporaries: HashMap<crate::fir::LocalValueId, ExprId>,
     /// Statement identities of those folded temporaries, omitted from their enclosing block.
@@ -915,6 +918,7 @@ impl<'a> BodyLowering<'a> {
             operand_bound_calls: HashMap::default(),
             first_expression,
             unit_method_lambda: None,
+            discarded_expression: None,
             folded_constant_temporaries: HashMap::default(),
             folded_temporary_statements: HashSet::default(),
         }

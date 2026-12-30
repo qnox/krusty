@@ -7,9 +7,28 @@ use crate::ir::{ExprId, IrConst, IrCtorArg, IrDebugLocalProvenance, IrExpr, IrFi
 use super::{BodyLowering, FirLoweringFailure, LoweringState};
 
 impl BodyLowering<'_> {
+    pub(super) fn root_statement_discarded(&self, index: usize) -> bool {
+        let last_root = self.body.roots().len().saturating_sub(1);
+        let last_root_discarded = !self.body.has_implicit_return()
+            || self.body.result_type().map(crate::fir::ResolvedTy::get)
+                == Some(crate::types::Ty::Unit);
+        index < last_root || last_root_discarded
+    }
+
+    pub(super) fn discarded_expression(
+        &mut self,
+        expression: FirExprId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let previous = self.discarded_expression.replace(expression);
+        let result = self.expression(expression);
+        self.discarded_expression = previous;
+        result
+    }
+
     pub(super) fn statement(
         &mut self,
         statement_id: FirStatementId,
+        discarded: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
         match self.statement_state(statement_id) {
             Some(LoweringState::Lowered(statement)) => return Ok(statement),
@@ -74,7 +93,13 @@ impl BodyLowering<'_> {
                 self.record_local_delegate_storage(*target, variable);
                 variable
             }
-            FirStatementKind::Expression(expression) => self.expression(*expression)?,
+            FirStatementKind::Expression(expression) => {
+                if discarded {
+                    self.discarded_expression(*expression)?
+                } else {
+                    self.expression(*expression)?
+                }
+            }
             FirStatementKind::Destructure {
                 initializer,
                 entries,
@@ -310,12 +335,13 @@ impl BodyLowering<'_> {
         result: Option<FirExprId>,
         trailing_coercion: Option<super::expression::BottomAssertionCoercion>,
     ) -> Result<(ExprId, bool), FirLoweringFailure> {
+        let block_discarded = self.discarded_expression == Some(expression_id);
         let mut lowered_statements = Vec::new();
         let mut folded_any = false;
         // The statements that declare the components of destructured lambda parameters.
         let mut parameter_components = 0;
         for statement in statements.iter().copied() {
-            let lowered = self.statement(statement)?;
+            let lowered = self.statement(statement, true)?;
             if self.folded_temporary_statements.contains(&statement) {
                 folded_any = true;
                 continue;
@@ -344,7 +370,13 @@ impl BodyLowering<'_> {
             }
         }
         let value = result
-            .map(|result| self.lower_expression(result, trailing_coercion))
+            .map(|result| {
+                if block_discarded && trailing_coercion.is_none() {
+                    self.discarded_expression(result)
+                } else {
+                    self.lower_expression(result, trailing_coercion)
+                }
+            })
             .transpose()?;
         if folded_any
             && lowered_statements.is_empty()

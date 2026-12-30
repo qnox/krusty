@@ -32,7 +32,16 @@ fun blankOrTrue(parsed: Triple<String, String, String?>): Boolean = parsed.third
 
 fun chained(map: Map<String, Pair<String, Number>>, key: String): Int = map[key]?.second?.toInt() ?: 40960
 
+class E(val i: Int)
+
+fun d3(e: E?) {
+    e?.i ?: return
+    println()
+}
+
 fun boxSecond(): String {
+    d3(E(1))
+    d3(null)
     val ok = excludedByLet("a", "x") && !excludedByLet("a", "y") && !excludedByLet("b", "x") &&
         parsedFlag("true") && !parsedFlag(null) && blankOrTrue(Triple("a", "b", null)) &&
         !blankOrTrue(Triple("a", "b", " ")) && chained(mapOf("k" to ("v" to 7)), "k") == 7 &&
