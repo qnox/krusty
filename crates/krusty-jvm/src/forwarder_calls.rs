@@ -5,12 +5,31 @@
 use krusty::backend::BackendModuleFacts;
 use krusty::fir::{ResolvedDelegatedMember, ResolvedDelegatedMemberId};
 use krusty::ir::{
-    Callee, ExprId, FunId, IrExpr, IrFile, IrFunctionOverride, IrSuperCallKind, IrVirtualTarget,
+    Callee, ExprId, FunId, IrExpr, IrFile, IrFunctionOverride, IrReferencedForwarder,
+    IrSuperCallKind, IrVirtualTarget,
 };
 use krusty::jvm::classpath::Classpath;
 use krusty::types::TypeName;
 
 use crate::collection_boxed_parameters::box_int_carried_forwarder_parameter;
+
+/// What decides the JVM signature of an interface-delegation forwarder of any file of the module.
+#[derive(Clone, Copy)]
+pub(crate) struct ForwarderSignatures<'a> {
+    pub(crate) classpath: &'a Classpath,
+    pub(crate) module: &'a BackendModuleFacts,
+}
+
+impl ForwarderSignatures<'_> {
+    /// Whether the forwarder's one parameter is a box, as every override of the member has it.
+    pub(crate) fn boxes_parameter(self, ir: &IrFile, forwarder: &IrReferencedForwarder) -> bool {
+        let mut physical = forwarder.parameters.clone();
+        box_int_carried_forwarder_parameter(ir, self.classpath, &mut physical, || {
+            realized_declarations(ir, self.module, forwarder.class, forwarder.member, None)
+        });
+        physical != forwarder.parameters
+    }
+}
 
 /// Give each call into a function forwarder the parameters its JVM method declares. The call keeps
 /// the Kotlin ones, by which the method is named.

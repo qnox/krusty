@@ -1627,6 +1627,10 @@ impl Backend for JvmBackend {
                 current: &facade,
                 facades: &facades,
             },
+            crate::forwarder_calls::ForwarderSignatures {
+                classpath: &self.cp,
+                module: file.classifiers.module(),
+            },
         ) {
             Ok(realized) => realized,
             Err(crate::function_references::FunctionReferenceRealizationTarget::KotlincLoweringFails) => {

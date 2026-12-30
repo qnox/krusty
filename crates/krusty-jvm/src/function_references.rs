@@ -10,6 +10,8 @@ use krusty::ir::{ExprId, FrDispatch, FuncRef, IrClass, IrExpr, IrFile};
 use krusty::jvm::classpath::ExternalCallableKind;
 use krusty::types::{type_name, Ty, TyKind};
 
+use crate::forwarder_calls::ForwarderSignatures;
+
 mod fun_interface_constructor;
 mod projected_sam;
 
@@ -44,6 +46,14 @@ fn reflection_descriptor_ty(ty: Ty) -> Ty {
 /// It is not a parameter of the method kotlin-reflect looks up. The receiver is identified by the
 /// parameter identity parallel to the declaration parameter; a signature whose identities do not
 /// line up is not a different reflection shape.
+/// What a reference to a member a class has by interface delegation reflects: the method generated
+/// for it, which answers with a box where a member it overrides returns a reference.
+fn forwarder_reflection(forwarder: krusty::ir::IrReferencedForwarder) -> (Vec<Ty>, Ty) {
+    let result = crate::override_results::boxed_forwarder_result(&forwarder.results)
+        .map_or(forwarder.results.declared, Ty::nullable);
+    (forwarder.parameters.into_vec(), result)
+}
+
 fn module_declaration_reflection(
     declaration: &krusty::ir::IrModuleCallable,
 ) -> Result<(Vec<Ty>, Ty), FunctionReferenceRealizationTarget> {
@@ -344,6 +354,7 @@ fn realize_adapter_reference(
     ir: &mut IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     facades: Facades<'_>,
+    forwarders: ForwarderSignatures<'_>,
     site: AdapterSite,
     carriers: &mut CarrierClasses,
     reference: krusty::ir::IrCallableReference,
@@ -494,7 +505,15 @@ fn realize_adapter_reference(
             krusty::ir::ReflectedCallable::Source
         }
         // A conversion is a compiler builtin whose reflected name and signature are fixed.
-        krusty::ir::IrCallableReferenceTarget::External { .. }
+        krusty::ir::IrCallableReferenceTarget::External {
+            forwarder: Some(ref forwarder),
+            ..
+        } => krusty::ir::ReflectedCallable::Forwarder {
+            boxed_parameter: forwarders.boxes_parameter(ir, forwarder),
+        },
+        krusty::ir::IrCallableReferenceTarget::External {
+            forwarder: None, ..
+        }
         | krusty::ir::IrCallableReferenceTarget::FunctionValueConversion { .. }
         | krusty::ir::IrCallableReferenceTarget::FunctionInvoke => {
             krusty::ir::ReflectedCallable::Physical
@@ -593,6 +612,21 @@ fn realize_adapter_reference(
         krusty::ir::IrCallableReferenceTarget::External {
             declaration,
             receiver,
+            forwarder: Some(forwarder),
+        } => {
+            let name = callables
+                .callable(declaration)
+                .ok_or(FunctionReferenceRealizationTarget::External(declaration))?
+                .name
+                .clone();
+            module_reflection = Some(forwarder_reflection(*forwarder));
+            let owner = receiver.and_then(Ty::kotlin_class_internal);
+            (owner, name, false, None)
+        }
+        krusty::ir::IrCallableReferenceTarget::External {
+            declaration,
+            receiver,
+            forwarder: None,
         } => external_reflection(
             callables,
             declaration,
@@ -1496,6 +1530,7 @@ pub(super) fn realize(
     ir: &mut IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     facades: Facades<'_>,
+    forwarders: ForwarderSignatures<'_>,
 ) -> Result<
     (
         super::property_references::SplicedGetters,
@@ -1691,6 +1726,7 @@ pub(super) fn realize(
                 ir,
                 callables,
                 facades,
+                forwarders,
                 AdapterSite {
                     expression: raw,
                     adapter_owner,
@@ -1733,6 +1769,7 @@ pub(super) fn realize(
             ir,
             callables,
             facades,
+            forwarders,
             AdapterSite {
                 expression: raw,
                 adapter_owner,

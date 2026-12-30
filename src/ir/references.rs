@@ -30,10 +30,12 @@ pub enum IrCallableReferenceTarget {
     /// every other dependency edge is: the owner spelling, the published name and whatever the
     /// declaration is realized as are the target's to read from its provider. `receiver` is the
     /// checked receiver type the reference was selected on (`None` for a top-level function), whose
-    /// classifier a reflective carrier names as the member's owner.
+    /// classifier a reflective carrier names as the member's owner. `forwarder` is the member that
+    /// classifier has of its own, when it or a class it extends delegates the declaring interface.
     External {
         declaration: crate::fir::ExternalCallableId,
         receiver: Option<Ty>,
+        forwarder: Option<Box<IrReferencedForwarder>>,
     },
     /// The conversion of a function value to another function type: a synthesized declaration
     /// without a source identity, numbered `ordinal` among the conversions of its callable.
@@ -54,6 +56,17 @@ pub enum IrCallableReferenceTarget {
     /// property; a use that is not spliced into an inline call is the property reference itself,
     /// whose carrier a backend realizes from this checked identity.
     Property(Box<IrPropertyFunctionReference>),
+}
+
+/// The interface-delegation forwarder a callable reference to a dependency's member enters, with
+/// the signature the forwarder declares.
+#[derive(Clone, Debug)]
+pub struct IrReferencedForwarder {
+    /// The class whose delegation generates it.
+    pub class: TypeName,
+    pub member: crate::fir::ResolvedDelegatedMemberId,
+    pub parameters: Box<[Ty]>,
+    pub results: IrForwarderResults,
 }
 
 /// The checked property reference a function-typed property reference value denotes. Its receiver
@@ -785,6 +798,9 @@ pub struct FuncRef {
 pub enum ReflectedCallable {
     /// A declaration of this module, reflected by its source name until a backend realizes it.
     Source,
+    /// A member a class of this module has by interface delegation, reflected as [`Self::Source`]
+    /// is. `boxed_parameter`: its one parameter is realized as a reference.
+    Forwarder { boxed_parameter: bool },
     /// A class constructor, reflected as the constructor itself.
     Constructor,
     /// A dependency declaration whose provider published its physical name and signature.

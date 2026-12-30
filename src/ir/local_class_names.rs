@@ -6,7 +6,7 @@ mod reachable;
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::types::{Ty, TyKind, TypeName};
-use call_targets::{callee, func_ref, property_reference_target};
+use call_targets::{callee, forwarder_results, func_ref, property_reference_target};
 
 /// A lambda implementation split from a shared source implementation while remapping one
 /// reachable inline expansion. The lowering that owns that expansion attaches its call-site
@@ -634,8 +634,16 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
                 } => name(owner, names),
                 IrCallableReferenceTarget::External {
                     receiver: Some(receiver),
+                    forwarder,
                     ..
-                } => *receiver = ty(*receiver, names),
+                } => {
+                    *receiver = ty(*receiver, names);
+                    if let Some(forwarder) = forwarder {
+                        name(&mut forwarder.class, names);
+                        tys(&mut forwarder.parameters, names);
+                        forwarder_results(&mut forwarder.results, names);
+                    }
+                }
                 IrCallableReferenceTarget::Property(property) => {
                     property_reference_target(&mut property.target, names);
                     checked_substitutions(&mut property.substitutions, names);

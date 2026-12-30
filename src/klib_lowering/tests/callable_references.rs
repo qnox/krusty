@@ -65,7 +65,7 @@ fn assert_reference(ir: &IrFile, target: ExternalCallableId) {
     assert_eq!(references.len(), 1);
     let (expression, reference) = references[0];
     assert!(matches!(reference.target,
-        crate::ir::IrCallableReferenceTarget::External { declaration, receiver: None }
+        crate::ir::IrCallableReferenceTarget::External { declaration, receiver: None, forwarder: None }
             if declaration == target));
     assert_eq!(reference.captures, Vec::<ExprId>::new());
     assert_eq!(reference.bound_receiver, None);

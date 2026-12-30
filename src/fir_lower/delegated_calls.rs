@@ -9,7 +9,7 @@ use crate::fir::{
 use crate::fx_hash::HashMap;
 use crate::ir::{
     Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults,
-    IrSuperCallKind, IrSuperForwarder, IrTypeOp, IrVirtualTarget,
+    IrReferencedForwarder, IrSuperCallKind, IrSuperForwarder, IrTypeOp, IrVirtualTarget,
 };
 use crate::types::{stored_value_ty, Ty, TypeName};
 
@@ -356,6 +356,32 @@ impl BodyLowering<'_> {
     ) -> Option<ResolvedDelegatedMemberId> {
         self.index
             .function_forwarder(class?, ResolvedFunctionOverrideTarget::External(target))
+    }
+
+    /// The forwarder a reference to the dependency's member `target` on `receiver` enters, as
+    /// [`Self::external_member_forwarder`] finds it for a call.
+    pub(super) fn referenced_forwarder(
+        &self,
+        receiver: ResolvedTy,
+        target: crate::fir::ExternalCallableId,
+    ) -> Result<Option<IrReferencedForwarder>, FirLoweringFailure> {
+        let class = Self::static_class(Some(receiver));
+        let Some(member) = self.external_member_forwarder(class, target) else {
+            return Ok(None);
+        };
+        let missing = || FirLoweringFailure::MissingDelegatedForwarder(member);
+        let function = self.index.delegated_function(member).ok_or_else(missing)?;
+        let parameters = function.call.parameters.iter();
+        Ok(Some(IrReferencedForwarder {
+            class: self
+                .index
+                .classifier_header(member.classifier)
+                .ok_or_else(missing)?
+                .classifier,
+            member,
+            parameters: parameters.map(|parameter| parameter.get()).collect(),
+            results: function_results(function),
+        }))
     }
 
     /// The call by dispatch of a forwarder, its operands already in the forwarder's own order.

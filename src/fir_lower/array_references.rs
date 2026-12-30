@@ -190,6 +190,7 @@ impl BodyLowering<'_> {
                 target: crate::ir::IrCallableReferenceTarget::External {
                     declaration,
                     receiver: None,
+                    forwarder: None,
                 },
                 adapter: function,
                 captures: Vec::new(),

@@ -293,7 +293,7 @@ fn assert_bound_reference(ir: &IrFile, expected: ExternalCallableId) {
         panic!("one exact bound reference")
     };
     assert!(matches!(reference.target,
-        crate::ir::IrCallableReferenceTarget::External { declaration, receiver: Some(Ty::String) }
+        crate::ir::IrCallableReferenceTarget::External { declaration, receiver: Some(Ty::String), forwarder: None }
             if declaration == expected));
     assert!(reference.captures.is_empty());
     assert_eq!(

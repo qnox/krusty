@@ -313,6 +313,7 @@ impl BodyLowering<'_> {
             LinkedReferenceTarget::External(declaration) => IrCallableReferenceTarget::External {
                 declaration,
                 receiver: receiver_type,
+                forwarder: None,
             },
             LinkedReferenceTarget::PrivateMember {
                 owner,
