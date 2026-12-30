@@ -204,6 +204,7 @@ pub(super) fn encode_declared_function(
         // An override has the modifiers of what it overrides, written or not.
         is_operator: syntax.is_operator() || inherited.operator,
         is_infix: syntax.is_infix() || inherited.infix,
+        generated_by: None,
         parameters,
         return_type,
         body: None,
