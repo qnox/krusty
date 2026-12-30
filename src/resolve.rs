@@ -31701,9 +31701,7 @@ impl<'a> Checker<'a> {
                 method_check_index += 1;
             }
             self.check_deferred_override_results(cl, deferred_results);
-            if body_local_class {
-                self.check_class_abstract_members(d, cl, current_owner);
-            }
+            self.check_abstract_members_after_methods(d, cl, current_owner, body_local_class);
             self.check_enum_entry_bodies(
                 scope,
                 enum_entries::EnumEntryCheckContext {
@@ -32636,10 +32634,13 @@ impl<'a> Checker<'a> {
         }
         if !vararg && got > value_count {
             if let Some(display) = function.declaration() {
-                self.diags.report_error(
-                    span,
-                    crate::diagnostic_wording::too_many_arguments(&display),
-                );
+                let finding: crate::diag::Finding =
+                    if self.is_lambda_on_new_line(args.get(value_count).copied()) {
+                        crate::diagnostic_wording::unexpected_trailing_lambda_on_a_new_line().into()
+                    } else {
+                        crate::diagnostic_wording::too_many_arguments(&display).into()
+                    };
+                self.diags.report_finding(span, finding);
                 return;
             }
         }

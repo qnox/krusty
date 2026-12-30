@@ -1181,6 +1181,8 @@ pub(super) fn compact(file: &mut File) {
         std::mem::take(&mut file.call_has_trailing_lambda),
         &expressions,
     );
+    file.lambdas_on_new_line =
+        remap_u32_set(std::mem::take(&mut file.lambdas_on_new_line), &expressions);
     file.trailing_call_close_paren_ends = remap_u32_map(
         std::mem::take(&mut file.trailing_call_close_paren_ends),
         &expressions,

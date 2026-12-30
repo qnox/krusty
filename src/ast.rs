@@ -968,6 +968,8 @@ pub struct PropParam {
     /// Source span of the parameter name (zero when synthesized, e.g. an inner class's captured
     /// outer). Filled by the parser; the post-pass derives `decl_line` from it.
     pub span: Span,
+    /// Where `val` or `var` starts, or the declaration without one.
+    pub binding_start: u32,
     /// The whole parameter declaration: its modifiers and annotations through its type or default.
     /// A diagnostic about the declaration as a whole starts here, which is where kotlinc puts it.
     pub declaration_span: Span,
@@ -1311,6 +1313,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 
@@ -1803,6 +1807,9 @@ pub struct File {
     /// the last slot, not the next free positional one (`f("x") { }` on `f(a, m = d, builder)` ⇒ `m`
     /// defaults, the lambda fills `builder`).
     pub call_has_trailing_lambda: crate::fx_hash::HashSet<u32>,
+    /// Lambdas written on the line after the call they were passed to (`f(1)` newline `{ … }`):
+    /// where such a lambda has no parameter to take it, kotlinc words the error differently.
+    pub lambdas_on_new_line: crate::fx_hash::HashSet<u32>,
     /// End offset of the parenthesized portion of calls with trailing lambdas.
     pub trailing_call_close_paren_ends: crate::fx_hash::HashMap<u32, u32>,
     /// `ExprId`s of `Expr::Call`s produced from infix-call syntax (`a foo b`). The callee is still the
@@ -1947,6 +1954,9 @@ pub struct File {
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
     pub base_class_callee_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The parenthesized arguments of each supertype written as a constructor call, by the
+    /// supertype's span start.
+    pub supertype_call_spans: crate::fx_hash::HashMap<u32, Span>,
     /// Declared return type of an anonymous function (`fun (…): T = …`), keyed by the desugared
     /// lambda's `ExprId.0`. A block body that ends in `return` has body type `Nothing`, so the checker
     /// must take the function's type from this annotation, not from the (diverging) body value.
@@ -2078,6 +2088,7 @@ impl File {
         self.class_literal_references = Default::default();
         self.non_adjacent_member_dot_spans = Default::default();
         self.call_has_trailing_lambda = Default::default();
+        self.lambdas_on_new_line = Default::default();
         self.trailing_call_close_paren_ends = Default::default();
         self.infix_calls = Default::default();
         self.lambda_only_calls = Default::default();

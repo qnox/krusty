@@ -37,7 +37,13 @@ impl Checker<'_> {
     ) {
         let reported_from = self.diags.diags.len();
         for error in failure.errors {
-            let finding = finding(&error);
+            let mut finding = finding(&error);
+            if let CallArgMappingError::TooManyArguments { argument, .. } = &error {
+                if self.is_lambda_on_new_line(args.get(*argument).copied()) {
+                    finding = crate::diagnostic_wording::unexpected_trailing_lambda_on_a_new_line()
+                        .into();
+                }
+            }
             let compiler_span = match &error {
                 CallArgMappingError::NoParameterNamed { argument, .. }
                 | CallArgMappingError::NamedArgumentNotAllowed { argument }
@@ -75,5 +81,11 @@ impl Checker<'_> {
     ) -> Span {
         args.get(expected)
             .map_or(site.argument_list, |argument| self.span(*argument))
+    }
+
+    /// Whether `argument` is a lambda written on the line after the call it was passed to. When
+    /// no parameter takes it, kotlinc reports that rather than too many arguments.
+    pub(super) fn is_lambda_on_new_line(&self, argument: Option<ExprId>) -> bool {
+        argument.is_some_and(|lambda| self.file.lambdas_on_new_line.contains(&lambda.0))
     }
 }

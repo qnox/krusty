@@ -1,0 +1,9 @@
+interface Base<T> { fun foo(a: T): T }
+class Impl<D : Base<D>>(val a: D) : Base<D> by a
+open class Wrapper<K, V>(private val m: Map<K, V>) : Map<K, V> by m
+class Keyed(m: Map<String, Int>) : Wrapper<String, Int>(m)
+typealias Alias<X> = Base<X>
+abstract class Aliased<T>(b: Alias<T>) : Alias<T> by b
+class Concrete : Aliased<String>(object : Base<String> { override fun foo(a: String) = a })
+
+fun box(): String = Concrete().foo("OK")
