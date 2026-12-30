@@ -140,6 +140,15 @@ impl Emitter<'_> {
         if let Some(operand) = self.ir.negated_operand(expression) {
             if self.short_circuit_operands(operand).is_some() {
                 self.at_comparison_line(expression, |this| {
+                    // kotlinc's `Not` marks its own line and then its operand's before it jumps,
+                    // after the value's start had marked both: the rows repeat at the same
+                    // instruction.
+                    if let Some(line) = this.ir.source_line(operand) {
+                        this.mark_expression_line(operand, line, code);
+                    }
+                    if let Some(line) = this.ir.source_line(expression) {
+                        this.mark_expression_line(expression, line, code);
+                    }
                     let operand_true = code.new_label();
                     let _ = this.emit_cond_branch(operand, operand_true, true, code);
                     this.materialize_cmp_bool(operand_true, code);
