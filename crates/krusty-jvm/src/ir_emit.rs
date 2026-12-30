@@ -4775,6 +4775,9 @@ impl<'a> Emitter<'a> {
         } else {
             None
         };
+        if writes_static_field {
+            self.mark_field_store_start(operation.expression, code);
+        }
         if let Some(temps) = &spilled {
             let (slot, receiver_ty, _) = temps[0];
             load(receiver_ty, slot, code);
