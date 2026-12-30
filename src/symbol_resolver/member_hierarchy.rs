@@ -15,6 +15,9 @@ pub(crate) use override_inputs::inherited_override_inputs;
 use override_inputs::with_plain_vararg_array;
 pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
+mod result_refinement;
+use result_refinement::side_by_side_result_order;
+pub(crate) use result_refinement::{checked_function_result_refines, function_result_refines};
 
 pub(crate) use bound_inner_aliases::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -1126,76 +1129,6 @@ fn overrides_in_family(
         && function_result_refines(source, implementation, inherited)
 }
 
-/// Whether `implementation` has a result that may override `inherited`'s result. Input-slot
-/// equivalence and result covariance are separate semantic facts: a provider-normalized input key
-/// must never by itself discharge a declaration with a narrower result.
-pub(crate) fn function_result_refines(
-    source: &dyn SymbolSource,
-    implementation: &FunctionInfo,
-    inherited: &FunctionInfo,
-) -> bool {
-    checked_function_result_refines(
-        source,
-        (
-            implementation,
-            implementation.ret.apply(implementation.callable.ret),
-        ),
-        (inherited, inherited.ret.apply(inherited.callable.ret)),
-    )
-}
-
-/// [`function_result_refines`] over the results each side supplies: a checked body's result
-/// rather than its published header, and an inherited result as its call site publishes it.
-pub(crate) fn checked_function_result_refines(
-    source: &dyn SymbolSource,
-    (implementation, result): (&FunctionInfo, Ty),
-    (inherited, inherited_result): (&FunctionInfo, Ty),
-) -> bool {
-    let result = if source.precise_flexible_lower_constraint() {
-        result.platform_lower_bound()
-    } else {
-        result
-    };
-    resolution_subtype(
-        source,
-        normalized_function_result(implementation, result),
-        normalized_function_result(inherited, inherited_result),
-    )
-}
-
-/// A result under alpha-normalized declaration variables and their complete declared bounds.
-/// Override input matching has already established that the declarations have the same generic
-/// shape; result covariance must therefore compare their variables by ordinal, not by source or
-/// metadata spelling (`fun <T> f(): T` and `fun <U> f(): U` are the same contract).
-fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
-    let Some(signature) = function.generic_sig.as_ref() else {
-        return result;
-    };
-    let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
-    let bounds = signature
-        .formals
-        .iter()
-        .enumerate()
-        .map(|(index, formal)| {
-            let declared = signature
-                .formal_bounds
-                .get(index)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let bound = match declared {
-                [] => default_bound,
-                [bound] => *bound,
-                bounds => Ty::intersection(bounds),
-            };
-            (*formal, bound)
-        })
-        .collect::<crate::fx_hash::HashMap<_, _>>();
-    crate::types::ty_canonicalize_params(
-        crate::types::ty_with_transitive_param_bounds(result, &bounds),
-        &signature.formals,
-    )
-}
-
 /// Freeze on each declaration the exact identities of the declarations it overrides.
 ///
 /// The override edges are the ones this hierarchy proves (see [`overrides_in_family`]); providers
@@ -1930,30 +1863,22 @@ fn retain_covariant_inherited_overrides(
                 std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
             let existing_result_refines_candidate =
                 std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
+            match side_by_side_result_order(source, &candidate, existing) {
+                Some(std::cmp::Ordering::Less) => {
+                    shadowed.push(index);
+                    continue;
+                }
+                Some(std::cmp::Ordering::Greater) => {
+                    candidate_is_shadowed = true;
+                    break;
+                }
+                _ => {}
+            }
             // A concrete class member implements a matching abstract interface member even when
             // the interface is reached at a shallower receiver depth, provided the interface does
             // not itself override that class (e.g., an interface declaring a `kotlin/Any` member).
             // Keep the ordinary rank rule for two classes so a nearer abstract class can still
             // re-abstract a concrete superclass member.
-            // Two declarations one receiver inherits side by side contribute one member, and the
-            // strictly more specific declared result types it: a typed interface member over the
-            // same member seen through a raw superclass, whatever their erased faces say.
-            if candidate.receiver_rank == existing.receiver_rank
-                && candidate.callable.owner != existing.callable.owner
-                && function_input_shapes_match(source, existing, &candidate)
-            {
-                match declared_result_order(source, &candidate, existing) {
-                    Some(std::cmp::Ordering::Less) => {
-                        shadowed.push(index);
-                        continue;
-                    }
-                    Some(std::cmp::Ordering::Greater) => {
-                        candidate_is_shadowed = true;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
             let class_implements_interface = |class_fn: &FunctionInfo, iface_fn: &FunctionInfo| {
                 concrete_class_implements_abstract_interface(source, class_fn, iface_fn)
                     && (same_provider_slot
@@ -2073,28 +1998,6 @@ fn retain_covariant_inherited_overrides(
         retained.push(candidate);
     }
     functions.overloads = retained;
-}
-
-/// How the declared results of two same-slot members compare: `Less` where only `left`'s refines
-/// `right`'s, `Greater` for the converse. `None` where a side publishes no declared signature.
-fn declared_result_order(
-    source: &dyn SymbolSource,
-    left: &FunctionInfo,
-    right: &FunctionInfo,
-) -> Option<std::cmp::Ordering> {
-    let left_result = left.generic_sig.as_ref()?.ret;
-    let right_result = right.generic_sig.as_ref()?.ret;
-    let refines = |sub: (&FunctionInfo, Ty), sup: (&FunctionInfo, Ty)| {
-        checked_function_result_refines(source, sub, sup)
-    };
-    match (
-        refines((left, left_result), (right, right_result)),
-        refines((right, right_result), (left, left_result)),
-    ) {
-        (true, false) => Some(std::cmp::Ordering::Less),
-        (false, true) => Some(std::cmp::Ordering::Greater),
-        _ => Some(std::cmp::Ordering::Equal),
-    }
 }
 
 fn owners_share_intersection_component(
