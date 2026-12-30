@@ -2,20 +2,7 @@
 
 use super::common;
 
-const SOURCE: &str = "\
-object E : (Int) -> Int {
-    override fun invoke(p1: Int): Int = p1 + 1
-}
-
-val doubling = object : (Int) -> Int by E {}
-
-class Wrapper(e: E) : (Int) -> Int by e
-
-fun main() {
-    println(doubling(1))
-    println(Wrapper(E)(2))
-}
-";
+const SOURCE: &str = include_str!("box_regressions/delegatedFunctionTypeOwnMember.kt");
 
 /// The forwarder calls the delegate at its own class, as kotlinc does (`E.invoke`), not through the
 /// function interface it implements.
