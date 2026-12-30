@@ -197,7 +197,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             endOffset = pending.end
             name = Name.identifier(pending.name)
             visibility = pending.visibility
-            origin = IrDeclarationOrigin.DEFINED
+            origin = pending.generatedBy?.let { IrDeclarationOrigin.GeneratedByPlugin(DeclarationKeys.key(it)) }
+                ?: IrDeclarationOrigin.DEFINED
             modality = pending.modality
             isOperator = pending.isOperator
             isInfix = pending.isInfix
@@ -470,10 +471,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality: Modality,
         val isOperator: Boolean,
         val isInfix: Boolean,
+        /** The token of the declaration key a FIR generator declared the function with. */
+        val generatedBy: String?,
         val parameters: List<Parameter>,
         val returnType: (IrSimpleFunction?) -> IrType,
         val annotations: List<() -> IrAnnotation>,
-        /** Null for an abstract function. */
+        /** Null for an abstract function, and for a generated one no extension has filled. */
         val body: BodyReader?,
     )
 
@@ -564,12 +567,13 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality = readModality()
         val isOperator = readBoolean()
         val isInfix = readBoolean()
+        val generatedBy = if (readBoolean()) readString() else null
         val parameters = readParameters()
         val returnType = readTypeNode()
         val annotations = readList { readAnnotation(start, end) }
         val body = if (readBoolean()) BodyReader(readBody()) else null
         return PendingFunction(
-            start, end, name, visibility, modality, isOperator, isInfix, parameters, returnType, annotations, body,
+            start, end, name, visibility, modality, isOperator, isInfix, generatedBy, parameters, returnType, annotations, body,
         )
     }
 

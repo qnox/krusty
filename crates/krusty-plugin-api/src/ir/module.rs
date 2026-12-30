@@ -148,11 +148,14 @@ pub struct FunctionIr {
     pub modality: Modality,
     pub is_operator: bool,
     pub is_infix: bool,
+    /// For a function a plugin's FIR generator declared: the token the host named its declaration
+    /// key by, which IR extensions find the function with. The host reads it back unchanged.
+    pub generated_by: Option<String>,
     pub parameters: Vec<ParameterIr>,
     pub return_type: TypeIdentity,
     /// In source order.
     pub annotations: Vec<AnnotationIr>,
-    /// `None` for an abstract function.
+    /// `None` for an abstract function, and for a generated one an IR extension has yet to fill.
     pub body: Option<BodyIr>,
 }
 

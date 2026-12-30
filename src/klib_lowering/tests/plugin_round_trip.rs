@@ -45,6 +45,7 @@ fn function(name: &str, value: ExpressionKind) -> FunctionIr {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: vec![ParameterIr {
             span: SPAN,
             name: "a".to_string(),

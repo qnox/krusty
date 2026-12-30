@@ -92,6 +92,10 @@ fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_modality(payload, function.modality);
     payload.push(u8::from(function.is_operator));
     payload.push(u8::from(function.is_infix));
+    payload.push(u8::from(function.generated_by.is_some()));
+    if let Some(key) = &function.generated_by {
+        put_str(payload, key);
+    }
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
     put_list(payload, &function.annotations, put_annotation);
@@ -539,6 +543,10 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
         modality: read_modality(payload)?,
         is_operator: payload.byte()? != 0,
         is_infix: payload.byte()? != 0,
+        generated_by: match payload.byte()? {
+            0 => None,
+            _ => Some(payload.string()?),
+        },
         parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
         annotations: payload.list(read_annotation)?,
@@ -793,6 +801,7 @@ mod tests {
                     modality: Modality::Final,
                     is_operator: false,
                     is_infix: false,
+                    generated_by: None,
                     parameters: Vec::new(),
                     return_type: int(),
                     annotations: Vec::new(),
@@ -821,11 +830,11 @@ mod tests {
         put_str(&mut expected, "/a.kt");
         put_str(&mut expected, "");
         put_str(&mut expected, "fun f() = 7");
-        // One function, its offsets, its name, private, final, neither operator nor infix, no
-        // parameters.
+        // One function, its offsets, its name, private, final, neither operator nor infix, not
+        // generated, no parameters.
         expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 11]);
         put_str(&mut expected, "f");
-        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0, 0]);
         put_type(&mut expected, &int);
         // No annotations.
         expected.extend_from_slice(&[0, 0, 0, 0]);
@@ -1076,6 +1085,7 @@ mod tests {
                 modality: Modality::Final,
                 is_operator: false,
                 is_infix: false,
+                generated_by: None,
                 parameters: Vec::new(),
                 return_type: int.clone(),
                 annotations: Vec::new(),

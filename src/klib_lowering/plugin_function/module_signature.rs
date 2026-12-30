@@ -151,6 +151,7 @@ mod tests {
             modality: Modality::Final,
             is_operator: false,
             is_infix: false,
+            generated_by: None,
             parameters: vec![ParameterIr {
                 span,
                 name: "ok".to_string(),
@@ -185,6 +186,7 @@ mod tests {
             modality: Modality::Final,
             is_operator: false,
             is_infix: false,
+            generated_by: None,
             parameters: Vec::new(),
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
@@ -214,6 +216,7 @@ mod tests {
             modality: Modality::Final,
             is_operator: false,
             is_infix: false,
+            generated_by: None,
             parameters: vec![ParameterIr {
                 span,
                 name: "text".to_string(),

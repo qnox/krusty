@@ -507,6 +507,7 @@ mod tests {
             modality: Modality::Final,
             is_operator: false,
             is_infix: false,
+            generated_by: None,
             parameters: vec![ParameterIr {
                 span,
                 name: "a".to_string(),
@@ -613,6 +614,7 @@ mod tests {
             modality: Modality::Final,
             is_operator: false,
             is_infix: false,
+            generated_by: None,
             parameters: Vec::new(),
             return_type: kotlin("Int"),
             annotations: Vec::new(),
