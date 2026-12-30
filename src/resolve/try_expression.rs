@@ -196,7 +196,7 @@ impl Checker<'_> {
             result,
         );
         let joined = result;
-        let result = self.try_result_under_expectation(scope, wanted, result);
+        let result = self.try_result_under_expectation(e, wanted, result);
         if result != joined {
             self.record_widened_try_flow_type(e, joined);
         }
@@ -245,12 +245,25 @@ impl Checker<'_> {
     /// kotlinc types a `try` in value position as the type it is expected to have when every
     /// branch fits it: each branch is then converted to that type, which a narrower joined type
     /// (`MutableResponse<T>` for an expected `Response<Any>`) would not do.
-    fn try_result_under_expectation(
-        &self,
-        scope: &CheckerScope<'_>,
-        wanted: Wanted,
-        joined: Ty,
-    ) -> Ty {
+    fn try_result_under_expectation(&self, e: ExprId, wanted: Wanted, joined: Ty) -> Ty {
+        let takes_expected = self.expectation_frames.last().is_some_and(|frame| {
+            frame.expression() == e
+                && (frame.is_declared()
+                    || self
+                        .expectation_frames
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|parent| {
+                            matches!(
+                                self.file.expr(parent.expression()),
+                                crate::ast::Expr::Elvis { rhs, .. } if *rhs == e
+                            )
+                        }))
+        });
+        if !takes_expected {
+            return joined;
+        }
         let Some(expected) = wanted.expected.filter(|expected| {
             wanted.value_required
                 && !expected.is_nullable()
@@ -268,7 +281,6 @@ impl Checker<'_> {
         let narrower = joined.obj_internal().is_some() && joined != expected;
         let fits =
             crate::assignable::is_subtype(&crate::assignable::TyCtx::new(), self, joined, expected);
-        let _ = scope;
         if reference && narrower && fits {
             expected
         } else {
