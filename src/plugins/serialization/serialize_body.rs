@@ -358,14 +358,24 @@ impl SerializeBody<'_> {
                 let annotated = super::type_argument_serializers::declared_type_spelling(
                     ctx, ir, class_id, pname,
                 );
-                let inst = build_field_serializer_instance(
+                let inst = super::child_serializer_cache::cached_strategy(
                     ir,
-                    ctx,
-                    internal,
-                    *ty,
-                    element_scope,
-                    &annotated,
-                );
+                    plan.as_ref(),
+                    Some(cache_local),
+                    i,
+                    wire_len,
+                    "kotlinx/serialization/SerializationStrategy",
+                )
+                .unwrap_or_else(|| {
+                    build_field_serializer_instance(
+                        ir,
+                        ctx,
+                        internal,
+                        *ty,
+                        element_scope,
+                        &annotated,
+                    )
+                });
                 let method = if is_nullable(ty) {
                     "encodeNullableSerializableElement"
                 } else {
