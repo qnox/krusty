@@ -1021,6 +1021,42 @@ fun a(b: Boolean, x: Int?) {
                 "EmptyIfBranches.kt:6:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
             ],
         },
+        // The grammar takes any modifier list before `get`/`set`; a getter or setter may carry
+        // only a visibility, `inline` and `external`.
+        Case {
+            file: "AccessorModifiers.kt",
+            source: "\
+class C {
+    var p: Int = 0
+        final get
+        open set
+    var q: Int = 0
+        private set
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AccessorModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'final' is not applicable to 'getter'.",
+                "AccessorModifiers.kt:4:9: error: [WRONG_MODIFIER_TARGET] Modifier 'open' is not applicable to 'setter'.",
+            ],
+        },
+        // An explicit backing field takes no modifier at all.
+        Case {
+            file: "BackingFieldModifiers.kt",
+            source: "\
+class A {
+    val a: Number
+        abstract field = 1
+    val b: Number
+        const field = 1
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "BackingFieldModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'abstract' is not applicable to 'backing field'.",
+                "BackingFieldModifiers.kt:5:9: error: [WRONG_MODIFIER_TARGET] Modifier 'const' is not applicable to 'backing field'.",
+            ],
+        },
         // A runtime type test whose target's arguments the operand does not prove.
         Case {
             file: "Erased.kt",

@@ -24,6 +24,7 @@ use super::super::super::captures::carried_parameters;
 use super::super::ReferenceDeclaration;
 use super::interface_records::SamDependencyMember;
 use super::*;
+use crate::intrinsics::reflection_types;
 use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
 use krusty::backend::class_tables::module_slots::PlanKey;
 
@@ -680,7 +681,9 @@ impl<'a> FileLowering<'a> {
                         _ => None,
                     };
                     if let Some(reflective_classifiers) = reflective_classifiers {
-                        markers.push(self.import_data("kt_type_kcallable")?);
+                        for marker in reflection_types::CALLABLE_REFERENCE_MARKERS {
+                            markers.push(self.import_data(marker)?);
+                        }
                         markers.push(self.import_data("kt_type_kfunction")?);
                         for identity in reflective_classifiers.iter().copied() {
                             if let Some(marker) = self.type_descriptor(Ty::obj_name(identity))? {

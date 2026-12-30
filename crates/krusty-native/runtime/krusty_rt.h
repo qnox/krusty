@@ -494,6 +494,8 @@ extern const KType kt_type_suspend_function22;
    has a type of its own — one per property — so an `is` against `KProperty0` cannot ask about that
    type and asks about these instead. The whole chain is named on each descriptor, because
    `KType.interfaces` is flattened and an interface's own bases are not walked. */
+extern const KType kt_type_kannotated_element;
+extern const KType kt_type_kdeclaration_container;
 extern const KType kt_type_kcallable;
 extern const KType kt_type_kfunction;
 extern const KType kt_type_kproperty;
@@ -1430,6 +1432,8 @@ KRef kt_box_ulong(kt_long value);
 
 kt_byte    kt_unbox_byte(KRef value);
 kt_short   kt_unbox_short(KRef value);
+/* Throws `ClassCastException`: `object` is not an instance of `type`. */
+void       kt_fail_cast(KRef object, const KType *type);
 kt_int     kt_unbox_int(KRef value);
 kt_long    kt_unbox_long(KRef value);
 kt_char    kt_unbox_char(KRef value);

@@ -1539,7 +1539,7 @@ impl<'a> Body<'a> {
             return Ok(());
         }
         match (source, target) {
-            (ValType::Ref { .. }, _) => return self.unbox(target_ty),
+            (ValType::Ref { .. }, _) => return self.unbox_tested(target_ty),
             (_, ValType::Ref { .. }) if target == REFERENCE => return self.box_value(source_ty),
             _ => {}
         }
