@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.CompilerConfigurationKey
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrConst
@@ -48,7 +49,7 @@ val MODE: CompilerConfigurationKey<String> = CompilerConfigurationKey.create("re
 
 class RewriteOptions : CommandLineProcessor {
     override val pluginId = "fixture.rewrite"
-    override val pluginOptions = listOf(CliOption("mode", "plain|branch|loop|default|accessor|inline|annotated|typeannotation|surrogate", "what to rewrite", required = false))
+    override val pluginOptions = listOf(CliOption("mode", "plain|branch|loop|default|accessor|inline|annotated|typeannotation|surrogate|getter|setter", "what to rewrite", required = false))
 
     override fun processOption(option: AbstractCliOption, value: String, configuration: CompilerConfiguration) {
         configuration.put(MODE, value)
@@ -70,6 +71,19 @@ private class Rewrite(private val mode: String) : IrGenerationExtension {
         val println = pluginContext.referenceFunctions(CallableId(FqName("kotlin.io"), Name.identifier("println")))
             .single { it.owner.parameters.singleOrNull()?.type?.isNullableAny() == true }
         for (file in moduleFragment.files) {
+            for (property in file.declarations.filterIsInstance<IrProperty>()) {
+                when (mode) {
+                    // The accessor keeps its origin; only what its body does changes.
+                    "getter" -> {
+                        val call = IrCallImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.unitType, println, 0, null, null)
+                        call.arguments[0] = IrConstImpl.string(
+                            UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.stringType, property.name.asString(),
+                        )
+                        (property.getter!!.body as IrBlockBody).statements.add(0, call)
+                    }
+                    "setter" -> (property.setter?.body as IrBlockBody?)?.statements?.clear()
+                }
+            }
             for (function in file.declarations.filterIsInstance<IrSimpleFunction>()) {
                 function.transformChildren(object : IrTransformer<Nothing?>() {
                     override fun visitConst(expression: IrConst, data: Nothing?): IrExpression {

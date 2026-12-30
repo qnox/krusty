@@ -19,9 +19,31 @@ pub(super) fn reachable_globals(
     files: &[Elf],
     entry: &str,
 ) -> Result<HashSet<String>, ProgramLinkError> {
+    let (definitions, seen) = reach(files, entry)?;
+    Ok(definitions
+        .into_iter()
+        .filter(|(_, sections)| sections.iter().any(|section| seen.contains(section)))
+        .map(|(name, _)| name.to_string())
+        .collect())
+}
+
+/// The sections (input index, section) reachable from `entry`, which `files` must define.
+pub(super) fn reachable_sections(
+    files: &[Elf],
+    entry: &str,
+) -> Result<HashSet<(usize, SectionIndex)>, ProgramLinkError> {
+    Ok(reach(files, entry)?.1)
+}
+
+type Definitions<'a> = HashMap<&'a str, Vec<(usize, SectionIndex)>>;
+
+fn reach<'a>(
+    files: &'a [Elf],
+    entry: &str,
+) -> Result<(Definitions<'a>, HashSet<(usize, SectionIndex)>), ProgramLinkError> {
     // Every section defining each global name; a weak and a strong definition are both kept,
     // which can only make more reachable.
-    let mut definitions: HashMap<&str, Vec<(usize, SectionIndex)>> = HashMap::default();
+    let mut definitions: Definitions<'_> = HashMap::default();
     for (file_index, file) in files.iter().enumerate() {
         for symbol in file.symbols() {
             if symbol.is_local() || symbol.is_undefined() {
@@ -70,9 +92,5 @@ pub(super) fn reachable_globals(
             }
         }
     }
-    Ok(definitions
-        .into_iter()
-        .filter(|(_, sections)| sections.iter().any(|section| seen.contains(section)))
-        .map(|(name, _)| name.to_string())
-        .collect())
+    Ok((definitions, seen))
 }
