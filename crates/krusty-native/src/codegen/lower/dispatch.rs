@@ -30,6 +30,13 @@ pub(super) struct PublishedDependencyCall<'a> {
     pub(super) args: &'a [u32],
 }
 
+/// A function a call enters directly: what it takes after its receiver, and what it answers.
+struct EnteredFunction {
+    function: FuncId,
+    parameters: Vec<Ty>,
+    result: Ty,
+}
+
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// A checked call to an overridable member of an exported source class must enter the class
     /// table. Its declaration may also have a direct linkable body, but calling that body would
@@ -812,6 +819,48 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             parameters,
             result,
         } = target;
+        if self.file.ir.class_id_by_name(owner).is_none() {
+            use krusty::backend::class_tables::module_slots::PlannedMember;
+            use krusty::ir::IrSuperCallKind;
+            let plan = self.file.slot_plan;
+            let member = plan
+                .super_member(owner, kind, declaration)
+                .map_err(|reason| declined!("{reason}"))?;
+            match (member, kind) {
+                (
+                    Some(PlannedMember::Slot {
+                        slot,
+                        parameters,
+                        result: answered,
+                    }),
+                    _,
+                ) => {
+                    let entered = EnteredFunction {
+                        function: self.file.inherited_entry(Some(owner), Some(slot), None)?,
+                        parameters: parameters.to_vec(),
+                        result: answered,
+                    };
+                    return self.enter(entered, result, receiver, args);
+                }
+                (Some(PlannedMember::Final), IrSuperCallKind::PropertyGetter(property)) => {
+                    let value = self.module_property_read(&property, Some(receiver), args)?;
+                    return match (value, self.module_property_ty(&property), result) {
+                        (Some(value), Some(declared), Some(result)) => {
+                            self.convert(value, Some(declared), result)
+                        }
+                        _ => Ok(value),
+                    };
+                }
+                (Some(PlannedMember::Final), IrSuperCallKind::PropertySetter(property)) => {
+                    let Some((&value, declared)) = args.split_last() else {
+                        return Err(declined!("a `super` write of `{name}` without a value"));
+                    };
+                    self.module_property_write(&property, Some(receiver), declared, value)?;
+                    return Ok(None);
+                }
+                (Some(PlannedMember::Final), IrSuperCallKind::Function) | (None, _) => {}
+            }
+        }
         // `kotlin.Any` and the bases the runtime lays out fill `Any`'s three slots with runtime
         // functions of their own, so a `super` call to one of those members is a call of the
         // function the base's slot holds. The call runs the declaration it selected, which the
@@ -969,22 +1018,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 ir.functions[fid as usize].name
             ));
         };
-        let params = super::super::super::captures::carried_parameters(ir, fid);
+        let entered = EnteredFunction {
+            function: id,
+            parameters: super::super::super::captures::carried_parameters(ir, fid),
+            result: ir.functions[fid as usize].ret,
+        };
+        self.enter(entered, result, receiver, args)
+    }
+
+    /// A direct call of `entered`, answering at `result`.
+    fn enter(
+        &mut self,
+        entered: EnteredFunction,
+        result: Option<Ty>,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
         let mut arguments = vec![object];
-        arguments.extend(self.arguments(args, &params)?);
+        arguments.extend(self.arguments(args, &entered.parameters)?);
         if self.terminated {
             return Ok(None);
         }
-        let func_ref = self.func_ref(id);
+        let func_ref = self.func_ref(entered.function);
         let call = self.emit_call(func_ref, &arguments)?;
         let Some(value) = self.builder.inst_results(call).first().copied() else {
             return Ok(None);
         };
         match result {
-            Some(result) => self.convert(value, Some(ir.functions[fid as usize].ret), result),
+            Some(result) => self.convert(value, Some(entered.result), result),
             None => Ok(Some(value)),
         }
     }
