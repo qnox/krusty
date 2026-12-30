@@ -1,6 +1,3 @@
-// TARGET_BACKEND: JVM
-// PLATFORM-SPECIFIC: JVM class files carry the generic `Signature` attribute that this change
-// fixes for inherited collection members and `$DefaultImpls` statics.
 // A class that takes `contains` and `containsAll` from an interface's body overrides them under the
 // signature the collection declaration gives an override, while the interface's `$DefaultImpls`
 // statics sign the declared types.
