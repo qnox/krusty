@@ -24,8 +24,8 @@ pub(super) struct BottomInputs<'a> {
 impl<'a> super::Checker<'a> {
     /// The call's result type. A `Nothing` or `Nothing?` solution of a type-parameter return
     /// becomes the expected result only when that result is itself a legal argument of the inputs;
-    /// `Nothing?` also only when the expected result admits `null` and the call names no type
-    /// arguments. An error-typed input does not authorize the approximation.
+    /// `Nothing?` also only when the expected result admits `null` and more than `null`, and the
+    /// call names no type arguments. An error-typed input does not authorize the approximation.
     pub(super) fn contextual_result(&self, site: BottomInputs<'_>) -> Ty {
         let Some(expected) = site
             .constraint
@@ -35,7 +35,8 @@ impl<'a> super::Checker<'a> {
         };
         let nullable_bottom = site.inferred == Ty::nullable(Ty::Nothing)
             && !site.explicit_type_arguments
-            && expected.admits_null();
+            && expected.admits_null()
+            && !super::Checker::null_only_type(expected);
         if (site.inferred != Ty::Nothing && !nullable_bottom)
             || !site.signature.ret.non_null().is_ty_param()
             || expected == Ty::Error
