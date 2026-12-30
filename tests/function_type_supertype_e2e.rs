@@ -387,3 +387,11 @@ fn assert_same_method(sources: &[(&str, &str)], class: &str, method: &str) {
         "{class}.{method} instructions differ\n--- kotlinc ---\n{kotlinc}--- krusty ---\n{krusty}"
     );
 }
+
+#[test]
+fn a_function_supertype_is_implemented_by_delegation() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/delegatedFunctionTypeSupertype.kt"),
+        "delegated-function-type-supertype",
+    );
+}
