@@ -11,3 +11,4 @@ mod ksp;
 mod ksp_library_classes;
 mod module_ir;
 mod provisioning;
+mod unrelocated;

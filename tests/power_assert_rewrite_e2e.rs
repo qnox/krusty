@@ -154,7 +154,7 @@ fn compile_with_rewrite_of(
         classpath: &[],
         module_name: "main",
         codegen_host: false,
-        module_ir_host: false,
+        module_ir_host: krusty::plugins::registry::ModuleIrHost::Absent,
         reproduced_releases: &[release.as_str()],
     });
     assert!(!resolved.has_errors(), "the built-in version activates");
