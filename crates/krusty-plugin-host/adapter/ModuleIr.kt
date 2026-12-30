@@ -279,6 +279,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             name = Name.identifier(pending.name)
             visibility = pending.visibility
             isVar = pending.mutable
+            isConst = pending.constant
             origin = IrDeclarationOrigin.DEFINED
             if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) modality = Modality.OPEN
         }
@@ -291,7 +292,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             endOffset = pending.end
             name = Name.identifier(pending.name)
             this.type = type
-            visibility = DescriptorVisibilities.PRIVATE
+            // Java reads a `const val` through its field, which has the property's visibility.
+            visibility = if (pending.constant) pending.visibility else DescriptorVisibilities.PRIVATE
             isFinal = !pending.mutable
             isStatic = ownerClass == null
             origin = IrDeclarationOrigin.PROPERTY_BACKING_FIELD
@@ -396,6 +398,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val name: String,
         val visibility: DescriptorVisibility,
         val mutable: Boolean,
+        val constant: Boolean,
         val type: (IrSimpleFunction?) -> IrType,
         val initializer: Node,
         val annotations: List<() -> IrAnnotation>,
@@ -412,11 +415,13 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val name = readString()
         val visibility = readVisibility()
         val mutable = readBoolean()
+        val constant = readBoolean()
         val type = readTypeNode()
         val initializer = readExpression()
         fun annotations() = readList { readAnnotation(start, end) }
         return PendingProperty(
-            start, end, accessorStart, accessorEnd, name, visibility, mutable, type, initializer,
+            start, end, accessorStart, accessorEnd, name, visibility, mutable, constant, type,
+            initializer,
             annotations(), annotations(), annotations(), annotations(),
         )
     }

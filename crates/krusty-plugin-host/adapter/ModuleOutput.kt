@@ -272,7 +272,6 @@ internal class ModuleWriter(
 
     private fun DataOutputStream.writeProperty(property: IrProperty, ownerClass: IrClass?) {
         val flags = listOfNotNull(
-            "const".takeIf { property.isConst },
             "lateinit".takeIf { property.isLateinit },
             "delegated".takeIf { property.isDelegated },
             "external".takeIf { property.isExternal },
@@ -285,7 +284,7 @@ internal class ModuleWriter(
         val field = property.backingField ?: throw uncovered(property, "a property without a backing field")
         if (field.name != property.name ||
             field.origin != IrDeclarationOrigin.PROPERTY_BACKING_FIELD ||
-            field.visibility != DescriptorVisibilities.PRIVATE ||
+            field.visibility != (if (property.isConst) property.visibility else DescriptorVisibilities.PRIVATE) ||
             field.isFinal == property.isVar ||
             field.isStatic != (ownerClass == null)
         ) {
@@ -317,6 +316,7 @@ internal class ModuleWriter(
         writeString(property.name.asString())
         writeVisibility(property, property.visibility)
         writeBoolean(property.isVar)
+        writeBoolean(property.isConst)
         writeType(field.type, getter)
         val scope = mutableListOf<IrValueDeclaration>()
         if (ownerClass != null) {

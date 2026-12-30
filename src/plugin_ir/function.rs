@@ -268,9 +268,9 @@ pub(super) fn encode_function(
 }
 
 /// The first modifier of `function` that [`FunctionIr`] does not carry, which kotlinc's IR records.
-/// `operator` and `infix` are carried, and `override` is what the supertypes say it is. The others it could write are refused before this:
-/// `external` has no body, `inline` is not checked as an ordinary body, and `actual` needs a
-/// multiplatform module.
+/// `operator` and `infix` are carried, and `override` is what the supertypes say it is. The others
+/// it could write are refused before this: `external` has no body, `inline` is not checked as an
+/// ordinary body, and `actual` needs a multiplatform module.
 fn modifier(function: &FunDecl) -> Option<&'static str> {
     if function.is_suspend() {
         Some("suspend")
@@ -694,8 +694,17 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let span = self.span(expression.origin)?;
         let kind = match &expression.kind {
             FirExprKind::Constant(constant) => {
+                // kotlinc leaves a read of a `const val` as its value where the read is written,
+                // which for `Owner.NAME` is the name.
                 if body.is_constant_read(id) {
-                    return Err(self.refuse(span, "a read of a constant"));
+                    return Ok(ExpressionIr {
+                        span: plugin_span(self.offsets, self.calls.get(span).unwrap_or(span)),
+                        kind: ExpressionKind::Constant(self.constant(
+                            constant,
+                            expression.ty.get(),
+                            span,
+                        )?),
+                    });
                 }
                 ExpressionKind::Constant(self.constant(constant, expression.ty.get(), span)?)
             }
@@ -1075,7 +1084,12 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         Ok(encoded)
     }
 
-    fn constant(&self, constant: &FirConstant, ty: Ty, span: Span) -> Result<Constant, Refusal> {
+    pub(super) fn constant(
+        &self,
+        constant: &FirConstant,
+        ty: Ty,
+        span: Span,
+    ) -> Result<Constant, Refusal> {
         Ok(match constant {
             FirConstant::Boolean(value) => Constant::Boolean(*value),
             FirConstant::Int(value) if ty == Ty::Byte => Constant::Byte(
