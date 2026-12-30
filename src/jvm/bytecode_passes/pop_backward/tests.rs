@@ -39,16 +39,16 @@ fn body(desc: &str, max_locals: u16, nodes: &[N]) -> MethodNode {
             }),
             Static(owner, name, desc) => Node::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: owner.to_string(),
-                name: name.to_string(),
-                desc: desc.to_string(),
+                owner: owner.to_string().into(),
+                name: name.to_string().into(),
+                desc: desc.to_string().into(),
                 interface: false,
             }),
             GetStatic(owner, name, desc) => Node::Insn(Insn::Field {
                 op: GETSTATIC,
-                owner: owner.to_string(),
-                name: name.to_string(),
-                desc: desc.to_string(),
+                owner: owner.to_string().into(),
+                name: name.to_string().into(),
+                desc: desc.to_string().into(),
             }),
         })
         .collect();

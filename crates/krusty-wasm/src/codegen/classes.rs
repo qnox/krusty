@@ -45,6 +45,7 @@
 //! bridged the same way (`Slot::AccessorBridge`): `override val value: String` stands in for
 //! `Holder<String?>.value: T & Any`, whose getter answers a reference.
 
+use super::laid_out_classes::PlannedLayout;
 use krusty::fx_hash::HashMap;
 
 use krusty::backend::class_names::source_class_names;
@@ -409,6 +410,43 @@ impl FileClasses {
         self.laid_out
             .values()
             .find_map(|superclass| superclass.methods.get(&callable).copied())
+    }
+
+    /// What a unit lowered before this file's object exists calls its classes through: the table
+    /// type and the slots, by the identity each class is published under.
+    pub(super) fn planned_layouts(
+        &self,
+        ir: &IrFile,
+        exports: &krusty::backend::DependencyExportSignatures,
+        frozen: &krusty::backend::CheckedBackendCallables,
+    ) -> Result<Vec<(krusty::backend::KlibClassIdentity, PlannedLayout)>, Unsupported> {
+        let mut planned = Vec::new();
+        for &id in &self.tables.order {
+            if ir.classes[id as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit {
+                continue;
+            }
+            let (Some(_), Some(table_type), Some(identity)) = (
+                self.forms[id as usize].structure,
+                self.forms[id as usize].table_type,
+                exports.classifier(id),
+            ) else {
+                continue;
+            };
+            planned.push((
+                identity.clone(),
+                PlannedLayout {
+                    table_type,
+                    declaration_slots: published_slots::record(
+                        self.tables.table(id),
+                        self.laid_out_superclass(id),
+                        exports,
+                        frozen,
+                    )?,
+                    slot_types: self.slot_types[id as usize].clone(),
+                },
+            ));
+        }
+        Ok(planned)
     }
 
     /// What a later file extending each class of this file reads of it. `functions` and
@@ -1965,6 +2003,7 @@ mod tests {
                 composable_parameters: Default::default(),
                 synthetic_parameters: Default::default(),
                 target_scheme: None,
+                companion_extension: false,
                 klib_compiled_function_parameters: None,
             },
         };

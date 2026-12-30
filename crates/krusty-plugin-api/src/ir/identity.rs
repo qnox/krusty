@@ -28,6 +28,8 @@ pub enum Classifier {
     TypeParameter {
         owner: TypeParameterOwner,
         index: u32,
+        /// Written `T & Any`.
+        definitely_non_null: bool,
     },
 }
 

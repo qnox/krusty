@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::resolve::implicit_rungs::ImplicitRung;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 
 /// The value a name selected, with the enum entry it denotes when the selected candidate is one.
 #[derive(Clone, Debug)]
@@ -139,7 +140,7 @@ impl ProductionSignatureSemantics<'_> {
                     .strip_prefix("this@")
                     .is_some_and(|label| self.enclosing_enum_entry_receiver(scope, label).is_some())
                 {
-                    if let Some(declaration) = self.enclosing_enum_entry_property(scope, name) {
+                    if let Some(declaration) = enum_entries::entry_property(self, scope, name) {
                         return demand(declaration).map(SelectedValue::declared);
                     }
                 }
@@ -151,9 +152,11 @@ impl ProductionSignatureSemantics<'_> {
                         .selected_super_member_property_result(scope, qualifier, name, demand)
                         .map(SelectedValue::plain);
                 }
-                if let Some(classifier) =
-                    self.qualified_classifier_or_source_alias(scope, qualifier)
-                {
+                if let Some(classifier) = self.qualified_classifier_or_source_alias(
+                    scope,
+                    qualifier,
+                    ClassifierRootMode::ExpressionQualifier,
+                ) {
                     // The enum qualifier's value is its companion, but `Enum.entries` is still the
                     // classifier property. `Enum.Companion.entries` names the companion member.
                     if let Some(result) =
@@ -316,7 +319,7 @@ impl ProductionSignatureSemantics<'_> {
         if let Some(capture) = self.enclosing_capture_type(scope, spelling) {
             return Self::resolved(capture).map(SelectedValue::plain);
         }
-        if let Some(declaration) = self.enclosing_enum_entry_property(scope, spelling) {
+        if let Some(declaration) = enum_entries::entry_property(self, scope, spelling) {
             return demand(declaration).map(SelectedValue::declared);
         }
         for rung in self.implicit_rungs(scope) {
@@ -545,7 +548,11 @@ impl ProductionSignatureSemantics<'_> {
                 // The authoritative classifier operation owns lexical declaration, inherited,
                 // and file/import scope priority, including enum-entry-owned nested declarations.
                 let classifier = self
-                    .qualified_classifier(scope, spelling)
+                    .qualified_classifier_or_source_alias(
+                        scope,
+                        spelling,
+                        ClassifierRootMode::ExpressionQualifier,
+                    )
                     .ok_or_else(Self::failure)?;
                 let Some(value) = self.classifier_value_type(classifier) else {
                     crate::trace_compiler!(
