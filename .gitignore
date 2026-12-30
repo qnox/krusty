@@ -24,3 +24,4 @@ tools/ktlint/
 # JVM crash dumps and replay files
 hs_err_pid*.log
 replay_pid*.log
+/test-reports/

@@ -11,6 +11,7 @@
 mod exact_class;
 
 use super::*;
+use crate::intrinsics::reflection_types;
 
 /// What the checker recorded about a cast, beside its operand and target.
 #[derive(Clone, Copy, Default)]
@@ -317,12 +318,12 @@ impl<'a> FileLowering<'a> {
             // the type written at the site.
             _ if target
                 .obj_internal()
-                .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                .and_then(reflection_types::reflection_type_descriptor)
                 .is_some() =>
             {
                 target
                     .obj_internal()
-                    .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                    .and_then(reflection_types::reflection_type_descriptor)
                     .expect("just matched")
             }
             _ => return self.nominal_descriptor(target),
@@ -404,7 +405,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ///
     /// `function_interface` is the function interface the cast asks for, which common lowering
     /// records on a type operation ([`krusty::ir::IrTypeCheck::function_interface`]).
-    fn checked_cast_target(
+    pub(super) fn checked_cast_target(
         &mut self,
         ty: Ty,
         function_interface: Option<TypeCheckRole>,
@@ -473,7 +474,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_reference(value, tested, descriptor)
     }
 
-    fn checked_reference(
+    pub(super) fn checked_reference(
         &mut self,
         value: Value,
         ty: Ty,
