@@ -150,32 +150,13 @@ impl Checker<'_> {
                 // A supertype counts when it names a classifier with the arguments it declares: an
                 // argument that does not resolve (`List<Unres>`) leaves the classifier's
                 // obligations, a wrong number of arguments (`Comparable`) names no usable type.
-                // Through the superclasses this module declares too: their abstract members are
-                // left open to the subclass that is concrete. A superclass a dependency declares
-                // owns its hierarchy's obligations, so only the direct supertypes count then.
-                let hierarchy = crate::symbol_resolver::applied_hierarchy(
-                    &self.fed_source(),
-                    Ty::obj_name(owner),
-                );
-                let through_dependency_class = hierarchy.iter().any(|(ancestor, _, _)| {
-                    *ancestor != owner
-                        && *ancestor != crate::types::wk::any()
-                        && self.resolver().classifier(*ancestor).is_some_and(|shape| {
-                            shape.kind != crate::libraries::TypeKind::Interface
-                        })
-                        && self
-                            .resolved_type_name(*ancestor)
-                            .is_none_or(|shape| shape.source_file.is_none())
-                });
-                hierarchy
+                crate::symbol_resolver::direct_supertypes(&self.fed_source(), Ty::obj_name(owner))
                     .into_iter()
-                    .filter(|(ancestor, _, depth)| {
-                        *ancestor != owner && (*depth == 1 || !through_dependency_class)
-                    })
-                    .filter_map(|(internal, applied, _)| {
+                    .filter_map(|supertype| {
+                        let internal = supertype.non_null().kotlin_class_internal()?;
                         let shape = self.resolver().classifier(internal)?;
                         (shape.kind == crate::libraries::TypeKind::Interface
-                            && applied.type_args().len() == shape.type_params.len())
+                            && supertype.non_null().type_args().len() == shape.type_params.len())
                         .then_some(internal)
                     })
                     .any(declared_by_a_dependency)
