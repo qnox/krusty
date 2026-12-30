@@ -2533,3 +2533,78 @@ fn a_library_member_that_dispatch_reaches_allocates_a_struct_in_one_unit() {
          unit that holds the member, not in a unit cut while that one is being lowered"
     );
 }
+
+// PLATFORM-SPECIFIC: `refTo` and `staticCFunction` exist only in Kotlin/Native's cinterop. A C
+// function receives the pinned array's address and calls back into Kotlin, which collects garbage
+// while the array is still pinned: the bytes the callback reads through the address must be intact.
+const VALUES_REF_CALLBACK_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
+import fixture.valuesref.*
+import kotlinx.cinterop.*
+
+fun box(): String {
+    val bytes = ByteArray(4) { (it + 1).toByte() }
+    val sum = rv_visit(bytes.refTo(0), bytes.size, staticCFunction { data, count ->
+        val garbage = ArrayList<IntArray>()
+        for (round in 0 until 50) garbage.add(IntArray(1000))
+        kotlin.native.runtime.GC.collect()
+        var total = 0
+        for (index in 0 until count) total += data!![index]
+        total
+    })
+    return if (sum == 10) \"OK\" else \"sum: $sum\"
+}
+";
+
+const VALUES_REF_CALLBACK_C: &str = r#"
+typedef int (*rv_visit_t)(const char *data, int count);
+int rv_visit(const char *data, int count, rv_visit_t visit) { return visit(data, count); }
+"#;
+
+#[test]
+fn a_referenced_array_stays_pinned_while_a_callback_collects_garbage() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let library = scratch.0.join("values_ref_callback.klib");
+    let fixtures =
+        Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(fixtures.join("values_ref_callback.def"))
+        .args(["-Xccall-mode", "direct"])
+        .current_dir(&fixtures)
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the callback fixture silently"
+    );
+    let mut objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        VALUES_REF_CALLBACK_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(super::interop::c_object(
+        &super::interop::c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        VALUES_REF_CALLBACK_C,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`array.refTo(0)` keeps the array pinned for the call, so a collection in the callback \
+         leaves the bytes the C function was handed intact"
+    );
+}

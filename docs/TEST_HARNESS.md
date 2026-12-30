@@ -709,9 +709,11 @@ kotlinc, `javac`, and `java` that the suite runs on every test are pooled. A cac
 start kotlinc. A miss uses a persistent compiler JVM (`KRUSTY_SERVER_POOL` caps the pool). `box()`
 and Java drivers use persistent `BoxRunner` and `JavaRunner` JVMs; `javac` runs once per runner
 source to compile that helper, then in-process. The conformance box runner is a separate persistent
-JVM per test thread, also compiled once. `BoxRunner` gives one `box()` call
-`KRUSTY_BOX_TIMEOUT_MS` (10s by default), and the conformance box runner gives one case
-`KRUSTY_BOX_CASE_TIMEOUT_MS` (2s by default). A live kotlinc-native oracle compile also runs in a
+JVM per test thread, also compiled once. A box program counts as hung
+after 5 minutes on every backend; CI machines have stalled for two, and charged part of it to the
+stalled processes as CPU time. `KRUSTY_BOX_TIMEOUT_MS` overrides it for a `BoxRunner` call and
+`KRUSTY_BOX_CASE_TIMEOUT_MS` for a conformance box case, whose default is also at most half of
+`KRUSTY_CONFORMANCE_TIMEOUT_SECONDS`. A live kotlinc-native oracle compile also runs in a
 persistent compiler JVM per Native distribution, under the same pool cap; one compile gets
 `KRUSTY_NATIVE_COMPILE_TIMEOUT_MS` (five minutes by default) before its server is replaced.
 

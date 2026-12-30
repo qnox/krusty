@@ -38,6 +38,9 @@ pub struct FileLanguagePolicy {
     /// `+ExplicitContextArguments`: named context parameters may be supplied at a call site instead
     /// of being selected from the implicit receiver and lexical scope.
     pub explicit_context_arguments: bool,
+    /// `+FunctionalTypeWithExtensionAsSupertype`: a function type with an extension receiver or
+    /// context parameters may be a supertype.
+    pub extension_function_supertypes: bool,
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
