@@ -30,18 +30,37 @@ pub(in crate::ir_emit) fn emit(
     } else {
         value
     };
-    let suspends_with_holder = emitter.is_suspension_point(value)
-        && emitter.spills_operand_prefix(value)
-        || emitter.is_suspending_lambda_invocation(value);
-    if suspends_with_holder {
-        // The assigned value suspends in the marked body of a `$$forInline` copy or in a lambda
-        // spliced in place: kotlinc's holder is on the stack before the value starts, so it is
-        // saved to a local ahead of the value's own parameters.
+    let (class, descriptor) = ref_class(&elem);
+    if emitter.is_suspending_lambda_invocation(value) {
+        // The value is a suspend lambda spliced in place that suspends: kotlinc's holder is on the
+        // stack before the value starts, so it is saved to a local ahead of the lambda's own
+        // parameters.
         let temps = emitter.spill_to_temps(&[holder, value], code);
         for &(slot, ty, _) in &temps {
             load(ty, slot, code);
         }
         emitter.release_operand_spills(&temps);
+    } else if emitter.contains_suspension_point(value) {
+        // A suspension point in the marked body of a `$$forInline` copy: kotlinc evaluates the
+        // holder first, whatever operand of the value holds the suspension point, and keeps it
+        // beneath or beside the operands it saves as the call is reached.
+        let plan = emitter.plan_property_write_operands(Some(holder), true, value, code);
+        if let Some(temps) = &plan.spilled {
+            let (slot, holder_ty, _) = temps[0];
+            load(holder_ty, slot, code);
+            if let Some(scalar) = plan.erased_scalar {
+                emitter.load_unboxed_invoke_result(elem, temps[1], scalar, code);
+            } else {
+                let (slot, value_ty, _) = temps[1];
+                load(value_ty, slot, code);
+            }
+            emitter.release_operand_spills(temps);
+        } else {
+            emitter.emit_value(holder, code);
+            emitter.operand_base = vec![Ty::obj(class)];
+            emitter.emit_value(value, code);
+            emitter.operand_base.clear();
+        }
     } else if emitter.spills_operand_prefix(value) {
         let temps = emitter.spill_to_temps(&[value], code);
         emitter.emit_value(holder, code);
@@ -60,7 +79,6 @@ pub(in crate::ir_emit) fn emit(
         }
     }
 
-    let (class, descriptor) = ref_class(&elem);
     let field = emitter.cw.fieldref(class, "element", descriptor);
     code.putfield(field, slot_words(ir_ty_to_jvm(&elem)) as i32);
 }
