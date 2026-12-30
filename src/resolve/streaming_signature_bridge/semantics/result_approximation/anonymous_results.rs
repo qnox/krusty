@@ -168,11 +168,16 @@ impl Projection<'_> {
         let declaration = class
             .stable_declaration
             .expect("an authenticated anonymous classifier retains its declaration");
-        let parents = (self.parent_templates)(declaration).ok_or_else(|| {
-            self.reject(
-                "cannot publish an anonymous result without its normalized declared parents.",
-            )
-        })?;
+        // A declared parent that is no classifier (unresolved, or a type parameter) is reported at
+        // the parent. The result is then erroneous and reports nothing further, as in kotlinc.
+        let parents = (self.parent_templates)(declaration)
+            .ok_or_else(ProductionSignatureSemantics::failure)?;
+        if parents
+            .iter()
+            .any(|parent| parent.mentions_error() || parent.non_null().is_ty_param())
+        {
+            return Err(ProductionSignatureSemantics::failure());
+        }
         match parents {
             [] => Ok(Some((Ty::obj("kotlin/Any"), bindings))),
             [parent] => {
