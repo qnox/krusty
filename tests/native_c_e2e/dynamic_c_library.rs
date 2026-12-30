@@ -237,6 +237,66 @@ fn a_thread_started_through_the_c_library_calls_iconv_in_a_dynamic_program() {
     dynamic_program_prints_what_kotlinc_native_prints(ICONV_THREAD_SOURCE, "thread=531 main=531\n");
 }
 
+/// Every `pthread_*` call here reaches one provider: a handle or attribute that the C library
+/// wrote is never read by the runtime's own thread layer.
+const THREAD_HANDLES_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun converterOpens(): Boolean {
+    val cd = iconv_open(\"UTF-8\", \"UTF-8\")
+    if (cd == null || cd.toLong() == -1L) return false
+    iconv_close(cd)
+    return true
+}
+
+fun report(data: COpaquePointer?): COpaquePointer? {
+    val cells = data!!.reinterpret<LongVar>()
+    cells[1] = pthread_self().toLong()
+    cells[0] = 1
+    return null
+}
+
+fun awaitValue(cells: CPointer<LongVar>) {
+    while (cells[0] == 0L) usleep(1000u)
+}
+
+fun box(): String {
+    if (!converterOpens()) return \"iconv_open failed\"
+    val handle = nativeHeap.alloc<pthread_tVar>()
+
+    val detached = nativeHeap.allocArray<LongVar>(2)
+    if (pthread_create(handle.ptr, null, staticCFunction(::report), detached) != 0) return \"create\"
+    val detach = pthread_detach(handle.value)
+    awaitValue(detached)
+    val same = pthread_equal(handle.value, detached[1].convert()) != 0
+    val other = pthread_equal(handle.value, pthread_self()) != 0
+
+    val attributes = nativeHeap.alloc<pthread_attr_t>()
+    pthread_attr_init(attributes.ptr)
+    pthread_attr_setstacksize(attributes.ptr, 262144u)
+    pthread_attr_setdetachstate(attributes.ptr, PTHREAD_CREATE_DETACHED)
+    val started = nativeHeap.allocArray<LongVar>(2)
+    val created = pthread_create(handle.ptr, attributes.ptr, staticCFunction(::report), started)
+    pthread_attr_destroy(attributes.ptr)
+    if (created != 0) return \"create detached\"
+    awaitValue(started)
+
+    return \"detach=\" + detach + \" same=\" + same + \" other=\" + other +
+        \" detached=\" + started[0]
+}
+";
+
+#[test]
+fn a_dynamic_program_detaches_and_compares_c_library_threads() {
+    dynamic_program_prints_what_kotlinc_native_prints(
+        THREAD_HANDLES_SOURCE,
+        "detach=0 same=true other=false detached=1\n",
+    );
+}
+
 /// What `atexit` registered runs when the program ends, after `box()`'s answer. The handler writes
 /// through `write(2)`, which needs neither `printf` nor the `stdout` variable.
 #[test]

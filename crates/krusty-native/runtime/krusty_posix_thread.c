@@ -80,6 +80,10 @@ void kt_os_thread_end(void) {
 #define KT_PTHREAD_STACK_BYTES ((size_t)8 * 1024 * 1024)
 #define KT_PAGE_BYTES ((size_t)4096)
 
+/* Every `pthread_*` definition of the layer is weak. In a dynamic image the C library provides
+   them all, so a handle, attribute or condition variable one of them wrote is never read by a
+   definition of the other provider. */
+
 /* glibc's pthread_attr_t is opaque and larger than this; the layer keeps its own two fields in
    its first bytes. Zero means "the default" for both, which is what `pthread_attr_init` writes. */
 typedef struct {
@@ -87,19 +91,19 @@ typedef struct {
     int detached;
 } KThreadAttributes;
 
-int pthread_attr_init(void *attributes) {
+__attribute__((weak)) int pthread_attr_init(void *attributes) {
     KThreadAttributes *own = (KThreadAttributes *)attributes;
     own->stack_bytes = 0;
     own->detached = 0;
     return 0;
 }
 
-int pthread_attr_destroy(void *attributes) {
+__attribute__((weak)) int pthread_attr_destroy(void *attributes) {
     (void)attributes;
     return 0;
 }
 
-int pthread_attr_setstacksize(void *attributes, size_t bytes) {
+__attribute__((weak)) int pthread_attr_setstacksize(void *attributes, size_t bytes) {
     if (bytes < 16384) {
         return KT_EINVAL;
     }
@@ -107,7 +111,7 @@ int pthread_attr_setstacksize(void *attributes, size_t bytes) {
     return 0;
 }
 
-int pthread_attr_setdetachstate(void *attributes, int state) {
+__attribute__((weak)) int pthread_attr_setdetachstate(void *attributes, int state) {
     if (state != 0 && state != 1) {
         return KT_EINVAL;
     }
@@ -209,7 +213,7 @@ __attribute__((weak)) int pthread_join(KOsThread *thread, void **result) {
     return 0;
 }
 
-int pthread_detach(KOsThread *thread) {
+__attribute__((weak)) int pthread_detach(KOsThread *thread) {
     uint32_t joinable = KT_OS_THREAD_JOINABLE;
     if (!__atomic_compare_exchange_n(&thread->ownership, &joinable, KT_OS_THREAD_DETACHED, false,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -221,11 +225,11 @@ int pthread_detach(KOsThread *thread) {
     return 0;
 }
 
-KOsThread *pthread_self(void) { return kt_os_thread_self(); }
+__attribute__((weak)) KOsThread *pthread_self(void) { return kt_os_thread_self(); }
 
-int pthread_equal(KOsThread *left, KOsThread *right) { return left == right; }
+__attribute__((weak)) int pthread_equal(KOsThread *left, KOsThread *right) { return left == right; }
 
-__attribute__((noreturn)) void pthread_exit(void *result) {
+__attribute__((weak)) __attribute__((noreturn)) void pthread_exit(void *result) {
     KOsThread *self = kt_os_thread_self();
     if (self == &kt_main_os_thread) {
         kt_sys_exit_thread();
@@ -258,17 +262,17 @@ typedef struct {
 /* `__kind` carries the same flags in the mutex; only the type decides what the layer does. */
 #define KT_MUTEX_KIND_TYPE_MASK 3
 
-int pthread_mutexattr_init(int *attributes) {
+__attribute__((weak)) int pthread_mutexattr_init(int *attributes) {
     *attributes = 0;
     return 0;
 }
 
-int pthread_mutexattr_destroy(int *attributes) {
+__attribute__((weak)) int pthread_mutexattr_destroy(int *attributes) {
     (void)attributes;
     return 0;
 }
 
-int pthread_mutexattr_settype(int *attributes, int type) {
+__attribute__((weak)) int pthread_mutexattr_settype(int *attributes, int type) {
     if (type < KT_MUTEX_NORMAL || type > KT_MUTEX_ADAPTIVE) {
         return KT_EINVAL;
     }
@@ -276,19 +280,19 @@ int pthread_mutexattr_settype(int *attributes, int type) {
     return 0;
 }
 
-int pthread_mutexattr_gettype(const int *attributes, int *type) {
+__attribute__((weak)) int pthread_mutexattr_gettype(const int *attributes, int *type) {
     *type = (int)((unsigned)*attributes & ~KT_MUTEX_ATTRIBUTE_FLAG_BITS);
     return 0;
 }
 
-int pthread_mutex_init(KMutex *mutex, const int *attributes) {
+__attribute__((weak)) int pthread_mutex_init(KMutex *mutex, const int *attributes) {
     *mutex = (KMutex){0};
     mutex->kind = attributes != NULL ? (int)((unsigned)*attributes & ~KT_MUTEX_ATTRIBUTE_FLAG_BITS)
                                      : KT_MUTEX_NORMAL;
     return 0;
 }
 
-int pthread_mutex_destroy(KMutex *mutex) {
+__attribute__((weak)) int pthread_mutex_destroy(KMutex *mutex) {
     if (__atomic_load_n(&mutex->users, __ATOMIC_RELAXED) != 0) {
         return KT_EBUSY;
     }
@@ -341,9 +345,9 @@ static int kt_mutex_lock(KMutex *mutex, bool contended) {
     return 0;
 }
 
-int pthread_mutex_lock(KMutex *mutex) { return kt_mutex_lock(mutex, false); }
+__attribute__((weak)) int pthread_mutex_lock(KMutex *mutex) { return kt_mutex_lock(mutex, false); }
 
-int pthread_mutex_trylock(KMutex *mutex) {
+__attribute__((weak)) int pthread_mutex_trylock(KMutex *mutex) {
     int type = kt_mutex_type(mutex);
     uint32_t seen = 0;
     if (type == KT_MUTEX_NORMAL || type == KT_MUTEX_ADAPTIVE) {
@@ -372,7 +376,7 @@ int pthread_mutex_trylock(KMutex *mutex) {
     return 0;
 }
 
-int pthread_mutex_unlock(KMutex *mutex) {
+__attribute__((weak)) int pthread_mutex_unlock(KMutex *mutex) {
     int type = kt_mutex_type(mutex);
     if (type == KT_MUTEX_RECURSIVE || type == KT_MUTEX_ERRORCHECK) {
         if (__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) != (int)kt_sys_gettid() ||
@@ -423,17 +427,17 @@ static uint32_t *kt_condition_clock_word(KCondition *condition) {
     return (uint32_t *)((char *)condition + KT_COND_CLOCK_WORD_BYTE);
 }
 
-int pthread_condattr_init(int *attributes) {
+__attribute__((weak)) int pthread_condattr_init(int *attributes) {
     *attributes = 0;
     return 0;
 }
 
-int pthread_condattr_destroy(int *attributes) {
+__attribute__((weak)) int pthread_condattr_destroy(int *attributes) {
     (void)attributes;
     return 0;
 }
 
-int pthread_condattr_setclock(int *attributes, int clock) {
+__attribute__((weak)) int pthread_condattr_setclock(int *attributes, int clock) {
     if (clock != KT_CLOCK_REALTIME_ID && clock != KT_CLOCK_MONOTONIC_ID) {
         return KT_EINVAL;
     }
@@ -442,12 +446,12 @@ int pthread_condattr_setclock(int *attributes, int clock) {
     return 0;
 }
 
-int pthread_condattr_getclock(const int *attributes, int *clock) {
+__attribute__((weak)) int pthread_condattr_getclock(const int *attributes, int *clock) {
     *clock = (*attributes >> KT_COND_ATTRIBUTE_CLOCK_SHIFT) & KT_COND_CLOCK_MASK;
     return 0;
 }
 
-int pthread_cond_init(KCondition *condition, const int *attributes) {
+__attribute__((weak)) int pthread_cond_init(KCondition *condition, const int *attributes) {
     *condition = (KCondition){0};
     if (attributes != NULL) {
         uint32_t clock = (uint32_t)((*attributes >> KT_COND_ATTRIBUTE_CLOCK_SHIFT) & KT_COND_CLOCK_MASK);
@@ -456,7 +460,7 @@ int pthread_cond_init(KCondition *condition, const int *attributes) {
     return 0;
 }
 
-int pthread_cond_destroy(KCondition *condition) {
+__attribute__((weak)) int pthread_cond_destroy(KCondition *condition) {
     (void)condition;
     return 0;
 }
@@ -485,24 +489,24 @@ static int kt_condition_wait(KCondition *condition, KMutex *mutex, const KTimesp
     return answer == -KT_ETIMEDOUT ? KT_ETIMEDOUT : 0;
 }
 
-int pthread_cond_wait(KCondition *condition, KMutex *mutex) {
+__attribute__((weak)) int pthread_cond_wait(KCondition *condition, KMutex *mutex) {
     return kt_condition_wait(condition, mutex, NULL);
 }
 
-int pthread_cond_timedwait(KCondition *condition, KMutex *mutex, const KTimespec *deadline) {
+__attribute__((weak)) int pthread_cond_timedwait(KCondition *condition, KMutex *mutex, const KTimespec *deadline) {
     if (deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L) {
         return KT_EINVAL;
     }
     return kt_condition_wait(condition, mutex, deadline);
 }
 
-int pthread_cond_signal(KCondition *condition) {
+__attribute__((weak)) int pthread_cond_signal(KCondition *condition) {
     __atomic_fetch_add(&condition->sequence, 1, __ATOMIC_RELEASE);
     kt_sys_futex_wake(&condition->sequence, 1);
     return 0;
 }
 
-int pthread_cond_broadcast(KCondition *condition) {
+__attribute__((weak)) int pthread_cond_broadcast(KCondition *condition) {
     __atomic_fetch_add(&condition->sequence, 1, __ATOMIC_RELEASE);
     kt_sys_futex_wake(&condition->sequence, 0x7fffffff);
     return 0;

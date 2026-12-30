@@ -349,7 +349,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use object::SectionKind;
+    use object::{Object, ObjectSymbol, SectionKind};
 
     use super::fixture::{linux, Image, Obj};
     use super::*;
@@ -366,6 +366,39 @@ mod tests {
             "CI must build the native runtime for {target}, but krusty was built without it"
         );
         false
+    }
+
+    /// A dynamic image takes a `pthread_*` function from the C library only where the runtime's
+    /// definition is weak. One strong definition among them would read a handle or attribute the
+    /// library wrote, so the runtime defines the whole family weakly.
+    #[test]
+    fn every_pthread_definition_of_the_runtime_is_weak() {
+        for arch in [Arch::X86_64, Arch::Aarch64, Arch::Riscv64] {
+            let target = linux(arch);
+            if !runtime_for(target) {
+                continue;
+            }
+            let mut definitions = Vec::new();
+            let mut strong = Vec::new();
+            for (_, bytes) in prebuilt::runtime_objects(target).expect("the runtime was built") {
+                let file = object::File::parse(*bytes).expect("a runtime object");
+                for symbol in file.symbols() {
+                    let name = symbol.name().expect("a symbol name");
+                    if symbol.is_local() || symbol.is_undefined() || !name.starts_with("pthread_") {
+                        continue;
+                    }
+                    definitions.push(name.to_string());
+                    if !symbol.is_weak() {
+                        strong.push(name.to_string());
+                    }
+                }
+            }
+            assert!(
+                definitions.iter().any(|name| name == "pthread_detach"),
+                "the {arch:?} runtime defines the thread layer: {definitions:?}"
+            );
+            assert_eq!(strong, Vec::<String>::new(), "{arch:?}");
+        }
     }
 
     /// A `kt_program_entry` that returns at once, in `arch`'s instructions.

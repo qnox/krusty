@@ -221,7 +221,7 @@ int sigprocmask(int how, const unsigned long *set, unsigned long *previous) {
 
 /* The same call, which on Linux masks the calling thread's signals alone; an error number rather
    than errno. */
-int pthread_sigmask(int how, const unsigned long *set, unsigned long *previous) {
+__attribute__((weak)) int pthread_sigmask(int how, const unsigned long *set, unsigned long *previous) {
     long answer = kt_syscall(KT_SYS_RT_SIGPROCMASK, how, (long)set, (long)previous, 8, 0, 0);
     return answer < 0 ? (int)-answer : 0;
 }
