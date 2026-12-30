@@ -7,8 +7,8 @@ use super::{
     BodyVariable, CallTarget, FunctionBody, TypeOperator, ValueRef, VariableName,
 };
 use crate::ir::IrConst;
-use crate::klib::inline_ir::{PreparedFunction, PreparedParameter};
 use crate::klib_lowering::ir_builtins::{BuiltinOperator, IrBuiltinOperators};
+use crate::klib_writer::inline_ir::{PreparedFunction, PreparedParameter};
 use crate::metadata::id_signature::{
     callable_signature, CallableShape, ClassScope, DeclarationContainer, KlibPublicIdSignature,
     Placement,
@@ -23,15 +23,15 @@ const EQUALS_FLAGS: u64 = MEMBER_FLAGS | (1 << 8);
 const ORIGIN: &str = "GENERATED_INLINE_CLASS_MEMBER";
 
 /// The package and the nested class names a classifier's declaration is addressed by.
-pub(in crate::klib) struct ClassPath {
-    pub(in crate::klib) package: Vec<String>,
-    pub(in crate::klib) classes: Vec<String>,
+pub(in crate::klib_writer) struct ClassPath {
+    pub(in crate::klib_writer) package: Vec<String>,
+    pub(in crate::klib_writer) classes: Vec<String>,
 }
 
 impl ClassPath {
     /// The path of the class `name`: the identity its own compilation exported when it is a class
     /// of this file, else the path its name tree records, enclosing classes included.
-    pub(in crate::klib) fn of(
+    pub(in crate::klib_writer) fn of(
         ir: &crate::ir::IrFile,
         exports: &crate::backend::DependencyExportSignatures,
         name: crate::types::TypeName,
@@ -52,31 +52,31 @@ impl ClassPath {
 }
 
 /// The value class a member is generated for.
-pub(in crate::klib) struct ValueClass<'a> {
-    pub(in crate::klib) signature: &'a KlibPublicIdSignature,
-    pub(in crate::klib) name: &'a str,
-    pub(in crate::klib) file_name: &'a str,
-    pub(in crate::klib) self_type: Ty,
+pub(in crate::klib_writer) struct ValueClass<'a> {
+    pub(in crate::klib_writer) signature: &'a KlibPublicIdSignature,
+    pub(in crate::klib_writer) name: &'a str,
+    pub(in crate::klib_writer) file_name: &'a str,
+    pub(in crate::klib_writer) self_type: Ty,
     /// The identity of the backing field's property.
-    pub(in crate::klib) property: &'a KlibPublicIdSignature,
-    pub(in crate::klib) property_name: &'a str,
-    pub(in crate::klib) property_type: Ty,
+    pub(in crate::klib_writer) property: &'a KlibPublicIdSignature,
+    pub(in crate::klib_writer) property_name: &'a str,
+    pub(in crate::klib_writer) property_type: Ty,
     /// The class of the backing field's type, whose `hashCode` the generated one calls.
-    pub(in crate::klib) underlying: Option<ClassPath>,
+    pub(in crate::klib_writer) underlying: Option<ClassPath>,
     /// Which members the class generates: one the class declares itself is written as declared.
-    pub(in crate::klib) generates: GeneratedMembers,
+    pub(in crate::klib_writer) generates: GeneratedMembers,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::klib) struct GeneratedMembers {
-    pub(in crate::klib) to_string: bool,
-    pub(in crate::klib) hash_code: bool,
-    pub(in crate::klib) equals: bool,
+pub(in crate::klib_writer) struct GeneratedMembers {
+    pub(in crate::klib_writer) to_string: bool,
+    pub(in crate::klib_writer) hash_code: bool,
+    pub(in crate::klib_writer) equals: bool,
 }
 
 /// The generated members of `class`, in the order kotlinc writes them: `toString`, `hashCode`,
 /// `equals`. `None` when the underlying type's hash code has no member this writer names.
-pub(in crate::klib) fn generated_members(
+pub(in crate::klib_writer) fn generated_members(
     builtins: &IrBuiltinOperators,
     class: &ValueClass<'_>,
 ) -> Option<Vec<PreparedFunction>> {

@@ -1058,13 +1058,19 @@ impl<'a> FileLowering<'a> {
                     .ok_or_else(|| "a function bridge slot outside the class table".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let walk = self.define_walk_members(class, &base)?;
-        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
+        let mut implementations = Vec::new();
         if instantiable {
-            self.record_dependency_implementations(descriptor, &base, class, (&vtable, &itable))?;
+            implementations = self.record_dependency_implementations(
+                descriptor,
+                &base,
+                class,
+                (&vtable, &itable),
+            )?;
         } else if self.exported.contains(&class) {
             self.publish_dependency_bridges(class)?;
         }
+        let walk = self.define_walk_members(class, &base, &implementations)?;
+        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
         self.define_type_descriptor(
             descriptor,
             &base,
@@ -1482,20 +1488,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
+                body.write_throwable_base(this, message, cause)?;
             }
             // The prefix parameters that BACK a field, written after the base's constructor has
             // run — the same place the primary writes its own parameter-backed fields. A field
@@ -1888,20 +1881,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
+                body.write_throwable_base(this, message, cause)?;
             }
             if !declaration.explicit_param_stores {
                 let mut next_field = 0;

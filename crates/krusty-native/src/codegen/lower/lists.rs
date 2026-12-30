@@ -471,8 +471,9 @@ pub(super) struct RuntimeEntry<'c> {
 /// read at an `Int` site hands over the number rather than a box the site would unbox, and an
 /// `Int` appended to a list is stored as the number rather than as a box made for it. The twin and
 /// the generic entry do the same thing to any list; only what travels between them differs, so
-/// any list the generic entry handles, the twin handles. `operands` are the physical types of the
-/// call's arguments.
+/// any list the generic entry handles, the twin handles. A set or a map asked for a number is
+/// asked with the number, where the generic entry would be handed a box made only for the
+/// question. `operands` are the physical types of the call's arguments.
 pub(super) fn scalar_entry(
     symbol: &str,
     carried: &[Ty],
@@ -493,6 +494,29 @@ pub(super) fn scalar_entry(
             vec![carried[0], Ty::Int],
             Ty::Boolean,
         ),
+        (
+            "kt_set_contains" | "kt_map_contains_key" | "kt_map_get",
+            [Some(key @ (Ty::Int | Ty::Long))],
+            _,
+        ) => (
+            number_key_entry(symbol, *key)?,
+            vec![carried[0], *key],
+            answer,
+        ),
+        _ => return None,
+    })
+}
+
+/// The entry that asks a set or a map for a key the site holds as a number, without a box made
+/// only to ask with.
+fn number_key_entry(symbol: &str, key: Ty) -> Option<&'static str> {
+    Some(match (symbol, key) {
+        ("kt_set_contains", Ty::Int) => "kt_set_contains_int",
+        ("kt_set_contains", Ty::Long) => "kt_set_contains_long",
+        ("kt_map_contains_key", Ty::Int) => "kt_map_contains_key_int",
+        ("kt_map_contains_key", Ty::Long) => "kt_map_contains_key_long",
+        ("kt_map_get", Ty::Int) => "kt_map_get_int",
+        ("kt_map_get", Ty::Long) => "kt_map_get_long",
         _ => return None,
     })
 }
@@ -877,11 +901,15 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
         args: &[u32],
         ret: Ty,
+        stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let ty = self.checked_type(receiver)?;
-        if self.file.implements_unwalkable_collection_of(ty) {
-            return None;
-        }
+        // With a class of this file the runtime cannot walk behind the type, the object says who
+        // answers: the runtime for one it made, the member's interface stub for any other.
+        let stub = match self.file.implements_unwalkable_collection_of(ty) {
+            true => Some(stub.filter(|_| args.is_empty())?),
+            false => None,
+        };
         // A receiver typed by a runtime-known collection type, or by a CLASS OF THIS FILE whose
         // own members answer for one — the runtime walks either. The two are the same walk, and a
         // program that wrote `xs.withIndex()` over a collection of its own is entitled to the same
@@ -908,6 +936,17 @@ impl BodyLowering<'_, '_, '_> {
         )?;
         if carried.len() != args.len() + 1 {
             return None;
+        }
+        if let Some((identity, params)) = stub {
+            let runtime = RuntimeEntry {
+                symbol,
+                carried: &carried,
+                answer,
+            };
+            self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
+            let produced = self.member_by_stub(identity, params, signature, runtime, receiver, ret);
+            self.frame.iterator_site = false;
+            return Some(produced);
         }
         if symbol == "kt_iterable_iterator"
             && args.is_empty()

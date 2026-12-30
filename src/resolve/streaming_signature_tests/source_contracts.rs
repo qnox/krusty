@@ -69,7 +69,7 @@ fn bounded_contract_declaration_publishes_by_stable_identity() {
         panic!("unexpected resolved contract: {contract:?}");
     };
     assert_eq!(*ty, Ty::obj("Status$Error"));
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
 }
@@ -141,7 +141,7 @@ fn generic_source_contract_uses_callee_type_parameter_identity_at_call_site() {
         "the conclusion names the callee's type parameter: {ty:?}"
     );
     // The call site substitutes `R := String` through that identity, so `value` is narrowed.
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
 }
@@ -191,7 +191,7 @@ fn pass_one_contract_is_visible_when_caller_source_streams_first() {
     );
 
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(census.bodies, 4);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);

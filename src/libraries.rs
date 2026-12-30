@@ -31,6 +31,8 @@ mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
 mod dependency_callable_signature;
+mod floating_point_text;
+pub use floating_point_text::FloatingPointText;
 pub mod forward_declarations;
 pub mod function_classifiers;
 mod generic_signature;

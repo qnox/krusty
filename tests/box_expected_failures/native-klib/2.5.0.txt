@@ -63,7 +63,6 @@ inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
-inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
 innerNested/passingOuterRef.kt
 ir/serializationRegressions/anonFakeOverride.kt
