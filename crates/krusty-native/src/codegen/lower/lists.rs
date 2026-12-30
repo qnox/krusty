@@ -1263,6 +1263,12 @@ impl BodyLowering<'_, '_, '_> {
         if carried.len() != args.len() + 1 {
             return None;
         }
+        // The last arm here takes every object that is none of this file's implementors, and
+        // cutting text reads the runtime's own storage, which another object lacks. The interface
+        // dispatch tells the two apart.
+        if symbol == "kt_string_substring" {
+            return None;
+        }
         let declared = self.file.implementors_of(internal);
         // A `Map` read the runtime's thunks guard goes to the runtime entry point alone: an arm of
         // this dispatch would hand the override an argument its bridge has not checked, and the

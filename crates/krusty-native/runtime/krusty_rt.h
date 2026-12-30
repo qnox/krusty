@@ -941,6 +941,7 @@ KRef kt_string_plus(KRef a, KRef b);
 kt_int kt_string_length(KRef self);
 
 /* Whether the runtime can index this text through its storage or an installed thunk. */
+kt_boolean kt_is_runtime_text(KRef object);
 kt_boolean kt_has_text_index(KRef object);
 
 /* `s[index]` — the UTF-16 code unit at `index`, walking the UTF-8 bytes to find it. */

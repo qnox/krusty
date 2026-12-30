@@ -939,6 +939,15 @@ impl<'a> FileLowering<'a> {
         false
     }
 
+    /// Whether `internal` is an interface the program declares, in this file or another.
+    pub(super) fn is_program_interface(&self, internal: TypeName) -> bool {
+        self.slot_plan.interfaces().interface(internal).is_some()
+            || self
+                .ir
+                .class_id_by_name(internal)
+                .is_some_and(|class| self.ir.classes[class as usize].is_interface)
+    }
+
     pub(super) fn implements_dependency(&self, internal: TypeName) -> bool {
         self.implemented_dependencies.contains(&internal)
     }

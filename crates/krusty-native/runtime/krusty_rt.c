@@ -413,6 +413,15 @@ kt_int kt_string_length(KRef self) {
     return units;
 }
 
+/* A string or builder has built-in text storage, which the runtime cuts itself. */
+kt_boolean kt_is_runtime_text(KRef object) {
+    if (object == NULL) {
+        return false;
+    }
+    const KType *type = object->header.type;
+    return type == &kt_type_string || type == &kt_type_string_builder;
+}
+
 /* A string or builder has built-in text storage. An emitted class may install a thunk. */
 kt_boolean kt_has_text_index(KRef object) {
     if (object == NULL) {

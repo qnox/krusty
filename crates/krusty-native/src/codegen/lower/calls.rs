@@ -1140,8 +1140,16 @@ impl BodyLowering<'_, '_, '_> {
                         }
                         // A member that asks about a NUMBER rather than an object, carried as one:
                         // `s[i]` must not box its index to reach the runtime.
+                        // The runtime's entry answers for the objects it makes and those it can
+                        // walk. No runtime object is typed by an interface of this program, so
+                        // such a receiver asks the object itself.
+                        let answered_by_runtime = !self
+                            .checked_type(receiver)
+                            .and_then(|ty| ty.non_null().obj_internal())
+                            .is_some_and(|internal| self.file.is_program_interface(internal));
                         if let Some((symbol, carried, answer)) =
                             super::super::super::intrinsics::scalar_member(owner, &name, params)
+                                .filter(|_| answered_by_runtime)
                         {
                             let mut arguments = vec![self.reference(receiver)?];
                             for (argument, ty) in args.iter().zip(&carried[1..]) {

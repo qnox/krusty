@@ -641,6 +641,26 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 },
             }]);
         }
+        // `subSequence` of `CharSequence` or a builder cuts the runtime's own text; any other
+        // object, a class with a walk thunk included, answers with the body it declares.
+        if signature.name == "subSequence"
+            && signature.params == [Ty::Int, Ty::Int]
+            && signature.receiver.is_none()
+            && signature.context_count == 0
+            && signature.owner.semantic_classifier().is_some_and(|owner| {
+                owner == krusty::types::type_name("kotlin/CharSequence")
+                    || owner == krusty::types::type_name("kotlin/text/StringBuilder")
+            })
+        {
+            return Ok(vec![RuntimeImplementation {
+                receiver: RuntimeReceiver::Predicate("kt_is_runtime_text"),
+                call: RuntimeCall::Function {
+                    symbol: "kt_string_substring",
+                    parameters: vec![any(), Ty::Int, Ty::Int],
+                    result: any(),
+                },
+            }]);
+        }
         let mut implementations = Vec::new();
         if super::super::super::intrinsics::is_comparable_compare_to(signature) {
             implementations.push(RuntimeImplementation {
