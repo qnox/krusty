@@ -219,7 +219,19 @@ pub(super) fn realize(
                 if !name_is_physical {
                     naming.mangle_by_supertype(b);
                 }
-                for p in b.erased_params.iter_mut() {
+                // Its arguments cross as any other target's do: converted where the two sides
+                // hold them differently, and the target takes their carriers.
+                if !owner_is_value || lowered_member_target.is_none() {
+                    if let Some(parameters) = bridge_parameters::unbox_arguments(b, callable_under)
+                    {
+                        adapter.parameters = parameters;
+                    }
+                }
+                for p in b
+                    .erased_params
+                    .iter_mut()
+                    .chain(b.concrete_params.iter_mut())
+                {
                     *p = erase(p, callable_under);
                 }
                 if let Some(plan) = bridge_returns::plan_unboxing(b, erased_ret_vc, callable_under)
