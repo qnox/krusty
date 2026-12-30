@@ -9,10 +9,10 @@ use super::{
     read_class_name, read_type, Payload,
 };
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
-    ConstructorIr, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr,
-    Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TryIr, ValueId, VariableIr,
-    Visibility, WhenIr, WhenOrigin,
+    AnnotationArgumentIr, AnnotationIr, BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee,
+    CatchIr, ClassIr, ClassKind, Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr,
+    FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
+    StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -52,6 +52,7 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
         Modality::Abstract => 2,
     });
     put_list(payload, &class.super_types, put_type);
+    put_list(payload, &class.annotations, put_annotation);
     payload.push(u8::from(class.constructor.is_some()));
     if let Some(constructor) = &class.constructor {
         put_constructor(payload, constructor);
@@ -76,7 +77,16 @@ fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_visibility(payload, function.visibility);
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
+    put_list(payload, &function.annotations, put_annotation);
     put_body(payload, &function.body);
+}
+
+fn put_annotation(payload: &mut Vec<u8>, annotation: &AnnotationIr) {
+    put_class_name(payload, &annotation.class);
+    put_list(payload, &annotation.arguments, |payload, argument| {
+        put_str(payload, &argument.name);
+        put_expression(payload, &argument.value);
+    });
 }
 
 fn put_constructor(payload: &mut Vec<u8>, constructor: &ConstructorIr) {
@@ -383,6 +393,7 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
             tag => return Err(malformed(format!("unknown modality {tag}"))),
         },
         super_types: payload.list(read_type)?,
+        annotations: payload.list(read_annotation)?,
         constructor: match payload.byte()? {
             0 => None,
             _ => Some(ConstructorIr {
@@ -440,7 +451,20 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
         visibility: read_visibility(payload)?,
         parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
+        annotations: payload.list(read_annotation)?,
         body: read_body(payload)?,
+    })
+}
+
+fn read_annotation(payload: &mut Payload) -> io::Result<AnnotationIr> {
+    Ok(AnnotationIr {
+        class: read_class_name(payload)?,
+        arguments: payload.list(|payload| {
+            Ok(AnnotationArgumentIr {
+                name: payload.string()?,
+                value: read_expression(payload)?,
+            })
+        })?,
     })
 }
 
@@ -640,6 +664,7 @@ mod tests {
                     visibility: Visibility::Private,
                     parameters: Vec::new(),
                     return_type: int(),
+                    annotations: Vec::new(),
                     body: BodyIr {
                         span: Span { start: 10, end: 11 },
                         statements: vec![StatementIr::Expression(ExpressionIr {
@@ -670,6 +695,8 @@ mod tests {
         put_str(&mut expected, "f");
         expected.extend_from_slice(&[2, 0, 0, 0, 0]);
         put_type(&mut expected, &int);
+        // No annotations.
+        expected.extend_from_slice(&[0, 0, 0, 0]);
         // The body's offsets and one statement: an expression returning the constant 7.
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
         expected.extend_from_slice(&[1, 0, 0, 0, 11, 0, 0, 0, 11, 3]);
@@ -880,6 +907,7 @@ mod tests {
                 nullable: false,
                 annotations: Vec::new(),
             }],
+            annotations: Vec::new(),
             constructor: Some(ConstructorIr {
                 span: Span { start: 6, end: 9 },
                 visibility: Visibility::Private,
@@ -895,6 +923,7 @@ mod tests {
                 visibility: Visibility::Protected,
                 parameters: Vec::new(),
                 return_type: int.clone(),
+                annotations: Vec::new(),
                 body: BodyIr {
                     span: Span { start: 10, end: 18 },
                     statements: vec![

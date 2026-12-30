@@ -146,7 +146,6 @@ internal class ModuleWriter(
 
     private fun classFunctions(irClass: IrClass): List<IrSimpleFunction> {
         if (irClass.typeParameters.isNotEmpty()) throw uncovered(irClass, "a class with type parameters")
-        if (irClass.annotations.isNotEmpty()) throw uncovered(irClass, "an annotated class")
         val flags = listOfNotNull(
             "data".takeIf { irClass.isData },
             "inner".takeIf { irClass.isInner },
@@ -238,6 +237,7 @@ internal class ModuleWriter(
         )
         writeInt(irClass.superTypes.size)
         for (superType in irClass.superTypes) writeType(superType, null)
+        writeAnnotations(irClass.annotations)
         val constructor = primaryConstructors[irClass]
         writeBoolean(constructor != null)
         if (constructor != null) {
@@ -363,11 +363,11 @@ internal class ModuleWriter(
         writeString(function.name.asString())
         writeVisibility(function, function.visibility)
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
-        if (function.annotations.isNotEmpty()) throw uncovered(function, "an annotated function")
         if (function.overriddenSymbols.isNotEmpty()) throw uncovered(function, "an overriding function")
         checkFunctionShape(function, ownerClass)
         val regular = writeParameters(function)
         writeType(function.returnType, function)
+        writeAnnotations(function.annotations)
         val body = function.body as? IrBlockBody
             ?: throw uncovered(function, "a function without a block body")
         val values = function.parameters.toMutableList<IrValueDeclaration>()
@@ -640,7 +640,7 @@ internal class ModuleWriter(
         return id
     }
 
-    private fun DataOutputStream.writeConstant(constant: IrConst, function: IrSimpleFunction) {
+    private fun DataOutputStream.writeConstant(constant: IrConst, function: IrSimpleFunction?) {
         when (constant.kind) {
             IrConstKind.Boolean -> {
                 writeByte(0)
@@ -731,6 +731,28 @@ internal class ModuleWriter(
         }
         writeInt(call.arguments.size)
         for (argument in call.arguments) writeOptionalExpression(argument, function, values)
+    }
+
+    /** Each annotation as its class and the arguments it has; only constant ones are covered. */
+    private fun DataOutputStream.writeAnnotations(annotations: List<IrConstructorCall>) {
+        writeInt(annotations.size)
+        for (call in annotations) {
+            if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic annotation")
+            val declaring = call.symbol.owner.parentClassOrNull ?: throw uncovered(call, "an annotation of no class")
+            val (packageName, classes) = owner(declaring, call)
+            writeString(packageName)
+            writeInt(classes.size)
+            for (name in classes) writeString(name)
+            val written = call.symbol.owner.parameters.zip(call.arguments).filter { it.second != null }
+            writeInt(written.size)
+            for ((parameter, argument) in written) {
+                if (argument !is IrConst) throw uncovered(call, "an annotation argument that is not a constant")
+                writeString(parameter.name.asString())
+                writeOffsets(argument)
+                writeByte(0)
+                writeConstant(argument, null)
+            }
+        }
     }
 
     /** A call of one of the module's primary constructors, or of a dependency's constructor. */

@@ -421,6 +421,7 @@ fn verify_class_header(
         || output.visibility != input.visibility
         || output.modality != input.modality
         || output.super_types != input.super_types
+        || output.annotations != input.annotations
         || output.constructor != input.constructor
         || output.properties != input.properties
     {
@@ -455,6 +456,7 @@ fn verify_signature(
         || output.visibility != input.visibility
         || output.parameters != input.parameters
         || output.return_type != input.return_type
+        || output.annotations != input.annotations
     {
         return Err((
             source,

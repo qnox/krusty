@@ -356,6 +356,7 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         visibility: Visibility::Public,
         modality: Modality::Final,
         super_types: vec![any],
+        annotations: Vec::new(),
         constructor: None,
         functions: Vec::new(),
     };
@@ -382,6 +383,24 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         ))
     );
 
+    let mut annotated = base.clone();
+    annotated
+        .annotations
+        .push(krusty_plugin_api::ir::AnnotationIr {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec!["PublishedApi".into()],
+            },
+            arguments: Vec::new(),
+        });
+    assert_eq!(
+        verify_class_header(source, &base, &annotated),
+        Err((
+            source,
+            "compiler plugin changed declaration of class `Holder`".into()
+        ))
+    );
+
     let mut extra_method = base.clone();
     extra_method.functions.push(FunctionIr {
         span: IrSpan::UNDEFINED,
@@ -399,6 +418,7 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
             nullable: false,
             annotations: Vec::new(),
         },
+        annotations: Vec::new(),
         body: BodyIr {
             span: IrSpan::UNDEFINED,
             statements: Vec::new(),

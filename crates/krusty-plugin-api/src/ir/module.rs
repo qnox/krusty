@@ -79,10 +79,25 @@ pub struct ClassIr {
     pub visibility: Visibility,
     pub modality: Modality,
     pub super_types: Vec<TypeIdentity>,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
     /// The primary constructor, which a class or an object has whether or not it declares one.
     pub constructor: Option<ConstructorIr>,
     pub functions: Vec<FunctionIr>,
     pub properties: Vec<PropertyIr>,
+}
+
+/// An annotation of a declaration: its class and the arguments it wrote, by parameter name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationIr {
+    pub class: ClassName,
+    pub arguments: Vec<AnnotationArgumentIr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationArgumentIr {
+    pub name: String,
+    pub value: ExpressionIr,
 }
 
 /// A primary constructor: it calls `Any`'s and runs the class's initializers.
@@ -115,6 +130,8 @@ pub struct FunctionIr {
     pub visibility: Visibility,
     pub parameters: Vec<ParameterIr>,
     pub return_type: TypeIdentity,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
     pub body: BodyIr,
 }
 

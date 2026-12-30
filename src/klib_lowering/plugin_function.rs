@@ -478,6 +478,7 @@ mod tests {
                 ty: kotlin("Int"),
             }],
             return_type: kotlin("Int"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: vec![
@@ -574,6 +575,7 @@ mod tests {
             visibility: Visibility::Public,
             parameters: Vec::new(),
             return_type: kotlin("Int"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: vec![StatementIr::Expression(at(ExpressionKind::Return(
