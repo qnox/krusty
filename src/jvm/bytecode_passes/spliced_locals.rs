@@ -483,6 +483,39 @@ pub(super) fn nodes_in_splices(body: &EditableMethod) -> Vec<bool> {
     inside
 }
 
+/// For each node of `body` inside a structurally spliced inline body, the end of the highest local
+/// slot that body (the innermost one around the node, nested bodies included) accesses; zero outside
+/// any splice. kotlinc saves a stack inside a body above every local the body already holds.
+pub(super) fn splice_local_ends(body: &EditableMethod) -> Vec<u16> {
+    let method = body.snapshot();
+    let positions = Positions::new(&method);
+    let mut ends = vec![0u16; method.nodes.len()];
+    let mut ranges: Vec<Range<usize>> = method
+        .inline_local_ranges
+        .iter()
+        .map(|range| positions.nodes(range.start, range.end))
+        .collect();
+    // Outer ranges first, so the innermost range around a node writes last.
+    ranges.sort_by_key(|nodes| std::cmp::Reverse(nodes.len()));
+    for nodes in ranges {
+        let end = nodes
+            .clone()
+            .filter_map(|index| match &method.nodes[index] {
+                Node::Insn(Insn::Var { op, slot }) => {
+                    let wide = matches!(*op, 0x16 | 0x17 | 0x37 | 0x38);
+                    Some(*slot + if wide { 2 } else { 1 })
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        for index in nodes {
+            ends[index] = end;
+        }
+    }
+    ends
+}
+
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
 /// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
 /// inserted to save a live operand stack.

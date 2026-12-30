@@ -2071,7 +2071,7 @@ pub struct CodeBuilder {
     /// The offsets right after a return an inlined body wrote into this code (see
     /// [`Self::mark_inlined_return`]).
     inlined_return_ends: Vec<usize>,
-    /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
+    /// Whether each open `beforeInlineCall` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
 }
