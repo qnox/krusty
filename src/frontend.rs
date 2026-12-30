@@ -2069,7 +2069,7 @@ where
                     .map(|streamed| streamed.module.index())
             })
             .expect("retained analysis must publish a stable declaration index");
-        let types = check_source_set_skipping_with_index(
+        let mut types = check_source_set_skipping_with_index(
             &files,
             &mut symbols,
             index,
@@ -2084,7 +2084,7 @@ where
                 bodies,
                 default_arguments,
                 &files,
-                &types,
+                &mut types,
                 &mut symbols,
             )
         });

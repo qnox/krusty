@@ -335,8 +335,8 @@ pub(crate) fn check_body_group(
     }
     // The body-local override plans published above can name external declarations no checked
     // selection reached; freeze their builtin implementation facts with the unit's own.
-    if let Err(identity) = crate::resolve::record_override_edges(
-        &mut info.builtin_implementations,
+    if let Err(identity) = complete_local_signatures(
+        &mut info,
         index,
         symbols.semantic_platform(),
         raw_source as u32,
@@ -368,7 +368,7 @@ pub(crate) fn check_body_group(
     // override semantics at this orchestration boundary. The first traversal is discovery-only for
     // this group, so replace its diagnostics with the authoritative traversal's exact sequence.
     diags.diags.truncate(diagnostics_start);
-    let info = crate::resolve::check_selected_declarations_in_pass_two(
+    let mut info = crate::resolve::check_selected_declarations_in_pass_two(
         crate::resolve::SourceFileUnit {
             file: active_file,
             file_index: raw_source as u32,
@@ -392,5 +392,41 @@ pub(crate) fn check_body_group(
     {
         return None;
     }
+    if let Err(identity) = complete_local_signatures(
+        &mut info,
+        index,
+        symbols.semantic_platform(),
+        raw_source as u32,
+    ) {
+        diags.internal_error(
+            Span::new(0, 0),
+            format!(
+                "internal error: selected external member has incomplete builtin implementation facts: {identity:?}"
+            ),
+        );
+        return None;
+    }
     Some(info)
+}
+
+/// Finish the selections of a checked unit that read the body-local signatures and override plans
+/// published from it.
+fn complete_local_signatures(
+    info: &mut crate::resolve::TypeInfo,
+    index: &crate::fir::ResolvedModuleIndex,
+    platform: &dyn crate::libraries::SemanticPlatform,
+    source_file: u32,
+) -> Result<(), crate::fir::ExternalCallableId> {
+    crate::resolve::interface_delegate_calls::complete_local_delegates(
+        info,
+        index,
+        platform,
+        source_file,
+    )?;
+    crate::resolve::record_override_edges(
+        &mut info.builtin_implementations,
+        index,
+        platform,
+        source_file,
+    )
 }

@@ -325,7 +325,8 @@ pub(crate) use import_diagnostics::{check_import_deprecations, check_module_impo
 pub(crate) mod equality_bounds;
 use equality_bounds::equality_types_compatible;
 mod integer_constants;
-mod interface_delegate_calls;
+pub(crate) mod interface_delegate_calls;
+pub use interface_delegate_calls::CheckedInterfaceDelegate;
 mod interface_delegation;
 mod intersection_inference;
 pub(crate) use intersection_inference::SelectedGenericCall;
@@ -1561,7 +1562,7 @@ pub struct TypeInfo {
     pub enhanced_values: crate::fx_hash::HashSet<ExprId>,
     /// The calls each interface delegation's forwarders make on the delegate value, keyed by that
     /// value; see [`interface_delegate_calls`].
-    pub interface_delegate_calls: HashMap<ExprId, Box<[crate::fir::ResolvedDelegateMemberCalls]>>,
+    pub interface_delegate_calls: HashMap<ExprId, CheckedInterfaceDelegate>,
     /// Extension callables the checker resolved for a SYNTHESIZED call that has no source-call `ExprId` —
     /// a destructuring `componentN`, a `for`-loop `iterator`, a `+=` `plusAssign` — keyed by the receiver
     /// expression's `ExprId` (the destructured value / iterable / assignment target) and the operator
@@ -24842,10 +24843,8 @@ struct Checker<'a> {
     enhanced_locals: enhanced_values::EnhancedLocals,
     flexible_values: declaration_publication::FlexibleValues,
     /// See [`TypeInfo::interface_delegate_calls`].
-    interface_delegate_calls: selected_external_members::SelectionTable<
-        ExprId,
-        Box<[crate::fir::ResolvedDelegateMemberCalls]>,
-    >,
+    interface_delegate_calls:
+        selected_external_members::SelectionTable<ExprId, CheckedInterfaceDelegate>,
     synthetic_ext_calls: HashMap<(ExprId, String), crate::libraries::LibraryCallable>,
     delegate_getvalue_targets:
         selected_external_members::SelectionTable<ExprId, DelegateGetValueTarget>,

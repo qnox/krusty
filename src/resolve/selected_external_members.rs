@@ -560,6 +560,20 @@ impl SelectsExternalMembers for crate::fir::ResolvedDelegateMemberCalls {
     }
 }
 
+impl SelectsExternalMembers for super::interface_delegate_calls::CheckedInterfaceDelegate {
+    fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
+        match self {
+            Self::Selected(calls) => {
+                for call in calls {
+                    call.selected_external_members(record);
+                }
+            }
+            // Its calls are selected, and their declarations recorded, once its signatures are.
+            Self::AwaitsLocalSignatures { .. } => {}
+        }
+    }
+}
+
 impl SelectsExternalMembers for InlineBodyCall {
     fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
         self.callable.selected_external_members(record);

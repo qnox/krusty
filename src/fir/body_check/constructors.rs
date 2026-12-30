@@ -1639,7 +1639,8 @@ pub(super) fn check_and_dispatch_constructor_body(
             let members = info
                 .interface_delegate_calls
                 .get(&delegation.value)
-                .cloned()
+                .and_then(crate::resolve::CheckedInterfaceDelegate::selected)
+                .map(Box::from)
                 .ok_or(CheckedBodyDriverFailure::MissingCallable)?;
             checker
                 .body
