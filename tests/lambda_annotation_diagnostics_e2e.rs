@@ -134,3 +134,136 @@ fn an_annotation_that_allows_an_expression_or_a_function_is_accepted_on_lambdas(
                   }\n";
     assert_accepted_like_kotlinc("LambdaAnnotationTargets.kt", source);
 }
+
+const SERIALIZABLE_ON_INLINED: &str =
+    "'@JvmSerializableLambda' is not applicable to inlined function literals.";
+
+#[test]
+fn a_serializable_lambda_annotation_on_an_inlined_function_literal_is_rejected_like_kotlinc() {
+    let source = "import kotlin.jvm.JvmSerializableLambda as J\n\
+                  inline fun inlineArg(f: () -> Unit) = f()\n\
+                  inline fun crossInlineArg(crossinline f: () -> Unit) = { f() }\n\
+                  inline fun noInlineArg(noinline f: () -> Unit) = f\n\
+                  fun test() {\n\
+                  \x20   inlineArg(@J { })\n\
+                  \x20   crossInlineArg(@J { })\n\
+                  \x20   noInlineArg(@J { })\n\
+                  \x20   inlineArg (@J fun () {})\n\
+                  \x20   crossInlineArg (@J fun () {})\n\
+                  \x20   noInlineArg (@J fun () {})\n\
+                  }\n";
+    assert_errors_match_kotlinc(
+        "SerializableLambdaInlined.kt",
+        source,
+        &[
+            (6, 15, SERIALIZABLE_ON_INLINED),
+            (7, 20, SERIALIZABLE_ON_INLINED),
+            (9, 16, SERIALIZABLE_ON_INLINED),
+            (10, 21, SERIALIZABLE_ON_INLINED),
+        ],
+    );
+}
+
+#[test]
+fn a_serializable_lambda_annotation_is_rejected_on_every_expression_that_is_no_lambda_like_kotlinc()
+{
+    let source = "import kotlin.jvm.JvmSerializableLambda as J\n\
+                  fun foo() {}\n\
+                  val top = @J 1\n\
+                  class C {\n\
+                  \x20   val member = @J 2\n\
+                  \x20   fun method() = @J 3\n\
+                  \x20   init { @J 4 }\n\
+                  }\n\
+                  fun body() {\n\
+                  \x20   @J 1\n\
+                  \x20   val local = @J 2\n\
+                  \x20   val o = @J object {}\n\
+                  \x20   val r = @J ::foo\n\
+                  \x20   val ok = listOf(@J {})[0]\n\
+                  \x20   val bad = listOf(@J 1)[0]\n\
+                  }\n";
+    let target = |host: &str| {
+        format!(
+            "this annotation is not applicable to target '{host}'. Applicable targets: lambda expression"
+        )
+    };
+    let hosts = [
+        (3, 11, "top level property with backing field"),
+        (5, 18, "member property with backing field"),
+        (6, 20, "member function"),
+        (7, 12, "initializer"),
+        (10, 5, "top level function"),
+        (11, 17, "local variable"),
+        (12, 13, "object literal"),
+        (13, 13, "local variable"),
+        (15, 22, "local variable"),
+    ];
+    let expected = hosts
+        .iter()
+        .map(|&(line, column, host)| (line, column, target(host)))
+        .collect::<Vec<_>>();
+    let borrowed = expected
+        .iter()
+        .map(|(line, column, message)| (*line, *column, message.as_str()))
+        .collect::<Vec<_>>();
+    assert_errors_match_kotlinc("SerializableLambdaTargets.kt", source, &borrowed);
+}
+
+#[test]
+fn a_serializable_lambda_annotation_names_the_nearest_declaration_like_kotlinc() {
+    let source = "import kotlin.jvm.JvmSerializableLambda as J\n\
+                  val getterOwner: Int\n\
+                  \x20   get() = @J 1\n\
+                  var setterOwner: Int = 0\n\
+                  \x20   set(value) { @J 2 }\n\
+                  fun withDefault(p: Int = @J 3) = p\n\
+                  class Secondary {\n\
+                  \x20   constructor(x: Int) : this(x, @J 4)\n\
+                  \x20   constructor(x: Int, y: Int)\n\
+                  }\n\
+                  fun outer() {\n\
+                  \x20   fun inner() = @J 5\n\
+                  \x20   val lazy by lazy { @J 6 }\n\
+                  \x20   val o = object {\n\
+                  \x20       val member = @J 7\n\
+                  \x20   }\n\
+                  }\n";
+    let target = |host: &str| {
+        format!(
+            "this annotation is not applicable to target '{host}'. Applicable targets: lambda expression"
+        )
+    };
+    let hosts = [
+        (3, 13, "getter"),
+        (5, 18, "setter"),
+        (6, 26, "value parameter"),
+        (8, 35, "constructor"),
+        (12, 19, "local function"),
+        (15, 22, "member property with backing field"),
+    ];
+    let expected = hosts
+        .iter()
+        .map(|&(line, column, host)| (line, column, target(host)))
+        .collect::<Vec<_>>();
+    let borrowed = expected
+        .iter()
+        .map(|(line, column, message)| (*line, *column, message.as_str()))
+        .collect::<Vec<_>>();
+    assert_errors_match_kotlinc("SerializableLambdaHosts.kt", source, &borrowed);
+}
+
+#[test]
+fn suppressing_the_retention_diagnostic_does_not_hide_the_serializable_lambda_error() {
+    let source = "@file:Suppress(\"NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION\")\n\
+                  import kotlin.jvm.JvmSerializableLambda as J\n\
+                  inline fun inlineArg(f: () -> Unit) = f()\n\
+                  fun test() {\n\
+                  \x20   inlineArg(@J { })\n\
+                  }\n";
+    assert_errors_match_kotlinc(
+        "SerializableLambdaSuppressed.kt",
+        source,
+        &[(5, 15, SERIALIZABLE_ON_INLINED)],
+    );
+}

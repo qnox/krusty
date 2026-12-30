@@ -737,6 +737,11 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
 /// turns from a warning into an error.
 pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
 
+/// kotlinc's text of `JVM_SERIALIZABLE_LAMBDA_ON_INLINED_FUNCTION_LITERALS`: a lambda or anonymous
+/// function written for an inlined parameter has no class to serialize.
+pub const JVM_SERIALIZABLE_LAMBDA_ON_INLINED_MESSAGE: &str =
+    "'@JvmSerializableLambda' is not applicable to inlined function literals.";
+
 /// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
 pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
     NamedMessage {
