@@ -10,6 +10,7 @@ use super::*;
 
 pub(super) fn realize(
     ir: &mut IrFile,
+    orig_params: &[Vec<Ty>],
     under: &Under,
     callable_under: &Under,
     renamed_functions: &HashSet<u32>,
@@ -17,7 +18,11 @@ pub(super) fn realize(
     for c in &mut ir.classes {
         let owner_fq = c.fq_name();
         if let Some(lambda) = &mut c.lambda {
-            complete_lambda_bridge(lambda, callable_under, renamed_functions);
+            let invoke_params = orig_params
+                .get(lambda.invoke as usize)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            complete_lambda_bridge(lambda, invoke_params, callable_under, renamed_functions);
             // A fun interface conversion fused with its reference reflects that reference as its
             // delegate, which is realized as a reference class's own is. Capture pre-erasure value-class
             // bound fields before `c.fields` erasure replaces non-native value-class types with carriers.
@@ -270,6 +275,7 @@ fn realize_reference(
 /// nullable value class the JVM keeps boxed passes through as it is.
 fn complete_lambda_bridge(
     lambda: &mut krusty::ir::IrLambdaClass,
+    invoke_params: &[Ty],
     callable_under: &Under,
     renamed_functions: &HashSet<u32>,
 ) {
@@ -280,10 +286,14 @@ fn complete_lambda_bridge(
         .map(|parameter| super::bridge_parameters::carried_value_class(parameter, callable_under))
         .collect();
     // A Java value's flexible `V!` reaches `invoke` as it does `V?`: kotlinc unboxes it null-guarded.
+    // An explicitly typed lambda parameter (`x: Id`) carries its non-null declaration type on
+    // `lambda.invoke` even when the SAM interface slot is flexible, so its bridge unboxes directly.
     bridge.unbox_param_nullable = bridge
         .param_tys
         .iter()
-        .map(|parameter| {
+        .enumerate()
+        .map(|(index, parameter)| {
+            let parameter = invoke_params.get(index).unwrap_or(parameter);
             parameter.is_nullable() || matches!(parameter.kind(), TyKind::PlatformNullable(_))
         })
         .collect();

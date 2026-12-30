@@ -1091,7 +1091,13 @@ pub(crate) fn lower_value_classes(
         }
         module_static_calls::realize(ir, module_value_classes, &callable_under, &under);
     }
-    function_references::realize(ir, &under, &callable_under, &renamed_functions);
+    function_references::realize(
+        ir,
+        &orig_params,
+        &under,
+        &callable_under,
+        &renamed_functions,
+    );
     synth_members::record_renamed_functions(ir, &realized_members, &renamed_functions);
     let interface_entries = interface_entries::materialize(
         ir,
