@@ -457,6 +457,50 @@ impl FileLowering<'_> {
     }
 }
 
+/// The slots a class publishes by declaration identity, planned with its table: what a unit
+/// lowered before the declaring object exists calls a member of the class through.
+pub(in crate::codegen) fn planned_class_slots(
+    model: &ClassModel,
+    class: ClassId,
+    signatures: &krusty::backend::DependencyExportSignatures,
+    callables: &krusty::backend::CheckedBackendCallables,
+) -> Result<PublishedClassSlots, &'static str> {
+    let mut declaration_slots = krusty::fx_hash::HashMap::default();
+    for (key, &slot) in &model.layout(class).slots {
+        let bytes = match key {
+            SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => None,
+            SlotKey::Function(function) => signatures.member_slot_identity(*function),
+            SlotKey::Getter(property) | SlotKey::Setter(property) => {
+                let setter = matches!(key, SlotKey::Setter(_));
+                let declaration = match property {
+                    ResolvedPropertyOverrideTarget::Module(property) => {
+                        signatures.property_declaration(*property)
+                    }
+                    ResolvedPropertyOverrideTarget::External(getter) => {
+                        callables.declaration_identity(*getter)
+                    }
+                };
+                declaration.and_then(|declaration| property_member_identity(declaration, setter))
+            }
+        };
+        if let Some(bytes) = bytes {
+            match declaration_slots.insert(bytes, slot) {
+                Some(previous) if previous != slot => {
+                    return Err("one Native class declaration occupies conflicting published slots")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let table = &model.laid_out_tables[class as usize];
+    Ok(PublishedClassSlots {
+        count: table.slots,
+        declarations: declaration_slots,
+        function_invokes: table.function_invokes.clone(),
+    })
+}
+
 impl FileLowering<'_> {
     /// Create the Ty-free physical export record for one exact source classifier. The
     /// declaration identities and constructor ordinals are captured while this file's frozen
@@ -476,41 +520,11 @@ impl FileLowering<'_> {
             ObjectFunction::Linked { .. } => Some(function.clone()),
             ObjectFunction::Local(_) => None,
         };
-        let mut declaration_slots = krusty::fx_hash::HashMap::default();
-        for (key, &slot) in &self.model.layout(class).slots {
-            let bytes = match key {
-                SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => {
-                    None
-                }
-                SlotKey::Function(function) => {
-                    self.dependency_signatures.member_slot_identity(*function)
-                }
-                SlotKey::Getter(property) | SlotKey::Setter(property) => {
-                    let setter = matches!(key, SlotKey::Setter(_));
-                    let declaration = match property {
-                        ResolvedPropertyOverrideTarget::Module(property) => {
-                            self.dependency_signatures.property_declaration(*property)
-                        }
-                        ResolvedPropertyOverrideTarget::External(getter) => {
-                            self.callables.declaration_identity(*getter)
-                        }
-                    };
-                    declaration
-                        .and_then(|declaration| property_member_identity(declaration, setter))
-                }
-            };
-            if let Some(bytes) = bytes {
-                match declaration_slots.insert(bytes, slot) {
-                    Some(previous) if previous != slot => {
-                        return Err(
-                            "one Native class declaration occupies conflicting published slots"
-                                .into(),
-                        )
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let slots = self
+            .class_slots
+            .get(&class)
+            .ok_or("an extended class without its planned slots")?
+            .clone();
 
         let mut interfaces = Vec::with_capacity(record.table.interfaces.len());
         for interface in &record.table.interfaces {
@@ -679,11 +693,7 @@ impl FileLowering<'_> {
                 descriptor: record.descriptor.clone(),
                 fields_end: record.fields_end,
                 reference_offsets: record.reference_offsets.clone(),
-                slots: PublishedClassSlots {
-                    count: record.table.slots,
-                    declarations: declaration_slots,
-                    function_invokes: record.table.function_invokes.clone(),
-                },
+                slots,
                 interfaces,
                 interface_entries,
                 vtable,

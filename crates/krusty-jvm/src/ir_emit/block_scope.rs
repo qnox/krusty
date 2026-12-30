@@ -4,6 +4,7 @@ use krusty::fx_hash::{HashMap, HashSet};
 
 mod copied_frame_results;
 mod inline_coercion;
+mod spliced_lambda_frame_close;
 mod spliced_lambda_return;
 
 pub(super) use inline_coercion::{InlineCoercionState, InlineResultCoercionOwner};
@@ -676,12 +677,23 @@ impl Emitter<'_> {
         }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+        // kotlinc writes the call's line again before the cast of an inlined call's result.
+        let restored_line = (self.declared_block == Some(block))
+            .then_some(arg)
+            .filter(|arg| self.ir.inline_call_sites.contains(arg))
+            .and_then(|arg| self.ir.source_line(arg))
+            .map(|line| self.mapped_expression_line(arg, line));
+        (code.stack_height() - before == 1)
+            .then_some(PendingResultCast::Call(target, restored_line))
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
         match cast {
-            PendingResultCast::Call(target) => {
+            PendingResultCast::Call(target, restored_line) => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
             }
             PendingResultCast::Suspension(result) => {
@@ -929,7 +941,7 @@ impl Emitter<'_> {
 
     /// The expression a value inline-return frame stores as its result: the frame declares the
     /// result slot, then loops over `{ result = body; break }`.
-    fn stored_frame_result(&self, stmts: &[u32]) -> Option<(u32, u32)> {
+    pub(super) fn stored_frame_result(&self, stmts: &[u32]) -> Option<(u32, u32)> {
         let [declaration, frame_loop, ..] = stmts else {
             return None;
         };
@@ -990,40 +1002,6 @@ impl Emitter<'_> {
                 )
             )
         })
-    }
-
-    /// Mark a spliced lambda's `}`. A same-file copy keeps the raw line unless a containing frame
-    /// maps it. A class regenerated from the inline declaration files the caller as its second
-    /// source, so the brace maps with the body; a raw caller line would keep a `nop` the sweep
-    /// drops when the brace and the body share a mapped line.
-    fn mark_spliced_lambda_brace(&mut self, block: u32, line: u32, code: &mut CodeBuilder) {
-        if self.regenerated_inline_template().is_some()
-            || self
-                .ir
-                .inline_copy_provenance(block)
-                .is_some_and(|frames| frames.len() > 1)
-        {
-            // The brace is the caller's lambda literal's: it maps as the lambda's body does, under
-            // the caller, not under the declaration whose body the frame sits in.
-            let lambda_body = match self.ir.expr(block) {
-                IrExpr::Block {
-                    value: Some(body), ..
-                } => *body,
-                _ => block,
-            };
-            self.mark_expression_line(lambda_body, line, code);
-        } else {
-            code.mark_line(line);
-        }
-    }
-
-    /// The spliced lambda's closing brace, while its locals are still open.
-    fn emit_spliced_lambda_brace(&mut self, block: u32, code: &mut CodeBuilder) {
-        let Some(line) = self.ir.end_line(block).filter(|line| *line != 0) else {
-            return;
-        };
-        self.mark_spliced_lambda_brace(block, line, code);
-        code.nop();
     }
 
     /// Put the inline call's line on the instruction that follows, without a `nop`. The result
@@ -1485,6 +1463,36 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
+    /// Whether the variable `declaration` is bound straight from a local's read.
+    fn binds_local_read(&self, declaration: u32) -> bool {
+        matches!(
+            self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(init), .. } if self.plain_local_operand(*init)
+        )
+    }
+
+    /// Whether the variable `declaration` is bound straight from a read of an earlier variable of
+    /// `block` itself (the call's receiver operand): the read is the first instruction of its
+    /// store, where the call's line starts. A local read from outside the block keeps the lines
+    /// its own emission writes.
+    fn reads_variable_of_block(&self, block: u32, declaration: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        let IrExpr::Variable {
+            init: Some(init), ..
+        } = self.ir.expr(declaration)
+        else {
+            return false;
+        };
+        let IrExpr::GetValue(read) = self.ir.expr(*init) else {
+            return false;
+        };
+        stmts.iter().take_while(|&&statement| statement != declaration).any(|&statement| {
+            matches!(self.ir.expr(statement), IrExpr::Variable { index, .. } if index == read)
+        })
+    }
+
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
     /// the call's operands. kotlinc's `genValueAndPut` stores each straight into its parameter
     /// slot, with no line of its own, as a same-module call's operands are bound
@@ -1503,13 +1511,37 @@ impl Emitter<'_> {
         if index < opening.marker_index {
             if opening.binds_operands {
                 self.copied_operand_binding = Some(statement);
+            } else if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            ) && !code.is_dead()
+            {
+                // The lambda's parameter takes the call's operand ahead of the frame marker, and
+                // the call's line starts at that store, after the operand's own lines.
+                if let Some(line) = opening.line {
+                    if self.reads_variable_of_block(opening.block, statement) {
+                        self.mark_expression_line(opening.block, line, code);
+                        self.operand_lines.receiver_line_written = Some(statement);
+                    } else if !self.binds_local_read(statement) {
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
+                    }
+                }
+            } else if self.ir.debug_local_provenance(statement).is_none()
+                && self.ir.call_operand_bindings.contains(&statement)
+                && !self.binds_local_read(statement)
+            {
+                // The call's receiver is evaluated first and stored into its parameter slot with
+                // no line of its own.
+                self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
                 // A value class local is stored into the receiver through the box coercion the
                 // inliner erases, so the line starts at that store.
                 if let Some(line) = opening.line {
                     if self.receiver_stores_value_class_local(statement) {
-                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
                     } else {
                         self.mark_expression_line(opening.block, line, code);
                     }
@@ -1753,95 +1785,6 @@ impl Emitter<'_> {
             }
         }
         false
-    }
-
-    /// Close the frame of a lambda body spliced into an inline call.
-    ///
-    /// `brace` is the `{ effects; }` coercion to `Unit`: kotlinc marks the lambda literal's `}`
-    /// and emits a `nop` while the lambda locals are still open, then materializes `Unit`. A brace
-    /// on its own line starts a new entry; the local-end label on the following `Unit` keeps the
-    /// `nop`. A one-line brace shares the body's line and the `nop` goes.
-    ///
-    /// Otherwise the locals have already ended. The `nop` returns to the inline body's own line
-    /// at the invocation the lambda replaced. The local-end label sits on the `nop`, and the next
-    /// debug point (the inline-function frame's end, or the consumer) keeps it.
-    fn close_spliced_lambda_frame(&mut self, block: u32, brace: bool, code: &mut CodeBuilder) {
-        self.close_spliced_lambda_frame_with(block, brace, true, false, code);
-    }
-
-    /// [`Self::close_spliced_lambda_frame`], where `marks_line` is false when the coercion of the
-    /// frame's result already wrote the call's line back (see `restored_call_line`): the closing
-    /// mark would repeat that entry. `returned` when [`Self::return_from_spliced_lambda`] already
-    /// wrote the lambda's return.
-    fn close_spliced_lambda_frame_with(
-        &mut self,
-        block: u32,
-        brace: bool,
-        marks_line: bool,
-        returned: bool,
-        code: &mut CodeBuilder,
-    ) {
-        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
-            return;
-        };
-        let opens_frame = stmts.iter().any(|&statement| {
-            matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
-            )
-        });
-        if !opens_frame || code.is_dead() {
-            return;
-        }
-        if brace {
-            if let Some(line) = self.ir.end_line(block).filter(|line| *line != 0) {
-                // The brace belongs to the lambda supplied by the inner frame's caller. It is a
-                // raw source line there, but maps through the containing frame when that caller is
-                // itself copied into another inline call.
-                self.mark_spliced_lambda_brace(block, line, code);
-            } else if let Some(line) = self.ir.source_line(block) {
-                code.forget_line();
-                self.mark_expression_line(block, line, code);
-            }
-            // The closing brace is an instruction of its own on the lambda's last line.
-            code.nop();
-        } else {
-            // kotlinc's inliner replaces the lambda's return with `nop; goto end`
-            // (`MethodInliner.processReturns`), where the line in effect resumes. The jump ends the
-            // coroutine transformer's search for the line after a suspension in the body
-            // (`nextDefinitelyHitLineNumber`); the optimizer then removes both.
-            if !returned {
-                code.nop();
-                jump_to_next(code);
-            }
-            self.mark_frame_resumption_line(block, marks_line, code);
-            if self.binds_inlined_suspend_lambda(stmts) {
-                self.mark_after_inlined_suspend_lambda(block, code);
-            }
-            // An external declaration whose body is this call returns its result right away: the
-            // inliner replaces that return the same way, keeping the `nop` on the resumed line.
-            if self.ir.external_inline_expansions.contains(&block)
-                && !self.ir.external_frame_closes.contains_key(&block)
-            {
-                code.nop();
-                jump_to_next(code);
-            }
-            // A `nop` stays on the resumed line of a method the transformer does not take: after
-            // a `Unit` lambda kotlinc's `getstatic Unit.INSTANCE; pop` leaves one where its
-            // pop-backward step removes the pair, and this frame never materializes that result.
-            if !self.transformer_owns_method() {
-                code.nop();
-            }
-        }
-    }
-
-    /// The spliced body ran under its own lines: kotlinc resets the line in effect after an
-    /// inlined body, so the frame's closing mark is written even when it names that line.
-    fn mark_frame_resumption_line(&mut self, block: u32, marks_line: bool, code: &mut CodeBuilder) {
-        if let Some(line) = self.ir.source_line(block).filter(|_| marks_line) {
-            code.forget_line();
-            self.mark_expression_line(block, line, code);
-        }
     }
 
     /// Emit one IR block while leaving its lexical slot scope open. The ordinary `Block` arm closes
@@ -2272,7 +2215,7 @@ impl Emitter<'_> {
                 code,
             );
             if pending.marks_after_inlined_call {
-                code.line_after_inline(self.inside_condition);
+                self.line_after_inlined_body(pending.block, code);
             }
         }
         true
@@ -2913,7 +2856,7 @@ fn jump_to_next(code: &mut CodeBuilder) {
 /// The narrowing of a block's trailing call result that waits for the block's locals to end.
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
-    Call(Ty),
+    Call(Ty, Option<u32>),
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }

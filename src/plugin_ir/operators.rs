@@ -13,7 +13,7 @@ use crate::fir::{
 };
 use crate::types::{EqualityMode, Ty};
 
-use super::function::{plugin_span, BodyEncoder};
+use super::function::{arguments_reordered, plugin_span, BodyEncoder};
 use super::Refusal;
 
 impl BodyEncoder<'_, '_> {
@@ -24,6 +24,15 @@ impl BodyEncoder<'_, '_> {
         result_ty: Ty,
         span: Span,
     ) -> Result<ExpressionIr, Refusal> {
+        if operation == FirUnaryOperation::BooleanNot && self.calls.is_negated_membership(span) {
+            if let Some(FirExprKind::ContainmentCall {
+                call,
+                negated: false,
+            }) = self.observed.body.expr(operand).map(|expr| &expr.kind)
+            {
+                return self.containment(call, true, span);
+            }
+        }
         let fn_name = match operation {
             FirUnaryOperation::BooleanNot => "not",
             FirUnaryOperation::Negate => "unaryMinus",
@@ -79,6 +88,38 @@ impl BodyEncoder<'_, '_> {
         })
     }
 
+    /// `x in c` is `c.contains(x)`, and `x !in c` is `not` over that call.
+    pub(super) fn containment(
+        &mut self,
+        call: &FirCall,
+        negated: bool,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        if arguments_reordered(&call.arguments) {
+            return Err(self.refuse(span, "an `in` check whose operands are reordered"));
+        }
+        let ir_span = plugin_span(self.offsets, self.calls.expanded_span(span));
+        let origin = if negated {
+            CallOrigin::NotIn
+        } else {
+            CallOrigin::In
+        };
+        let mut contains = self.call(call, Ty::Boolean, span)?;
+        contains.origin = origin;
+        let contains = ExpressionIr {
+            span: ir_span,
+            kind: ExpressionKind::Call(Box::new(contains)),
+        };
+        Ok(if negated {
+            ExpressionIr {
+                span: ir_span,
+                kind: ExpressionKind::Call(Box::new(boolean_not_call(contains, origin))),
+            }
+        } else {
+            contains
+        })
+    }
+
     pub(super) fn equality_operator(
         &mut self,
         operation: FirBinaryOperation,
@@ -92,16 +133,45 @@ impl BodyEncoder<'_, '_> {
             FirBinaryOperation::NotEqual => (CallOrigin::Excleq, true),
             other => return Err(self.refuse(span, format!("the equality operation {other:?}"))),
         };
+        let operand = |expr: FirExprId| -> Result<Ty, Refusal> {
+            self.observed
+                .body
+                .expr(expr)
+                .map(|node| node.ty.get())
+                .ok_or_else(|| self.refuse(span, "missing equality operand"))
+        };
+        let operands = (operand(lhs)?, operand(rhs)?);
+        let lhs_ir = self.expression(lhs)?;
+        let rhs_ir = self.expression(rhs)?;
+        let ir_span = plugin_span(self.offsets, self.calls.expanded_span(span));
+        let eq_call =
+            self.equality_call(mode, operands, origin, (lhs_ir, rhs_ir), ir_span, span)?;
+        Ok(if wrap_not {
+            ExpressionIr {
+                span: ir_span,
+                kind: ExpressionKind::Call(Box::new(boolean_not_call(eq_call, origin))),
+            }
+        } else {
+            eq_call
+        })
+    }
+
+    /// The `EQEQ` or `ieee754equals` intrinsic call comparing `operands` of the types `types`.
+    pub(super) fn equality_call(
+        &mut self,
+        mode: EqualityMode,
+        types: (Ty, Ty),
+        origin: CallOrigin,
+        operands: (ExpressionIr, ExpressionIr),
+        ir_span: krusty_plugin_api::ir::Span,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
         let (fn_name, value_parameters) = match mode {
             EqualityMode::Ieee754 => {
-                let operand_scalar = |expr: FirExprId| -> Result<Ty, Refusal> {
+                let scalar = |ty: Ty| -> Result<Ty, Refusal> {
                     let ty = self
-                        .observed
-                        .body
-                        .expr(expr)
-                        .and_then(|node| {
-                            self.actualized_scalar_ty(node.ty.get()).scalar_value_repr()
-                        })
+                        .actualized_scalar_ty(ty)
+                        .scalar_value_repr()
                         .ok_or_else(|| self.refuse(span, "missing floating equality operand"))?;
                     if !matches!(ty, Ty::Float | Ty::Double) {
                         return Err(self.refuse(
@@ -111,8 +181,8 @@ impl BodyEncoder<'_, '_> {
                     }
                     Ok(ty)
                 };
-                let lhs_scalar = operand_scalar(lhs)?;
-                let rhs_scalar = operand_scalar(rhs)?;
+                let lhs_scalar = scalar(types.0)?;
+                let rhs_scalar = scalar(types.1)?;
                 if lhs_scalar != rhs_scalar {
                     return Err(
                         self.refuse(span, "IEEE-754 equality between differing operand types")
@@ -126,10 +196,7 @@ impl BodyEncoder<'_, '_> {
                 ("EQEQ", vec![any_nullable_type(), any_nullable_type()])
             }
         };
-        let lhs_ir = self.expression(lhs)?;
-        let rhs_ir = self.expression(rhs)?;
-        let ir_span = plugin_span(self.offsets, self.calls.expanded_span(span));
-        let eq_call = ExpressionIr {
+        Ok(ExpressionIr {
             span: ir_span,
             kind: ExpressionKind::Call(Box::new(CallIr {
                 callee: Callee::External(Box::new(CallableIdentity {
@@ -146,16 +213,8 @@ impl BodyEncoder<'_, '_> {
                 origin,
                 ty: bool_type(),
                 type_arguments: Vec::new(),
-                arguments: vec![Some(lhs_ir), Some(rhs_ir)],
+                arguments: vec![Some(operands.0), Some(operands.1)],
             })),
-        };
-        Ok(if wrap_not {
-            ExpressionIr {
-                span: ir_span,
-                kind: ExpressionKind::Call(Box::new(boolean_not_call(eq_call, origin))),
-            }
-        } else {
-            eq_call
         })
     }
 
@@ -236,51 +295,12 @@ impl BodyEncoder<'_, '_> {
             FirBinaryOperation::BooleanAnd => {
                 let lhs_ir = self.expression(lhs)?;
                 let rhs_ir = self.expression(rhs)?;
-                let rhs_span = rhs_ir.span;
-                Ok(ExpressionIr {
-                    span: ir_span,
-                    kind: ExpressionKind::When(Box::new(WhenIr {
-                        ty: bool_type(),
-                        origin: WhenOrigin::AndAnd,
-                        branches: vec![
-                            BranchIr {
-                                span: ir_span,
-                                condition: lhs_ir,
-                                result: rhs_ir,
-                            },
-                            BranchIr {
-                                span: rhs_span,
-                                condition: bool_const(rhs_span, true),
-                                result: bool_const(rhs_span, false),
-                            },
-                        ],
-                    })),
-                })
+                Ok(and_when(ir_span, lhs_ir, rhs_ir))
             }
             FirBinaryOperation::BooleanOr => {
                 let lhs_ir = self.expression(lhs)?;
                 let rhs_ir = self.expression(rhs)?;
-                let lhs_span = lhs_ir.span;
-                let rhs_span = rhs_ir.span;
-                Ok(ExpressionIr {
-                    span: ir_span,
-                    kind: ExpressionKind::When(Box::new(WhenIr {
-                        ty: bool_type(),
-                        origin: WhenOrigin::OrOr,
-                        branches: vec![
-                            BranchIr {
-                                span: lhs_span,
-                                condition: lhs_ir,
-                                result: bool_const(lhs_span, true),
-                            },
-                            BranchIr {
-                                span: rhs_span,
-                                condition: bool_const(rhs_span, true),
-                                result: rhs_ir,
-                            },
-                        ],
-                    })),
-                })
+                Ok(or_when(ir_span, lhs_ir, rhs_ir))
             }
             FirBinaryOperation::Add
             | FirBinaryOperation::Subtract
@@ -689,5 +709,67 @@ pub(super) fn bool_const(span: krusty_plugin_api::ir::Span, value: bool) -> Expr
     ExpressionIr {
         span,
         kind: ExpressionKind::Constant(Constant::Boolean(value)),
+    }
+}
+
+/// `lhs && rhs` as kotlinc's IR writes it.
+pub(super) fn and_when(
+    span: krusty_plugin_api::ir::Span,
+    lhs: ExpressionIr,
+    rhs: ExpressionIr,
+) -> ExpressionIr {
+    let rhs_span = rhs.span;
+    // A guard's `&&` is at the condition it guards, and its first branch reaches the guard.
+    let reaches = krusty_plugin_api::ir::Span {
+        start: span.start,
+        end: span.end.max(rhs_span.end),
+    };
+    ExpressionIr {
+        span,
+        kind: ExpressionKind::When(Box::new(WhenIr {
+            ty: bool_type(),
+            origin: WhenOrigin::AndAnd,
+            branches: vec![
+                BranchIr {
+                    span: reaches,
+                    condition: lhs,
+                    result: rhs,
+                },
+                BranchIr {
+                    span: rhs_span,
+                    condition: bool_const(rhs_span, true),
+                    result: bool_const(rhs_span, false),
+                },
+            ],
+        })),
+    }
+}
+
+/// `lhs || rhs` as kotlinc's IR writes it.
+pub(super) fn or_when(
+    span: krusty_plugin_api::ir::Span,
+    lhs: ExpressionIr,
+    rhs: ExpressionIr,
+) -> ExpressionIr {
+    let lhs_span = lhs.span;
+    let rhs_span = rhs.span;
+    ExpressionIr {
+        span,
+        kind: ExpressionKind::When(Box::new(WhenIr {
+            ty: bool_type(),
+            origin: WhenOrigin::OrOr,
+            branches: vec![
+                BranchIr {
+                    span: lhs_span,
+                    condition: lhs,
+                    result: bool_const(lhs_span, true),
+                },
+                BranchIr {
+                    span: rhs_span,
+                    condition: bool_const(rhs_span, true),
+                    result: rhs,
+                },
+            ],
+        })),
     }
 }
