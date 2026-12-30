@@ -52,6 +52,8 @@ impl BodyLowering<'_> {
         if ty.is_nullable() || ty.kotlin_class_internal() != Some(wk::kclass()) {
             return Err(mismatch("a class literal is not typed as a `KClass`"));
         }
+        let classifier =
+            classifier.map(crate::libraries::function_classifiers::class_literal_classifier);
         let literal = self.ir.add_expr(IrExpr::KClassLiteral {
             classifier,
             value,
