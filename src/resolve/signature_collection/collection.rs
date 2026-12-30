@@ -4197,7 +4197,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     table.class_names = class_names;
     if let Some(headers) = compact_headers {
         break_supertype_cycles(&mut table, diags, |internal, signature, components| {
-            compact_cycle_span(internal, signature, headers, components)
+            compact_cycle_span(internal, signature, headers, files, components)
         });
     } else {
         break_supertype_cycles(&mut table, diags, |internal, signature, components| {

@@ -152,9 +152,7 @@ impl Parser<'_> {
                 let written_start = sup_span.lo;
                 let sup_span = if groups > 0 {
                     let name = self.tok().span;
-                    if let Some(annotations) = self.file.type_annotations.remove(&written_start) {
-                        self.file.type_annotations.insert(name.lo, annotations);
-                    }
+                    self.move_leading_type_annotations(written_start, name.lo);
                     name
                 } else {
                     sup_span

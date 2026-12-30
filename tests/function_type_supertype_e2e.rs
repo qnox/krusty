@@ -403,3 +403,25 @@ fn grouping_parentheses_around_a_supertype() {
         "grouped-supertypes",
     );
 }
+
+#[test]
+fn a_parenthesized_supertype_is_reported_at_its_parenthesis() {
+    const SOURCE: &str = "class B\n\
+        class Final : (B)()\n\
+        class Cycle : (Cycle)\n\
+        class Nested : ((B))()\n";
+    let result = common::compiler_diagnostics(&[("Grouped.kt", SOURCE)], &[common::stdlib_jar()]);
+    assert_eq!(
+        (
+            result.krusty_code,
+            common::rendered_error_blocks(&result.krusty_stderr, true)
+        ),
+        (
+            result.reference_code,
+            common::rendered_error_blocks(&result.reference_stderr, true)
+        ),
+        "krusty:\n{}\n\nkotlinc:\n{}",
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+}

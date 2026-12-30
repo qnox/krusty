@@ -202,6 +202,13 @@ pub(in crate::resolve) fn supertype_components(
     (component_of, cyclic)
 }
 
+/// The reported range of a supertype entry, which starts at any parentheses written around it.
+fn written_supertype_span(files: &[File], sig: &ClassSig, anchor: Span) -> Span {
+    files
+        .get(sig.source_file as usize)
+        .map_or(anchor, |file| file.written_type_span(anchor))
+}
+
 /// Where to report a cyclic hierarchy.
 ///
 /// kotlinc names the supertype itself (`open class B : C()` → the column of `C`). Both called base
@@ -211,6 +218,7 @@ pub(in crate::resolve) fn compact_cycle_span(
     internal: TypeName,
     sig: &ClassSig,
     headers: &crate::fir::StreamedHeaderModule,
+    files: &[File],
     component_of: &HashMap<TypeName, usize>,
 ) -> Span {
     let component = component_of.get(&internal).copied();
@@ -228,18 +236,18 @@ pub(in crate::resolve) fn compact_cycle_span(
     else {
         return Span::new(0, 0);
     };
-    if sig.super_internal.is_some_and(same_component) {
-        return base
-            .and_then(|base| headers.syntax.ty(base))
-            .map(|ty| ty.span)
-            .unwrap_or_else(|| Span::new(0, 0));
-    }
-    sig.interfaces
-        .iter_ids()
-        .position(same_component)
-        .and_then(|index| headers.syntax.type_operands(supertypes).get(index))
-        .and_then(|supertype| headers.syntax.ty(*supertype))
-        .map(|ty| ty.span)
+    let entry = if sig.super_internal.is_some_and(same_component) {
+        base
+    } else {
+        sig.interfaces
+            .iter_ids()
+            .position(same_component)
+            .and_then(|index| headers.syntax.type_operands(supertypes).get(index))
+            .copied()
+    };
+    entry
+        .and_then(|entry| headers.syntax.ty(entry))
+        .map(|ty| written_supertype_span(files, sig, ty.span))
         .unwrap_or_else(|| Span::new(0, 0))
 }
 
@@ -269,6 +277,7 @@ pub(in crate::resolve) fn legacy_cycle_span(
                 _ => None,
             }
         })
+        .map(|anchor| written_supertype_span(files, sig, anchor))
         .unwrap_or_else(|| Span::new(0, 0))
 }
 
