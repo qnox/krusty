@@ -1,6 +1,11 @@
+// TARGET_BACKEND: JVM
 // WITH_STDLIB
 
 fun note(s: String) {}
+
+fun use(s: String) {}
+
+fun nextInt(): Int = 1
 
 fun dropped(x: Int): String =
     when (x) {
@@ -55,8 +60,28 @@ fun readsALocalOnAnotherLine(flag: Boolean): String {
     ).joinToString()
 }
 
+fun n1(flag: Boolean): Int {
+    val x = if (flag) { nextInt()
+        java.lang.String.valueOf(1) } else "b"
+    println("m")
+    use(x)
+    note(
+        x)
+    return x.length
+}
+
+fun n3(l: List<Int>): String {
+    val x = run { val sb = StringBuilder()
+        sb.append("a")
+        java.lang.String.valueOf(sb) }
+    use(x)
+    return x
+}
+
 fun box(): String {
     if (readsALocalOnAnotherLine(true) != "a, 1") return "local"
+    if (n1(true) != 1 || n1(false) != 1) return "n1"
+    if (n3(emptyList()) != "a") return "n3"
 
     if (dropped(2) != "p") return "dropped"
     if (droppedInLoop(2) != "012") return "loop"

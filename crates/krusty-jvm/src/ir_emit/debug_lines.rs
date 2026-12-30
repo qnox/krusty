@@ -58,6 +58,8 @@ pub(super) struct OperandLines {
     /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
     pub(super) property_read_realizations:
         krusty::fx_hash::HashMap<ExprId, super::null_assertions::PropertyReadRealization>,
+    /// The lines of the values dropped while each local's initializer was evaluated.
+    pub(super) discarded_values: super::discarded_value_lines::DiscardedValueLines,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {

@@ -52,7 +52,8 @@ impl Emitter<'_> {
     /// Pop the `words` a discarded statement pushed, and remember the line it was dropped on.
     fn drop_pushed_value(&mut self, statement: u32, words: i32, code: &mut CodeBuilder) {
         if words > 0 {
-            self.discarded_values
+            self.operand_lines
+                .discarded_values
                 .dropped(self.ir.source_line(statement));
         }
         match words {
@@ -445,7 +446,8 @@ impl Emitter<'_> {
             self.value_ty(expression)
         };
         if slot_words(discarded_ty) > 0 {
-            self.discarded_values
+            self.operand_lines
+                .discarded_values
                 .dropped(self.ir.source_line(expression));
         }
         discard(discarded_ty, code);

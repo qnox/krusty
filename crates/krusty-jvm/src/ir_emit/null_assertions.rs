@@ -38,14 +38,16 @@ impl Emitter<'_> {
         let krusty::ir::IrExpr::GetValue(local) = self.ir.expr(operand) else {
             return false;
         };
-        let Some(line) = self.discarded_values.of_local(*local) else {
+        let Some(line) = self.operand_lines.discarded_values.take_for_check(*local) else {
             return false;
         };
         let Some(&(slot, jt)) = self.slots.get(local) else {
             return false;
         };
         code.mark_line(line);
-        self.discarded_values.checked_at_a_line(*local);
+        self.operand_lines
+            .discarded_values
+            .checked_at_a_line(*local);
         self.load_constructor_value(*local, jt, slot, code);
         true
     }

@@ -4101,8 +4101,6 @@ struct Emitter<'a> {
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
     guard_receiver_declaration: Option<(ExprId, ExprId)>,
-    /// The lines of the values dropped while each local's initializer was evaluated.
-    discarded_values: discarded_value_lines::DiscardedValueLines,
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
@@ -4259,7 +4257,6 @@ impl<'a> Emitter<'a> {
             inside_folded_elvis_safe_call: false,
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
-            discarded_values: Default::default(),
             receivers_reserved_ahead: Default::default(),
             receivers_ahead_evaluating: 0,
             copied_operand_binding: None,
@@ -4579,11 +4576,7 @@ impl<'a> Emitter<'a> {
                 ty,
                 init,
                 named,
-            } => {
-                let before = self.discarded_values.enter_initializer();
-                self.emit_local_variable(e, index, ty, init, named, code);
-                self.discarded_values.leave_initializer(index, before);
-            }
+            } => self.emit_local_variable(e, index, ty, init, named, code),
             IrExpr::InlineFrameMarker => self.emit_inline_frame_marker(e, code),
             IrExpr::SetValue { var, value } => {
                 let Some(&(_, jt)) = self.slots.get(&var) else {

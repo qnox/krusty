@@ -38,22 +38,25 @@ impl DiscardedValueLines {
     }
 
     /// The initializer of `local` is evaluated. Its dropped values stay visible to the initializer
-    /// of an enclosing local, as an `if` block's statements stay visible to its block.
-    pub(super) fn leave_initializer(&mut self, local: u32, before: Option<u32>) {
-        match self.last {
+    /// of an enclosing local, as an `if` block's statements stay visible to its block. Only an
+    /// unnamed temporary's check can take that line; a source declaration never carries it.
+    pub(super) fn leave_initializer(&mut self, local: u32, named: bool, before: Option<u32>) {
+        match (!named).then_some(self.last).flatten() {
             Some(line) => {
                 self.by_local.insert(local, line);
             }
             None => {
                 self.by_local.remove(&local);
+                self.checked.remove(&local);
             }
         }
         self.last = self.last.or(before);
     }
 
-    /// The line of the last value dropped while `local`'s initializer was evaluated.
-    pub(super) fn of_local(&self, local: u32) -> Option<u32> {
-        self.by_local.get(&local).copied()
+    /// Take the line of the last value dropped while `local`'s initializer was evaluated,
+    /// consuming it so only the temporary's unnamed check emits that line.
+    pub(super) fn take_for_check(&mut self, local: u32) -> Option<u32> {
+        self.by_local.remove(&local)
     }
 }
 
@@ -63,8 +66,9 @@ impl DiscardedValueLines {
         self.checked.insert(local);
     }
 
-    /// Whether the read of `local` follows a check that marked its own line.
-    pub(super) fn is_read_under_check(&self, local: u32) -> bool {
-        self.checked.contains(&local)
+    /// Whether the read of `local` directly follows a check that marked its own line, consuming
+    /// the mark so only that one read skips its line.
+    pub(super) fn take_read_under_check(&mut self, local: u32) -> bool {
+        self.checked.remove(&local)
     }
 }
