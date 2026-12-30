@@ -731,10 +731,17 @@ fn unimplemented_abstract_members_in_source(
                     .any(|local| {
                         !local.is_abstract
                             && (!writable || local.is_var)
+                            && local.type_params.len() == key.formal_count
                             && key.receiver.is_some_and(|receiver| {
                                 crate::symbol_resolver::override_parameter_types_match(
                                     source,
-                                    &[local.receiver],
+                                    &[crate::types::ty_canonicalize_params(
+                                        neutral_formal_occurrences(
+                                            local.receiver,
+                                            &local.type_params,
+                                        ),
+                                        &local.type_params,
+                                    )],
                                     &[],
                                     &[receiver],
                                     &[],
