@@ -14,6 +14,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 source "$script_dir/test-gate-defaults.sh"
 source "$script_dir/test-deadline.sh"
+source "$script_dir/phase-timing.sh"
+source "$script_dir/quiet-test-binary.sh"
+phase_log_prefix=diagnostics-conformance
 
 bin="$1"
 v="$2"
@@ -52,7 +55,7 @@ done
 status=0
 for test in "${tests[@]}"; do
   set +e
-  run_with_deadline "$KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS" \
+  run_focused_test_binary "${test%%::*}" "$KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS" \
     "$bin" \
     --ignored \
     --exact "$test" \
