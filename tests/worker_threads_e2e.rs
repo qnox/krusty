@@ -385,22 +385,22 @@ fn failing_module_diagnostics() -> String {
     .has(krusty::kotlin_version::Quirk::ValueMismatchUsesOuterExpressionSpan)
     {
         "\
-Second.kt:3:22: error: initializer type mismatch: expected 'String', actual 'Int'.
-    val text: String = first()
-                     ^
 Fourth.kt:2:24: error: return type mismatch: expected 'String', actual 'Int'.
 fun fourth(): String = third()
                        ^^^^^^^
+Second.kt:3:22: error: initializer type mismatch: expected 'String', actual 'Int'.
+    val text: String = first()
+                     ^
 "
         .to_owned()
     } else {
         "\
-Second.kt:3:24: error: initializer type mismatch: expected 'String', actual 'Int'.
-    val text: String = first()
-                       ^^^^^
 Fourth.kt:2:24: error: return type mismatch: expected 'String', actual 'Int'.
 fun fourth(): String = third()
                        ^^^^^^^
+Second.kt:3:24: error: initializer type mismatch: expected 'String', actual 'Int'.
+    val text: String = first()
+                       ^^^^^
 "
         .to_owned()
     }
@@ -458,12 +458,12 @@ const FAILING_DEFAULTS_MODULE_DIAGNOSTICS: &str = "\
 First.kt:2:22: error: initializer type mismatch: expected 'Int', actual 'String'.
 fun first(count: Int = \"one\"): Int = count
                      ^
-Third.kt:2:31: error: initializer type mismatch: expected 'String', actual 'Int'.
-inline fun third(text: String = 3): String = text
-                              ^
 Fourth.kt:3:22: error: initializer type mismatch: expected 'String', actual 'Int'.
     val text: String = 4
                      ^
+Third.kt:2:31: error: initializer type mismatch: expected 'String', actual 'Int'.
+inline fun third(text: String = 3): String = text
+                              ^
 ";
 
 #[test]

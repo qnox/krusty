@@ -746,7 +746,7 @@ impl DiagSink {
             out.push_str(&diagnostic.message(names));
             out.push('\n');
         }
-        for d in &self.diags {
+        for d in in_source_path_order(&self.diags, files) {
             let (path, src) = files
                 .get(d.file as usize)
                 .copied()
@@ -761,6 +761,29 @@ impl DiagSink {
         }
         out
     }
+}
+
+/// The diagnostics as kotlinc lists them: by their file's path, one file's in the order they
+/// stand. The path is the absolute one with `.` and `..` folded, symlinks unresolved, compared as
+/// Java compares strings.
+fn in_source_path_order<'a>(
+    diagnostics: &'a [Diagnostic],
+    files: &[(&str, &str)],
+) -> Vec<&'a Diagnostic> {
+    let directory = std::env::current_dir().unwrap_or_default();
+    let paths = files
+        .iter()
+        .map(|(path, _)| {
+            let absolute = directory.join(path);
+            crate::source::folded_path(&absolute.to_string_lossy())
+                .to_string_lossy()
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut ordered = diagnostics.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|d| paths.get(d.file as usize).or_else(|| paths.first()));
+    ordered
 }
 
 fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> String {

@@ -153,27 +153,12 @@ fn a_symlinked_spelling_is_a_second_source_like_kotlinc() {
         (1, expected.as_str()),
         "kotlinc"
     );
-    // krusty reports the same two conflicts in its own rendering, one per spelling.
-    let krusty_conflict = |root: &Path| {
-        format!(
-            "{}:1:1: error: conflicting overloads:\nfun g(): Int\nfun g() = 1\n^^^^^^^\n",
-            root.join("G.kt")
-                .strip_prefix(&working)
-                .expect("the scratch directory is under the working directory")
-                .display()
-        )
-    };
-    let krusty_expected = format!(
-        "{}{}",
-        krusty_conflict(&src),
-        krusty_conflict(&dir.join("alias"))
-    );
     assert_eq!(
         (
             krusty.status.code(),
             String::from_utf8_lossy(&krusty.stderr).as_ref()
         ),
-        (Some(1), krusty_expected.as_str()),
+        (Some(1), expected.as_str()),
         "krusty"
     );
 }

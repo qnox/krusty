@@ -1,8 +1,31 @@
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 mod formatting;
 
 pub use formatting::{format_kotlin, FormattingOptions};
+
+/// The path a spelling names, as kotlinc reads it: `.` and `..` folded lexically, never through a
+/// symlink, and still relative when it was written relative.
+pub fn folded_path(file: &str) -> PathBuf {
+    let mut folded = PathBuf::new();
+    for component in Path::new(file).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match folded.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    folded.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => folded.push(Component::ParentDir),
+            },
+            other => folded.push(other),
+        }
+    }
+    if folded.as_os_str().is_empty() {
+        folded.push(Component::CurDir);
+    }
+    folded
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceKind {
