@@ -53,7 +53,7 @@ impl BodyLowering<'_> {
                 // `SharedVariablesLowering` does for a declaration without an initializer
                 // (`lateinit` included): its `element` keeps the field's default.
                 let init = if self.shared_local_type(*target).is_some() {
-                    Some(self.shared_cell_new(*ty, init))
+                    Some(self.shared_cell_new(*ty, init.filter(|_| !*deferred)))
                 } else if *lateinit && init.is_none() {
                     Some(self.ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null)))
                 } else {

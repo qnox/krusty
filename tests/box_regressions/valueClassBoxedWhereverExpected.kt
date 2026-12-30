@@ -61,6 +61,49 @@ fun writtenInLambda(wide: Boolean): Wide? {
     return held
 }
 
+fun cellOfPrimitive(first: Boolean): Id {
+    var id: Id
+    if (first) id = Id(7) else id = Id(8)
+    val read = { id }
+    return read()
+}
+
+fun cellOfReference(first: Boolean): Name {
+    var name: Name
+    if (first) name = Name("s") else name = Name("t")
+    val read = { name }
+    return read()
+}
+
+fun cellRendered(): String {
+    var wide: Wide
+    wide = Wide(3L)
+    val read = { "$wide" }
+    return read()
+}
+
+fun cellOfNullableReference(named: Boolean): Name? {
+    var name: Name?
+    if (named) name = Name("u") else name = null
+    val read = { name }
+    return read()
+}
+
+fun cellWrittenLater(): Long {
+    var wide: Wide
+    wide = Wide(4L)
+    val write = { wide = Wide(5L) }
+    write()
+    return wide.n
+}
+
+fun cellWithInitializer(): String {
+    var name: Name = Name("v")
+    name = Name("w")
+    val read = { "$name${name.text}" }
+    return read()
+}
+
 fun elements(id: Id?): Any =
     listOf(id ?: Id(1), if (id == null) Id(2) else Id(3), try { Id(4) } catch (e: Exception) { id })
 
@@ -130,6 +173,10 @@ fun box(): String {
         assignedEitherReference(true), assignedEitherReference(false),
         capturedNullable(true), capturedNullable(false),
         writtenInLambda(true), writtenInLambda(false),
+        cellOfPrimitive(true), cellOfPrimitive(false),
+        cellOfReference(true), cellOfReference(false),
+        cellRendered(), cellOfNullableReference(true), cellOfNullableReference(false),
+        cellWrittenLater(), cellWithInitializer(),
         elements(null), elements(Id(9)),
         letResult(0), letResult(1),
         mappedIf(0), mappedIf(1),
@@ -145,6 +192,8 @@ fun box(): String {
     val want = "Id(raw=1);Id(raw=2);null;null;" +
         "Id(raw=5);Id(raw=5);Id(raw=6);Name(text=q);null;Name(text=r);null;" +
         "Wide(n=1);null;Wide(n=2);null;" +
+        "Id(raw=7);Id(raw=8);Name(text=s);Name(text=t);Wide(n=3);Name(text=u);null;" +
+        "5;Name(text=w)w;" +
         "[Id(raw=1), Id(raw=2), Id(raw=4)];[Id(raw=9), Id(raw=3), Id(raw=4)];" +
         "Id(raw=1);Name(text=m);" +
         "[Id(raw=1)];[Name(text=m)];" +

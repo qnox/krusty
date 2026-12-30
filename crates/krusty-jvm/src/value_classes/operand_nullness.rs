@@ -20,6 +20,12 @@ impl super::ReprCtx<'_> {
         ) || self
             .types
             .declared_non_null(id, &self.exprs[id as usize], self.under)
+            // A captured local's cell holds what its checked type says.
+            || matches!(self.exprs[id as usize], IrExpr::RefGet { .. })
+                && self
+                    .physical
+                    .logical(id)
+                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Obj(..)))
     }
 }
 

@@ -613,7 +613,14 @@ pub(crate) fn lower_value_classes(
                 let mut reach = HashSet::default();
                 collect_reachable_scoped(&ir.exprs, root, &mut reach);
                 for id in reach {
-                    if let IrExpr::Variable { index, ty, .. } = &ir.exprs[id as usize] {
+                    if let IrExpr::Variable {
+                        index, ty, init, ..
+                    } = &ir.exprs[id as usize]
+                    {
+                        // A captured local's slot holds its cell, never a value of its type.
+                        if init.is_some_and(|init| ir.shared_cell_element(init).is_some()) {
+                            continue;
+                        }
                         let slot_ty =
                             inline_body_slots::erased_type_parameter_slot_ty(ir, id, *ty, &under);
                         m.insert(*index, slot_ty);
@@ -1314,6 +1321,7 @@ pub(crate) fn lower_value_classes(
         })
         .collect::<Vec<_>>();
     let mut erased_variable_defaults = Vec::new();
+    let mut carrier_cell_reads = Vec::new();
     // Generated serialization calls retain their boxed semantic parameter types, but the exact
     // selected constructor may still be private behind its marker accessor. Its recorded generated
     // declaration identity decides that ABI; no owner-wide parameter scan is involved.
@@ -1419,9 +1427,17 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
-            IrExpr::RefNew { elem, .. }
-            | IrExpr::RefGet { elem, .. }
-            | IrExpr::RefSet { elem, .. } => *elem = erase(elem, &under),
+            // A read of a cell that holds a value class's carrier is that class, unboxed. The erased
+            // element type no longer says so.
+            IrExpr::RefGet { elem, .. } => {
+                if let Repr::Unboxed(value_class) = repr_of_ty(elem, &under) {
+                    carrier_cell_reads.push((i as ExprId, value_class));
+                }
+                *elem = erase(elem, &under);
+            }
+            IrExpr::RefNew { elem, .. } | IrExpr::RefSet { elem, .. } => {
+                *elem = erase(elem, &under)
+            }
             IrExpr::Try { result, .. } => *result = erase(result, &under),
             _ => {}
         }
@@ -1574,6 +1590,7 @@ pub(crate) fn lower_value_classes(
     // argument as its carrier; collect those edges with the pre-erasure target types. `carrier_unboxes`
     // records sole-property reads and later `BoxOp::Unbox` results for the tail rewrites.
     let mut carrier_unboxes = CarrierUnboxes::default();
+    carrier_unboxes.extend(carrier_cell_reads);
     let mut value_member_constructor_ops: Vec<(ExprId, BoxOp)> = Vec::new();
     let declared = per_branch_boxing::declared_values(&ir.exprs);
     let override_statics = override_calls::OverrideStatics::plan(
