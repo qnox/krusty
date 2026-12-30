@@ -651,15 +651,15 @@ fn unimplemented_abstract_members_in_source(
                             declared,
                         )
                 })
-            }) || java_extension_accessors::property_implements_method(source, &families, function)
-                || implemented_under_another_spelling(
-                    source,
-                    libraries,
-                    &hierarchy_classifiers,
-                    root,
-                    function,
-                )
-            {
+            }) || java_extension_accessors::property_implements_method(
+                source, &families, function,
+            ) || implemented_under_another_spelling(
+                source,
+                libraries,
+                &hierarchy_classifiers,
+                root,
+                function,
+            ) {
                 continue;
             }
             // An override of a superclass's implementation takes its place in the family, so the
