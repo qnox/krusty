@@ -548,15 +548,7 @@ pub(super) fn lower_file(
     }
     if let Some(classes) = &classes {
         objects::define_class_functions(&context, classes, module, runtime)?;
-        Body::new(
-            &context,
-            module,
-            runtime,
-            &[],
-            krusty::fx_hash::HashMap::default(),
-            Ty::Unit,
-        )
-        .register_associated_objects()?;
+        associated_objects::register(&context, module, runtime)?;
         objects::define_module_property_functions(
             &context,
             classes,
@@ -1580,6 +1572,9 @@ impl<'a> Body<'a> {
         if let Some(result) = self.class_is_instance_expression(&node) {
             return result;
         }
+        if let Some(result) = self.associated_object_expression(&node) {
+            return result;
+        }
         if let Some(result) = self.library_member_expression(id, &node) {
             return result;
         }
@@ -2142,25 +2137,6 @@ impl<'a> Body<'a> {
                 && self.is_throwable_suppressed_setter(*target) =>
             {
                 self.throwable_suppressed_write(dispatch_receiver, &args, params, *ret)?;
-            }
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver: None,
-                args,
-            } if let Callee::External {
-                target,
-                ret,
-                defaults,
-                ..
-            } = &**call_callee
-                && defaults.is_empty()
-                && self
-                    .callables
-                    .callable(*target)
-                    .and_then(|fact| fact.declared_signature())
-                    .is_some_and(associated_objects::recognize) =>
-            {
-                self.associated_object_lookup(&args, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
