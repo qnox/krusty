@@ -57,31 +57,11 @@ impl Checker<'_> {
         else {
             return;
         };
-        let parents = written
-            .filter_map(|span| {
-                let key = (span.lo, span.hi);
-                let ty = self.resolved_type_tys.get(&key).copied()?;
-                (!ty.mentions_error()).then_some((span, ty))
-            })
-            .collect::<Vec<_>>();
-        let extension_supertypes_allowed = self
-            .session
-            .features()
-            .has("FunctionalTypeWithExtensionAsSupertype");
-        for (span, parent) in &parents {
-            if let crate::types::TyKind::Fun(function) = parent.non_null().kind() {
-                if (function.has_receiver || function.context_count > 0)
-                    && !extension_supertypes_allowed
-                {
-                    self.diags.error_named(
-                        *span,
-                        crate::diag::names::SUPERTYPE_IS_EXTENSION_OR_CONTEXT_FUNCTION_TYPE,
-                        "Extension or contextual function type is not allowed as a supertype.",
-                    );
-                }
-            }
-        }
-        let parents = parents.into_iter().map(|(_, ty)| ty);
+        let parents = written.filter_map(|span| {
+            let key = (span.lo, span.hi);
+            let ty = self.resolved_type_tys.get(&key).copied()?;
+            (!ty.mentions_error()).then_some(ty)
+        });
         // Expect declarations keep the common hierarchy. Platform diagnostics on every other
         // declaration see the leaf's actualized hierarchy, including classes written in common.
         let mixed = if let (Some(index), CheckerModuleSymbols::Streamed(lexical_module)) =
