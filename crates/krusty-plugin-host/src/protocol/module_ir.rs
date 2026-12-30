@@ -40,6 +40,9 @@ fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {
 fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
     put_span(payload, class.span);
     put_str(payload, &class.name);
+    // An `i32` of -1 is a top-level class.
+    put_u32(payload, class.outer.unwrap_or(u32::MAX));
+    payload.push(u8::from(class.companion));
     payload.push(match class.kind {
         ClassKind::Class => 0,
         ClassKind::Interface => 1,
@@ -385,6 +388,8 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
     Ok(ClassIr {
         span: read_span(payload)?,
         name: payload.string()?,
+        outer: u32::try_from(payload.i32()?).ok(),
+        companion: payload.byte()? != 0,
         kind: match payload.byte()? {
             0 => ClassKind::Class,
             1 => ClassKind::Interface,
@@ -910,6 +915,8 @@ mod tests {
             properties: vec![property],
             span: Span { start: 0, end: 20 },
             name: "Boxer".into(),
+            outer: None,
+            companion: false,
             kind: ClassKind::Class,
             visibility: Visibility::Internal,
             modality: Modality::Open,
@@ -973,6 +980,20 @@ mod tests {
                     ],
                 },
             }],
+        });
+        module.files[0].classes.push(ClassIr {
+            span: Span { start: 12, end: 19 },
+            name: "Companion".into(),
+            outer: Some(0),
+            companion: true,
+            kind: ClassKind::Object,
+            visibility: Visibility::Public,
+            modality: Modality::Final,
+            super_types: Vec::new(),
+            annotations: Vec::new(),
+            constructor: None,
+            functions: Vec::new(),
+            properties: Vec::new(),
         });
         let mut framed = Vec::new();
         put_module(&mut framed, &module);

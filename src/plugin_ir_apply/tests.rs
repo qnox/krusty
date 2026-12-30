@@ -352,6 +352,8 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         properties: Vec::new(),
         span: IrSpan::UNDEFINED,
         name: "Holder".into(),
+        outer: None,
+        companion: false,
         kind: ClassKind::Class,
         visibility: Visibility::Public,
         modality: Modality::Final,

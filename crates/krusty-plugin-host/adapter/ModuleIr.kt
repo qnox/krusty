@@ -58,6 +58,7 @@ import org.jetbrains.kotlin.ir.types.impl.IrStarProjectionImpl
 import org.jetbrains.kotlin.ir.types.impl.makeTypeProjection
 import org.jetbrains.kotlin.ir.util.NaiveSourceBasedFileEntryImpl
 import org.jetbrains.kotlin.ir.util.classId
+import org.jetbrains.kotlin.ir.util.classIdOrFail
 import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
@@ -163,7 +164,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             properties += fileProperties
             pending.file.declarations +=
-                (fileFunctions + fileProperties + fileClasses).sortedBy { it.startOffset }
+                (fileFunctions + fileProperties + fileClasses.filter { it.parent == pending.file })
+                    .sortedBy { it.startOffset }
         }
         for ((function, body) in builtBodies) {
             function.body = body.build(function)
@@ -466,14 +468,21 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         texts[file] = text
         val pendingFunctions = readList { readPendingFunction() }
         val pendingProperties = readList { readPendingProperty() }
-        val pendingClasses = readList { readPendingClass(file, packageName) }
+        val pendingClasses = mutableListOf<PendingClass>()
+        repeat(readInt()) { pendingClasses += readPendingClass(file, pendingClasses) }
         return PendingFile(file, pendingFunctions, pendingProperties, pendingClasses)
     }
 
-    private fun DataInputStream.readPendingClass(file: IrFile, packageName: String): PendingClass {
+    /** A class shell; [earlier] has the file's classes before it, its enclosing class among them. */
+    private fun DataInputStream.readPendingClass(
+        file: IrFile,
+        earlier: List<PendingClass>,
+    ): PendingClass {
         val start = readInt()
         val end = readInt()
         val name = readString()
+        val outer = readInt().takeIf { it >= 0 }?.let { earlier[it] }
+        val companion = readBoolean()
         val kind = readClassKind()
         val visibility = readVisibility()
         val modality = readModality()
@@ -501,11 +510,17 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             this.kind = kind
             this.visibility = visibility
             this.modality = modality
+            isCompanion = companion
             origin = IrDeclarationOrigin.DEFINED
         }
-        irClass.parent = file
+        if (outer == null) {
+            irClass.parent = file
+        } else {
+            irClass.parent = outer.irClass
+            outer.irClass.declarations += irClass
+        }
         irClass.createThisReceiverParameter()
-        classesById[ClassId(FqName(packageName), Name.identifier(name))] = irClass.symbol
+        classesById[irClass.classIdOrFail] = irClass.symbol
         return PendingClass(irClass, superTypes, annotations, constructor, pendingFunctions, pendingProperties)
     }
 

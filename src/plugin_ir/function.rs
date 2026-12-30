@@ -592,15 +592,16 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             }
         }
         if let FirExprKind::SingletonValue { classifier } = &expression.kind {
-            if matches!(
-                self.observed.source_map.origins().get(expression.origin),
-                Some(Origin::Synthetic {
-                    kind: SyntheticOriginKind::ImplicitReceiver,
-                    ..
-                })
-            ) {
+            if let Some(Origin::Synthetic {
+                cause,
+                kind: SyntheticOriginKind::ImplicitReceiver,
+            }) = self.observed.source_map.origins().get(expression.origin)
+            {
+                // kotlinc gives an implicit object the offsets of the access it receives, and a
+                // qualifier those it is written at, which the access sets.
+                let access = self.span(cause)?;
                 return Ok(ExpressionIr {
-                    span: krusty_plugin_api::ir::Span::UNDEFINED,
+                    span: plugin_span(self.offsets, self.calls.get(access).unwrap_or(access)),
                     kind: ExpressionKind::GetObject(class_name(*classifier)),
                 });
             }
@@ -650,9 +651,14 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 };
                 return self.call_expression(call, expression.ty.get(), span, written);
             }
-            FirExprKind::ConstructorCall(call) => ExpressionKind::Call(Box::new(
-                self.constructor_call(call, expression.ty.get(), span)?,
-            )),
+            FirExprKind::ConstructorCall(call) => {
+                let constructed = self.constructor_call(call, expression.ty.get(), span)?;
+                // Like a call through a receiver, a qualified construction starts at its name.
+                return Ok(ExpressionIr {
+                    span: plugin_span(self.offsets, self.calls.get(span).unwrap_or(span)),
+                    kind: ExpressionKind::Call(Box::new(constructed)),
+                });
+            }
             FirExprKind::PropertyRead {
                 target,
                 dispatch_receiver,
@@ -1203,11 +1209,14 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let (callee, layout) = self.resolve_call_callee(call, span)?;
         let mut arguments: Vec<Option<ExpressionIr>> = Vec::new();
         match (layout.dispatch, &call.dispatch_receiver) {
-            (true, Some(receiver)) => arguments.push(Some(self.converted(
-                receiver.value,
-                receiver.conversion,
-                span,
-            )?)),
+            (true, Some(receiver)) => {
+                let mut dispatch = self.converted(receiver.value, receiver.conversion, span)?;
+                // With an extension receiver, that one is what is written before the name.
+                if !layout.extension {
+                    self.place_qualifier(&mut dispatch, span);
+                }
+                arguments.push(Some(dispatch));
+            }
             (false, None) => {}
             _ => return Err(self.refuse(span, "a call's dispatch receiver")),
         }
@@ -1461,9 +1470,23 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         receiver: Option<&crate::fir::FirReceiver>,
         span: Span,
     ) -> Result<Option<ExpressionIr>, Refusal> {
-        receiver
+        let mut receiver = receiver
             .map(|receiver| self.converted(receiver.value, receiver.conversion, span))
-            .transpose()
+            .transpose()?;
+        if let Some(receiver) = &mut receiver {
+            self.place_qualifier(receiver, span);
+        }
+        Ok(receiver)
+    }
+
+    /// An object dispatching the access at `span` is at its written qualifier, if it has one.
+    fn place_qualifier(&self, dispatch: &mut ExpressionIr, span: Span) {
+        if !matches!(dispatch.kind, ExpressionKind::GetObject(_)) {
+            return;
+        }
+        if let Some(qualifier) = self.calls.receiver(span) {
+            dispatch.span = plugin_span(self.offsets, qualifier);
+        }
     }
 
     fn module_callee(

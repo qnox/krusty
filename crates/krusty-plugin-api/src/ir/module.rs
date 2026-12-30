@@ -70,11 +70,17 @@ pub enum Modality {
     Abstract,
 }
 
-/// A top-level class, object, or interface declaration.
+/// A class, object, or interface declaration, top-level or nested in another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassIr {
     pub span: Span,
+    /// The simple name.
     pub name: String,
+    /// The index, among the file's classes, of the class this one is declared in. A file's classes
+    /// are in pre-order, so it is lower than this class's own.
+    pub outer: Option<u32>,
+    /// Whether this is its enclosing class's companion object.
+    pub companion: bool,
     pub kind: ClassKind,
     pub visibility: Visibility,
     pub modality: Modality,

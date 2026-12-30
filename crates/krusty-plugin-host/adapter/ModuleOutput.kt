@@ -66,6 +66,9 @@ import org.jetbrains.kotlin.types.Variance
  * The whole module is written before anything is sent, so IR outside what krusty's plugin IR covers
  * refuses the request by what it is, instead of returning a module with that IR left out.
  */
+/** A class to write, with the index of its enclosing class among its file's. */
+private class OutputClass(val irClass: IrClass, val outer: Int?, val memberFunctions: List<IrSimpleFunction>)
+
 internal class ModuleWriter(
     /** Each file krusty sent, in its order, with its text. */
     private val sent: Map<IrFile, String>,
@@ -84,7 +87,7 @@ internal class ModuleWriter(
     private val functions = HashMap<IrSimpleFunction, ModuleCallee>()
     private val constructors = HashMap<IrConstructor, ModuleCallee.Constructor>()
     private val fileTopLevelFunctions = HashMap<IrFile, List<IrSimpleFunction>>()
-    private val fileClasses = HashMap<IrFile, List<Pair<IrClass, List<IrSimpleFunction>>>>()
+    private val fileClasses = HashMap<IrFile, List<OutputClass>>()
     private val fileProperties = HashMap<IrFile, List<IrProperty>>()
     private val classProperties = HashMap<IrClass, List<IrProperty>>()
     private val primaryConstructors = HashMap<IrClass, IrConstructor>()
@@ -98,7 +101,7 @@ internal class ModuleWriter(
         if (missing.isNotEmpty()) throw Refused("a plugin removed the file ${missing.first().fileEntry.name}")
         files.forEachIndexed { fileIndex, file ->
             val topFunctions = mutableListOf<IrSimpleFunction>()
-            val classes = mutableListOf<Pair<IrClass, List<IrSimpleFunction>>>()
+            val classes = mutableListOf<OutputClass>()
             val properties = mutableListOf<IrProperty>()
             for (declaration in file.declarations) {
                 when (declaration) {
@@ -106,20 +109,7 @@ internal class ModuleWriter(
                         functions[declaration] = ModuleCallee.TopLevel(fileIndex, topFunctions.size)
                         topFunctions += declaration
                     }
-                    is IrClass -> {
-                        val memberFunctions = classFunctions(declaration)
-                        val classIndex = classes.size
-                        memberFunctions.forEachIndexed { fnIndex, fn ->
-                            functions[fn] = ModuleCallee.Member(fileIndex, classIndex, fnIndex)
-                        }
-                        primaryConstructors[declaration]?.let {
-                            constructors[it] = ModuleCallee.Constructor(fileIndex, classIndex)
-                        }
-                        classProperties.getValue(declaration).forEachIndexed { index, property ->
-                            numberAccessors(fileIndex, classIndex, index, property)
-                        }
-                        classes += declaration to memberFunctions
-                    }
+                    is IrClass -> numberClass(fileIndex, classes, declaration, outer = null)
                     is IrProperty -> {
                         numberAccessors(fileIndex, null, properties.size, declaration)
                         properties += declaration
@@ -139,6 +129,23 @@ internal class ModuleWriter(
         return bytes.toByteArray()
     }
 
+    /** Numbers [irClass]'s members, then the classes nested in it: the file's classes in pre-order. */
+    private fun numberClass(file: Int, classes: MutableList<OutputClass>, irClass: IrClass, outer: Int?) {
+        val memberFunctions = classFunctions(irClass)
+        val classIndex = classes.size
+        classes += OutputClass(irClass, outer, memberFunctions)
+        memberFunctions.forEachIndexed { fnIndex, fn ->
+            functions[fn] = ModuleCallee.Member(file, classIndex, fnIndex)
+        }
+        primaryConstructors[irClass]?.let { constructors[it] = ModuleCallee.Constructor(file, classIndex) }
+        classProperties.getValue(irClass).forEachIndexed { index, property ->
+            numberAccessors(file, classIndex, index, property)
+        }
+        for (nested in irClass.declarations.filterIsInstance<IrClass>()) {
+            numberClass(file, classes, nested, classIndex)
+        }
+    }
+
     private fun numberAccessors(file: Int, classIndex: Int?, index: Int, property: IrProperty) {
         property.getter?.let { functions[it] = ModuleCallee.Accessor(file, classIndex, index, setter = false) }
         property.setter?.let { functions[it] = ModuleCallee.Accessor(file, classIndex, index, setter = true) }
@@ -149,7 +156,6 @@ internal class ModuleWriter(
         val flags = listOfNotNull(
             "data".takeIf { irClass.isData },
             "inner".takeIf { irClass.isInner },
-            "companion".takeIf { irClass.isCompanion },
             "value".takeIf { irClass.isValue },
             "expect".takeIf { irClass.isExpect },
             "external".takeIf { irClass.isExternal },
@@ -173,7 +179,8 @@ internal class ModuleWriter(
                     checkPrimaryConstructor(irClass, declaration)
                 }
                 is IrProperty -> if (!declaration.isFakeOverride) properties += declaration
-                else -> throw uncovered(declaration, "a class member other than a function or property")
+                is IrClass -> Unit // Numbered as a class of its own.
+                else -> throw uncovered(declaration, "a class member other than a function, property or class")
             }
         }
         return memberFunctions
@@ -211,12 +218,16 @@ internal class ModuleWriter(
         for (property in properties) writeProperty(property, ownerClass = null)
         val classes = fileClasses.getValue(file)
         writeInt(classes.size)
-        for ((irClass, memberFunctions) in classes) writeClass(irClass, memberFunctions)
+        for (output in classes) writeClass(output)
     }
 
-    private fun DataOutputStream.writeClass(irClass: IrClass, memberFunctions: List<IrSimpleFunction>) {
+    private fun DataOutputStream.writeClass(output: OutputClass) {
+        val irClass = output.irClass
+        val memberFunctions = output.memberFunctions
         writeOffsets(irClass)
         writeString(irClass.name.asString())
+        writeInt(output.outer ?: -1)
+        writeBoolean(irClass.isCompanion)
         writeByte(
             when (irClass.kind) {
                 ClassKind.CLASS -> 0
