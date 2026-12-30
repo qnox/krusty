@@ -566,14 +566,14 @@ const SERIALIZER_CLASS_MAIN: &str = "import kotlinx.serialization.Serializable\n
 /// and the checked evidence for one (the frontend's selected constructor) exists only for source
 /// annotations. Nothing in the dependency's metadata or class file proves `ItemSerializer()` is
 /// the constructor to call, and the plugin never infers one from the classifier name, so the
-/// subclass declines.
+/// subclass declines, at the `$childSerializers` cache a serializer class belongs in.
 #[test]
 fn a_parent_element_with_a_serializer_class_declines() {
     assert_parent_declines(
         "serializable-parent-serializer-class",
         SERIALIZER_CLASS_LIBRARY,
         SERIALIZER_CLASS_MAIN,
-        "element-serializer",
+        "child-serializer-cache",
     );
 }
 
