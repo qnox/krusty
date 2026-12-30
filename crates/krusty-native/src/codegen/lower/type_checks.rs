@@ -335,13 +335,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(());
         }
         let is_null = self.is_null(receiver);
-        let fail = self.builder.create_block();
-        let proceed = self.builder.create_block();
-        self.builder.ins().brif(is_null, fail, &[], proceed, &[]);
-        self.continue_in(fail);
-        self.runtime_call("kt_null_receiver", &[], Ty::Unit, &[])?;
-        self.builder.ins().trap(TrapCode::unwrap_user(2));
-        self.continue_in(proceed);
+        let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
+        self.null_checks.record(branch, receiver, passed);
         Ok(())
     }
 
@@ -405,7 +400,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ///
     /// `function_interface` is the function interface the cast asks for, which common lowering
     /// records on a type operation ([`krusty::ir::IrTypeCheck::function_interface`]).
-    fn checked_cast_target(
+    pub(super) fn checked_cast_target(
         &mut self,
         ty: Ty,
         function_interface: Option<TypeCheckRole>,
@@ -474,7 +469,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_reference(value, tested, descriptor)
     }
 
-    fn checked_reference(
+    pub(super) fn checked_reference(
         &mut self,
         value: Value,
         ty: Ty,

@@ -238,9 +238,9 @@ fn pop_of(unboxed_type: &str) -> Insn {
 fn static_call(owner: &str, name: &str, desc: &str) -> Insn {
     Insn::Method {
         op: INVOKESTATIC,
-        owner: owner.to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     }
 }
@@ -290,16 +290,16 @@ fn adapt_instructions(
                     boxing,
                     vec![Node::Insn(Insn::Type {
                         op: CHECKCAST,
-                        class: iterator.internal_name().to_string(),
+                        class: iterator.internal_name().to_string().into(),
                     })],
                 );
                 editable.insns.set(
                     boxing,
                     Node::Insn(Insn::Method {
                         op: INVOKEVIRTUAL,
-                        owner: iterator.internal_name().to_string(),
-                        name: iterator.next_method_name(),
-                        desc: format!("(){}", iterator.primitive()),
+                        owner: iterator.internal_name().to_string().into(),
+                        name: iterator.next_method_name().into(),
+                        desc: format!("(){}", iterator.primitive()).into(),
                         interface: false,
                     }),
                 );
@@ -484,7 +484,7 @@ fn primitive_value_of(insn: &Insn) -> Option<(String, &'static str)> {
         return None;
     };
     let primitive = unboxed_primitive(&descriptors::of_internal_name(owner))?;
-    Some((owner.clone(), primitive))
+    Some((owner.to_string(), primitive))
 }
 
 /// The virtual unbox of the same wrapper `valueOf` boxes, not `Number.*Value` or another wrapper.

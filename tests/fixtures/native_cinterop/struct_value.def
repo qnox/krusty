@@ -1,0 +1,4 @@
+package = fixture.structvalue
+headers = struct_value.h
+headerFilter = struct_value.h
+compilerOpts = -I.
