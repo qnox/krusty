@@ -2195,7 +2195,12 @@ impl BodyFirChecker<'_> {
         let stable_classifier_binding = selected.classifier.and_then(|declaration| {
             let classifier = self.index.classifier_header(declaration)?.classifier;
             self.class_receivers.iter().copied().find(|binding| {
-                binding.ty.get().non_null().kotlin_class_internal() == Some(classifier)
+                // A captured extension or context receiver can have the same type. It is a
+                // closure value of its own, never the instance of the enclosing classifier.
+                !matches!(
+                    binding.capture_identity,
+                    Some(ClassCaptureIdentity::Receiver(_))
+                ) && binding.ty.get().non_null().kotlin_class_internal() == Some(classifier)
             })
         });
         // `selected_depth` is the resolver-published identity of this receiver-tower rung.  The
