@@ -16,6 +16,10 @@ fun elvis(h: Holder<Int?>): Long = (h.value ?: 0) + 1L
 fun floats(h: Holder<Float>): Double = h.value + 1.0
 fun chars(h: Holder<Char>): Int = h.value.code + 1
 
+fun plusTimes(h: Holder<Int>): Float = (+h.value) * 2f
+fun timesPlus(h: Holder<Short>): Float = 2f + +h.value
+fun calledPlus(h: Holder<Int>): Long = h.value.unaryPlus() + 1L
+
 fun box(): String {
     if (compound(Holder(3)) != 9L) return "compound"
     if (mixed(Holder(2)) != 3L) return "mixed"
@@ -27,5 +31,8 @@ fun box(): String {
     if (elvis(Holder(null)) != 1L) return "elvis"
     if (floats(Holder(1.5f)) != 2.5) return "floats"
     if (chars(Holder('a')) != 98) return "chars"
+    if (plusTimes(Holder(3)) != 6f) return "plusTimes"
+    if (timesPlus(Holder(1.toShort())) != 3f) return "timesPlus"
+    if (calledPlus(Holder(2)) != 3L) return "calledPlus"
     return "OK"
 }

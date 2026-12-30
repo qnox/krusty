@@ -66,7 +66,17 @@ impl Emitter<'_> {
                         ..
                     } = self.ir.expr(operand)
                     {
-                        self.arithmetic_operand_values.insert(*arg);
+                        // So is a `+`, which leaves no operation of its own in the IR: the value
+                        // under it is read at its own type, then widened.
+                        let written_plus = self.ir.builtin_calls.get(arg).is_some_and(|call| {
+                            call.kind
+                                == krusty::ir::IrBuiltinCallKind::Unary(
+                                    krusty::fir::FirUnaryOperation::Identity,
+                                )
+                        });
+                        if !written_plus {
+                            self.arithmetic_operand_values.insert(*arg);
+                        }
                     }
                 }
                 // A branchy RHS (`result*31 + <nullable-field hashCode ternary>`): keep the numeric LHS on
