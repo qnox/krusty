@@ -101,8 +101,6 @@ companionBlocksAndExtensions/inline_block.kt
 companionBlocksAndExtensions/innerClasses.kt
 companionBlocksAndExtensions/interfaceInlineWithDefaultArgument.kt
 companionBlocksAndExtensions/propertyDelegation_block.kt
-companionBlocksAndExtensions/throwingInitializersCompanionExtensions.kt
-companionBlocksAndExtensions/throwingInitializersMixedCompanions.kt
 companionBlocksAndExtensions/typeAlias.kt
 compileKotlinAgainstKotlin/inlineClasses/inlineClassInlineProperty.kt
 compileKotlinAgainstKotlin/inlineClasses/privateCompanionObjectValInDifferentModule.kt
@@ -179,7 +177,6 @@ coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
-coroutines/intrinsicSemantics/startCoroutineWithCallerContinuation.kt
 coroutines/iterateOverArray.kt
 coroutines/kt15017.kt
 coroutines/kt21080.kt
@@ -430,7 +427,6 @@ nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
-operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
 platformTypes/primitives/dec.kt
@@ -472,7 +468,6 @@ regressions/contextParameters/contextualReferenceNullableValueClassContext.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/finallyOnEveryExit.kt
-regressions/floatingToString.kt
 regressions/functionClassInvokeProtocol.kt
 regressions/functionLiteralAsLastExpressionInBlock.kt
 regressions/generatedValueClassMembers.kt
