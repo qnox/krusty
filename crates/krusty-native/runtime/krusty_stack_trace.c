@@ -87,16 +87,14 @@ void Kotlin_NativePtrArray_set(KRef array, kt_int index, void *address) {
 
 /* One frame as text: its address, which is all a program without a symbol table can say of it. */
 static KRef kt_frame_text(uintptr_t address) {
-    kt_int length = (kt_int)(2 + 2 * sizeof(uintptr_t));
-    KByteArray *storage = kt_bytes_new(length);
-    char *text = kt_bytes_of(storage);
+    char text[2 + 2 * sizeof(uintptr_t)];
     text[0] = '0';
     text[1] = 'x';
     for (uint32_t i = 0; i < 2 * sizeof(uintptr_t); i++) {
         uint32_t digit = (uint32_t)(address >> (4 * (2 * sizeof(uintptr_t) - 1 - i))) & 15u;
         text[2 + i] = (char)(digit < 10 ? '0' + digit : 'a' + digit - 10);
     }
-    return kt_string_of((KRef)storage, text, length);
+    return kt_string_utf8(text, (kt_int)sizeof text);
 }
 
 /* `Throwable`'s `getStackTraceStrings(trace)`: an `Array<String>` of the frames, one per address. */
