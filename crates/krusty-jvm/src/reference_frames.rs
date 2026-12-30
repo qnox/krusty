@@ -78,13 +78,23 @@ pub(crate) fn expanded_name(ir: &IrFile, enclosing: FunId, adapter: FunId) -> Op
     )
 }
 
-/// Whether `stmts` open the expansion of a callable reference's adapter.
-pub(crate) fn expands_adapter(ir: &IrFile, stmts: &[ExprId]) -> bool {
+/// Whether the adapter of `reference` ends in a `return` whose line the inliner keeps: kotlinc
+/// before 2.5 still returns from an adapted reference's adapter.
+pub(crate) fn returns_from_adapter(ir: &IrFile, reference: &IrCallableReference) -> bool {
+    !ir.reference
+        .has(krusty::kotlin_version::Quirk::InlineReferenceTargetOpensItsOwnFrame)
+        && reference.is_adapted()
+}
+
+/// Whether `stmts` open the expansion of a callable reference's adapter whose trailing value has no
+/// `return` to mark.
+pub(crate) fn expands_unreturning_adapter(ir: &IrFile, stmts: &[ExprId]) -> bool {
     stmts.iter().any(|&statement| {
         matches!(
             ir.debug_local_provenance(statement),
             Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. })
-                if adapter_reference(ir, implementation).is_some()
+                if adapter_reference(ir, implementation)
+                    .is_some_and(|reference| !returns_from_adapter(ir, reference))
         )
     })
 }
