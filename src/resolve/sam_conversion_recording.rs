@@ -167,9 +167,13 @@ impl Checker<'_> {
                 expected.into_target()
             }),
         };
-        let Some(selected) =
-            select_sam_constructor(&self.fed_source(), signature.clone(), fixed, actual)
-        else {
+        let selection = match fixed {
+            None if postpone_lambda_body => {
+                sam_constructors::postponed_application(&self.fed_source(), &signature)
+            }
+            fixed => select_sam_constructor(&self.fed_source(), signature.clone(), fixed, actual),
+        };
+        let Some(selected) = selection else {
             // A written type argument is the constructed type even when the operand does not fit.
             // Falling through would rebuild it as an ordinary constructor and report that instead.
             let type_arguments_match = explicit_arguments.is_empty()

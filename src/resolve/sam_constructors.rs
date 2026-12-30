@@ -411,6 +411,41 @@ fn open_sam_signature(source: &dyn SymbolSource, signature: &SamSignature) -> Op
     crate::symbol_resolver::semantic_sam_signature(source, target)
 }
 
+/// The application of a constructor whose lambda body waits for the enclosing call: nothing has
+/// fixed the interface's formals, so they stay open for that call's parameter to solve, as the
+/// formals of any generic constructor call do. Completing them to their bounds here would fix
+/// `P<Any?>` before the enclosing call could relate them to its own variables.
+pub(super) fn postponed_application(
+    source: &dyn SymbolSource,
+    signature: &SamSignature,
+) -> Option<SelectedSamConstructor> {
+    let classifier = source.classifier(signature.internal)?;
+    if classifier.type_params.is_empty() {
+        return None;
+    }
+    let arguments = classifier
+        .type_params
+        .iter()
+        .enumerate()
+        .map(|(index, formal)| {
+            let bound = classifier
+                .type_param_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            Ty::ty_param(
+                crate::types::nested_result_type_variable(crate::types::intern(formal)),
+                bound,
+            )
+        })
+        .collect::<Vec<_>>();
+    Some(SelectedSamConstructor {
+        result: Ty::obj_args_name(signature.internal, &arguments),
+        signature: signature.clone(),
+    })
+}
+
 fn unconstrained_argument(variance: TypeVariance, bounds: &[Ty]) -> Ty {
     let upper = bounds
         .first()
