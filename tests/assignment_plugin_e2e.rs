@@ -6,9 +6,7 @@
 //! resolves like any other: a member or an extension, with no `operator` modifier. Every class
 //! krusty emits must equal the reference compiler's byte for byte, and `box()` must return `OK`.
 
-use super::assignment_program::{
-    java_library, GUARDED_AND_SELECTED_MAIN, JAVA_MAIN, KOTLIN_MAIN,
-};
+use super::assignment_program::{java_library, GUARDED_AND_SELECTED_MAIN, JAVA_MAIN, KOTLIN_MAIN};
 use super::common;
 use super::compiler_plugin_fixture::{assert_same_classes_and_box, plugin_switches, PluginFixture};
 
