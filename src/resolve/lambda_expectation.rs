@@ -27,8 +27,20 @@ impl super::Checker<'_> {
     pub(super) fn record_variable_result_body(&mut self, argument: ExprId, variable: bool) {
         if let (true, Expr::Lambda { body, .. }) = (variable, self.file.expr(argument)) {
             let body = *body;
-            self.variable_result_bodies.insert(body);
+            self.lambda_returns.variable_result_bodies.insert(body);
         }
+    }
+
+    /// What checking `argument` against `expectation` leaves for its body: whether the call
+    /// inlines it, and whether its result is one of the call's own type variables.
+    pub(super) fn record_argument_lambda_expectation(
+        &mut self,
+        argument: ExprId,
+        expectation: &FunctionalArgumentExpectation,
+    ) {
+        self.argument_lambda_inlining
+            .insert(argument, expectation.inlined);
+        self.record_variable_result_body(argument, expectation.result_is_variable);
     }
 
     /// The same, for an argument whose declared parameter is `declared` in the signature `sig`.

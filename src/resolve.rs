@@ -22909,7 +22909,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         allow_lambda_mutation: false,
         inline_access: inline_access::InlineAccessState::default(),
         argument_lambda_inlining: HashMap::default(),
-        variable_result_bodies: HashSet::default(),
         delegate_receiver_expectation: None,
         symbolic_signature_inference: false,
         postponed_call_constraints: Vec::new(),
@@ -24881,8 +24880,6 @@ struct Checker<'a> {
     /// here was taken by no selected parameter, so its body runs in a frame of its own. Recorded where an argument
     /// is checked against its parameter, and read when the lambda's return scope opens.
     argument_lambda_inlining: HashMap<ExprId, bool>,
-    /// Lambda bodies whose declared result is a type variable of the call they are passed to.
-    variable_result_bodies: HashSet<ExprId>,
     /// The delegate being re-checked under its `getValue` receiver type, which fixes its lambda's result.
     delegate_receiver_expectation: Option<ExprId>,
     /// Enables symbolic generic substitution while inferring declaration signatures. Ordinary checking
@@ -35147,9 +35144,7 @@ impl<'a> Checker<'a> {
         if !matches!(self.file.expr(arg), Expr::Lambda { .. }) {
             return self.expr(scope, arg);
         }
-        self.argument_lambda_inlining
-            .insert(arg, expectation.inlined);
-        self.record_variable_result_body(arg, expectation.result_is_variable);
+        self.record_argument_lambda_expectation(arg, &expectation);
         // The declared result decides the body's POSITION, not just its type: a `Unit` result puts
         // the last expression in statement position, so a trailing `when` with no `else` is legal
         // there. Dropping it made every builder block reject the `when` a Kotlin DSL is written
