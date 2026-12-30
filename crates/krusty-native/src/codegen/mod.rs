@@ -25,6 +25,7 @@ mod foreign_struct_calls;
 mod indirect_c_calls;
 mod interop_type_of;
 mod ktype_arguments;
+mod values_ref_calls;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -287,6 +288,7 @@ impl CraneliftBackend {
             );
             return None;
         }
+        lower::type_inline_locals(&mut file.ir);
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();

@@ -2128,6 +2128,8 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_and(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let false_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        // As in fir2ir, the constant that decides the result is written where that operand is.
+        self.ir.copy_position(rhs, false_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), rhs), (None, false_value)],
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -2141,6 +2143,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_or(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let true_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        self.ir.copy_position(lhs, true_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), true_value), (None, rhs)],
             origin: crate::ir::IrWhenOrigin::Synthesized,

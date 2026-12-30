@@ -373,6 +373,11 @@ pub(super) fn prepare_common_ir(
         .flatten();
         let c_function_invoke_targets =
             crate::backend::target_calls::c_function_invoke_targets(&file.ir, provider);
+        let values_ref_targets =
+            crate::backend::target_calls::values_ref_targets(&file.ir, provider);
+        let memory_scope = (!values_ref_targets.is_empty())
+            .then(|| crate::backend::target_calls::memory_scope_bridge(provider))
+            .flatten();
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
@@ -385,6 +390,8 @@ pub(super) fn prepare_common_ir(
                 c_function_invoke_targets: &c_function_invoke_targets,
                 struct_bridge: struct_bridge.as_ref(),
                 static_c_function_targets: &static_c_function_targets,
+                values_ref_targets: &values_ref_targets,
+                memory_scope: memory_scope.as_ref(),
                 classifiers: &file.classifiers,
             },
         )?;
