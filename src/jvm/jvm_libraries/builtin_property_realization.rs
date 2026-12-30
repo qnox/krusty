@@ -32,7 +32,7 @@ impl JvmLibraries {
             .map(|mapping| {
                 self.member_functions_with_renames(recv, &mapping.physical_name, function_renames)
             });
-        let function = functions
+        let declared = functions
             .overloads
             .iter()
             .chain(renamed.iter().flat_map(|renamed| &renamed.overloads))
@@ -42,7 +42,11 @@ impl JvmLibraries {
                         function.callable.physical_name() == mapping.physical_name
                             && function.callable.descriptor == mapping.descriptor
                     })
-            })?;
+            })
+            .cloned();
+        let function = declared.or_else(|| {
+            mapped_property.and_then(|mapping| self.inherited_realizing_method(owner, mapping))
+        })?;
         let mut getter = function.callable.clone();
         // `FunctionInfo` keeps Kotlin declaration modality separately from its physical callable
         // handle. A builtin property synthesized from the corresponding zero-arg member must restore
@@ -113,6 +117,37 @@ impl JvmLibraries {
             producer: PropertyProducer::KotlinAccessor,
             read_stability: crate::libraries::PropertyReadStability::Unstable,
         })
+    }
+
+    /// The method a Java class inherits that realizes `mapping`, when the superclass declaring it
+    /// is not itself below the builtin: `size()` of a plain class that a `java.util.Set` extends
+    /// is that set's `size`. A superclass below the builtin publishes the property itself.
+    fn inherited_realizing_method(
+        &self,
+        owner: TypeName,
+        mapping: &MappedBuiltinMember,
+    ) -> Option<FunctionInfo> {
+        if self.cp.find_name(owner)?.meta.is_present() {
+            return None;
+        }
+        let superclass = |class: &TypeName| self.cp.find_name(*class)?.super_class;
+        let declaring = std::iter::successors(superclass(&owner), superclass).find(|class| {
+            self.cp.find_name(*class).is_some_and(|info| {
+                info.method(&mapping.physical_name, &mapping.descriptor)
+                    .is_some()
+            })
+        })?;
+        self.classifier_record(declaring)?
+            .declared_callables
+            .get(&mapping.physical_name)?
+            .functions()
+            .iter()
+            .find(|function| {
+                !function.flags.is_abstract
+                    && function.callable.params.is_empty()
+                    && function.callable.descriptor == mapping.descriptor
+            })
+            .cloned()
     }
 
     /// The declared type of the builtin property `mapping` realizes, as `.kotlin_builtins` states
