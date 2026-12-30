@@ -55,7 +55,9 @@ impl Checker<'_> {
             // A named class's instance is not yet there to be named: `this` is the next receiver
             // out, as in its superclass arguments.
             let previous_this_unavailable = self.this_unavailable;
-            self.this_unavailable |= object_construction.is_none();
+            if object_construction.is_none() {
+                self.this_unavailable = Some(ConstructorHeader::Primary);
+            }
             let actual = match expected {
                 Some(expected) => {
                     let nominal = self.expr_expected(delegation_scope, delegation.value, expected);
