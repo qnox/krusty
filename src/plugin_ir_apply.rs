@@ -840,6 +840,7 @@ impl BodyDecoder<'_, '_> {
             }
             ExpressionKind::Try(try_ir) => self.try_expr(try_ir),
             ExpressionKind::GetObject(class_name) => self.get_object(class_name),
+            ExpressionKind::GetEnumValue { class, entry } => self.enum_value(class, entry),
             ExpressionKind::TypeOperator(operation) => self.type_operator(operation),
         }?;
         if let Some(line) = self.line_of(expression.span.start) {
@@ -848,6 +849,28 @@ impl BodyDecoder<'_, '_> {
         if let Some(end_line) = self.end_line_of(expression.span) {
             self.ir.set_end_line_if_absent(expr, end_line);
         }
+        Ok((expr, ty))
+    }
+
+    fn enum_value(&mut self, class_name: &ClassName, entry: &str) -> Result<(ExprId, Ty), String> {
+        let classifier = classifier_type_name(class_name)?;
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        let is_entry = composite.classifier(classifier).is_some_and(|record| {
+            record.kind == TypeKind::Enum && record.enum_entries.iter().any(|name| name == entry)
+        });
+        if !is_entry {
+            return Err(format!(
+                "plugin IR read `{}.{entry}`, which is not an enum entry",
+                class_name.classes.join(".")
+            ));
+        }
+        let ty = Ty::obj_name(classifier);
+        let expr = self.ir.add_expr(IrExpr::EnumEntry {
+            classifier,
+            name: entry.into(),
+            self_receiver: None,
+        });
         Ok((expr, ty))
     }
 

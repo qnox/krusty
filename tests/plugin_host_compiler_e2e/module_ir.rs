@@ -212,6 +212,17 @@ fn secondary_constructors_path() -> &'static str {
     &PATH
 }
 
+fn enum_entries_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/EnumEntries.kt"
+        )
+    });
+    &PATH
+}
+
 fn annotations_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -1400,6 +1411,22 @@ fn krusty_builds_the_ir_of_secondary_constructors_as_kotlinc_does() {
     let module = krusty_ir(&runtime, secondary_constructors_path());
     let expected = kotlinc_dump(&runtime, secondary_constructors_path());
     let out = temporary("krusty-secondary-constructors-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// An enum's entry is read by its class and name, however it is written.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_enum_entry_reads_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, enum_entries_path());
+    let expected = kotlinc_dump(&runtime, enum_entries_path());
+    let out = temporary("krusty-enum-entries-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

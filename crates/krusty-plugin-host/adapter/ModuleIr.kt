@@ -845,6 +845,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             9 -> readThrow(start, end)
             10 -> readTry(start, end)
             14 -> readTypeOperator(start, end)
+            17 -> {
+                val className = readClassName()
+                val entry = readString()
+                Node { _, _ -> enumValue(start, end, className, entry) }
+            }
             11 -> {
                 val className = readClassName()
                 Node { _, _ ->
@@ -1079,6 +1084,16 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         else -> throw Refused("unknown constant kind $tag")
     }
 
+    /** A read of an entry of an enum on the session's classpath. */
+    private fun enumValue(start: Int, end: Int, name: ClassName, entry: String): IrExpression {
+        val enum = ir.pluginContext.referenceClass(name.classId)
+            ?: throw Refused("the enum $name names no class on the session's classpath")
+        val symbol = enum.owner.declarations.filterIsInstance<IrEnumEntry>()
+            .singleOrNull { it.name.asString() == entry }?.symbol
+            ?: throw Refused("the enum $name has no entry $entry")
+        return IrGetEnumValueImpl(start, end, enum.defaultType, symbol)
+    }
+
     private fun DataInputStream.readCall(start: Int, end: Int, delegating: Boolean = false): Node {
         val callee: () -> IrFunctionSymbol = when (val tag = readByte().toInt()) {
             0 -> {
@@ -1221,12 +1236,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 val name = readClassName()
                 val entry = readString()
                 return { _, _ ->
-                    val enum = ir.pluginContext.referenceClass(name.classId)
-                        ?: throw Refused("the enum $name names no class on the session's classpath")
-                    val symbol = enum.owner.declarations.filterIsInstance<IrEnumEntry>()
-                        .singleOrNull { it.name.asString() == entry }?.symbol
-                        ?: throw Refused("the enum $name has no entry $entry")
-                    IrGetEnumValueImpl(start, end, enum.defaultType, symbol)
+                    enumValue(start, end, name, entry)
                 }
             }
             3 -> {

@@ -711,6 +711,16 @@ internal class ModuleWriter(
                 writeType(expression.type, function)
                 writeExpression(expression.argument, function, values)
             }
+            is IrGetEnumValue -> {
+                val enum = expression.symbol.owner.parentClassOrNull
+                val classId = enum?.classId ?: throw uncovered(expression, "an enum entry without a class id")
+                writeByte(17)
+                writeString(classId.packageFqName.asString())
+                val names = classId.relativeClassName.pathSegments()
+                writeInt(names.size)
+                for (name in names) writeString(name.asString())
+                writeString(expression.symbol.owner.name.asString())
+            }
             is IrGetObjectValue -> {
                 val classId = expression.symbol.owner.classId
                     ?: throw uncovered(expression, "an object value without a class id")
