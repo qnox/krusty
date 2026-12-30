@@ -235,7 +235,7 @@ mod primary_super_call;
 mod secondary_constructor;
 mod static_accessors;
 mod static_fields;
-mod storage_kind;
+pub(crate) mod storage_kind;
 mod string_concatenation;
 mod supertype_markers;
 mod synth_debug_tables;
