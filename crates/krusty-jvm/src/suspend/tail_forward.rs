@@ -120,14 +120,16 @@ pub(super) fn record_return_adaptations(
     declared_return: Ty,
     returns: &mut super::SuspendedResultReturns,
 ) {
-    if declared_return == Ty::Unit {
+    // An interface-delegation forwarder returns what its delegate's member did, a `Unit` included.
+    let forwarder = ir.interface_delegation_forwarders.contains(&function);
+    if declared_return == Ty::Unit && !forwarder {
         returns.extend(
             returned
                 .into_iter()
                 .map(|expression| (expression, super::SuspendedResultReturn::Unit)),
         );
     }
-    if !ir.interface_delegation_forwarders.contains(&function) {
+    if !forwarder {
         return;
     }
     let Some((expression, adaptation)) =
