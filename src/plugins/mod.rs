@@ -222,6 +222,10 @@ pub struct FrontendCallable {
     /// The declaration overrides a member of a supertype, as one written with `override` does:
     /// Parcelize's `writeToParcel` implements `Parcelable.writeToParcel`.
     pub is_override: bool,
+    /// The `vararg` parameter, whose type in `params` is its runtime array.
+    pub vararg_index: Option<usize>,
+    /// A supertype the owner gets so that this member implements the interface's.
+    pub implements: Option<TypeName>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

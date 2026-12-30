@@ -60,6 +60,8 @@ pub(super) fn declare_members(
 
 fn member(name: &'static str, params: Vec<(&str, Ty)>, ret: Ty) -> FrontendCallable {
     FrontendCallable {
+        vararg_index: None,
+        implements: None,
         owner: FrontendCallableOwner::Classifier,
         name: name.to_string(),
         param_names: params.iter().map(|(name, _)| name.to_string()).collect(),

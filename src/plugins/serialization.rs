@@ -45,6 +45,7 @@ mod serial_elements;
 mod serial_info;
 mod serialize_body;
 mod serializer_class;
+mod serializer_factory;
 mod synthesized_accessor;
 mod transient_initializer;
 mod type_argument_serializers;
@@ -69,8 +70,8 @@ use deserialization_constructor::add_cached_descriptor;
 use deserialize_body::DeserializeBody;
 use element_serializer::element_serializer_expr;
 use generated_classifier::{
-    publish_generated_classifier_facts, publish_serializer_accessor_declaration, serializer_name,
-    SERIALIZER_OBJECT_NAME,
+    publish_generated_classifier_facts, publish_serializer_accessor_declaration,
+    publish_serializer_factory_declaration, serializer_name, SERIALIZER_OBJECT_NAME,
 };
 use generated_members::{
     add_serializer_members, descriptor_property, install_inherited_type_parameter_serializers,
@@ -288,8 +289,17 @@ fn frontend_serializer_accessor(ir: &IrFile, owner: crate::types::TypeName) -> O
         plugin: "serialization",
         operation: "serializer",
     };
+    frontend_declaration(ir, owner, &declaration)
+}
+
+/// The function the frontend declared on `owner` for `declaration`.
+fn frontend_declaration(
+    ir: &IrFile,
+    owner: crate::types::TypeName,
+    declaration: &crate::libraries::PluginExpressionDeclaration,
+) -> Option<u32> {
     ir.plugin_declaration_functions
-        .get(&declaration)?
+        .get(declaration)?
         .iter()
         .copied()
         .find(|&function| ir.functions[function as usize].dispatch_receiver == Some(owner))
@@ -1096,6 +1106,9 @@ impl IrPlugin for SerializationPlugin {
         members: &mut Vec<FrontendCallable>,
     ) {
         publish_serializer_accessor_declaration(ctx, members);
+        if self.associates_serializers {
+            publish_serializer_factory_declaration(ctx, members);
+        }
     }
 
     fn publish_frontend_generated_classifiers(
@@ -1242,6 +1255,7 @@ impl IrPlugin for SerializationPlugin {
         serial_info::record_declared(ir, ctx);
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let accessor = declare_serializer_accessor(ir, class_id);
+            serializer_factory::declare(ir, class_id);
             let class = &ir.classes[class_id as usize];
             if custom_serializer_of(ctx, ir, class_id).is_some() || class.is_enum {
                 continue;
@@ -1324,6 +1338,9 @@ impl IrPlugin for SerializationPlugin {
                 continue;
             }
             pending_caches.extend(serializer_class::complete(self, ir, ctx, class_id));
+        }
+        for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
+            serializer_factory::complete(ir, class_id);
         }
         for (class_id, serialized, foo_fields) in pending_caches {
             if let Some(plan) =

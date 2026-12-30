@@ -2859,33 +2859,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         type_parameters: &class_type_parameters,
                         declared_functions: &frontend_declared_functions(&methods),
                     };
-                    let mut contributed_members = Vec::new();
-                    frontend_plugins.generate_frontend_declarations(
+                    let (implemented, contributed_companion) = contributed_members(
+                        frontend_plugins,
                         &frontend_plugin_context,
-                        &mut contributed_members,
+                        &mut methods,
+                        &mut declared_callable_order,
                     );
-                    let mut contributed_companion_methods = MethodMap::default();
-                    let mut contributed_companion_order = Vec::new();
-                    for member in contributed_members {
-                        let (name, owner, signature) = frontend_plugin_member_signature(member);
-                        match owner {
-                            crate::plugins::FrontendCallableOwner::Classifier => {
-                                if !declared_callable_order.contains(&name) {
-                                    declared_callable_order.push(name.clone());
-                                }
-                                methods.entry(name).or_default().push(signature)
-                            }
-                            crate::plugins::FrontendCallableOwner::Companion => {
-                                if !contributed_companion_order.contains(&name) {
-                                    contributed_companion_order.push(name.clone());
-                                }
-                                contributed_companion_methods
-                                    .entry(name)
-                                    .or_default()
-                                    .push(signature)
-                            }
-                        }
-                    }
                     let constants = c
                         .body_props
                         .iter()
@@ -3197,10 +3176,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let internal_ref = internal;
                     let explicit_companion = c.companion.and_then(projected_parser_classifier);
                     let companion_internal_ref = explicit_companion.or_else(|| {
-                        (!contributed_companion_methods.is_empty())
+                        (!contributed_companion.methods.is_empty())
                             .then(|| type_name_nested_child(internal_ref, "Companion"))
                     });
-                    let interfaces_ref: crate::types::TypeNameList = interfaces.into();
+                    let mut interfaces_ref: crate::types::TypeNameList = interfaces.into();
+                    table
+                        .plugin_supertypes
+                        .add(internal_ref, implemented, &mut interfaces_ref);
                     let callable_signatures = classifier_header
                         .supertypes
                         .iter()
@@ -3333,14 +3315,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         },
                     );
                     if let Some(internal) =
-                        companion_internal_ref.filter(|_| !contributed_companion_methods.is_empty())
+                        companion_internal_ref.filter(|_| !contributed_companion.methods.is_empty())
                     {
                         contributed_companions.push(ContributedCompanion {
                             owner: internal_ref,
                             internal,
                             source_file: i as u32,
-                            order: contributed_companion_order,
-                            methods: contributed_companion_methods,
+                            members: contributed_companion,
                         });
                     }
                 }
