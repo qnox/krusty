@@ -92,15 +92,42 @@ static KRef kt_list_to_string(KRef self);
 static const kt_fn kt_list_vtable[] = {(kt_fn)kt_list_equals, (kt_fn)kt_list_hash_code,
                                        (kt_fn)kt_list_to_string};
 
+static KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection",
+                   &kt_type_any)
+KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
+            "AbstractMutableCollection", &kt_type_abstract_collection)
+static KT_ABSTRACT(kt_type_abstract_mutable_list, "kotlin.collections.", "AbstractMutableList",
+                   &kt_type_abstract_mutable_collection)
+/* The class of a list with elements that nothing can write, of its ranges, and of `E.entries`.
+   An empty `listOf` extends no class. */
+static KT_ABSTRACT(kt_type_abstract_list, "kotlin.collections.", "AbstractList",
+                   &kt_type_abstract_collection)
+
 const KType kt_type_list = {KT_ANONYMOUS("kotlin.collections.List"),
                             .instance_size = sizeof(KList),
                             .reference_count = 1,
                             .reference_offsets = kt_list_offsets,
-                            .super = &kt_type_any,
+                            .super = &kt_type_abstract_list,
                             .vtable = kt_list_vtable,
                             .vtable_length = 3,
                             .interfaces = kt_list_interfaces,
                             .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *)};
+
+/* The list with no elements: `kt_type_list` but for the class it extends. */
+static const KType kt_type_empty_list = {KT_ANONYMOUS("kotlin.collections.List"),
+                                         .instance_size = sizeof(KList),
+                                         .reference_count = 1,
+                                         .reference_offsets = kt_list_offsets,
+                                         .super = &kt_type_any,
+                                         .vtable = kt_list_vtable,
+                                         .vtable_length = 3,
+                                         .interfaces = kt_list_interfaces,
+                                         .interface_count =
+                                             sizeof(kt_list_interfaces) / sizeof(KType *)};
+
+static kt_boolean kt_is_list_of(const KType *type) {
+    return type == &kt_type_list || type == &kt_type_empty_list;
+}
 
 /* `kotlin.enums.EnumEntries`, the interface `E.entries` is typed as. Like the collection
    interfaces it has no instances of its own, and lists its bases flattened. */
@@ -126,7 +153,7 @@ static const KType kt_type_enum_entries = {
     .instance_size = sizeof(KList),
     .reference_count = 1,
     .reference_offsets = kt_list_offsets,
-    .super = &kt_type_any,
+    .super = &kt_type_abstract_list,
     .vtable = kt_list_vtable,
     .vtable_length = 3,
     .interfaces = kt_enum_entries_interfaces,
@@ -135,7 +162,7 @@ static const KType kt_type_enum_entries = {
 /* Either class of the immutable list; both are a `KList` over an array that is every element. */
 static kt_boolean kt_is_read_only_list(KRef value) {
     return value != NULL &&
-           (value->header.type == &kt_type_list || value->header.type == &kt_type_enum_entries);
+           (kt_is_list_of(value->header.type) || value->header.type == &kt_type_enum_entries);
 }
 
 /* ---- a growable list ------------------------------------------------------------------------
@@ -174,13 +201,6 @@ static KRef kt_list_to_string(KRef self);
    elements in order, and a `List` is equal to a `MutableList` holding the same things. */
 static const kt_fn kt_mutable_list_vtable[] = {(kt_fn)kt_list_equals, (kt_fn)kt_list_hash_code,
                                                (kt_fn)kt_list_to_string};
-
-static KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection",
-                   &kt_type_any)
-KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
-            "AbstractMutableCollection", &kt_type_abstract_collection)
-static KT_ABSTRACT(kt_type_abstract_mutable_list, "kotlin.collections.", "AbstractMutableList",
-                   &kt_type_abstract_mutable_collection)
 
 const KType kt_type_mutable_list = {
     KT_NAMED("kotlin.collections.", "ArrayList"),
@@ -258,7 +278,7 @@ const KType kt_type_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
                                 .instance_size = sizeof(KSubList),
                                 .reference_count = 1,
                                 .reference_offsets = kt_sub_list_offsets,
-                                .super = &kt_type_any,
+                                .super = &kt_type_abstract_list,
                                 .vtable = kt_list_vtable,
                                 .vtable_length = 3,
                                 .interfaces = kt_list_interfaces,
@@ -367,7 +387,9 @@ static kt_boolean kt_is_list_iterator(KRef value) {
 KRef kt_list_of(KRef elements) {
     /* The allocation can collect, so the array has to be reachable across it; it is, in this
        local, which the conservative root scan reads. */
-    KList *list = (KList *)kt_gc_allocate(&kt_type_list, sizeof(KList));
+    const KType *type =
+        ((const KArray *)elements)->length == 0 ? &kt_type_empty_list : &kt_type_list;
+    KList *list = (KList *)kt_gc_allocate(type, sizeof(KList));
     list->elements = elements;
     return (KRef)list;
 }
@@ -666,7 +688,7 @@ static kt_boolean kt_mutable_list_refuses_write(KRef self) {
     /* A list the runtime made read-only reaches a write only where a program asked for the JVM's
        `is MutableList` answer; it has no growable layout to read a flag from, and refuses as the
        JVM's read-only lists do. */
-    if (root->header.type != &kt_type_list && !((const KMutableList *)root)->read_only) {
+    if (!kt_is_list_of(root->header.type) && !((const KMutableList *)root)->read_only) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
@@ -1294,7 +1316,7 @@ void kt_mutable_list_clear(KRef self) {
    the runtime made read-only answers a mutation the way Kotlin's does. */
 
 static kt_boolean kt_read_only_list(KRef value) {
-    if (value->header.type != &kt_type_list && !(kt_is_sub_list(value) && !kt_is_writable_list(value))) {
+    if (!kt_is_list_of(value->header.type) && !(kt_is_sub_list(value) && !kt_is_writable_list(value))) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));

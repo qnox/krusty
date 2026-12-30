@@ -97,3 +97,43 @@ fun box(): String {
 fn a_library_collection_is_an_instance_of_its_abstract_superclasses() {
     expect_native_box(CLASSES, "LibraryCollectionSuperclasses", "OK");
 }
+
+/// A read-only list with elements is an `AbstractList`, and an empty one is not: the same six
+/// answers as above, as kotlinc-native gives them.
+const READ_ONLY: &str = r#"
+enum class E { A, B }
+
+class Seven : AbstractList<Int>() {
+    override val size: Int get() = 1
+    override fun get(index: Int): Int = 7
+}
+
+fun classes(it: Any): String = listOf(
+    it is AbstractMutableList<*>, it is AbstractMutableCollection<*>, it is AbstractCollection<*>,
+    it is AbstractMutableSet<*>, it is AbstractList<*>, it is AbstractSet<*>,
+).joinToString("") { if (it) "1" else "0" }
+
+fun held(list: AbstractList<Int>): String =
+    "${list.size} ${list[0]} ${list.contains(2)} ${list.indexOf(2)} ${list.isEmpty()} ${list.iterator().next()}"
+
+fun box(): String {
+    val array = arrayOf(1, 2)
+    val answers = listOf(
+        listOf(1, 2), E.entries, listOf(1, 2, 3).subList(0, 2), listOf(1, 2).subList(0, 0),
+        array.asList(), arrayOf<Int>().asList(), intArrayOf(1).asList(), listOf(2, 1).sorted(),
+        listOf(1, 2).asReversed(), listOf<Int>(), emptyList<Int>(), mutableListOf<Int>().toList(),
+    ).joinToString(" ") { classes(it) }
+    val expected = "001010 001010 001010 001010 001010 001010 001010 001010 001010 000000 000000 000000"
+    if (answers != expected) return answers
+    val pair = listOf(1, 2) as Any as AbstractList<Int>
+    val members = held(Seven()) + ";" + held(pair)
+    if (members != "1 7 false -1 false 7;2 1 true 1 false 1") return members
+    val collection = listOf(1, 2) as Any as AbstractCollection<Int>
+    return if (collection.size == 2 && collection.contains(2)) "OK" else "collection"
+}
+"#;
+
+#[test]
+fn a_read_only_library_list_is_an_abstract_list() {
+    expect_native_box(READ_ONLY, "ReadOnlyLibraryList", "OK");
+}
