@@ -187,6 +187,7 @@ impl BodyLowering<'_> {
         self.attach_generated_static_to_lexical_class(function);
         Ok(self.ir.add_expr(IrExpr::CallableReference(Box::new(
             crate::ir::IrCallableReference {
+                lifting: None,
                 target: crate::ir::IrCallableReferenceTarget::External {
                     declaration,
                     receiver: None,

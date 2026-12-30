@@ -1904,7 +1904,7 @@ pub struct File {
     pub generated_class_sequence_starts: crate::fx_hash::HashMap<Vec<String>, u32>,
     /// Lifting provenance of each lambda literal, by expression id, from the file's local-function
     /// naming walk.
-    pub lambda_lifting_sites: crate::fx_hash::HashMap<u32, LiftingSite>,
+    pub expression_lifting_sites: crate::fx_hash::HashMap<u32, LiftingSite>,
     /// Lifting provenance of each local function declaration, by statement id.
     pub local_function_lifting_sites: crate::fx_hash::HashMap<StmtId, LiftingSite>,
     /// Generation provenance of each local delegated property, by statement id.
@@ -2098,7 +2098,7 @@ impl File {
         self.anon_fun_context_count = Default::default();
         self.callable_reference_provenance = Default::default();
         self.generated_class_sequence_starts = Default::default();
-        self.lambda_lifting_sites = Default::default();
+        self.expression_lifting_sites = Default::default();
         self.local_function_lifting_sites = Default::default();
         self.local_delegates = Default::default();
         self.anon_fun_receivers = Default::default();

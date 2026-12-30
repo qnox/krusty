@@ -276,6 +276,7 @@ impl BodyFirChecker<'_> {
         let form = self.source_form(source, &kind);
         let expression = self.body.add_expr(FirExpr { origin, ty, kind });
         self.record_generated_class_provenance(source, expression);
+        self.record_reference_lifting_site(source, expression);
         if let Some(form) = form {
             self.body.record_source_form(expression, form);
         }
@@ -358,6 +359,7 @@ impl BodyFirChecker<'_> {
         let form = self.source_form(source, &kind);
         let expression = self.body.add_expr(FirExpr { origin, ty, kind });
         self.record_generated_class_provenance(source, expression);
+        self.record_reference_lifting_site(source, expression);
         if let Some(form) = form {
             self.body.record_source_form(expression, form);
         }

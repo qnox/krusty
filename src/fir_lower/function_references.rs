@@ -215,6 +215,7 @@ impl BodyLowering<'_> {
             Ok(self
                 .ir
                 .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+                    lifting: None,
                     target: IrCallableReferenceTarget::FunctionInvoke,
                     adapter: wrapper,
                     captures: Vec::new(),

@@ -2249,7 +2249,7 @@ fn record_local_class_name_provenance_with_counters(
     counters: &mut LocalNameCounters,
 ) {
     let lifted = local_function_names::record(file, &mut counters.lifted);
-    file.lambda_lifting_sites.extend(lifted.lambdas);
+    file.expression_lifting_sites.extend(lifted.expressions);
     file.local_function_lifting_sites
         .extend(lifted.local_functions);
     file.local_delegates.extend(lifted.local_delegates);

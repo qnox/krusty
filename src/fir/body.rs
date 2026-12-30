@@ -1706,7 +1706,7 @@ pub struct FirBody {
     declaration_span: Option<crate::diag::Span>,
     /// Target-realized callables declared in this body that have no common FIR body: the accessors
     /// of a local delegated property.
-    bodiless_lifting_sites: Vec<FirLiftingSite>,
+    bodiless_lifting_sites: Vec<(Option<FirExprId>, FirLiftingSite)>,
     /// Target-neutral selected convention plans for local delegated properties declared here.
     local_delegate_plans: Vec<FirLocalDelegatePlan>,
     pub(super) interface_delegate_calls: Vec<super::FirInterfaceDelegateCalls>,

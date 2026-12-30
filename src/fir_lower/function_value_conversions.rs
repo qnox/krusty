@@ -184,6 +184,7 @@ impl BodyLowering<'_> {
         self.attach_generated_static_to_lexical_class(adapter);
         self.ir
             .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+                lifting: None,
                 target: IrCallableReferenceTarget::FunctionValueConversion { ordinal },
                 adapter,
                 captures: Vec::new(),
