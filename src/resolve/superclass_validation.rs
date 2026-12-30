@@ -551,6 +551,7 @@ impl Checker<'_> {
         // One constructor call anywhere is the superclass call, so no other class lacks one.
         let initialized = synthesized_call || written.iter().any(|&(span, _)| call(span).is_some());
         let mut classes = 0;
+        let mut seen = Vec::new();
         for (span, superclass) in written {
             let ty = self.resolved_type_tys.get(&(span.lo, span.hi)).copied();
             if ty.is_some_and(|ty| ty.non_null().is_ty_param()) {
@@ -596,6 +597,16 @@ impl Checker<'_> {
                         "only one class can appear in a supertype list.",
                     );
                 }
+            }
+            if let Some(ty) = ty.filter(|ty| !ty.mentions_error()) {
+                if seen.contains(&ty) {
+                    self.diags.error_named(
+                        self.file.written_type_span(span),
+                        crate::diag::names::SUPERTYPE_APPEARS_TWICE,
+                        "a supertype appears twice.",
+                    );
+                }
+                seen.push(ty);
             }
             self.check_nullable_supertype(span);
             let arguments = self.file.supertype_call_spans.get(&span.lo).copied();
