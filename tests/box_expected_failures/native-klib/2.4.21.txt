@@ -54,7 +54,6 @@ delegatedProperty/valByMapDelegatedProperty.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 enum/enumEntryMembers.kt
-evaluate/intrinsicConst/equals_after.kt
 fakeOverride/intersectionInLocal.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
@@ -80,8 +79,6 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-primitiveTypes/equalsHashCodeToString.kt
-primitiveTypes/kt3517.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
