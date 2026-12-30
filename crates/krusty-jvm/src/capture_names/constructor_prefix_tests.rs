@@ -114,24 +114,52 @@ fn original_prefix_identity_survives_copy_transport_removal() {
     assert_eq!(ir.checked_classifier_classes[&owner], class);
 }
 
-#[test]
-fn full_prefix_order_disambiguates_equal_receiver_spellings() {
+/// The original prefix with a second receiver capture of type `other`, spelled by `receiver` and
+/// stored before the first one.
+fn two_receiver_prefix(
+    other: krusty::types::TypeName,
+    receiver: impl Fn(krusty::types::TypeName) -> IrCapturedReceiver,
+) -> (IrFile, DeclarationId) {
     let (mut ir, owner, class) = original_prefix();
     let mut second = ir.classes[class as usize].ctor_args[0].clone();
-    let other = krusty::types::type_name("OtherOuter");
     second.ty = Ty::obj_name(other);
-    second.capture.as_mut().unwrap().receiver = Some(IrCapturedReceiver::Enclosing {
-        classifier: other,
-        owner: None,
-    });
+    second.capture.as_mut().unwrap().receiver = Some(receiver(other));
     second.capture_identity = Some(krusty::fir::ClassCaptureIdentity::EnclosingClass(other));
     ir.classes[class as usize].ctor_args.push(second);
     ir.classes[class as usize].constructor_prefix_count = 2;
     ir.class_capture_order.insert(class, vec![1, 0].into());
+    (ir, owner)
+}
+
+#[test]
+fn full_prefix_order_numbers_the_enclosing_instances() {
+    let other = krusty::types::type_name("OtherOuter");
+    let (ir, owner) = two_receiver_prefix(other, |classifier| IrCapturedReceiver::Enclosing {
+        classifier,
+        owner: None,
+    });
     assert_eq!(constructor_receiver(&ir, owner, 1).unwrap().field, "this$0");
+    assert_eq!(constructor_receiver(&ir, owner, 0).unwrap().field, "this$1");
+}
+
+#[test]
+fn full_prefix_order_disambiguates_equal_receiver_spellings() {
+    let other = krusty::types::type_name("OtherOuter");
+    let labelled = |_| IrCapturedReceiver::Lambda(Some("run".into()));
+    let (mut ir, owner) = two_receiver_prefix(other, labelled);
+    let class = ir.checked_classifier_classes[&owner];
+    ir.classes[class as usize].ctor_args[0]
+        .capture
+        .as_mut()
+        .unwrap()
+        .receiver = Some(labelled(other));
+    assert_eq!(
+        constructor_receiver(&ir, owner, 1).unwrap().field,
+        "$this_run"
+    );
     assert_eq!(
         constructor_receiver(&ir, owner, 0).unwrap().field,
-        "this$0$1"
+        "$this_run$1"
     );
 }
 
