@@ -304,6 +304,20 @@ impl Host {
         }
     }
 
+    /// Asks the loaded plugins' FIR assignment alterers whether an assignment to a `val` of the
+    /// class `target` is the call `assign` on it. Any other statement refuses the request by name.
+    pub fn fir_alters_assignment(
+        &mut self,
+        target: &ClassName,
+        writable: bool,
+    ) -> Result<bool, HostError> {
+        match self.exchange(&Request::FirAssign(target, writable))? {
+            Reply::FirAssignAnswer(alters) => Ok(alters),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-assign")),
+        }
+    }
+
     /// Reads the definition of the script template `template`, a class on `classpath`, from its
     /// compilation configuration, as kotlinc's `-script-templates` does. The template's class loader
     /// is closed once the definition is read.

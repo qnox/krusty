@@ -353,21 +353,51 @@ pub(super) fn supertype_with_classifier(
 }
 
 impl super::SymbolResolver<'_> {
+    /// Offers an assignment to a `var` of type `ty` to the hosted alterers. krusty applies none
+    /// of what they may make of it, so the host refuses the compilation when one does.
+    pub(crate) fn offer_var_assignment(&self, ty: Ty) {
+        self.hosted_assignment_alteration(ty, true);
+    }
+
+    /// A hosted alterer is asked about the value's class, and walks its supertypes itself. A type
+    /// parameter has no class, as in kotlinc.
+    fn hosted_assignment_alteration(&self, ty: Ty, writable: bool) -> bool {
+        let class = ty.non_null();
+        self.src
+            .annotation_conventions()
+            .hosted
+            .as_ref()
+            .is_some_and(|queries| {
+                !class.is_ty_param()
+                    && class.kotlin_class_internal().is_some_and(|class| {
+                        queries.alters_assignment(
+                            &crate::plugin_ir::types::class_name(class),
+                            writable,
+                        )
+                    })
+            })
+    }
+
     /// Whether kotlinc's assignment plugin turns an assignment to a `val` of type `ty` into a call
     /// of `assign`: the class of `ty`, or one of its supertypes, carries one of the compilation's
     /// assignment annotations.
     pub(crate) fn supports_assignment_overloading(&self, ty: Ty) -> bool {
-        let annotations = &self.src.annotation_conventions().assignment;
-        !annotations.is_empty()
-            && receiver_hierarchy(&self.src, ty.non_null())
-                .into_iter()
-                .filter_map(|(applied, _)| self.src.classifier(applied.obj_internal()?))
-                .any(|classifier| {
-                    classifier
-                        .annotations
-                        .iter()
-                        .any(|annotation| annotations.contains(&annotation.annotation))
-                })
+        let conventions = self.src.annotation_conventions();
+        // A hosted alterer is asked about the value's class, and walks its supertypes itself. A
+        // type parameter has no class, as in kotlinc.
+        let hosted = self.hosted_assignment_alteration(ty, false);
+        let annotations = &conventions.assignment;
+        hosted
+            || !annotations.is_empty()
+                && receiver_hierarchy(&self.src, ty.non_null())
+                    .into_iter()
+                    .filter_map(|(applied, _)| self.src.classifier(applied.obj_internal()?))
+                    .any(|classifier| {
+                        classifier
+                            .annotations
+                            .iter()
+                            .any(|annotation| annotations.contains(&annotation.annotation))
+                    })
     }
 }
 

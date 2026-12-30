@@ -16,6 +16,8 @@ use common::jdk_homes;
 #[path = "common/asm_text.rs"]
 mod asm_text;
 
+#[path = "common/assignment_program.rs"]
+mod assignment_program;
 #[path = "box_byte_ratchet.rs"]
 mod box_byte_ratchet;
 #[path = "box_byte_score.rs"]
