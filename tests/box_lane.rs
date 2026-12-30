@@ -1949,6 +1949,25 @@ fn unexpected_failure_reason_report(
         .collect()
 }
 
+/// The panic message of a failed lane. It names every failed case and why, so the message alone
+/// explains the failure. Its rows start with `-`, unlike those of the report above it.
+fn failure_message(label: &str, unexpected: &str, failed: &[(PathBuf, String)]) -> String {
+    let mut message = format!(
+        "{} {label} conformance failure(s): every applicable non-pass must match the committed \
+         expected-failure inventory, and compiler panics are never expected",
+        failed.len()
+    );
+    let rows: String = failed
+        .iter()
+        .map(|(file, reason)| box_ratchet::failed_line(file, reason) + "\n")
+        .collect();
+    for line in unexpected.lines().chain(rows.lines()) {
+        message.push_str("\n- ");
+        message.push_str(line.trim());
+    }
+    message
+}
+
 /// A panic inside the compiler, as the outcome of the case it interrupted, attributed to the file
 /// the panic hook recorded.
 fn panic_outcome(panic: Box<dyn std::any::Any + Send>) -> Outcome {
@@ -2167,6 +2186,25 @@ pub fn run(lane: &dyn Lane) {
     if !bless {
         if let Some(baseline) = &baseline {
             let mismatches = box_ratchet::compare(baseline, &current, &corpus_cases);
+            let reasons = traced
+                .iter()
+                .chain(&compiler_panics)
+                .chain(&known_failures)
+                .chain(&failed)
+                .map(|(file, reason)| (relative(file), reason.clone()))
+                .collect();
+            super::box_junit::report(
+                platform.name(),
+                &super::box_junit::Run {
+                    outcomes: &current,
+                    expected: baseline,
+                    mismatches: &mismatches,
+                    reasons: &reasons,
+                    times: &case_times.iter().cloned().collect(),
+                    failure_list: box_ratchet::failure_path(platform, version),
+                    not_applicable_list: box_ratchet::not_applicable_path(platform, version),
+                },
+            );
             unexpected_failure_keys.extend(mismatches.unexpected_failures.iter().cloned());
             if !mismatches.is_empty() {
                 failed.push((
@@ -2207,10 +2245,9 @@ pub fn run(lane: &dyn Lane) {
             super::common::kotlinc_server::kotlinc_server_stats(),
         )
     );
-    eprint!(
-        "{}",
-        unexpected_failure_reason_report(&traced, &unexpected_failure_keys, relative)
-    );
+    let unexpected_reasons =
+        unexpected_failure_reason_report(&traced, &unexpected_failure_keys, relative);
+    eprint!("{unexpected_reasons}");
     if let Ok(path) = std::env::var(env("BOX_KLIB_ROUTE_REPORT")) {
         std::fs::write(path, klib_route.rows(relative))
             .unwrap_or_else(|error| panic!("failed to write {label} KLIB route report: {error}"));
@@ -2283,9 +2320,8 @@ pub fn run(lane: &dyn Lane) {
     }
     assert!(
         failed.is_empty(),
-        "{} {label} conformance failure(s): every applicable non-pass must match the committed \
-         expected-failure inventory, and compiler panics are never expected",
-        failed.len()
+        "{}",
+        failure_message(label, &unexpected_reasons, &failed)
     );
     assert!(
         byte_reference_failures.is_empty(),
@@ -2417,6 +2453,32 @@ fn unexpected_rejection_reporting_uses_exact_ratchet_keys_and_preserves_diagnost
             .to_string_lossy()
             .into_owned()),
         "  unexpected /corpus/regressions/z.kt: z.kt:2:3: unresolved reference\nz.kt:4:5: second diagnostic\n  unexpected /corpus/regressions/a.kt: the checked operation `SelectedCall`\n",
+    );
+}
+
+#[test]
+fn a_failed_lane_names_every_case_in_its_panic_message() {
+    let failed = [
+        (
+            PathBuf::from("<wasm-js box expectations>"),
+            "2 file(s) outcome changed:\n  a.kt: expected pass, got fail\n  b.kt: expected fail, got pass"
+                .to_string(),
+        ),
+        (PathBuf::from("c.kt"), "compiler panic: index".to_string()),
+    ];
+    assert_eq!(
+        failure_message(
+            "wasm-js",
+            "  unexpected /corpus/a.kt: no such call\n",
+            &failed
+        ),
+        "2 wasm-js conformance failure(s): every applicable non-pass must match the committed \
+         expected-failure inventory, and compiler panics are never expected\n\
+         - unexpected /corpus/a.kt: no such call\n\
+         - FAILED <wasm-js box expectations>: 2 file(s) outcome changed:\n\
+         - a.kt: expected pass, got fail\n\
+         - b.kt: expected fail, got pass\n\
+         - FAILED c.kt: compiler panic: index",
     );
 }
 
