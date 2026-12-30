@@ -1,4 +1,3 @@
-// TARGET_BACKEND: JVM
 // A class that takes `contains` from an interface's body at a narrower element type writes the
 // final `contains(Object)` that checks the element's type, as a class that declares it does.
 interface Words : Collection<String> {
