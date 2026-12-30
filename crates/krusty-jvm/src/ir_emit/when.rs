@@ -186,9 +186,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let before = code.bytes.len();
-        if !after_diverging {
-            self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
+        if after_diverging {
+            // The dead lines stand in front of this jump target in kotlinc's list, so the
+            // target's own mark leaves them in place.
+            code.keep_dead_lines();
         }
+        self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
         if code.bytes.len() == before {
             code.nop();
         }
@@ -669,7 +672,8 @@ impl Emitter<'_> {
                         Some(
                             super::operand_representation::ErasedResult::Coerced { .. }
                                 | super::operand_representation::ErasedResult::SharedCell { .. }
-                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                                | super::operand_representation::ErasedResult::SharedCellAssertion
+                                | super::operand_representation::ErasedResult::Suspension,
                         )
                     )
                 {
