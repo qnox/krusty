@@ -148,6 +148,11 @@ impl BodyLowering<'_> {
             }
         }
         let adapter = super::super::function_lowering::declare_function(self.ir, &header);
+        // The reference's function type may name formals of the enclosing declaration, which a
+        // reflective carrier describes through their recorded declarations.
+        let type_parameters = self.closure_type_parameters(function_type)?;
+        self.ir
+            .record_lambda_type_parameters(adapter, type_parameters);
         self.ir
             .lambda_own_params_from
             .insert(adapter, (capture_count + bound_count) as u32);
