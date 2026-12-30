@@ -31,6 +31,7 @@ pub(super) struct InlineAccessState {
     reported_public_api_calls: HashSet<ExprId>,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
+    reported_context_parameters: HashSet<u32>,
     /// Enclosing inline body depths set aside while checking a nested or anonymous class body.
     saved_class_body_depths: Vec<SavedClassBodyDepths>,
 }
@@ -53,6 +54,11 @@ impl InlineAccessState {
     /// Whether the illegal usage `read` of an inline parameter is reported for the first time.
     pub(super) fn first_parameter_usage_report(&mut self, read: ExprId) -> bool {
         self.reported_parameter_usages.insert(read)
+    }
+
+    /// Whether the inlined context parameter written at `start` is reported for the first time.
+    pub(super) fn first_context_parameter_report(&mut self, start: u32) -> bool {
+        self.reported_context_parameters.insert(start)
     }
 
     /// Save and reset `non_private_inline_depth` when entering a nested/anonymous class body.

@@ -57,7 +57,13 @@ impl Checker<'_> {
     ) {
         debug_assert_eq!(captures.len(), capture_bindings.len());
         let (expressions, statements) = self.local_class_dependency_sites(class);
-        self.extend_selected_context_binding_captures(scope, class, captures, capture_bindings);
+        self.extend_selected_context_binding_captures(
+            scope,
+            declaration,
+            class,
+            captures,
+            capture_bindings,
+        );
         self.extend_selected_callable_captures(
             scope,
             &expressions,
@@ -97,7 +103,13 @@ impl Checker<'_> {
         let mut bindings = Self::local_capture_binding_identities(captures);
         if let Decl::Class(class) = self.file.decl(declaration) {
             let (expressions, _) = self.local_class_dependency_sites(class);
-            self.extend_selected_context_binding_captures(scope, class, captures, &mut bindings);
+            self.extend_selected_context_binding_captures(
+                scope,
+                declaration,
+                class,
+                captures,
+                &mut bindings,
+            );
             self.extend_selected_constructor_captures(
                 scope,
                 declaration,
@@ -247,11 +259,17 @@ impl Checker<'_> {
     fn extend_selected_context_binding_captures(
         &self,
         scope: &CheckerScope<'_>,
+        declaration: DeclId,
         class: &ClassDecl,
         captures: &mut Vec<AnonymousObjectCapture>,
         capture_bindings: &mut Vec<Option<u32>>,
     ) {
+        let forwarded_uses = self.forwarded_super_argument_uses(declaration);
         for root in local_class_capture_expressions(class) {
+            // The construction site evaluates a forwarded argument and passes what it reads there.
+            if forwarded_uses.contains(receiver_uses::ReceiverUseSite::Expression(root)) {
+                continue;
+            }
             for (name, local) in self.selected_context_bindings(scope, root) {
                 let Some(identity) = local.lexical_capture_identity else {
                     continue;
@@ -285,6 +303,22 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// The parts of `declaration`'s superclass arguments that run at its construction site.
+    fn forwarded_super_argument_uses(
+        &self,
+        declaration: DeclId,
+    ) -> receiver_uses::ReceiverUseSites {
+        receiver_uses::ReceiverUseSites::anonymous_forwards(
+            self.file,
+            declaration,
+            self.discovered_anonymous_super_forwards
+                .get(&declaration)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            self.resolved_primary_ctor_delegations.get(&declaration),
+        )
     }
 
     fn extend_selected_callable_captures(
@@ -402,16 +436,7 @@ impl Checker<'_> {
         captures: &mut Vec<AnonymousObjectCapture>,
         capture_bindings: &mut Vec<Option<u32>>,
     ) {
-        let forwarded_uses = receiver_uses::ReceiverUseSites::anonymous_forwards(
-            self.file,
-            current_declaration,
-            self.discovered_anonymous_super_forwards
-                .get(&current_declaration)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            self.resolved_primary_ctor_delegations
-                .get(&current_declaration),
-        );
+        let forwarded_uses = self.forwarded_super_argument_uses(current_declaration);
         let mut required = expressions
             .iter()
             .filter(|expression| {
