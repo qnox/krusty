@@ -26359,25 +26359,9 @@ impl<'a> Checker<'a> {
         let receiver_ty = self.callable_ref_lhs_probe_type(scope, receiver, classifier);
         if let Some((_, candidates)) = self.resolver().classifier_call_candidates(classifier, name)
         {
-            let source = self.fed_source();
-            if callable_reference_selection::select_adapted_instance_candidate(
-                callable_reference_selection::ReferenceSource {
-                    source: &source,
-                    profile: self.file.language.reference,
-                },
-                &candidates,
-                self.file.language.callable_references_to_contextual,
-                None,
-                self.instance_reference_expectation(expected),
-                |actual, target| self.receiver_is_assignable(actual, target),
-                |left_params, right_params| {
-                    self.callable_ref_parameter_shape_at_least_as_specific(
-                        left_params,
-                        right_params,
-                    )
-                },
-            )
-            .is_some()
+            if self
+                .adapted_instance_candidate(&candidates, None, expected)
+                .is_some()
             {
                 return Some(true);
             }
@@ -26642,25 +26626,8 @@ impl<'a> Checker<'a> {
         Vec<AdaptedRefArgument>,
         Vec<Ty>,
     )> {
-        let source = self.fed_source();
         let (selected, plan, type_arguments) =
-            callable_reference_selection::select_adapted_instance_candidate(
-                callable_reference_selection::ReferenceSource {
-                    source: &source,
-                    profile: self.file.language.reference,
-                },
-                overloads,
-                self.file.language.callable_references_to_contextual,
-                None,
-                self.instance_reference_expectation(expected),
-                |actual, target| self.receiver_is_assignable(actual, target),
-                |left_params, right_params| {
-                    self.callable_ref_parameter_shape_at_least_as_specific(
-                        left_params,
-                        right_params,
-                    )
-                },
-            )?;
+            self.adapted_instance_candidate(overloads, None, expected)?;
         let ret = selected.callable.ret;
         Some((selected.member_with_return(ret), plan, type_arguments))
     }
@@ -39320,35 +39287,18 @@ impl<'a> Checker<'a> {
             let classifier_reference = if nullable_receiver {
                 None
             } else if let Some(expected) = expected_function {
-                let source = self.fed_source();
                 self.resolver()
                     .classifier_call_candidates(internal, name)
                     .and_then(|(classifier_receiver, candidates)| {
-                        callable_reference_selection::select_adapted_instance_candidate(
-                            callable_reference_selection::ReferenceSource {
-                                source: &source,
-                                profile: self.file.language.reference,
-                            },
-                            &candidates,
-                            self.file.language.callable_references_to_contextual,
-                            None,
-                            self.instance_reference_expectation(expected),
-                            |actual, target| self.receiver_is_assignable(actual, target),
-                            |left_params, right_params| {
-                                self.callable_ref_parameter_shape_at_least_as_specific(
-                                    left_params,
-                                    right_params,
+                        self.adapted_instance_candidate(&candidates, None, expected)
+                            .map(|(selected, plan, type_arguments)| {
+                                let ret = selected.callable.ret;
+                                (
+                                    selected.member_with_return(ret),
+                                    Some((plan, type_arguments, expected)),
+                                    Some(classifier_receiver),
                                 )
-                            },
-                        )
-                        .map(|(selected, plan, type_arguments)| {
-                            let ret = selected.callable.ret;
-                            (
-                                selected.member_with_return(ret),
-                                Some((plan, type_arguments, expected)),
-                                Some(classifier_receiver),
-                            )
-                        })
+                            })
                     })
             } else {
                 self.resolver()

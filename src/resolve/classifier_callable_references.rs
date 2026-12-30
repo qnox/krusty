@@ -10,6 +10,39 @@ pub(super) struct CompanionCallableReference {
 }
 
 impl Checker<'_> {
+    pub(super) fn adapted_instance_candidate(
+        &self,
+        overloads: &[crate::libraries::FunctionInfo],
+        unbound_receiver: Option<Ty>,
+        expected: &'static crate::types::FnSig,
+    ) -> Option<(
+        crate::libraries::FunctionInfo,
+        Vec<AdaptedRefArgument>,
+        Vec<Ty>,
+    )> {
+        let source = self.fed_source();
+        callable_reference_selection::select_adapted_instance_candidate(
+            callable_reference_selection::ReferenceSource {
+                source: &source,
+                profile: self.file.language.reference,
+            },
+            overloads,
+            self.file.language.callable_references_to_contextual,
+            unbound_receiver,
+            self.instance_reference_expectation(expected),
+            callable_reference_selection::InstanceReferenceRules {
+                is_assignable: |actual, target| self.receiver_is_assignable(actual, target),
+                admits: |expected, target| self.postponed_reference_input_fits(expected, target),
+                shape_at_least_as_specific: |left_params: &[Ty], right_params: &[Ty]| {
+                    self.callable_ref_parameter_shape_at_least_as_specific(
+                        left_params,
+                        right_params,
+                    )
+                },
+            },
+        )
+    }
+
     pub(super) fn companion_callable_reference(
         &self,
         classifier: TypeName,
@@ -94,24 +127,11 @@ impl Checker<'_> {
             .filter(|_| !self.active_reference_rejects_functions)
             .map(|ty| ty.kind());
         if let Some(TyKind::Fun(expected_fun)) = expected_member_function {
-            let source = self.fed_source();
-            if let Some((selected, argument_mapping, type_arguments)) =
-                callable_reference_selection::select_adapted_instance_candidate(
-                    callable_reference_selection::ReferenceSource {
-                        source: &source,
-                        profile: self.file.language.reference,
-                    },
+            if let Some((selected, argument_mapping, type_arguments)) = self
+                .adapted_instance_candidate(
                     &receiver_candidates.overloads,
-                    self.file.language.callable_references_to_contextual,
                     Some(receiver_ty),
-                    self.instance_reference_expectation(expected_fun),
-                    |actual, target| self.receiver_is_assignable(actual, target),
-                    |left_params, right_params| {
-                        self.callable_ref_parameter_shape_at_least_as_specific(
-                            left_params,
-                            right_params,
-                        )
-                    },
+                    expected_fun,
                 )
             {
                 let ret = selected.callable.ret;
