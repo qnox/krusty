@@ -136,6 +136,7 @@ compiler/testData/diagnostics/tests/annotations/DanglingWithBrackets.kt
 compiler/testData/diagnostics/tests/annotations/DeprecatedInJavaDoc.kt
 compiler/testData/diagnostics/tests/annotations/DeprecationOnAny.kt
 compiler/testData/diagnostics/tests/annotations/InheritingAnnotationClass.kt
+compiler/testData/diagnostics/tests/annotations/JvmSerializableLambdaAnnotation.kt
 compiler/testData/diagnostics/tests/annotations/LoadAnnotationsOnAnnotationProperties_after.kt
 compiler/testData/diagnostics/tests/annotations/MultiDeclarationOld.kt
 compiler/testData/diagnostics/tests/annotations/NonAnnotationClass.kt
