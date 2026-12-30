@@ -109,7 +109,7 @@ EOF
 chmod +x "$fixture/bytes"
 LC_ALL=C.UTF-8 run bytes 101 10 "$fixture/bytes"
 grep -a -q -x 'test a::bytes ... FAILED' "$fixture/bytes.err" \
-    && grep -a -q '^source with .* in it$' "$fixture/bytes.err" \
+    && LC_ALL=C grep -a -q '^source with .* in it$' "$fixture/bytes.err" \
     || fail "a log holding non-text bytes lost its failure:"$'\n'"$(cat -v "$fixture/bytes.err")"
 
 KRUSTY_TEST_PROGRESS_SECONDS=1 run slow 124 3 "$fixture/slow"
