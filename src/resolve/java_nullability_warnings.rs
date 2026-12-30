@@ -451,11 +451,7 @@ impl Checker<'_> {
     /// Warn at `at` that `used` selects on a receiver of type `ty`, unless what it selects accepts
     /// `null`.
     fn warn_unsafe_receiver(&mut self, at: ExprId, ty: Ty, used: ReceiverUse) {
-        // A receiver the source writes also stands for the result it takes part in; an implicit
-        // one and a bound reference stand only for themselves.
-        let written_receiver = matches!(used, ReceiverUse::Expression(used)
-            if used != at && !matches!(self.file.expr(used), Expr::CallableRef { .. }));
-        if self.receiver_use_admits_null(used, written_receiver) {
+        if self.receiver_use_admits_null(used) {
             return;
         }
         let Some(span) = self.file.expr_span(at) else {
@@ -472,16 +468,11 @@ impl Checker<'_> {
 
     /// Whether the selection `used` makes on its receiver is an extension declared on a receiver
     /// that accepts `null`.
-    fn receiver_use_admits_null(&self, used: ReceiverUse, written_receiver: bool) -> bool {
+    fn receiver_use_admits_null(&self, used: ReceiverUse) -> bool {
         // Written type arguments fix what the receiver accepts; an inferred one follows the value.
         let written = matches!(used, ReceiverUse::Expression(used)
             if self.has_checked_explicit_type_arguments(used));
         let selected_call = std::cell::Cell::new(None);
-        let property_result = std::cell::Cell::new(None);
-        let property_receiver = |getter: &LibraryCallable, selected: Option<Ty>| {
-            property_result.set(getter.generic_sig.as_ref().map(|signature| signature.ret));
-            declared_receiver(getter, selected)
-        };
         let call_receiver = |call: &ResolvedCall| {
             selected_call.set(Some(call.clone()));
             call.extension_receiver_types()
@@ -495,7 +486,7 @@ impl Checker<'_> {
                 Some(call) => call_receiver(call),
                 None => match self.expr_lowers.get(&used) {
                     Some(ExprLowering::ExtensionPropertyGet { access }) => {
-                        property_receiver(&access.property.getter, access.property.receiver)
+                        declared_receiver(&access.property.getter, access.property.receiver)
                     }
                     Some(
                         ExprLowering::CallableReference {
@@ -520,7 +511,7 @@ impl Checker<'_> {
                             target: CallableReferenceTarget::Property(property),
                             ..
                         },
-                    ) if property.extension_facade.is_some() => property_receiver(
+                    ) if property.extension_facade.is_some() => declared_receiver(
                         &property.getter,
                         property.getter.params.get(property.context_count).copied(),
                     ),
@@ -535,7 +526,7 @@ impl Checker<'_> {
             },
             ReceiverUse::Statement(used) => match self.stmt_lowers.get(&used) {
                 Some(StmtLowering::ExtensionPropertyWrite { access }) => {
-                    property_receiver(&access.property.getter, access.property.receiver)
+                    declared_receiver(&access.property.getter, access.property.receiver)
                 }
                 Some(StmtLowering::MemberExtensionPropertyWrite { receiver, .. }) => {
                     Some(*receiver)
@@ -551,13 +542,6 @@ impl Checker<'_> {
                 .and_then(|protocol| call_receiver(&protocol.iterator)),
         };
         let call = selected_call.take();
-        let result = match &call {
-            Some(call) => call
-                .selected_result_target()
-                .signature
-                .map(|signature| signature.ret),
-            None => property_result.get(),
-        };
         declared.is_some_and(|declared| {
             declared.upper_bound_admits_null()
                 || !written && self.receiver_takes_the_value(used, call.as_ref(), declared)
