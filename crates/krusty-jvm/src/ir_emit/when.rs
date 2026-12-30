@@ -186,9 +186,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let before = code.bytes.len();
-        if !after_diverging {
-            self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
+        if after_diverging {
+            // The dead lines stand in front of this jump target in kotlinc's list, so the
+            // target's own mark leaves them in place.
+            code.keep_dead_lines();
         }
+        self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
         if code.bytes.len() == before {
             code.nop();
         }
@@ -296,14 +299,20 @@ impl Emitter<'_> {
                     expression: selector_boundary,
                     non_null_local,
                 });
-        if let Some((elvis_index, elvis_ty)) = self
+        // kotlinc declares the temporary the selector's result is stored in before evaluating it,
+        // so the selector's own temporaries sit above it. Its declaration enters it for good.
+        let result_hold = self
             .safe_call_chains
-            .take_elvis_temporary_for_guard(expression)
-        {
+            .take_selector_result_hold(expression)
+            .filter(|(index, _)| !self.slots.contains_key(index));
+        if let Some((index, ty)) = result_hold {
             self.frame
-                .enter_without_peak(super::frame_map::FrameKey::Value(elvis_index), elvis_ty);
+                .enter(super::frame_map::FrameKey::Value(index), ty);
         }
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
+        if let Some((index, _)) = result_hold {
+            self.frame.leave(super::frame_map::FrameKey::Value(index));
+        }
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
             && (self.inside_condition || matches!(exit, Some((_, false))))
@@ -478,6 +487,10 @@ impl Emitter<'_> {
             } else {
                 (is_stmt, result_ty, keeps_value, terminal_target)
             };
+            // The line goes through the inline mapping like every other mark of this expression.
+            plan.switch_line = self
+                .if_type_switch_line(expression)
+                .map(|line| self.mapped_expression_line(expression, line));
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }

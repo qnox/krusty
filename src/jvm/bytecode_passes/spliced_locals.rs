@@ -351,11 +351,17 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
                 open.name == local.name && open.desc == local.desc && open.start == local.start
             })
         });
+        let body_labels = body.label_count();
         let mut nodes = Vec::with_capacity(method.nodes.len());
         nodes.extend_from_slice(&method.nodes[..region.start]);
         nodes.extend(body.nodes);
         nodes.extend_from_slice(&method.nodes[region.end..]);
         let mut folded = method.with_nodes(nodes);
+        // Folding the standalone copy may have allocated labels of its own; they come back with
+        // its nodes, so the method has to count them too.
+        while folded.label_count() < body_labels {
+            folded.new_label();
+        }
         // Entries of the standalone copy replace the originals it was built from, where the
         // first of them stood.
         folded.local_variables = replace_in_place(

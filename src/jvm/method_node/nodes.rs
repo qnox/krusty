@@ -182,6 +182,9 @@ pub struct MethodNode {
     /// Labels a dead `goto` stood in front of: kotlinc's body has that `goto` until dead code is
     /// removed, so nothing falls into these labels while the temporaries rules run.
     pub(crate) flow_ended_labels: BTreeSet<LabelId>,
+    /// The labels standing right after a return copied out of an inlined lambda's body, which
+    /// kotlinc's inliner leaves without the `nop` its code generator put after it.
+    pub(crate) inlined_return_ends: Vec<LabelId>,
     /// The labels standing where the builder dropped no dead instruction. A body without that
     /// provenance leaves this empty, which keeps every label as one kotlinc may have retained
     /// from deleted dead code.
@@ -211,6 +214,7 @@ impl MethodNode {
             labels_without_dropped_dead_code: self.labels_without_dropped_dead_code.clone(),
             unnamed_labels: self.unnamed_labels.clone(),
             flow_ended_labels: self.flow_ended_labels.clone(),
+            inlined_return_ends: self.inlined_return_ends.clone(),
             max_stack: self.max_stack,
             max_locals: self.max_locals,
             label_count: self.label_count,
@@ -230,6 +234,7 @@ impl MethodNode {
             marker_ends: Vec::new(),
             dead_arrival_labels: Vec::new(),
             flow_ended_labels: BTreeSet::new(),
+            inlined_return_ends: Vec::new(),
             labels_without_dropped_dead_code: BTreeSet::new(),
             unnamed_labels: Vec::new(),
             max_stack: 0,

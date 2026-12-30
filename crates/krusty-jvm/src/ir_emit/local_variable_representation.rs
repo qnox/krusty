@@ -33,6 +33,9 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     if let Some((_, _, slot)) = shared_cell_snapshot(ir, declaration) {
         return slot;
     }
+    if let Some(element) = spliced_cell_element(ir, declaration) {
+        return crate::shared_captures::holder_ty(&element);
+    }
     let declared = ir
         .deferred_local_types
         .get(&declaration)
@@ -44,6 +47,21 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
         slot => slot,
     };
     erased_inline_parameter_slot(ir, declaration, semantic).unwrap_or(slot)
+}
+
+/// The element of the cell a spliced lambda's capture local holds: the local's initializer reads
+/// the class field that stores the cell, so the local is the cell and not the captured value.
+fn spliced_cell_element(ir: &IrFile, declaration: ExprId) -> Option<Ty> {
+    let IrExpr::Variable {
+        init: Some(initializer),
+        ..
+    } = ir.expr(declaration)
+    else {
+        return None;
+    };
+    matches!(ir.expr(*initializer), IrExpr::GetField { .. })
+        .then(|| ir.shared_cell_element(*initializer))
+        .flatten()
 }
 
 /// A safe cast snapshots an object cell's field before testing it, without narrowing that field
@@ -97,6 +115,9 @@ fn erased_inline_parameter_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) 
 
 /// The built-in primitive a declaration holds boxed in its erased inline type-parameter slot.
 pub(super) fn boxed_scalar_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Option<Ty> {
+    if spliced_cell_element(ir, declaration).is_some() {
+        return None;
+    }
     let primitive = ir_ty_to_jvm(&stored_value_ty(semantic));
     (primitive.scalar_value_repr() == Some(primitive)
         && slot_type(ir, declaration, semantic).is_reference())
@@ -254,6 +275,38 @@ impl Emitter<'_> {
         true
     }
 
+    /// kotlinc's `JvmOptimizationLowering` removes an `IR_TEMPORARY_VARIABLE` initialized from an
+    /// immutable binding, so an elvis over such a read holds no slot and stores nothing while its
+    /// right side runs. Common IR (and a serialized KLIB body) still declares the temporary: it
+    /// names the binding's own slot here.
+    fn shares_stable_elvis_operand(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        initializer: Option<ExprId>,
+    ) -> bool {
+        if !self.ir.elvis_temporaries.contains_key(&declaration) {
+            return false;
+        }
+        let Some(initializer) = initializer.filter(|&value| {
+            self.ir.binding_read_stability.get(&value)
+                == Some(&krusty::ir::IrBindingStability::Stable)
+        }) else {
+            return false;
+        };
+        let IrExpr::GetValue(source) = *self.ir.expr(initializer) else {
+            return false;
+        };
+        if self.unassigned_values.contains(&source) {
+            return false;
+        }
+        let Some(&(slot, source_ty)) = self.slots.get(&source) else {
+            return false;
+        };
+        self.slots.insert(index, (slot, source_ty));
+        true
+    }
+
     /// Whether `declaration` is an inline lambda's receiver bound to a plain local of a value
     /// class. kotlinc passes the local's own slot for the generic parameter and stores it into
     /// the receiver through the coercion the inliner erases, so the load carries no line of its
@@ -377,7 +430,9 @@ impl Emitter<'_> {
             .take()
             .filter(|&(receiver, _)| receiver == declaration)
             .map(|(_, guard)| guard);
-        if self.shares_local_operand(declaration, index, initializer) {
+        if self.shares_local_operand(declaration, index, initializer)
+            || self.shares_stable_elvis_operand(declaration, index, initializer)
+        {
             return;
         }
         // A mutable captured local's initializer yields its cell: a new one, or the one an
@@ -444,14 +499,16 @@ impl Emitter<'_> {
         // ends, so this one takes the slot above it.
         let chained_receiver = self.is_chained_receiver(index);
         let is_elvis_temporary = self.ir.elvis_temporaries.contains_key(&declaration);
-        let over_safe_call_guard =
-            initializer.and_then(|initializer| match self.ir.expr(initializer) {
-                IrExpr::Block {
-                    value: Some(guard), ..
-                } if self.ir.null_guards.contains(guard) => Some(*guard),
-                _ => None,
-            });
-        let over_safe_call = over_safe_call_guard.is_some();
+        let over_safe_call = initializer.is_some_and(|initializer| {
+            matches!(
+                self.ir.expr(initializer),
+                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
+            )
+        });
+        // The later link of an elvis chain keeps no temporary for its safe-call value while the
+        // call is evaluated.
+        let delayed_chain_link =
+            over_safe_call && is_elvis_temporary && self.is_elvis_chain_link_temporary(declaration);
         let enter_slot = |emitter: &mut Self| {
             if holds_operand {
                 emitter
@@ -469,7 +526,8 @@ impl Emitter<'_> {
             }
         };
         let entered = reused.or_else(|| {
-            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| enter_slot(self))
+            (!chained_receiver && !delayed_chain_link && (!holds_operand || holds_evaluation))
+                .then(|| enter_slot(self))
         });
 
         if let Some(cell) = initializer.and_then(|value| self.stored_shared_cell(value)) {
@@ -499,33 +557,21 @@ impl Emitter<'_> {
                     code,
                 );
             };
+            if over_safe_call && (chained_receiver || is_elvis_temporary) && !delayed_chain_link {
+                if let IrExpr::Block {
+                    value: Some(guard), ..
+                } = self.ir.expr(initializer)
+                {
+                    self.safe_call_chains
+                        .hold_selector_result(*guard, index, slot_ty);
+                }
+            }
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if let Some(outer_guard) = over_safe_call_guard.filter(|_| is_elvis_temporary) {
-                // Reserve the folded elvis temporary inside the outer safe call's guard right
-                // before its selector runs, after every receiver temporary in the chain has
-                // entered the frame.
-                let reserve_before_selector =
-                    entered.is_none() && semantic_ty.non_null() != Ty::Unit;
-                if reserve_before_selector {
-                    self.safe_call_chains.record_elvis_temporary_for_guard(
-                        outer_guard,
-                        index,
-                        slot_ty,
-                    );
-                }
-                let held_above_frame = if entered.is_some() || reserve_before_selector {
-                    0
-                } else {
-                    super::slot_words(slot_ty)
-                };
-                let outer = self.inside_folded_elvis_safe_call.replace(held_above_frame);
+            } else if over_safe_call && is_elvis_temporary {
+                let outer = std::mem::replace(&mut self.inside_folded_elvis_safe_call, true);
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
-                if reserve_before_selector {
-                    self.safe_call_chains
-                        .take_elvis_temporary_for_guard(outer_guard);
-                }
             } else {
                 let ahead = self.receivers_reserved_ahead.contains(&declaration);
                 self.receivers_ahead_evaluating += u32::from(ahead);
@@ -593,6 +639,30 @@ impl Emitter<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Whether `index` is the temporary of a later link of an elvis chain: kotlinc's fold appends
+    /// that link's branches to the chain's `when` and keeps no temporary for its safe-call value.
+    fn is_elvis_chain_link_temporary(&self, declaration: ExprId) -> bool {
+        self.safe_call_chains
+            .elvis_chain_links(|| {
+                let mut temporaries = HashSet::default();
+                for expression in 0..self.ir.exprs.len() as u32 {
+                    let IrExpr::Block {
+                        stmts,
+                        value: Some(value),
+                    } = self.ir.expr(expression)
+                    else {
+                        continue;
+                    };
+                    if !self.ir.whens.elvis_chain_links.contains(value) {
+                        continue;
+                    }
+                    temporaries.extend(stmts.first().copied());
+                }
+                temporaries
+            })
+            .contains(&declaration)
     }
 
     /// Whether `index` is the receiver temporary of a later link of a folded safe-call chain.
@@ -725,6 +795,9 @@ impl Emitter<'_> {
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
+                    let declared_block = matches!(self.ir.expr(initializer), IrExpr::Block { .. })
+                        .then_some(initializer);
+                    let outer_block = std::mem::replace(&mut self.declared_block, declared_block);
                     // kotlinc's `visitVariable` materializes a generic result or coerced `Unit`
                     // at the slot after it marks the initializer's line, so an inlined call's
                     // erased result or `Unit.INSTANCE` is realized after the initializer line and
@@ -789,6 +862,7 @@ impl Emitter<'_> {
                         },
                     };
                     self.declared_try = outer_try;
+                    self.declared_block = outer_block;
                     self.leave_declared_initializer(previous);
                     adaptation
                 } else if self.ir.destructuring_containers.contains(&declaration) {

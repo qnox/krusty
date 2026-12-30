@@ -1942,6 +1942,10 @@ impl BodyLowering<'_> {
                             to.get(),
                         ))
                     } else {
+                        // What the check leaves is the value's non-null face, whatever flexible
+                        // type the consumer commits it to.
+                        self.ir
+                            .set_logical_type_if_absent(asserted, source_type.non_null());
                         asserted
                     }
                 }
@@ -2166,7 +2170,7 @@ impl BodyLowering<'_> {
         positioned: bool,
         cause: crate::fir::OriginId,
     ) -> ExprId {
-        let unit = self.ir.add_expr(IrExpr::UnitInstance);
+        let (unit, block) = self.ir.unit_after_effect(effect);
         self.ir.fir_origins.insert(
             unit,
             crate::ir::IrNodeOrigin::Synthetic {
@@ -2181,10 +2185,6 @@ impl BodyLowering<'_> {
                 crate::ir::IrNodePosition::default(),
             );
         }
-        let block = self.ir.add_expr(IrExpr::Block {
-            stmts: vec![effect],
-            value: Some(unit),
-        });
         if !positioned {
             let inner_when = match self.ir.expr(effect) {
                 IrExpr::When { .. } => Some(effect),
