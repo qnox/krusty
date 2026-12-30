@@ -41,7 +41,7 @@ fn a_common_fragment_sees_an_actual_class_through_its_own_expect_when_a_refining
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }

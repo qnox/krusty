@@ -2241,8 +2241,16 @@ impl BodylessExternalPreparation<'_, '_> {
         }
         // An abstract member of a non-public interface of its own library, or of a class private to
         // its library file, has no provider declaration: the unit lowers that classifier whole, so
-        // the member is a slot of its dispatch table, which every call of it dispatches through.
-        if self.bodies.is_library_private(&callee)
+        // the member is a slot of its dispatch table, which every call of it dispatches through. A
+        // private function the provider publishes (storage a target lays out itself, or an external
+        // its runtime implements) is that declaration instead; a constructor is always the unit's.
+        if (self.bodies.is_library_private(&callee)
+            && self.bodies.is_lowered_by_the_unit(
+                &callee,
+                self.platform
+                    .external_callable_by_dependency(&callee)
+                    .is_some(),
+            ))
             || self.bodies.is_abstract_member_of_local_class(&callee)
         {
             return true;

@@ -33,6 +33,9 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     if let Some((_, _, slot)) = shared_cell_snapshot(ir, declaration) {
         return slot;
     }
+    if let Some(element) = spliced_cell_element(ir, declaration) {
+        return crate::shared_captures::holder_ty(&element);
+    }
     let declared = ir
         .deferred_local_types
         .get(&declaration)
@@ -44,6 +47,21 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
         slot => slot,
     };
     erased_inline_parameter_slot(ir, declaration, semantic).unwrap_or(slot)
+}
+
+/// The element of the cell a spliced lambda's capture local holds: the local's initializer reads
+/// the class field that stores the cell, so the local is the cell and not the captured value.
+fn spliced_cell_element(ir: &IrFile, declaration: ExprId) -> Option<Ty> {
+    let IrExpr::Variable {
+        init: Some(initializer),
+        ..
+    } = ir.expr(declaration)
+    else {
+        return None;
+    };
+    matches!(ir.expr(*initializer), IrExpr::GetField { .. })
+        .then(|| ir.shared_cell_element(*initializer))
+        .flatten()
 }
 
 /// A safe cast snapshots an object cell's field before testing it, without narrowing that field
@@ -97,6 +115,9 @@ fn erased_inline_parameter_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) 
 
 /// The built-in primitive a declaration holds boxed in its erased inline type-parameter slot.
 pub(super) fn boxed_scalar_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Option<Ty> {
+    if spliced_cell_element(ir, declaration).is_some() {
+        return None;
+    }
     let primitive = ir_ty_to_jvm(&stored_value_ty(semantic));
     (primitive.scalar_value_repr() == Some(primitive)
         && slot_type(ir, declaration, semantic).is_reference())
@@ -254,6 +275,38 @@ impl Emitter<'_> {
         true
     }
 
+    /// kotlinc's `JvmOptimizationLowering` removes an `IR_TEMPORARY_VARIABLE` initialized from an
+    /// immutable binding, so an elvis over such a read holds no slot and stores nothing while its
+    /// right side runs. Common IR (and a serialized KLIB body) still declares the temporary: it
+    /// names the binding's own slot here.
+    fn shares_stable_elvis_operand(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        initializer: Option<ExprId>,
+    ) -> bool {
+        if !self.ir.elvis_temporaries.contains_key(&declaration) {
+            return false;
+        }
+        let Some(initializer) = initializer.filter(|&value| {
+            self.ir.binding_read_stability.get(&value)
+                == Some(&krusty::ir::IrBindingStability::Stable)
+        }) else {
+            return false;
+        };
+        let IrExpr::GetValue(source) = *self.ir.expr(initializer) else {
+            return false;
+        };
+        if self.unassigned_values.contains(&source) {
+            return false;
+        }
+        let Some(&(slot, source_ty)) = self.slots.get(&source) else {
+            return false;
+        };
+        self.slots.insert(index, (slot, source_ty));
+        true
+    }
+
     /// Whether `declaration` is an inline lambda's receiver bound to a plain local of a value
     /// class. kotlinc passes the local's own slot for the generic parameter and stores it into
     /// the receiver through the coercion the inliner erases, so the load carries no line of its
@@ -377,7 +430,9 @@ impl Emitter<'_> {
             .take()
             .filter(|&(receiver, _)| receiver == declaration)
             .map(|(_, guard)| guard);
-        if self.shares_local_operand(declaration, index, initializer) {
+        if self.shares_local_operand(declaration, index, initializer)
+            || self.shares_stable_elvis_operand(declaration, index, initializer)
+        {
             return;
         }
         // A mutable captured local's initializer yields its cell: a new one, or the one an
