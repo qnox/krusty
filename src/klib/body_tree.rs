@@ -1361,7 +1361,8 @@ impl Translation<'_> {
                     crate::ir::IrWhenOrigin::If => Some("IF"),
                     crate::ir::IrWhenOrigin::When => Some("WHEN"),
                     crate::ir::IrWhenOrigin::Synthesized
-                    | crate::ir::IrWhenOrigin::SafeCallGuard { .. } => None,
+                    | crate::ir::IrWhenOrigin::SafeCallGuard { .. }
+                    | crate::ir::IrWhenOrigin::SafeCallEquality { .. } => None,
                 },
             },
         )

@@ -51,6 +51,7 @@ fn fold(ir: &mut IrFile, equality: ExprId) {
         block,
         guard,
         condition,
+        null_result,
         selector,
     } = block;
     if !safe_call_first {
@@ -80,9 +81,18 @@ fn fold(ir: &mut IrFile, equality: ExprId) {
         ir.set_statement_line(compared, line);
     }
     let absent = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+    // The answer stands on the line the whole comparison starts on.
+    if let Some(line) = ir
+        .start_line(block)
+        .or_else(|| receiver_start_line(ir, condition))
+    {
+        ir.set_source_line(absent, line);
+    }
     ir.exprs[guard as usize] = IrExpr::When {
         branches: vec![(Some(condition), absent), (None, compared)],
-        origin: crate::ir::IrWhenOrigin::Synthesized,
+        origin: crate::ir::IrWhenOrigin::SafeCallEquality {
+            null_arm: null_result,
+        },
     };
     ir.whens.exhaustive.insert(guard, Ty::Boolean);
     ir.set_logical_type(guard, Ty::Boolean);
@@ -148,6 +158,7 @@ struct SafeCallGuard {
     block: ExprId,
     guard: ExprId,
     condition: ExprId,
+    null_result: ExprId,
     selector: ExprId,
 }
 
@@ -172,8 +183,17 @@ fn safe_call_guard(ir: &IrFile, expression: ExprId) -> Option<SafeCallGuard> {
         block: expression,
         guard: *guard,
         condition: *condition,
+        null_result: *null_result,
         selector: *selector,
     })
+}
+
+/// The line the safe call's receiver starts on, which its null test reads.
+fn receiver_start_line(ir: &IrFile, condition: ExprId) -> Option<u32> {
+    match ir.expr(condition) {
+        IrExpr::Equality { lhs, rhs, .. } => ir.start_line(*lhs).or_else(|| ir.start_line(*rhs)),
+        _ => None,
+    }
 }
 
 /// The selector's own value: the widening to the safe call's nullable result is not part of it.
