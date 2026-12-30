@@ -96,7 +96,7 @@ impl Checker<'_> {
         };
         let operator = self.value_operator_span(value);
         let checkpoint = self.diags.diags.len();
-        let result = self.expr(scope, call);
+        let result = self.check_assignment_overload_call(scope, statement, call);
         let failed = result == Ty::Error
             || self.diags.diags[checkpoint..]
                 .iter()
@@ -110,5 +110,42 @@ impl Checker<'_> {
                 .insert(statement, StmtLowering::OverloadedAssignment { call });
         }
         true
+    }
+
+    /// The type of `call`, the `target.assign(value)` of `statement`. In `receiver?.name = value`
+    /// the call runs inside the guard: its target is checked once, as the member of the non-null
+    /// receiver, and the call takes that checked operand.
+    fn check_assignment_overload_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        statement: StmtId,
+        call: ExprId,
+    ) -> Ty {
+        let Stmt::AssignMember {
+            receiver,
+            safe: true,
+            ..
+        } = self.file.stmt(statement)
+        else {
+            return self.expr(scope, call);
+        };
+        let receiver = *receiver;
+        let Expr::Call { callee, .. } = self.file.expr(call) else {
+            unreachable!("an assignment overload is a call");
+        };
+        let Expr::Member {
+            receiver: target, ..
+        } = self.file.expr(*callee)
+        else {
+            unreachable!("an assignment overload calls a member of its target");
+        };
+        let target = *target;
+        let receiver_ty = self.expr_types[receiver.0 as usize];
+        let selector_scope = self.open_safe_selector_scope(scope, receiver, receiver_ty);
+        self.safe_member(&selector_scope, target, receiver_ty);
+        let previous = self.checked_operand.replace(target);
+        let result = self.expr(&selector_scope, call);
+        self.checked_operand = previous;
+        result
     }
 }

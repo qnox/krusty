@@ -565,6 +565,52 @@ impl Checker<'_> {
         )
     }
 
+    /// `C.name = value` naming a member `C` declares beside its companion, such as a Java static
+    /// field. Returns whether `name` is such a member.
+    pub(super) fn write_associated_member_property(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        s: StmtId,
+        value: ExprId,
+        name: &str,
+        owner: TypeName,
+    ) -> bool {
+        if let Some(property) = self.resolver().associated_property_for_write(owner, name) {
+            let member_span = self.assignment_member_name_span(s, name);
+            if !self.resolver().associated_property_accessible(&property) {
+                self.report_inaccessible_associated_property(&property, member_span);
+                return true;
+            }
+            let Some(setter) = property.setter.as_ref() else {
+                if !self.try_overloaded_assignment(scope, s, property.ty, value) {
+                    self.report_val_reassignment(self.assignment_target_span(s));
+                }
+                return true;
+            };
+            let value_ty = self.expr_expected(scope, value, property.ty);
+            let value_ty =
+                self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
+            self.expect_assignable(
+                property.ty,
+                value_ty,
+                self.value_diagnostic_span(value, value_ty),
+                "assignment",
+            );
+            self.stmt_lowers.insert(
+                s,
+                StmtLowering::AssociatedPropertyWrite {
+                    stable_declaration: property.stable_declaration,
+                    external_identity: setter.external_property_identity,
+                    owner: property.owner,
+                    name: property.name,
+                    ty: property.ty,
+                },
+            );
+            return true;
+        }
+        false
+    }
+
     /// `C.name = value` naming `classifier`'s associated property: the receiver-less write the
     /// selection denotes, recorded exactly like a top-level property write.
     pub(super) fn write_receiverless_property(

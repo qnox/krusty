@@ -149,6 +149,35 @@ impl Checker<'_> {
         }
     }
 
+    /// The type of the `val` this write names, which only an overloaded assignment may take.
+    /// A constructor initializing its own `val` is not such a write.
+    fn read_only_target_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        name: &str,
+        selection: &ExplicitPropertyWrite,
+    ) -> Option<Ty> {
+        match selection {
+            ExplicitPropertyWrite::Source(property) => (!property.is_var
+                && self
+                    .deferred_constructor_receiver(scope, receiver, name, property.owner)
+                    .is_none())
+            .then_some(property.ty),
+            ExplicitPropertyWrite::ReadOnlyMember(ty) => Some(*ty),
+            ExplicitPropertyWrite::MemberExtension(property) => {
+                (!property.is_var).then_some(property.ty)
+            }
+            ExplicitPropertyWrite::Extension(property) => {
+                property.setter.is_none().then_some(property.ty)
+            }
+            ExplicitPropertyWrite::Setter { .. }
+            | ExplicitPropertyWrite::MemberExtensionAmbiguous
+            | ExplicitPropertyWrite::ExtensionAmbiguous(_)
+            | ExplicitPropertyWrite::None => None,
+        }
+    }
+
     /// Check and record `receiver.name = value` through the selected non-accessor member rung.
     pub(super) fn assign_explicit_receiver_property(
         &mut self,
@@ -174,6 +203,11 @@ impl Checker<'_> {
                 ExplicitPropertyWrite::None => "none",
             },
         );
+        if let Some(target_ty) = self.read_only_target_type(scope, receiver, name, &selection) {
+            if self.try_overloaded_assignment(scope, s, target_ty, value) {
+                return;
+            }
+        }
         let vt = match selection.expected_value_ty() {
             Some(expected) => {
                 let nominal = self.expr_expected(scope, value, expected);

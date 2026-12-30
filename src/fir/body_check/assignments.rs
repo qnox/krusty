@@ -12,6 +12,39 @@ pub(super) enum CompoundMemberReceiver {
 }
 
 impl BodyFirChecker<'_> {
+    /// The `target.assign(value)` an overloaded `=` calls, inside the guard of a safe assignment.
+    pub(super) fn overloaded_assignment_statement(
+        &mut self,
+        statement: StmtId,
+        call: ExprId,
+        origin: OriginId,
+    ) -> Result<FirStatementId, BodyCheckFailure> {
+        let call = match self.file.stmt(statement) {
+            Stmt::AssignMember {
+                receiver,
+                safe: true,
+                ..
+            } => self.guarded_unit_call(*receiver, origin, |checker| checker.expression(call))?,
+            _ => self.expression(call)?,
+        };
+        Ok(self.body.add_statement(FirStatement {
+            origin,
+            kind: FirStatementKind::Expression(call),
+        }))
+    }
+
+    /// `build_call` run only when `receiver` is present, which it reads once.
+    fn guarded_unit_call(
+        &mut self,
+        receiver: ExprId,
+        origin: OriginId,
+        build_call: impl FnOnce(&mut Self) -> Result<FirExprId, BodyCheckFailure>,
+    ) -> Result<FirExprId, BodyCheckFailure> {
+        let ty = ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type");
+        let kind = self.guard_safe_index(receiver, origin, ty, build_call)?;
+        Ok(self.body.add_expr(FirExpr { origin, ty, kind }))
+    }
+
     pub(super) fn compound_assignment_statement(
         &mut self,
         statement: StmtId,
@@ -72,25 +105,15 @@ impl BodyFirChecker<'_> {
             }
         };
         let call = if let Some(receiver) = safe_receiver {
-            let kind = self.guard_safe_index(
-                receiver,
-                origin,
-                ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),
-                |checker| {
-                    checker.in_place_assignment_expression(
-                        statement,
-                        receiver_source,
-                        argument_source,
-                        target,
-                        origin,
-                    )
-                },
-            )?;
-            self.body.add_expr(FirExpr {
-                origin,
-                ty: ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),
-                kind,
-            })
+            self.guarded_unit_call(receiver, origin, |checker| {
+                checker.in_place_assignment_expression(
+                    statement,
+                    receiver_source,
+                    argument_source,
+                    target,
+                    origin,
+                )
+            })?
         } else {
             self.in_place_assignment_expression(
                 statement,

@@ -45,6 +45,7 @@ fn java_library() -> PathBuf {
             "package j;\n\
              public final class Form {\n\
              \x20   public final Text title = new Text();\n\
+             \x20   public static final Text SHARED = new Text();\n\
              \x20   private final Text label = new Text();\n\
              \x20   public Text getLabel() { return label; }\n\
              }\n",
@@ -123,19 +124,149 @@ fn val_assignments_call_assign_like_kotlinc() {
     assert_same_classes_and_box(&reference, &krusty, &[common::stdlib_jar()]);
 }
 
+const GUARDED_AND_SELECTED_MAIN: &str = r#"package k
+
+annotation class VC
+
+@VC
+class P(var v: String) {
+    fun assign(value: String) {
+        v = value
+    }
+}
+
+class Task(val input: P)
+
+class Box<T>(val content: T)
+
+object Single {
+    val input = P("Fail")
+}
+
+class WithCompanion {
+    companion object {
+        val input = P("Fail")
+    }
+}
+
+val top = P("Fail")
+
+val Task.ext: P get() = input
+
+class Scope {
+    val Task.member: P get() = input
+    fun run(t: Task) {
+        t.member = "member"
+    }
+}
+
+enum class E {
+    A;
+
+    val input = P("Fail")
+}
+
+var evaluations = 0
+
+fun next(t: Task?): Task? {
+    evaluations++
+    return t
+}
+
+fun safeWrites(): String {
+    var values = 0
+    fun value(): String {
+        values++
+        return "safe"
+    }
+    val none: Task? = null
+    next(none)?.input = value()
+    if (values != 0 || evaluations != 1) return "Fail: $values $evaluations"
+    val some: Task? = Task(P("Fail"))
+    next(some)?.input = value()
+    if (values != 1 || evaluations != 2) return "Fail: $values $evaluations"
+    some?.input = value()
+    some?.ext = some!!.input.v + "-ext"
+    return some!!.input.v
+}
+
+fun localClasses(): String {
+    class Local(val input: P) {
+        fun own(): String {
+            input = "own"
+            this.input = input.v + "-this"
+            return input.v
+        }
+    }
+    val local = Local(P("Fail"))
+    local.input = "local"
+    if (local.input.v != "local") return "Fail: ${local.input.v}"
+    val maybe: Local? = local
+    maybe?.input = "maybe"
+    if (local.input.v != "maybe") return "Fail: ${local.input.v}"
+    val anonymous = object {
+        val input = P("Fail")
+    }
+    anonymous.input = "anonymous"
+    if (anonymous.input.v != "anonymous") return "Fail: ${anonymous.input.v}"
+    return local.own()
+}
+
+fun box(): String {
+    val task = Task(P("Fail"))
+    task.ext = "ext"
+    if (task.input.v != "ext") return "Fail ext"
+    Scope().run(task)
+    if (task.input.v != "member") return "Fail member"
+    Box(task).content.input = "generic"
+    if (task.input.v != "generic") return "Fail generic"
+    Single.input = "single"
+    if (Single.input.v != "single") return "Fail single"
+    WithCompanion.input = "companion"
+    if (WithCompanion.input.v != "companion") return "Fail companion"
+    top = "top"
+    if (top.v != "top") return "Fail top"
+    E.A.input = "entry"
+    if (E.A.input.v != "entry") return "Fail entry"
+    with(task) {
+        input = "implicit"
+    }
+    if (task.input.v != "implicit") return "Fail implicit"
+    if (safeWrites() != "safe-ext") return "Fail: ${safeWrites()}"
+    if (localClasses() != "own-this") return "Fail: ${localClasses()}"
+    return "OK"
+}
+"#;
+
+/// `receiver?.name = value`, which evaluates its receiver once and the value only when it is
+/// present, and the `val`s selected past an explicit receiver: a local class's, an anonymous
+/// object's, a member extension, an extension, a generic member, an enum entry's and an object's.
+#[test]
+fn safe_and_explicit_receiver_val_assignments_call_assign_like_kotlinc() {
+    let fixture = PluginFixture::new("assignment-receivers");
+    let sources = [("Main.kt", GUARDED_AND_SELECTED_MAIN)];
+    let switches = assignment_switches("k.VC");
+    let reference = fixture.kotlinc("main", &sources, &[], &switches);
+    let krusty = fixture.krusty("main", &sources, &[], &switches);
+    assert_same_classes_and_box(&reference, &krusty, &[common::stdlib_jar()]);
+}
+
 const JAVA_MAIN: &str = r#"import j.*
 
 fun box(): String {
     val form = Form()
     form.title = "title"
     form.label = "label"
+    Form.SHARED = "shared"
+    if (Form.SHARED.value != "shared") return "static=${Form.SHARED.value}"
     if (form.title.value != "title") return "field=${form.title.value}"
     if (form.label.value != "label") return "getter=${form.label.value}"
     return "OK"
 }
 "#;
 
-/// A final Java field and a Java getter without a setter, of a Java class carrying the annotation.
+/// A final Java field, instance or static, and a Java getter without a setter, of a Java class
+/// carrying the annotation.
 #[test]
 fn java_fields_and_getters_call_assign_like_kotlinc() {
     let fixture = PluginFixture::new("assignment-java");

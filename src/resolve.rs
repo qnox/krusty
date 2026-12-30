@@ -13804,35 +13804,7 @@ impl<'a> Checker<'a> {
                 self.write_receiverless_property(scope, s, value, &name, associated);
                 return;
             }
-            if let Some(property) = self.resolver().associated_property_for_write(owner, &name) {
-                let member_span = self.assignment_member_name_span(s, &name);
-                if !self.resolver().associated_property_accessible(&property) {
-                    self.report_inaccessible_associated_property(&property, member_span);
-                    return;
-                }
-                let Some(setter) = property.setter.as_ref() else {
-                    self.report_val_reassignment(self.assignment_target_span(s));
-                    return;
-                };
-                let value_ty = self.expr_expected(scope, value, property.ty);
-                let value_ty =
-                    self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
-                self.expect_assignable(
-                    property.ty,
-                    value_ty,
-                    self.value_diagnostic_span(value, value_ty),
-                    "assignment",
-                );
-                self.stmt_lowers.insert(
-                    s,
-                    StmtLowering::AssociatedPropertyWrite {
-                        stable_declaration: property.stable_declaration,
-                        external_identity: setter.external_property_identity,
-                        owner: property.owner,
-                        name: property.name,
-                        ty: property.ty,
-                    },
-                );
+            if self.write_associated_member_property(scope, s, value, &name, owner) {
                 return;
             }
         }
@@ -22905,6 +22877,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         fn_reassigned: crate::fx_hash::HashSet::default(),
         fn_closure_reassigned: Vec::new(),
         expr_depth: 0,
+        checked_operand: None,
         allow_lambda_mutation: false,
         inline_access: inline_access::InlineAccessState::default(),
         argument_lambda_inlining: HashMap::default(),
@@ -24868,6 +24841,8 @@ struct Checker<'a> {
     /// Current type-checking recursion depth — guards against a stack overflow on a pathologically
     /// deep expression; past the limit, the expression types as `Error` (the file is skipped).
     expr_depth: u32,
+    /// An operand a selector already checked, which checking the selector does not check again.
+    checked_operand: Option<ExprId>,
     /// Set while checking the lambda argument of an *inlined* stdlib higher-order function
     /// (`forEach`), where a mutable capture is fine because the lambda body is inlined into the caller
     /// (no closure). Suppresses the mutable-capture rejection for that one lambda.
@@ -34610,6 +34585,10 @@ impl<'a> Checker<'a> {
         e: ExprId,
         value_required: bool,
     ) -> Ty {
+        if self.checked_operand == Some(e) {
+            self.expected = None;
+            return self.expr_types[e.0 as usize];
+        }
         #[cfg(feature = "trace")]
         {
             let visits = &mut self.expr_visits[e.0 as usize];
