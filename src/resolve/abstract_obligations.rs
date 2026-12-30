@@ -79,6 +79,17 @@ impl SemanticBoundSet {
         }
         Self(unique)
     }
+
+    /// Whether every bound has a counterpart that either flexible side admits.
+    fn has_same_declaration_shapes(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().all(|&bound| {
+                other
+                    .0
+                    .iter()
+                    .any(|&candidate| crate::assignable::same_declaration_shape(bound, candidate))
+            })
+    }
 }
 
 /// Normalize a declaration-owned bound slot for override identity. Providers publish an absent
@@ -595,6 +606,16 @@ fn unimplemented_abstract_members_in_source(
         .collect::<Vec<_>>();
     let local_implementations = collect_local_implementations(root, &family_names);
 
+    let superclass = hierarchy
+        .iter()
+        .find(|(classifier, _, depth)| {
+            *depth == 1
+                && source
+                    .classifier(*classifier)
+                    .is_some_and(|classifier| !classifier.is_interface())
+        })
+        .map(|(_, applied, _)| *applied);
+
     let mut unresolved = Vec::<UnimplementedMember>::new();
     let mut unresolved_functions = Vec::<(&FunctionInfo, FunctionKey)>::new();
     for (name, callables) in &families {
@@ -619,6 +640,19 @@ fn unimplemented_abstract_members_in_source(
                         implementation,
                         function,
                     )
+            }) {
+                continue;
+            }
+            // An override of a superclass's implementation takes its place in the family, so the
+            // superclass's own view says what it already implements for its subclasses.
+            if superclass.is_some_and(|superclass| {
+                implements_in_own_hierarchy(
+                    source,
+                    libraries,
+                    &hierarchy_classifiers,
+                    superclass,
+                    function,
+                )
             }) {
                 continue;
             }
@@ -772,6 +806,33 @@ fn unimplemented_abstract_members_in_source(
     members.retain(|member| !unnamed.contains(&member.declaring_classifier()));
     members.sort_by_key(|member| member.order);
     members
+}
+
+/// Whether `class`, seen on its own, has a concrete member that implements `declaration`.
+fn implements_in_own_hierarchy(
+    source: &dyn SymbolSource,
+    platform: &dyn crate::libraries::SemanticPlatform,
+    hierarchy_classifiers: &[TypeName],
+    class: Ty,
+    declaration: &FunctionInfo,
+) -> bool {
+    crate::symbol_resolver::member_declarations_in_hierarchy(
+        source,
+        class,
+        &declaration.callable.name,
+    )
+    .functions()
+    .iter()
+    .any(|implementation| {
+        !implementation.flags.is_abstract
+            && implements_abstract_function(
+                source,
+                platform,
+                hierarchy_classifiers,
+                implementation,
+                declaration,
+            )
+    })
 }
 
 /// The classifiers of `root`'s hierarchy that only an unusable reference reaches: a supertype a
@@ -1076,7 +1137,12 @@ fn flexible_function_keys_match(left: &FunctionInfo, right: &FunctionInfo) -> bo
         && left.suspend == right.suspend
         && left.context_count == right.context_count
         && left.formal_count == right.formal_count
-        && left.formal_bounds == right.formal_bounds
+        && left.formal_bounds.len() == right.formal_bounds.len()
+        && left
+            .formal_bounds
+            .iter()
+            .zip(&right.formal_bounds)
+            .all(|(left, right)| left.has_same_declaration_shapes(right))
         && same_optional_type(left.receiver, right.receiver)
         && left.parameters.len() == right.parameters.len()
         && left
