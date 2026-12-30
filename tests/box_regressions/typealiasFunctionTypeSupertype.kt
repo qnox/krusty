@@ -1,7 +1,11 @@
 typealias Handler = (cause: Throwable?) -> Unit
 typealias Mapper<T> = (T) -> String
 
-class Recorder : Runnable, Handler {
+interface Task {
+    fun run()
+}
+
+class Recorder : Task, Handler {
     val events = StringBuilder()
 
     override fun run() {
