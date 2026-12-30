@@ -960,3 +960,56 @@ fn a_common_use_of_a_deprecated_actual_reports_nothing() {
         "krusty diagnostics"
     );
 }
+
+#[test]
+fn a_typealias_reports_the_deprecated_classes_its_right_hand_side_names() {
+    assert_matches_kotlinc(
+        r#"@Deprecated("", level = DeprecationLevel.HIDDEN)
+object Impl
+@Deprecated("gone", level = DeprecationLevel.ERROR)
+class E
+class Box<T>
+
+typealias A = Impl
+typealias B = E
+typealias F = Box<E>
+typealias I = E?
+
+class C {
+    typealias J = E
+}
+
+@Suppress("DEPRECATION_ERROR")
+typealias L = E
+"#,
+        &[
+            "7:15: 'object Impl : Any' is deprecated.",
+            "8:15: 'class E : Any' is deprecated. gone.",
+            "9:19: 'class E : Any' is deprecated. gone.",
+            "10:15: 'class E : Any' is deprecated. gone.",
+            "13:19: 'class E : Any' is deprecated. gone.",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn a_typealias_of_a_warning_level_class_warns() {
+    assert_matches_kotlinc(
+        r#"@Deprecated("old")
+class W
+class Box<T>
+
+typealias D = W
+
+class C {
+    typealias K = Box<W>
+}
+"#,
+        &[],
+        &[
+            "5:15: 'class W : Any' is deprecated. old.",
+            "8:23: 'class W : Any' is deprecated. old.",
+        ],
+    );
+}
