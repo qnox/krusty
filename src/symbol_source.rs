@@ -27,17 +27,20 @@ pub struct AnnotationConventions {
     /// assignment: an assignment to a `val` property whose type's class, or one of its supertypes,
     /// carries one calls `assign` with the assigned value.
     pub assignment: Vec<TypeName>,
+    /// The frontend plugins the driver hosts, which decide these conventions themselves.
+    pub hosted: Option<crate::plugins::hosted_queries::HostedQueries>,
 }
 
 /// The conventions of a compilation that configures none.
 pub static NO_ANNOTATION_CONVENTIONS: AnnotationConventions = AnnotationConventions {
     sam_with_receiver: Vec::new(),
     assignment: Vec::new(),
+    hosted: None,
 };
 
 impl AnnotationConventions {
     pub fn is_empty(&self) -> bool {
-        self.sam_with_receiver.is_empty() && self.assignment.is_empty()
+        self.sam_with_receiver.is_empty() && self.assignment.is_empty() && self.hosted.is_none()
     }
 }
 

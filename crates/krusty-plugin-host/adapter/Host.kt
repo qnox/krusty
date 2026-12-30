@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 15
+const val PROTOCOL = 33
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -57,6 +57,10 @@ private const val FIR_STATUS = 17
 private const val FIR_STATUSES = 18
 private const val FIR_GENERATE = 19
 private const val FIR_GENERATED = 20
+private const val FIR_SOURCES = 21
+private const val FIR_SOURCES_OPENED = 22
+private const val FIR_SAM = 23
+private const val FIR_SAM_ANSWER = 24
 
 /**
  * Serves requests until krusty asks it to stop or closes stdin. Either way the JVM exits at once:
@@ -151,6 +155,18 @@ private fun serve() {
                 }
                 send(frames) { reply.write(this) }
             }
+            FIR_SOURCES -> {
+                val reply = answer {
+                    openQuerySession(request.readModuleHeaders(), current?.firRegistrars ?: emptyList())
+                    FirSourcesOpened
+                }
+                send(frames) { reply.write(this) }
+            }
+            FIR_SAM -> {
+                val converted = request.readClassName()
+                val reply = answer { FirSamAnswer(samTakesReceiver(querySession(), converted.classId)) }
+                send(frames) { reply.write(this) }
+            }
             SCRIPT_DEFINITION -> {
                 val classpath = request.readList { readString() }
                 val template = request.readString()
@@ -223,6 +239,19 @@ private class FirGenerated(val declarations: ByteArray) : Reply {
     override fun write(out: DataOutputStream) {
         out.writeByte(FIR_GENERATED)
         out.write(declarations)
+    }
+}
+
+private object FirSourcesOpened : Reply {
+    override fun write(out: DataOutputStream) {
+        out.writeByte(FIR_SOURCES_OPENED)
+    }
+}
+
+private class FirSamAnswer(val takesReceiver: Boolean) : Reply {
+    override fun write(out: DataOutputStream) {
+        out.writeByte(FIR_SAM_ANSWER)
+        out.writeBoolean(takesReceiver)
     }
 }
 

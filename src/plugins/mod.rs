@@ -22,6 +22,7 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
+pub mod hosted_queries;
 pub mod module_functions;
 pub mod parcelize;
 pub mod plugin_order;
