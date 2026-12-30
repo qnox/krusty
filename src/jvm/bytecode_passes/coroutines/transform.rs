@@ -36,6 +36,23 @@ fn finish_method(method: EditableMethod, owner: &str) -> Result<MethodNode, Coro
     Ok(method)
 }
 
+/// A line number that repeats the one right before it at the same label adds no row: kotlinc's
+/// transformed suspend methods carry one row where the plain method carries two.
+fn drop_repeated_line_numbers(method: &mut MethodNode) {
+    let mut previous = None;
+    method.nodes.retain(|node| match node {
+        Node::Line { line, start } => {
+            let repeated = previous == Some((*line, *start));
+            previous = Some((*line, *start));
+            !repeated
+        }
+        _ => {
+            previous = None;
+            true
+        }
+    });
+}
+
 /// Checks the recorded semantic role against the physical ABI without using the descriptor to
 /// discover which parameter is `$completion`.
 fn validate_completion_slot(method: &MethodNode, recorded: u16) -> Result<(), CoroutineError> {
@@ -411,9 +428,9 @@ pub(crate) fn transform_named_function(
         // kotlinc returns here and hands the body to the optimizer's mandatory normalization,
         // which moves a `new`/`dup` that FixStack saved down to its constructor call.
         process_uninitialized_stores(&mut method)?;
-        return Ok(Transformed::TailCalls(Box::new(finish_method(
-            method, owner,
-        )?)));
+        let mut finished = finish_method(method, owner)?;
+        drop_repeated_line_numbers(&mut finished);
+        return Ok(Transformed::TailCalls(Box::new(finished)));
     }
 
     let data_index = method.method.max_locals;
@@ -443,6 +460,7 @@ pub(crate) fn transform_named_function(
         declared_spill_fields: &[],
         checks_unprotected_result_once: false,
     };
-    let machine = build_state_machine(method, points, &spec, coroutine_start)?;
+    let mut machine = build_state_machine(method, points, &spec, coroutine_start)?;
+    drop_repeated_line_numbers(&mut machine.method);
     Ok(Transformed::StateMachine(Box::new(machine)))
 }
