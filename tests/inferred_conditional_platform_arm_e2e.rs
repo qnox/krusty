@@ -116,6 +116,14 @@ fun declaredResultAny(c: Boolean): Any = if (c) "a" else UUID.randomUUID().toStr
 
 fun receiverLet(c: Boolean) = (if (c) "a" else UUID.randomUUID().toString()).let { it.length }
 
+fun receiverLetPlatformFirst(c: Boolean) = (if (c) UUID.randomUUID().toString() else "a").let { it.length }
+
+fun receiverMemberPlatformFirst(c: Boolean) = (if (c) UUID.randomUUID().toString() else "a").length
+
+fun String.size() = length
+
+fun receiverExtensionPlatformFirst(c: Boolean) = (if (c) UUID.randomUUID().toString() else "a").size()
+
 fun declaredLocal(c: Boolean): Int {
     val s: String = if (c) UUID.randomUUID().toString() else "b"
     return s.length
@@ -131,7 +139,9 @@ fun box(): String {
         inferredResult(false).length + inferredResultPlatformFirst(true).length +
         inferredResultBothPlatform(true).length + declaredResultBothPlatform(false).length +
         declaredLocal(true) + asAny(false).toString().length + declaredAny(false).toString().length +
-        declaredResultAny(false).toString().length + receiverLet(false)
+        declaredResultAny(false).toString().length + receiverLet(false) +
+        receiverLetPlatformFirst(true) + receiverMemberPlatformFirst(false) +
+        receiverExtensionPlatformFirst(true)
     return if (lengths > 0) "OK" else "fail"
 }
 "#;

@@ -205,6 +205,21 @@ impl Checker<'_> {
         false
     }
 
+    /// Whether `e` is the written receiver of the member access being checked around it.
+    fn is_member_receiver(&self, e: ExprId) -> bool {
+        self.expectation_frames
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|frame| {
+                let member = match self.file.expr(frame.expression()) {
+                    Expr::Call { callee, .. } => *callee,
+                    _ => frame.expression(),
+                };
+                matches!(self.file.expr(member), Expr::Member { receiver, .. } if *receiver == e)
+            })
+    }
+
     /// A conditional no declared type reaches whose arms include a Java value.
     ///
     /// kotlinc types the conditional by its arms and coerces each arm to that type in fir2ir. One
@@ -245,8 +260,10 @@ impl Checker<'_> {
         // A flexible conditional handed to a consumer that accepts `null` is not committed, and
         // neither is one passed as an argument: the parameter it is bound to decides whether its
         // value is checked after the join, once that parameter is selected.
+        // The same holds for a receiver, whose callable's receiver type decides.
         if (expected.is_some_and(|ty| ty.is_nullable() || ty.is_platform_nullable())
-            || self.unshaped_argument == Some(e))
+            || self.unshaped_argument == Some(e)
+            || self.is_member_receiver(e))
             && platform(self, arms[0])
         {
             return;
