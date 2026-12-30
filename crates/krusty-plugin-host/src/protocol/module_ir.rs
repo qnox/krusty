@@ -12,9 +12,9 @@ use krusty_plugin_api::ir::{
     AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, BlockIr,
     BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind,
     Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
-    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, SecondaryConstructorIr, Span,
-    StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr,
-    WhenOrigin,
+    FunctionIr, InitializerIr, Modality, ModuleIr, ParameterIr, PropertyIr, SecondaryConstructorIr,
+    Span, StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility,
+    WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -74,6 +74,10 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
             put_body(payload, &secondary.body);
         },
     );
+    put_list(payload, &class.initializers, |payload, initializer| {
+        put_span(payload, initializer.span);
+        put_body(payload, &initializer.body);
+    });
     put_list(payload, &class.functions, put_function);
     put_list(payload, &class.properties, put_property);
 }
@@ -539,6 +543,12 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
         secondary_constructors: payload.list(|payload| {
             Ok(SecondaryConstructorIr {
                 constructor: read_constructor(payload)?,
+                body: read_body(payload)?,
+            })
+        })?,
+        initializers: payload.list(|payload| {
+            Ok(InitializerIr {
+                span: read_span(payload)?,
                 body: read_body(payload)?,
             })
         })?,
@@ -1174,6 +1184,7 @@ mod tests {
                 }],
             }),
             secondary_constructors: Vec::new(),
+            initializers: Vec::new(),
             functions: vec![FunctionIr {
                 span: Span { start: 2, end: 18 },
                 name: "helper".into(),
@@ -1229,6 +1240,7 @@ mod tests {
             annotations: Vec::new(),
             constructor: None,
             secondary_constructors: Vec::new(),
+            initializers: Vec::new(),
             functions: Vec::new(),
             properties: Vec::new(),
         });

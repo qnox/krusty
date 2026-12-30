@@ -342,6 +342,7 @@ fn an_ir_extension_finds_a_generated_function_by_its_declaration_key() {
                     annotations: vec![],
                 }),
                 secondary_constructors: Vec::new(),
+                initializers: Vec::new(),
                 functions: vec![function.clone()],
                 properties: vec![],
             }],

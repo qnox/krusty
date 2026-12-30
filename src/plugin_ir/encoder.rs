@@ -1,9 +1,7 @@
 //! Collects the module's [`ModuleIr`] from Pass 2's checked bodies: every top-level function and
 //! class of every Kotlin source, numbered by file and position as the plugin IR names them.
 
-use crate::ast::{
-    ClassDecl, ClassInit, ClassKind as AstClassKind, FunBody, Modality as AstModality,
-};
+use crate::ast::{ClassDecl, ClassKind as AstClassKind, FunBody, Modality as AstModality};
 use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule};
 use crate::diag::Span;
 use crate::fir::{CallableId, DeclarationId, DeclarationKind, PropertyId, SourceFileId};
@@ -11,11 +9,14 @@ use crate::fx_hash::HashMap;
 use crate::types::TypeName;
 use krusty_plugin_api::ir::{
     AnnotationIr, ClassIr, ClassKind, ClassName, Classifier, ConstructorIr, FileIr, FunctionIr,
-    Modality, ModuleIr, PropertyIr, SecondaryConstructorIr, TypeIdentity, Visibility,
+    InitializerIr, Modality, ModuleIr, PropertyIr, SecondaryConstructorIr, TypeIdentity,
+    Visibility,
 };
 
 use super::call_spans::CallSpans;
-use super::constructor::{encode_primary_constructor, encode_secondary_constructor};
+use super::constructor::{
+    encode_initializer, encode_primary_constructor, encode_secondary_constructor,
+};
 use super::function::{
     encode_declared_function, encode_function, plugin_span, BodyScope, FunctionDeclaration,
     OwnerClass,
@@ -83,6 +84,14 @@ pub(super) struct PropertyPosition {
     pub(super) property: u32,
 }
 
+/// The plugin IR's numbering of a class's `init` block.
+#[derive(Clone, Copy)]
+pub(super) struct InitializerPosition {
+    file: u32,
+    class: u32,
+    initializer: u32,
+}
+
 pub(crate) struct ModuleIrEncoder<'p> {
     /// The path of each source input, in input order.
     paths: &'p [String],
@@ -94,6 +103,8 @@ pub(crate) struct ModuleIrEncoder<'p> {
     /// Each constructor's class and, for a secondary one, its position among that class's.
     constructors: HashMap<DeclarationId, ConstructorPosition>,
     property_positions: HashMap<DeclarationId, PropertyPosition>,
+    /// The plugin IR's numbering of each `init` block.
+    initializers: HashMap<DeclarationId, InitializerPosition>,
     defaults: defaults::ParameterDefaults,
     refusal: Option<Refusal>,
 }
@@ -122,6 +133,7 @@ struct ClassState {
     constructor: Option<ConstructorIr>,
     constructor_declaration: Option<DeclarationId>,
     secondary_constructors: Vec<(DeclarationId, Option<SecondaryConstructorIr>)>,
+    initializers: Vec<Option<InitializerIr>>,
     functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
     properties: Vec<PropertyState>,
 }
@@ -146,6 +158,7 @@ impl<'p> ModuleIrEncoder<'p> {
             class_slots: HashMap::default(),
             constructors: HashMap::default(),
             property_positions: HashMap::default(),
+            initializers: HashMap::default(),
             defaults: defaults::ParameterDefaults::default(),
             refusal: None,
         }
@@ -198,6 +211,20 @@ impl<'p> ModuleIrEncoder<'p> {
                     })?);
                     secondary_declarations.push(declaration);
                 }
+                let initializers = class
+                    .initializers
+                    .into_iter()
+                    .map(|initializer| {
+                        initializer.ok_or_else(|| Refusal {
+                            source: file.source,
+                            span: Span::new(0, 0),
+                            what: format!(
+                                "an initializer block of `{}` with no checked body",
+                                header.name
+                            ),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 ir_classes.push(ClassIr {
                     span: header.span,
                     name: header.name,
@@ -210,6 +237,7 @@ impl<'p> ModuleIrEncoder<'p> {
                     annotations: header.annotations,
                     constructor: class.constructor,
                     secondary_constructors,
+                    initializers,
                     functions: member_fns,
                     properties: member_properties,
                 });
@@ -454,6 +482,34 @@ impl ModuleIrEncoder<'_> {
 }
 
 impl ModuleIrEncoder<'_> {
+    fn observe_initializer(
+        &mut self,
+        observed: ObservedBody<'_>,
+        declaration: DeclarationId,
+        position: InitializerPosition,
+    ) {
+        let state = &self.files[position.file as usize];
+        let calls = CallSpans::new(observed.file);
+        let scope = BodyScope {
+            observed: &observed,
+            raw_text: &state.raw_text,
+            offsets: &state.offsets,
+            calls: &calls,
+            positions: &self.positions,
+            property_positions: &self.property_positions,
+            constructors: &self.constructors,
+            classes: &self.class_slots,
+            owner_is_class: true,
+        };
+        match encode_initializer(scope, declaration) {
+            Ok(encoded) => {
+                self.files[position.file as usize].classes[position.class as usize].initializers
+                    [position.initializer as usize] = Some(encoded)
+            }
+            Err(refusal) => self.refuse(refusal),
+        }
+    }
+
     /// Encodes the constructor the class at `(file, class)` declares or has by default, and the
     /// properties its parameters declare.
     fn observe_primary_constructor(&mut self, observed: ObservedBody<'_>, file: u32, class: u32) {
@@ -640,6 +696,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     constructor: None,
                     constructor_declaration: None,
                     secondary_constructors: Vec::new(),
+                    initializers: Vec::new(),
                     functions: Vec::new(),
                     properties: Vec::new(),
                 });
@@ -709,6 +766,18 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                                 secondary,
                             },
                         );
+                    }
+                    DeclarationKind::Initializer => {
+                        let initializers = &mut classes[class_idx as usize].initializers;
+                        self.initializers.insert(
+                            declaration,
+                            InitializerPosition {
+                                file,
+                                class: class_idx,
+                                initializer: initializers.len() as u32,
+                            },
+                        );
+                        initializers.push(None);
                     }
                     // Registered above.
                     DeclarationKind::Classifier => {}
@@ -816,6 +885,10 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             }
             return;
         }
+        if let Some(&position) = self.initializers.get(&declaration) {
+            self.observe_initializer(observed, declaration, position);
+            return;
+        }
         if let Some(&position) = self.property_positions.get(&declaration) {
             self.observe_property(observed, declaration, position);
             return;
@@ -912,13 +985,6 @@ fn encode_class_header(
     }
     if !syntax.context_params.is_empty() {
         return Err(refuse(format!("the context parameters of `{name}`")));
-    }
-    if syntax
-        .init_order
-        .iter()
-        .any(|init| matches!(init, ClassInit::Block(_)))
-    {
-        return Err(refuse(format!("the initializer blocks of `{name}`")));
     }
     if !syntax.companion_block_members.is_empty() {
         return Err(refuse(format!("the `companion` block of `{name}`")));

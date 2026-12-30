@@ -10,7 +10,7 @@ use crate::diag::Span;
 use crate::fir::{DeclarationId, FirStatementKind};
 use crate::types::Visibility as SourceVisibility;
 use krusty_plugin_api::ir::{
-    BodyIr, ConstructorIr, ExpressionIr, ExpressionKind, ParameterIr, PropertyIr,
+    BodyIr, ConstructorIr, ExpressionIr, ExpressionKind, InitializerIr, ParameterIr, PropertyIr,
     SecondaryConstructorIr, StatementIr, ValueId, Visibility,
 };
 
@@ -294,6 +294,51 @@ pub(super) fn encode_secondary_constructor(
     Ok(SecondaryConstructorIr {
         constructor,
         body: BodyIr { span, statements },
+    })
+}
+
+/// The `init` block `declaration` of a class, whose checked body `scope` observes.
+pub(super) fn encode_initializer(
+    scope: BodyScope<'_, '_>,
+    declaration: DeclarationId,
+) -> Result<InitializerIr, Refusal> {
+    let observed = scope.observed;
+    let refuse = |span: Span, what: &str| Refusal {
+        source: observed.source,
+        span,
+        what: what.into(),
+    };
+    let Some(block) = observed.declarations.expression(observed.file, declaration) else {
+        return Err(refuse(
+            Span::new(0, 0),
+            "an initializer block without syntax",
+        ));
+    };
+    let (Some(header), Some(braces)) = (
+        observed.file.init_blocks.get(&block),
+        observed.file.expr_span(block),
+    ) else {
+        return Err(refuse(
+            Span::new(0, 0),
+            "an initializer block without syntax",
+        ));
+    };
+    if !header.annotations.is_empty() {
+        return Err(refuse(header.keyword, "an annotated initializer block"));
+    }
+    let span = plugin_span(scope.offsets, Span::new(header.keyword.lo, braces.hi));
+    let braces = plugin_span(scope.offsets, braces);
+    let mut encoder = BodyEncoder::for_initializer(scope);
+    let mut statements = Vec::new();
+    for &root in observed.body.roots() {
+        encoder.root(root, &mut statements)?;
+    }
+    Ok(InitializerIr {
+        span,
+        body: BodyIr {
+            span: braces,
+            statements,
+        },
     })
 }
 

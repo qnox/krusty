@@ -212,6 +212,17 @@ fn secondary_constructors_path() -> &'static str {
     &PATH
 }
 
+fn initializer_blocks_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/InitializerBlocks.kt"
+        )
+    });
+    &PATH
+}
+
 fn enum_entries_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -777,6 +788,7 @@ fn members() -> ModuleIr {
                     annotations: Vec::new(),
                 }),
                 secondary_constructors: Vec::new(),
+                initializers: Vec::new(),
                 functions: Vec::new(),
                 properties: vec![
                     property(
@@ -1427,6 +1439,22 @@ fn krusty_builds_the_ir_of_enum_entry_reads_as_kotlinc_does() {
     let module = krusty_ir(&runtime, enum_entries_path());
     let expected = kotlinc_dump(&runtime, enum_entries_path());
     let out = temporary("krusty-enum-entries-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// An `init` block is its class's member, among the properties it runs between.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_initializer_blocks_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, initializer_blocks_path());
+    let expected = kotlinc_dump(&runtime, initializer_blocks_path());
+    let out = temporary("krusty-initializer-blocks-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

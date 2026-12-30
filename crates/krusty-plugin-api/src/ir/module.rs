@@ -91,6 +91,8 @@ pub struct ClassIr {
     pub constructor: Option<ConstructorIr>,
     /// In source order.
     pub secondary_constructors: Vec<SecondaryConstructorIr>,
+    /// The `init` blocks, in source order.
+    pub initializers: Vec<InitializerIr>,
     pub functions: Vec<FunctionIr>,
     pub properties: Vec<PropertyIr>,
 }
@@ -135,6 +137,15 @@ pub enum AnnotationValueKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecondaryConstructorIr {
     pub constructor: ConstructorIr,
+    pub body: BodyIr,
+}
+
+/// An `init` block. It runs among the class's property initializers in source order, and reads the
+/// class's `this` at slot 0, then the primary constructor's parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitializerIr {
+    /// From `init` to the closing brace.
+    pub span: Span,
     pub body: BodyIr,
 }
 

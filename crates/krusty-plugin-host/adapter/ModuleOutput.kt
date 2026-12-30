@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.descriptors.DescriptorVisibility
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
+import org.jetbrains.kotlin.ir.declarations.IrAnonymousInitializer
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
@@ -103,6 +104,7 @@ internal class ModuleWriter(
     private val classProperties = HashMap<IrClass, List<IrProperty>>()
     private val primaryConstructors = HashMap<IrClass, IrConstructor>()
     private val secondaryConstructors = HashMap<IrClass, List<IrConstructor>>()
+    private val initializerBlocks = HashMap<IrClass, List<IrAnonymousInitializer>>()
 
     fun write(files: List<IrFile>): ByteArray {
         val added = files.filter { it !in sent }
@@ -183,6 +185,8 @@ internal class ModuleWriter(
         classProperties[irClass] = properties
         val secondaries = mutableListOf<IrConstructor>()
         secondaryConstructors[irClass] = secondaries
+        val blocks = mutableListOf<IrAnonymousInitializer>()
+        initializerBlocks[irClass] = blocks
         for (declaration in irClass.declarations) {
             when (declaration) {
                 is IrSimpleFunction -> {
@@ -203,6 +207,7 @@ internal class ModuleWriter(
                 }
                 is IrProperty -> if (!declaration.isFakeOverride) properties += declaration
                 is IrClass -> Unit // Numbered as a class of its own.
+                is IrAnonymousInitializer -> blocks += declaration
                 else -> throw uncovered(declaration, "a class member other than a function, property or class")
             }
         }
@@ -289,6 +294,9 @@ internal class ModuleWriter(
         val secondaries = secondaryConstructors.getValue(irClass)
         writeInt(secondaries.size)
         for (secondary in secondaries) writeSecondaryConstructor(irClass, secondary)
+        val blocks = initializerBlocks.getValue(irClass)
+        writeInt(blocks.size)
+        for (block in blocks) writeInitializerBlock(irClass, block)
         writeInt(memberFunctions.size)
         for (function in memberFunctions) writeFunction(function, ownerClass = irClass)
         val properties = classProperties.getValue(irClass)
@@ -308,6 +316,18 @@ internal class ModuleWriter(
         val values = mutableListOf<IrValueDeclaration>(receiver)
         values += constructor.parameters
         writeBody(body, constructor, values)
+    }
+
+    private fun DataOutputStream.writeInitializerBlock(irClass: IrClass, block: IrAnonymousInitializer) {
+        if (block.isStatic) throw uncovered(block, "a static initializer block")
+        writeOffsets(block)
+        // It reads what the primary constructor, which runs it, does.
+        val constructor = primaryConstructors[irClass] ?: secondaryConstructors.getValue(irClass).first()
+        val receiver = irClass.thisReceiver
+            ?: throw uncovered(block, "an initializer block of a class without a this receiver")
+        val values = mutableListOf<IrValueDeclaration>(receiver)
+        primaryConstructors[irClass]?.let { values += it.parameters }
+        writeBody(block.body, constructor, values)
     }
 
     private fun DataOutputStream.writeProperty(property: IrProperty, ownerClass: IrClass?) {
