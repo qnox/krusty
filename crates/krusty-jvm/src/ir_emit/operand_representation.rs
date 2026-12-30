@@ -20,6 +20,10 @@ pub(super) enum ErasedResult {
     /// consumer, which narrows it only if it needs a narrower type. `result` is the copied body's
     /// coercion of the point to the callee's declared result.
     CopiedSuspension { result: krusty::ir::ExprId },
+    /// A block whose statements run for effect before its value, a suspension point's erased
+    /// result (a lambda body `{ val x = f(); suspending(x) }`): kotlinc's block leaves that
+    /// result on the stack as it is, and its consumer narrows it only if it needs a narrower type.
+    BlockSuspension { tail: krusty::ir::ExprId },
     /// A block of no statements whose value is a generic call's erased result under its coercion
     /// (a lambda body `{ id(x) }`): kotlinc's block yields that value unmaterialized, so the
     /// block's consumer narrows it. `result` is the block's value and `inner` how that value
@@ -155,6 +159,7 @@ impl Emitter<'_> {
                 ErasedResult::Invocation
                     | ErasedResult::Suspension
                     | ErasedResult::CopiedSuspension { .. }
+                    | ErasedResult::BlockSuspension { .. }
                     | ErasedResult::SharedCell { .. }
                     | ErasedResult::SharedCellAssertion
                     | ErasedResult::OverriddenCall { .. }
@@ -338,6 +343,12 @@ impl Emitter<'_> {
                 self.erased_results.remove(&result);
                 Ty::obj("java/lang/Object")
             }
+            Some(ErasedResult::BlockSuspension { tail }) => {
+                self.erased_results.insert(tail);
+                self.emit_value(expression, code);
+                self.erased_results.remove(&tail);
+                Ty::obj("java/lang/Object")
+            }
             Some(ErasedResult::BlockValue { result, inner }) => {
                 let inserted_key = match inner {
                     ErasedBlockValue::OverriddenCall { key, .. } => key,
@@ -459,6 +470,12 @@ impl Emitter<'_> {
             .filter(|_| narrows_object(value))
         {
             return Some(ErasedResult::CopiedSuspension { result });
+        }
+        if let Some(tail) = self
+            .erased_block_suspension_tail(expression)
+            .filter(|_| narrows_object(value))
+        {
+            return Some(ErasedResult::BlockSuspension { tail });
         }
         match self.ir.expr(expression) {
             IrExpr::Block {

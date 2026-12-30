@@ -1574,6 +1574,7 @@ impl Emitter<'_> {
             Some(
                 super::operand_representation::ErasedResult::Suspension
                     | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                    | super::operand_representation::ErasedResult::BlockSuspension { .. }
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }

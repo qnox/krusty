@@ -120,6 +120,7 @@ impl Emitter<'_> {
                             | ErasedResult::BlockValue { .. }
                             | ErasedResult::Suspension
                             | ErasedResult::CopiedSuspension { .. }
+                            | ErasedResult::BlockSuspension { .. }
                     )
                 );
             if narrows {
