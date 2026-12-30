@@ -263,7 +263,13 @@ impl Checker<'_> {
                 });
         }
         if !overrides_super {
+            let depth = self.push_declaration_policies(
+                scope,
+                &function.annotations,
+                &function.annotation_args,
+            );
             self.report_unmatched_function_override(class, function, final_owner, &declarations);
+            self.active_lexical_policies.truncate(depth);
         }
         if overrides_super || final_owner.is_some() {
             self.check_override_default_values(scope, function);
@@ -302,7 +308,12 @@ impl Checker<'_> {
         final_owner: Option<TypeName>,
         declarations: &[&FunctionInfo],
     ) {
-        if final_owner.is_none() && self.declared_supertype_unresolved(class) {
+        // kotlinc honours a suppression of this error: the member compiles as an ordinary one,
+        // which still overrides on the JVM when the erased signatures agree.
+        if final_owner.is_none()
+            && (self.declared_supertype_unresolved(class)
+                || self.suppresses_diagnostic(crate::diag::names::NOTHING_TO_OVERRIDE.as_str()))
+        {
             return;
         }
         let (name, message) = if let Some(owner) = final_owner {

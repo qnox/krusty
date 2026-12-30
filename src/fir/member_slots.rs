@@ -34,6 +34,9 @@ pub struct ResolvedSlotFunction {
     /// declares the builtin's Kotlin name (see [`crate::libraries::FnFlags::hidden_renamed`]). A
     /// final one is not recorded: nothing may take its signature by overriding.
     pub hidden_renamed: bool,
+    /// See [`crate::libraries::FnFlags::inherited_by_delegation`]: an inherited declaration that
+    /// already has a body its provider did not declare in Kotlin, or marked platform-dependent.
+    pub inherited_by_delegation: bool,
 }
 
 /// The slots of one function name. A name is published when it holds more than one slot, or when a

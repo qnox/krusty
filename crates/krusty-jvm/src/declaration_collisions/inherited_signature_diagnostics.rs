@@ -193,6 +193,14 @@ fn signature(
             if callable.descriptor.is_empty() {
                 return None;
             }
+            // A method the JDK adds to a built-in type (`Map.computeIfPresent` on `MutableMap`)
+            // is not part of the Kotlin declaration, so kotlinc lets a member take its signature.
+            if function.inherited_by_delegation
+                && krusty::jvm::jvm_class_map::to_jvm_type_name(callable.physical_owner)
+                    != callable.physical_owner
+            {
+                return None;
+            }
             Some((
                 krusty::jvm::names::mapped_builtin_virtual_name(
                     callable.physical_owner,
