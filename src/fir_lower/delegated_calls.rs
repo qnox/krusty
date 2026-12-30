@@ -5,7 +5,9 @@ use crate::fir::{
     FirCall, FirCallTarget, FirConversion, FirExprId, ResolvedDelegatedMemberId, ResolvedTy,
 };
 use crate::fx_hash::HashMap;
-use crate::ir::{Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrVirtualTarget};
+use crate::ir::{
+    Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults, IrVirtualTarget,
+};
 use crate::types::Ty;
 
 use super::checked::CheckedPropertyReceivers;
@@ -23,6 +25,30 @@ pub(super) enum DelegatedCallKind {
 
 pub(super) type ForwarderMethodMap =
     HashMap<(ResolvedDelegatedMemberId, DelegatedCallKind), (ClassId, u32)>;
+
+/// The results the forwarder of a delegated function stands between.
+fn function_results(function: &crate::fir::ResolvedDelegatedFunction) -> IrForwarderResults {
+    IrForwarderResults {
+        declared: function.call.result.get(),
+        overridden: function
+            .overridden
+            .iter()
+            .map(|edge| edge.result.get())
+            .collect(),
+    }
+}
+
+/// As [`function_results`], for the getter forwarder of a delegated property.
+fn getter_results(property: &crate::fir::ResolvedDelegatedProperty) -> IrForwarderResults {
+    IrForwarderResults {
+        declared: property.getter.result.get(),
+        overridden: property
+            .overridden
+            .iter()
+            .map(|edge| edge.ty.get())
+            .collect(),
+    }
+}
 
 impl BodyLowering<'_> {
     pub(super) fn checked_delegated_function_call(
@@ -127,6 +153,7 @@ impl BodyLowering<'_> {
                 target: Some(IrVirtualTarget::DelegatedFunction {
                     member: forwarder_id,
                     overridden,
+                    results: function_results(forwarder),
                     type_arguments,
                 }),
             }),
@@ -248,6 +275,7 @@ impl BodyLowering<'_> {
                 Some(IrVirtualTarget::DelegatedPropertyGetter {
                     member: forwarder_id,
                     overridden,
+                    results: getter_results(property),
                     type_arguments,
                 }),
             )
