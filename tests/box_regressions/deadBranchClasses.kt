@@ -23,6 +23,10 @@ fun suspending() { if (false) { val s: suspend () -> Unit = {}; println(s) } }
 fun lifted() { if (false) { val f = { println(object {}) }; f() } }
 inline fun failing() { check(false) }
 fun dropped() { if (false) failing() }
+val topProp = 1
+fun unboundProperty(): Any? = if (false) String::length else null
+fun boundProperty(): Any? = if (false) "a"::length else null
+fun topProperty(): Any? = if (false) ::topProp else null
 
 fun box(): String {
     named()
@@ -32,6 +36,9 @@ fun box(): String {
     lifted()
     dropped()
     objects(0)
+    if (unboundProperty() != null || boundProperty() != null || topProperty() != null) {
+        return "FAIL"
+    }
     val got = listOf(first(), second(), constant(), negated(), arms(1), arms(0))
     val result = got.map { it("") }.joinToString("")
     return if (result == "122212") "OK" else result

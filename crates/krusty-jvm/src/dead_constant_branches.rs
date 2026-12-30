@@ -5,7 +5,10 @@
 //! declarations counted, so pruning happens after naming and before any class is realized.
 
 use krusty::fx_hash::HashSet;
-use krusty::ir::{for_each_child, ClassId, ClassOwnership, ExprId, FunId, IrConst, IrExpr, IrFile};
+use krusty::ir::{
+    for_each_child, ClassId, ClassOwnership, ExprId, FunId, IrCheckedOperation, IrConst, IrExpr,
+    IrFile,
+};
 
 use super::lambda_classes::emitted_roots;
 use crate::ir_emit::{LambdaMode, LambdaModes};
@@ -50,6 +53,10 @@ pub(crate) fn realize(ir: &mut IrFile, modes: LambdaModes) -> HashSet<FunId> {
         let realizes_a_class = matches!(
             ir.expr(node),
             IrExpr::Lambda { .. } | IrExpr::CallableReference(_)
+        ) || matches!(
+            ir.expr(node),
+            IrExpr::Checked(checked)
+                if matches!(checked.as_ref(), IrCheckedOperation::PropertyReference { .. })
         );
         if realizes_a_class {
             ir.exprs[node as usize] = empty_block();
