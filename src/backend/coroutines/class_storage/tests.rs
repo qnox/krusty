@@ -109,6 +109,7 @@ fn a_super_call_of_a_suspend_member_gets_the_machine_continuation() {
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
             declaration: None,
+            delegated_results: None,
             defaults: Vec::new(),
             source_member: None,
         }),
