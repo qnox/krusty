@@ -1,4 +1,3 @@
-// TARGET_BACKEND: JVM
 // A class that takes `contains` and `containsAll` from an interface's body overrides them under the
 // signature the collection declaration gives an override, while the interface's `$DefaultImpls`
 // statics sign the declared types.

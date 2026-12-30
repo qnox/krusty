@@ -455,13 +455,6 @@ fn is_value_class(ir: &IrFile, ty: Ty) -> bool {
     })
 }
 
-/// The generic `Signature` of a forwarder whose types have generic structure (`List<String>`, a
-/// class type parameter, a type parameter of its own), or `None` when it would only repeat the
-/// descriptor. A `suspend` member signs its CPS shape, as the member itself does: the declared
-/// result travels as the trailing `Continuation<? super R>` and the method returns `Object`.
-///
-/// The member's own type parameters are declared ahead of the parameter list with their bounds as
-/// the class's applied supertype substitutes them (`<T::Ljava/lang/Comparable<-TT;>;>`).
 /// The semantic types a forwarder's signature names, and how their variance is written.
 pub(super) struct SignedShape<'a> {
     pub(super) params: &'a [Ty],
@@ -469,6 +462,13 @@ pub(super) struct SignedShape<'a> {
     pub(super) wildcards: Wildcards,
 }
 
+/// The generic `Signature` of a forwarder whose types have generic structure (`List<String>`, a
+/// class type parameter, a type parameter of its own), or `None` when it would only repeat the
+/// descriptor. A `suspend` member signs its CPS shape, as the member itself does: the declared
+/// result travels as the trailing `Continuation<? super R>` and the method returns `Object`.
+///
+/// The member's own type parameters are declared ahead of the parameter list with their bounds as
+/// the class's applied supertype substitutes them (`<T::Ljava/lang/Comparable<-TT;>;>`).
 pub(super) fn forwarder_signature(
     formatter: &JvmSignatureFormatter<'_>,
     class_type_params: &[String],
