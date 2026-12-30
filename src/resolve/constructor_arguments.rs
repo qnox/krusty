@@ -968,6 +968,12 @@ impl Checker<'_> {
         constraint: ConstructorParameterConstraint,
     ) -> bool {
         let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        // A parameter written through its function classifier (`Function1<A, R>`) is a function
+        // slot like the written `(A) -> R`.
+        let function_slot = self
+            .declared_function_semantic_type(expected)
+            .non_null()
+            .is_fun();
         self.sam_argument_fits(scope, expected, actual, argument)
             || match constraint {
                 // A lambda literal must first land in a FUNCTION slot; its actual type is contextual
@@ -975,7 +981,7 @@ impl Checker<'_> {
                 // constructor matcher, makes primary/secondary and file/module/classpath delegation
                 // agree instead of teaching the class-header path a private lambda exception.
                 ConstructorParameterConstraint::Concrete if lambda_literal => {
-                    expected.non_null().is_fun() || self.semantic_sam_signature(expected).is_some()
+                    function_slot || self.semantic_sam_signature(expected).is_some()
                 }
                 // A numeric argument reaches another primitive slot the same way it does at a function
                 // call (`L(b: Long)` accepts `L(1)`): the emit site inserts the conversion. Subtyping
@@ -994,6 +1000,13 @@ impl Checker<'_> {
                         || self.argument_result_may_bind_expected(scope, argument, expected)
                 }
                 ConstructorParameterConstraint::Inferred => true,
+                // A lambda's arity is contextual, so its provisional type cannot reject a function
+                // slot that mentions the class's type parameters either.
+                ConstructorParameterConstraint::GenericConstructed
+                    if lambda_literal && function_slot =>
+                {
+                    true
+                }
                 ConstructorParameterConstraint::GenericConstructed => {
                     if actual == Ty::Null {
                         expected.is_nullable()
