@@ -419,6 +419,9 @@ fn normalize_inline_stacks(
     let in_splice = super::spliced_locals::nodes_in_splices(method);
     let mut top_level: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
     let mut try_high_water = initial_max_locals;
+    // Stacks saved inside inlined bodies keep their own mark: the caller's spills sit above them,
+    // and a body's spill must never be numbered onto a caller's live one.
+    let mut inner_high_water = initial_max_locals;
     let mut try_saved: Vec<Option<SavedStack>> = vec![None; snapshot.nodes.len()];
     let mut live: Vec<(NodeId, SavedStack)> = Vec::new();
     let live_first_unused = |live: &[(NodeId, SavedStack)]| {
@@ -494,7 +497,7 @@ fn normalize_inline_stacks(
                     .filter(|(opening, _)| !top_level.contains(opening))
                     .cloned()
                     .collect();
-                first_unused(&visible, try_high_water)
+                first_unused(&visible, inner_high_water)
             };
             let saved = SavedStack {
                 values,
@@ -538,7 +541,7 @@ fn normalize_inline_stacks(
                                 .filter(|(opening, _)| !top_level.contains(opening))
                                 .cloned()
                                 .collect();
-                            let local = first_unused(&visible, try_high_water);
+                            let local = first_unused(&visible, inner_high_water);
                             *inner_high = (*inner_high).max(local + result.size() as u16);
                             local
                         };
@@ -587,7 +590,12 @@ fn normalize_inline_stacks(
                     .is_some_and(|start| opening_index < start && start < index)
             });
             if holds_try && !live[position].1.values.is_empty() {
-                try_high_water = try_high_water.max(live[position].1.first_unused_local());
+                let end = live[position].1.first_unused_local();
+                if top_level.contains(before) {
+                    try_high_water = try_high_water.max(end);
+                } else {
+                    inner_high_water = inner_high_water.max(end);
+                }
             }
             live.remove(position);
         } else if is_save_stack_before_try_marker(&node) {
@@ -597,13 +605,28 @@ fn normalize_inline_stacks(
                 return Err(FixStackError::UninitializedValue(index));
             }
             if live_marker && !values.is_empty() {
-                let first_local = first_unused(&live, try_high_water);
+                let inner = in_splice[index];
+                let first_local = if inner {
+                    let visible: Vec<_> = live
+                        .iter()
+                        .filter(|(opening, _)| !top_level.contains(opening))
+                        .cloned()
+                        .collect();
+                    first_unused(&visible, inner_high_water)
+                } else {
+                    first_unused(&live, try_high_water).max(top_floor)
+                };
                 let saved = SavedStack {
                     values,
                     first_local,
                 };
-                try_high_water = saved.first_unused_local();
-                method.method.max_locals = method.method.max_locals.max(try_high_water);
+                if inner {
+                    inner_high_water = saved.first_unused_local();
+                    *inner_high = (*inner_high).max(inner_high_water);
+                } else {
+                    try_high_water = saved.first_unused_local();
+                }
+                method.method.max_locals = method.method.max_locals.max(saved.first_unused_local());
                 try_saved[index] = Some(saved.clone());
                 actions.push(Box::new(move |method| {
                     method.insns.insert_before(id, stores(&saved));
