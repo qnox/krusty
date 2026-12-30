@@ -16,12 +16,24 @@ fn an_expected_type_outside_the_bound_infers_an_intersection() {
     );
 }
 
-/// An invariant occurrence fixes the variable to the expected argument, which the bound rejects.
+/// An invariant or `in` occurrence fixes the variable, or bounds it from below, so a bound the
+/// expected argument is not under contradicts it.
 #[test]
-fn an_invariant_expected_argument_outside_the_bound_is_not_inferred() {
-    let source = "interface View<V>\nfun <V : CharSequence> make(): View<V> = TODO()\nval x: View<Int> = make()\n";
-    assert_eq!(
-        common::front_end_diagnostics_with_stdlib(source),
-        ["initializer type mismatch: expected 'View<Int>', actual 'View<V>'."]
-    );
+fn an_expected_argument_that_contradicts_the_bound_is_not_inferred() {
+    let source = "\
+interface Low
+interface Other
+interface View<V>
+fun <V : CharSequence> make(): View<V> = TODO()
+fun <V : Low> low(): View<V> = TODO()
+fun <V : Low> nested(): View<View<V>> = TODO()
+val invariant: View<Int> = make()
+val below: View<in Other> = low()
+val inside: View<out View<Other>> = nested()
+val deeper: View<View<out Other>> = nested()
+fun local() {
+    val value: View<Int> = make()
+}
+";
+    common::assert_errors_match_kotlinc(&[("Main.kt", source)], &[]);
 }

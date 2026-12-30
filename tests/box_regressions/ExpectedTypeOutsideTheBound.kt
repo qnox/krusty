@@ -26,6 +26,20 @@ fun covariant() {
     val numbers: List<Int> = list()
 }
 
+// An `out` projection in the expected type bounds it from above too.
+interface Low
+interface Other
+interface Box<T>
+class Stored<T> : Box<T>
+
+fun <T : Low> stored(): Box<T> = Stored()
+
+fun projected() {
+    val box: Box<out Other> = stored()
+}
+
+val topProjected: Box<out Other> = stored()
+
 // A candidate the result reaches only that way ranks below every ordinary one, for a function, a
 // member and a constructor, in a body and in a property signature.
 @Suppress("UNCHECKED_CAST")
@@ -56,6 +70,14 @@ class Member {
     }
 }
 
+object Named {
+    fun pick(vararg flags: Boolean, value: Int) = "n"
+    fun pick(value: Number) = "w"
+}
+
+fun named(vararg flags: Boolean, value: Int) = "n"
+fun named(value: Number) = "w"
+
 object Variadic {
     fun pick(vararg x: Boolean) = "b"
     fun pick(x: Int) = "n"
@@ -67,7 +89,16 @@ val topMember = Member().pick(number())
 val topCompanion = Member.choose(number())
 val topVariadic = Variadic.pick(number())
 
+val topNamed = named(value = number()) + named(true, value = number()) +
+    Named.pick(value = number()) + Named.pick(true, value = number())
+
 fun box(): String {
+    projected()
+    topProjected.toString()
+    if (topNamed != "nnnn") return "named in signatures: $topNamed"
+    val namedInBody = named(value = number()) + named(true, value = number()) +
+        Named.pick(value = number()) + Named.pick(true, value = number())
+    if (namedInBody != "nnnn") return "named: $namedInBody"
     val inSignatures = topPick + topBuilt.label + topMember + topCompanion + topVariadic
     if (inSignatures != "nnnnn") return "signatures: $inSignatures"
     val inBody = pick(number()) + Built(number()).label + Member().pick(number()) +

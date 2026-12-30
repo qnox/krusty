@@ -6,9 +6,9 @@
 //! completes formals no argument reached and rejects bindings the declaration forbids.
 
 use super::{
-    formal_variance_in_type, merge_inferred_lower_bounds_from_symbols, merge_inferred_ty, ty_subst,
-    ty_subst_keep_unbound, unify_ty_from_symbols, ExplicitTypeArgumentFixity, GSigBinds,
-    GenericSig, SourceOracle, SymbolSource,
+    formal_variance_in_type, matched_result_shapes, merge_inferred_lower_bounds_from_symbols,
+    merge_inferred_ty, ty_subst, ty_subst_keep_unbound, unify_ty_from_symbols,
+    ExplicitTypeArgumentFixity, GSigBinds, GenericSig, SourceOracle, SymbolSource,
 };
 use crate::types::{Ty, TyKind};
 
@@ -908,8 +908,137 @@ pub(crate) fn generic_binding_bound_violation(
 /// Whether an expected result and a declared upper bound may meet as an intersection: both name
 /// values of a classifier. Source primitives are classifiers like any other, however they are
 /// represented (`<T : CharSequence> make(): T` used as `Int` is `CharSequence & Int`).
-pub(super) fn has_expected_intersection(ty: Ty) -> bool {
+fn has_expected_intersection(ty: Ty) -> bool {
     ty.is_reference() || ty.scalar_value_repr().is_some()
+}
+
+/// `declared` with the expected type's use-site projections on the matching arguments: `View<T>`
+/// expected as `View<out B>` only bounds `T`, as `View<out T>` would.
+fn under_expected_projections(declared: Ty, expected: Ty) -> Ty {
+    let (TyKind::Obj(owner, declared_arguments), TyKind::Obj(expected_owner, arguments)) =
+        (declared.non_null().kind(), expected.non_null().kind())
+    else {
+        return declared;
+    };
+    if owner != expected_owner || declared_arguments.len() != arguments.len() {
+        return declared;
+    }
+    let projected = declared_arguments
+        .iter()
+        .zip(arguments)
+        .map(|(&declared, &expected)| match expected.kind() {
+            TyKind::OutProjection(inner) => {
+                Ty::out_projection(under_expected_projections(declared, inner))
+            }
+            TyKind::InProjection(inner) => {
+                Ty::in_projection(under_expected_projections(declared, inner))
+            }
+            _ => under_expected_projections(declared, expected),
+        })
+        .collect::<Vec<_>>();
+    Ty::obj_args_name(owner, &projected)
+}
+
+/// Whether the expected result of the return-only formal at `ordinal` meets its declared bounds:
+/// `None` when it contradicts them, otherwise whether they meet only as an intersection.
+pub(super) fn expected_result_meets_bounds(
+    source: Option<&dyn SymbolSource>,
+    generic_sig: &GenericSig,
+    expected: Ty,
+    ordinal: usize,
+    bindings: &GSigBinds,
+    admits: &mut dyn FnMut(Ty, Ty) -> bool,
+) -> Option<bool> {
+    let formal = &generic_sig.formals[ordinal];
+    let formal_slice = std::slice::from_ref(formal);
+    let actual = bindings.get(formal.as_str()).copied()?;
+    if !has_expected_intersection(actual) {
+        return None;
+    }
+    // Only an expected type that bounds the variable from above can meet its bound. One that
+    // fixes it, or bounds it from below, contradicts a bound it is not under, unless it is itself
+    // a variable that is still to be solved or a declaration's parameter.
+    let written = match actual.non_null().kind() {
+        TyKind::DefinitelyNotNull(inner) => inner,
+        _ => actual.non_null(),
+    };
+    let bounded_above_only = written.ty_param_name().is_some()
+        || generic_sig.ret.non_null().ty_param_name() == Some(formal.as_str())
+        || source.is_some_and(|source| {
+            let result = matched_result_shapes(source, generic_sig.ret, expected)
+                .map_or(generic_sig.ret, |(declared, expected)| {
+                    under_expected_projections(declared, expected)
+                });
+            formal_variance_in_type(source, result, formal) == Some(crate::types::TypeVariance::Out)
+        });
+    let mut meets_only_as_intersection = false;
+    for bound in &generic_sig.formal_bounds[ordinal] {
+        // A self-referential bound is an incorporated constraint on the inferred result, not an
+        // independent upper constituent. Kotlin rejects `Unrelated` for
+        // `<T : Comparable<T>> make(): T?` instead of approximating it to the hypothetical
+        // intersection `Unrelated & Comparable<Unrelated>`. Non-recursive upper bounds retain the
+        // ordinary expected-result intersection behavior below.
+        if crate::types::ty_mentions_param(*bound, formal_slice) {
+            return None;
+        }
+        // An enclosing declaration's parameter stays itself, as in the bounds check above:
+        // erasing `S` to its own bound would admit any expected type as a subtype of it.
+        let bound = crate::types::ty_subst_formals(*bound, &generic_sig.formals, bindings);
+        if !has_expected_intersection(bound) {
+            return None;
+        }
+        if !admits(actual, bound) {
+            if !bounded_above_only {
+                return None;
+            }
+            meets_only_as_intersection = true;
+        }
+    }
+    Some(meets_only_as_intersection)
+}
+
+/// The return-only formals, by ordinal, whose declared bounds the expected result contradicts:
+/// kotlinc cannot infer such a formal.
+pub(crate) fn formals_contradicted_by_expected_result(
+    source: &dyn SymbolSource,
+    generic_sig: &GenericSig,
+    expected: Ty,
+    mut admits: impl FnMut(Ty, Ty) -> bool,
+) -> Vec<usize> {
+    let mut bindings = GSigBinds::default();
+    super::unify_inferred_ty_with_policy(
+        Some(source),
+        generic_sig.ret,
+        expected,
+        super::SameNameTypeParamPolicy::BindCallerTypeParam,
+        &mut bindings,
+    );
+    (0..generic_sig.formals.len())
+        .filter(|&ordinal| {
+            let formal_slice = std::slice::from_ref(&generic_sig.formals[ordinal]);
+            let inputs = generic_sig.receiver.iter().chain(&generic_sig.params);
+            if inputs
+                .into_iter()
+                .any(|input| crate::types::ty_mentions_param(*input, formal_slice))
+            {
+                return false;
+            }
+            let Some(actual) = bindings.get(generic_sig.formals[ordinal].as_str()).copied() else {
+                return false;
+            };
+            let mut bindings = bindings.clone();
+            bindings.insert(generic_sig.formals[ordinal], actual.non_null());
+            expected_result_meets_bounds(
+                Some(source),
+                generic_sig,
+                expected,
+                ordinal,
+                &bindings,
+                &mut admits,
+            )
+            .is_none()
+        })
+        .collect()
 }
 
 /// Validate final call bindings while preserving Kotlin's expected-result intersection rule.

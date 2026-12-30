@@ -491,7 +491,7 @@ impl Checker<'_> {
                 }
             });
             let declared_type = p.declared_ty().is_some();
-            self.report_initializer_open_formals(
+            let uninferred = self.report_initializer_open_formals(
                 scope,
                 init,
                 declared.filter(|_| declared_type).map(|d| (it, d)),
@@ -506,7 +506,7 @@ impl Checker<'_> {
                 }
             }
             if let Some(declared) = declared {
-                if p.declared_ty().is_some() {
+                if p.declared_ty().is_some() && !uninferred {
                     let actual =
                         self.recorded_expression_type_for_expected(scope, init, it, declared);
                     self.narrow_platform_value(declared, init, PlatformNarrowing::Declaration);

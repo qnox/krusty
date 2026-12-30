@@ -1977,8 +1977,8 @@ pub(super) fn low_priority_candidate(
         )
 }
 
-/// Whether an argument reaches its parameter only through an empty intersection. Arguments from the
-/// `vararg` position on are compared with the element type.
+/// Whether an argument reaches its parameter only through an empty intersection. A `vararg`
+/// element is compared with the element type.
 pub(super) fn low_priority_parameters(
     src: &dyn SymbolSource,
     params: &[Ty],
@@ -1986,13 +1986,16 @@ pub(super) fn low_priority_parameters(
     args: &[CallArgKind],
 ) -> bool {
     args.iter().enumerate().any(|(position, argument)| {
-        let parameter = match vararg {
-            Some(vararg) if position >= vararg => {
-                params.get(vararg).and_then(|array| array.array_read_elem())
-            }
-            _ => params.get(position).copied(),
-        };
-        parameter.is_some_and(|parameter| argument.infers_empty_intersection_at(src, parameter))
+        value_parameter_of_argument(vararg, params.len(), args.len(), position)
+            .and_then(|index| {
+                let parameter = *params.get(index)?;
+                if vararg == Some(index) && !argument.is_spread() {
+                    parameter.array_read_elem()
+                } else {
+                    Some(parameter)
+                }
+            })
+            .is_some_and(|parameter| argument.infers_empty_intersection_at(src, parameter))
     })
 }
 

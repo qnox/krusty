@@ -29,11 +29,11 @@ pub(crate) use receiver_constraints::unify_receiver_from_symbols;
 pub(crate) use bound_relations::{
     complete_dependency_instantiated_bound_bindings,
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
-    generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
-    generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
-    resolve_bound_violating_bindings, unsolved_formal_bound,
+    formals_contradicted_by_expected_result, generic_binding_bound_violation,
+    generic_bindings_admit_expected_return_intersection, generic_bindings_satisfy_bounds,
+    generic_bound_failures_wait_on, resolve_bound_violating_bindings, unsolved_formal_bound,
 };
-use bound_relations::{complete_dependent_bound_bindings, has_expected_intersection};
+use bound_relations::{complete_dependent_bound_bindings, expected_result_meets_bounds};
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
     infer_generic_call_constraints_with_argument_ordinals,
@@ -2404,7 +2404,12 @@ fn infer_generic_return_bindings_impl(
     // valid only for a RETURN-ONLY formal: a receiver or value argument would be concrete input
     // evidence and its declared bounds remain mandatory applicability constraints.
     let mut has_intersection = false;
-    for (formal, bounds) in generic_sig.formals.iter().zip(&generic_sig.formal_bounds) {
+    for (ordinal, (formal, bounds)) in generic_sig
+        .formals
+        .iter()
+        .zip(&generic_sig.formal_bounds)
+        .enumerate()
+    {
         let Some(mut actual) = bindings.get(formal.as_str()).copied() else {
             continue;
         };
@@ -2424,44 +2429,14 @@ fn infer_generic_return_bindings_impl(
             actual = actual.non_null();
             bindings.insert(crate::types::TyParamName::new(formal), actual);
         }
-        if !has_expected_intersection(actual) {
-            return None;
-        }
-        // Only an expected type that bounds the variable from above can meet its bound. One that
-        // fixes it, or bounds it from below, contradicts a bound it is not under, unless it is
-        // itself a variable that is still to be solved or a declaration's parameter.
-        let written = match actual.non_null().kind() {
-            TyKind::DefinitelyNotNull(inner) => inner,
-            _ => actual.non_null(),
-        };
-        let bounded_above_only = written.ty_param_name().is_some()
-            || generic_sig.ret.non_null().ty_param_name() == Some(formal.as_str())
-            || source.is_some_and(|source| {
-                formal_variance_in_type(source, generic_sig.ret, formal)
-                    == Some(crate::types::TypeVariance::Out)
-            });
-        for bound in bounds {
-            // A self-referential bound is an incorporated constraint on the inferred result, not
-            // an independent upper constituent. Kotlin rejects `Unrelated` for
-            // `<T : Comparable<T>> make(): T?` instead of approximating it to the hypothetical
-            // intersection `Unrelated & Comparable<Unrelated>`. Non-recursive upper bounds retain
-            // the ordinary expected-result intersection behavior below.
-            if crate::types::ty_mentions_param(*bound, formal_slice) {
-                return None;
-            }
-            // An enclosing declaration's parameter stays itself, as in the bounds check above:
-            // erasing `S` to its own bound would admit any expected type as a subtype of it.
-            let bound = crate::types::ty_subst_formals(*bound, &generic_sig.formals, &bindings);
-            if !has_expected_intersection(bound) {
-                return None;
-            }
-            if !admits(actual, bound) {
-                if !bounded_above_only {
-                    return None;
-                }
-                has_intersection = true;
-            }
-        }
+        has_intersection |= expected_result_meets_bounds(
+            source,
+            generic_sig,
+            expected,
+            ordinal,
+            &bindings,
+            &mut admits,
+        )?;
     }
     has_intersection.then_some(bindings)
 }

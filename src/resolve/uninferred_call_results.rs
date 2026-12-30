@@ -331,10 +331,33 @@ impl Checker<'_> {
             Some((actual, declared)) => {
                 if self.receiver_is_assignable(actual, declared) {
                     self.report_unbound_call_result_type_parameter(scope, init);
+                    return false;
                 }
-                false
+                self.report_contradicted_call_result_formals(init, declared)
             }
         }
+    }
+
+    /// The open result formals of `call` that the declared type contradicts: kotlinc reports
+    /// those instead of the mismatch. Returns whether any was reported.
+    fn report_contradicted_call_result_formals(&mut self, call: ExprId, declared: Ty) -> bool {
+        let Some(signature) = self
+            .unbound_call_result_signature(call)
+            .map(std::borrow::Cow::into_owned)
+        else {
+            return false;
+        };
+        let source = self.fed_source();
+        let contradicted = crate::symbol_resolver::formals_contradicted_by_expected_result(
+            &source,
+            &signature,
+            declared,
+            |actual, bound| crate::symbol_resolver::resolution_subtype(&source, actual, bound),
+        );
+        for &ordinal in &contradicted {
+            self.report_uninferred_call_formal(call, ordinal, signature.formals[ordinal]);
+        }
+        !contradicted.is_empty()
     }
 
     /// Whether the callee of `call` carries an error other than an unresolved reference. A call
