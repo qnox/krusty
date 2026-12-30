@@ -380,14 +380,7 @@ impl Checker<'_> {
             .as_ref()
             .and_then(|access| access.property.receiver);
         if let Some(declared) = declared {
-            if self.postponed_call_mentions(resolution.receiver.ty) {
-                self.expect_assignable(
-                    declared,
-                    resolution.receiver.ty,
-                    span,
-                    "extension receiver",
-                );
-            }
+            self.constrain_postponed_receiver(declared, resolution.receiver.ty, span);
         }
     }
 
@@ -421,6 +414,11 @@ impl Checker<'_> {
                 let span = self.file.stmt_spans[stmt.0 as usize];
                 self.constrain_postponed_extension_receiver(resolution, span);
                 if let Some((name, property)) = &resolution.member_extension {
+                    self.constrain_postponed_receiver(
+                        property.declared_receiver,
+                        resolution.receiver.ty,
+                        span,
+                    );
                     self.check_member_extension_setter_access(
                         name,
                         property,
@@ -458,6 +456,11 @@ impl Checker<'_> {
                 self.mark_extension_receiver_used(expression, resolution.receiver);
                 self.constrain_postponed_extension_receiver(resolution, self.span(expression));
                 if let Some((name, property)) = &resolution.member_extension {
+                    self.constrain_postponed_receiver(
+                        property.declared_receiver,
+                        resolution.receiver.ty,
+                        self.span(expression),
+                    );
                     self.check_member_extension_setter_access(
                         name,
                         property,

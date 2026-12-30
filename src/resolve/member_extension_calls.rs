@@ -160,6 +160,11 @@ impl Checker<'_> {
                 ) {
                     return Some(Ty::Error);
                 }
+                self.constrain_postponed_receiver(
+                    candidate.extension_receiver,
+                    extension_receiver,
+                    self.call_callee_name_span(call),
+                );
                 // Dispatch opcode is a fact of the selected OWNER, not of where its declaration was
                 // loaded from. Query the same federated type shape used during selection so a member
                 // extension inherited from a dependency interface cannot silently become invokevirtual.

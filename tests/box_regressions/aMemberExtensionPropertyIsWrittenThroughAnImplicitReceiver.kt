@@ -38,7 +38,19 @@ class Scope {
     }
 
     fun extended(log: Log): String = log.own()
+
+    private var Box<Long>.weight: Int
+        get() = items
+        set(value) { items = value }
+
+    // The write alone names the builder's type argument.
+    fun built(): Int {
+        val box: Box<Long> = build { weight = 8 }
+        return box.items
+    }
 }
+
+fun <T> build(block: Box<T>.() -> Unit): Box<T> = Box<T>().apply(block)
 
 class Box<T> {
     var items = 0
@@ -47,6 +59,6 @@ class Box<T> {
 fun box(): String {
     val scope = Scope()
     val result = scope.assigned(Log()) + scope.compounded(Log()) + scope.incremented(Log()) +
-        scope.generic(Box<String>()) + scope.extended(Log())
-    return if (result == "3;1;1;3;5;479;") "OK" else result
+        scope.generic(Box<String>()) + scope.extended(Log()) + scope.built()
+    return if (result == "3;1;1;3;5;479;8") "OK" else result
 }

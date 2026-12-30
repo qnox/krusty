@@ -140,6 +140,9 @@ impl MemberExtPropSig {
 /// a later handoff from checking public property visibility when a narrower setter governs a write.
 #[derive(Clone)]
 pub(super) struct MemberExtensionProperty {
+    /// The selecting receiver when it mentions a postponed call's variables: reading the
+    /// property adds `declared_receiver` as that call's constraint.
+    pub(super) postponed_receiver: Option<Ty>,
     pub(super) ty: Ty,
     pub(super) is_var: bool,
     pub(super) visibility: Visibility,
@@ -200,6 +203,10 @@ impl super::Checker<'_> {
         expression: crate::ast::ExprId,
         property: MemberExtensionProperty,
     ) {
+        if let Some(actual) = property.postponed_receiver {
+            let span = self.span(expression);
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
+        }
         self.record_flexible_member_extension_property(expression, &property);
         self.mark_extension_receiver_used(expression, property.dispatch_receiver);
         self.mark_context_extension_receiver_used(scope, expression, &property.context_args);
@@ -248,6 +255,7 @@ impl super::Checker<'_> {
     ) -> Result<Option<MemberExtensionProperty>, ()> {
         select(
             MemberExtensionPropertySources {
+                open_variables: &self.postponed_type_variables_in(extension_receiver),
                 source: &self.fed_source(),
                 oracle: self,
                 implicit_receivers: &member_extension_selection::ordinary_dispatch_first(
@@ -284,6 +292,8 @@ pub(super) struct MemberExtensionPropertySources<'a> {
     pub(super) implicit_receivers: &'a [ImplicitReceiver],
     pub(super) context_arguments: ContextArgumentSelector<'a>,
     pub(super) active_declarations: ActiveMemberExtensionProperties<'a>,
+    /// Variables of enclosing postponed calls that the extension receiver mentions.
+    pub(super) open_variables: &'a [crate::types::TyParamName],
 }
 
 /// Select a member-extension property against an explicit receiver tower. The tower and the
@@ -301,6 +311,7 @@ pub(super) fn select(
         implicit_receivers,
         context_arguments,
         active_declarations,
+        open_variables,
     } = sources;
     let mut candidates = Vec::new();
     for (dispatch_rank, dispatch_receiver) in implicit_receivers.iter().copied().enumerate() {
@@ -443,14 +454,22 @@ pub(super) fn select(
                 }
                 let declared_receiver =
                     crate::symbol_resolver::ty_subst(sig.receiver, &applicability_bindings);
-                let applicable = declared_receiver == extension_receiver
+                // As for a member-extension function, a postponed call's variable fits when
+                // some value of it does.
+                let fitted = crate::symbol_resolver::bind_receiver_type_variables(
+                    source,
+                    declared_receiver,
+                    extension_receiver,
+                    open_variables,
+                );
+                let applicable = declared_receiver == fitted
                     || (declared_receiver.is_erased_top()
                         && (declared_receiver.admits_null()
-                            || !crate::assignable::can_be_null(oracle, extension_receiver)))
+                            || !crate::assignable::can_be_null(oracle, fitted)))
                     || crate::assignable::is_assignable(
                         &crate::assignable::TyCtx::new(),
                         oracle,
-                        extension_receiver,
+                        fitted,
                         declared_receiver,
                     );
                 if !applicable {
@@ -514,6 +533,8 @@ pub(super) fn select(
                         receiver_domain,
                     },
                     MemberExtensionProperty {
+                        postponed_receiver: (!open_variables.is_empty())
+                            .then_some(extension_receiver),
                         ty,
                         is_var: sig.is_var,
                         visibility: sig.visibility,

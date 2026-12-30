@@ -421,6 +421,10 @@ impl Checker<'_> {
     ) {
         let target_span = self.assignment_target_span(site.stmt);
         self.check_member_extension_setter_access(site.name, &property, target_span);
+        if let Some(actual) = property.postponed_receiver {
+            let span = self.span(site.receiver);
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
+        }
         self.mark_extension_receiver_stmt_used(site.stmt, property.dispatch_receiver);
         for receiver in self.context_implicit_receivers(scope, &property.context_args) {
             self.mark_extension_receiver_stmt_used(site.stmt, receiver);
