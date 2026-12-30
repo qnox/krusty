@@ -1,7 +1,8 @@
 //! kotlinc's specialized `==`/`!=` over a value class (`JvmInlineClassLowering.specializeEqualsCall`).
 //!
 //! The left operand is of value class `V` (nullable or not), and at least one operand is carried
-//! unboxed: a non-null `V`, or a `V?` over a reference carrier. The comparison calls
+//! unboxed: a non-null `V`, or a `V?` over a reference carrier. A non-null `V` that arrives as its
+//! box (`x as V`) is unboxed before the comparison, on either side. The comparison calls
 //! `equals-impl0(left, right)` when the right operand is an unboxed `V` too, and
 //! `equals-impl(left, right)` (the right side as a reference) otherwise:
 //! - a nullable left operand is null-checked first, giving `right == null` when it is null, and is
@@ -29,8 +30,11 @@ pub(super) struct Equality {
 #[derive(Clone, Copy)]
 struct Operand {
     nullable: bool,
-    /// The operand is the value class's carrier, not a reference to a box or another object.
+    /// The operand is compared as the value class's carrier, not as a reference to a box or
+    /// another object.
     unboxed: bool,
+    /// The operand arrives as its box and is unboxed before the comparison.
+    arrives_boxed: bool,
     /// The operand's type as a temporary holds it.
     ty: Ty,
 }
@@ -49,6 +53,18 @@ pub(super) fn specialize(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> Opti
             carrier
         })
     };
+    let boxed = |x: TypeName, nullable: bool| {
+        Some(Operand {
+            nullable,
+            unboxed: !nullable,
+            arrives_boxed: !nullable,
+            ty: if nullable {
+                Ty::nullable(Ty::obj_name(x))
+            } else {
+                carrier(x, false)?
+            },
+        })
+    };
     let left_nullable = !ctx.operand_nonnull(left);
     let (value_class, left) = match ctx.repr(left) {
         Repr::Unboxed(x) => (
@@ -56,17 +72,11 @@ pub(super) fn specialize(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> Opti
             Operand {
                 nullable: left_nullable,
                 unboxed: true,
+                arrives_boxed: false,
                 ty: carrier(x, left_nullable)?,
             },
         ),
-        Repr::Boxed(x) if left_nullable => (
-            x,
-            Operand {
-                nullable: true,
-                unboxed: false,
-                ty: Ty::nullable(Ty::obj_name(x)),
-            },
-        ),
+        Repr::Boxed(x) => (x, boxed(x, left_nullable)?),
         _ => return None,
     };
     let right_nullable = !ctx.operand_nonnull(right);
@@ -74,16 +84,14 @@ pub(super) fn specialize(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> Opti
         Repr::Unboxed(y) if y == value_class => Operand {
             nullable: right_nullable,
             unboxed: true,
+            arrives_boxed: false,
             ty: carrier(y, right_nullable)?,
         },
-        Repr::Boxed(y) if y == value_class => Operand {
-            nullable: right_nullable,
-            unboxed: false,
-            ty: Ty::nullable(Ty::obj_name(y)),
-        },
+        Repr::Boxed(y) if y == value_class => boxed(y, right_nullable)?,
         Repr::NotVc => Operand {
             nullable: right_nullable,
             unboxed: false,
+            arrives_boxed: false,
             ty: ctx
                 .types
                 .get(&right)
@@ -125,6 +133,12 @@ pub(super) fn realize(
     // every node built here takes its position.
     let built = ir.exprs.len();
     let position = ir.position(id);
+    let mut carried = |operand: Operand, value: ExprId| match operand.arrives_boxed {
+        true => unbox(ir, value, owner),
+        false => value,
+    };
+    let lhs = carried(left, lhs);
+    let rhs = carried(right, rhs);
     let left_check = left.nullable;
     let right_check = right.unboxed && right.nullable;
     if !left_check && !right_check {
