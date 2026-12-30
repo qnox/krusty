@@ -106,6 +106,8 @@ pub(super) struct LambdaReturnScopes {
     unit_from_exits: HashSet<ExprId>,
     /// The argument whose nullable tail cannot satisfy an inferred Java SAM result constraint.
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
+    /// Lambda bodies whose declared result is a type variable of the call they are passed to.
+    pub(super) variable_result_bodies: HashSet<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
@@ -133,6 +135,7 @@ impl Default for LambdaReturnScopes {
             exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
+            variable_result_bodies: HashSet::default(),
             unit_coerced_tails: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
@@ -1001,7 +1004,7 @@ impl Checker<'_> {
         }
         match result_constraint {
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected)
-                if self.variable_result_bodies.contains(&body) =>
+                if self.lambda_returns.variable_result_bodies.contains(&body) =>
             {
                 self.expected_provenance.upper_bound = true;
                 self.expr_expected(scope, body, expected)

@@ -48,6 +48,21 @@ class Circle : Shape()
 
 fun smartCastArm(f: Shape, o: Circle?): Shape = if (f is Circle) o ?: f else f
 
+open class W
+class WA : W()
+class WB : W()
+
+fun nestedA(x: WA?, y: WB?): W? = x ?: y ?: throw Error()
+fun nestedB(x: WA?, y: WB?): W = x ?: y ?: error("no")
+
+interface NI
+class NC : NI
+class ND : NI
+
+fun nestedD(x: NC?, y: ND?): NI? = x ?: y ?: throw Error()
+fun nestedE(x: NC?, y: ND?): NI? { return x ?: y ?: return null }
+fun nestedF(x: NC?, y: ND?): NI = x ?: y ?: ND()
+
 var reifiedAs: String? = null
 
 inline fun <reified T : Any> decode(): T? {
@@ -77,6 +92,13 @@ fun reifiedThroughLambdaResult(): List<String?> {
 }
 
 fun box(): String {
+    val wa = WA()
+    val wb = WB()
+    if (nestedA(wa, wb) !== wa || nestedA(null, wb) !== wb || nestedB(wa, null) !== wa || nestedB(null, wb) !== wb) return "fail nested W"
+    val nc = NC()
+    val nd = ND()
+    if (nestedD(nc, nd) !== nc || nestedD(null, nd) !== nd || nestedE(null, nd) !== nd || nestedE(null, null) != null) return "fail nested I"
+    if (nestedF(nc, nd) !== nc || nestedF(null, nd) !== nd) return "fail nested F"
     if (reifiedThroughLambdaResult() != listOf("Snapshot", "Snapshot", "Snapshot")) return "fail reified ${reifiedThroughLambdaResult()}"
 
     val results = listOf(plain("r"), plain("x"), overSafeCall("r"), overSafeCall("x"), overSafeCall(null))
