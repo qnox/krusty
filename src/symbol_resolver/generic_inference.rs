@@ -24,7 +24,9 @@ pub(crate) use intersection_fixation::with_intersection_upper_types;
 mod constructor_result_seed;
 mod postponed_result;
 mod receiver_constraints;
-pub(crate) use receiver_constraints::unify_receiver_from_symbols;
+pub(crate) use receiver_constraints::{
+    fix_receiver_identity_arguments, unify_receiver_from_symbols,
+};
 
 use bound_relations::complete_dependent_bound_bindings;
 pub(crate) use bound_relations::{

@@ -6,6 +6,33 @@
 use super::*;
 use crate::types::TypeVariance;
 
+/// Bind each formal a classifier-shaped receiver reads at itself: a member called on `this` inside
+/// its own generic class has the receiver `Box<T>` for the declared `Box<T>`, and the unifier
+/// records no `T = T` (an unconstrained formal is absence of evidence there). The receiver fixes
+/// the class's own parameter, so a value argument must not reopen it.
+pub(crate) fn fix_receiver_identity_arguments(
+    declared: Ty,
+    receiver: Ty,
+    bindings: &mut GSigBinds,
+) {
+    let (TyKind::Obj(_, declared_arguments), TyKind::Obj(_, receiver_arguments)) =
+        (declared.non_null().kind(), receiver.non_null().kind())
+    else {
+        return;
+    };
+    for (&declared, &receiver) in declared_arguments.iter().zip(receiver_arguments.iter()) {
+        match (declared.kind(), receiver.kind()) {
+            (
+                TyKind::TyParam(name, _) | TyKind::Var(name, _),
+                TyKind::TyParam(actual, _) | TyKind::Var(actual, _),
+            ) if name == actual => {
+                bindings.entry(name).or_insert(receiver);
+            }
+            _ => fix_receiver_identity_arguments(declared, receiver, bindings),
+        }
+    }
+}
+
 /// Unify `declared` with the call's `receiver` into `bindings`, then solve each formal that the
 /// receiver reaches more than once and only covariantly or only contravariantly from all of its
 /// occurrences: `Duo<T, T>` (both `out`) on a `Duo<A, B>` joins its lower bounds at their common
