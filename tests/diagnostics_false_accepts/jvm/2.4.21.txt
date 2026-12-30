@@ -185,7 +185,6 @@ compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/param
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/parameterWithDefault.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/visibilityOfContextTypeOnProperty.kt
 compiler/testData/diagnostics/tests/contextParameters/deeplyGenericTypeCheckWithMaxTypeDepth.kt
-compiler/testData/diagnostics/tests/contextParameters/deeplyGenericTypeMismatch.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/ambigousContext.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/contextParameterOnPackage.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/coroutineContextIsReserved.kt
@@ -194,7 +193,6 @@ compiler/testData/diagnostics/tests/contextParameters/diagnostics/danglingContex
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/dispatchReceiverShadowed.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/inapplicableModifier.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/receiverShadowedMemberExtension.kt
-compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnContextType.kt
 compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnFunctionType.kt
 compiler/testData/diagnostics/tests/contextParameters/explicit/anonymousFunctions.kt
 compiler/testData/diagnostics/tests/contextParameters/inferringContextOfType.kt
@@ -684,7 +682,6 @@ compiler/testData/diagnostics/tests/namedArguments/disallowForFunctionTypes.kt
 compiler/testData/diagnostics/tests/nestedClassConstructorVsMemberFunctionConflict.kt
 compiler/testData/diagnostics/tests/nestedInnerObjectCapturesOuterTypeParameters.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliasesDisabled.kt
-compiler/testData/diagnostics/tests/nullabilityAndSmartCasts/kt1270.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
 compiler/testData/diagnostics/tests/numbers/kt45970.kt
 compiler/testData/diagnostics/tests/objects/nestedClassInAnonymousObject.kt
@@ -842,9 +839,7 @@ compiler/testData/diagnostics/tests/sealed/privateTypeInConstructor.kt
 compiler/testData/diagnostics/tests/sealed/sealedInheritorErrorMessage.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/companionObjectScope.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/generics3.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseGenericFromInnerExtendingSameBase2.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseGenericFromInnerExtendingSameBase2After.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseWithSameExtension.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseWithSameExtensionAfter.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/kt6993.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/propertyInitializationWithPrimary.kt
