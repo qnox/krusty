@@ -91,6 +91,19 @@ fun reifiedThroughLambdaResult(): List<String?> {
     return seen
 }
 
+interface Sink
+open class SinkBase : Sink
+class SinkLeft : SinkBase()
+class SinkRight : SinkBase()
+
+fun takeSink(sink: Sink) = if (sink is SinkLeft) 1 else 2
+
+fun joinedForSink(left: SinkLeft?, right: SinkRight) = takeSink(left ?: right)
+
+fun takeChars(chars: CharSequence) = chars.length
+
+fun joinedForChars(text: String?, builder: StringBuilder) = takeChars(text ?: builder)
+
 fun takeIterable(items: Iterable<String>): Int = items.count()
 
 fun argument(items: List<String>?): Int = takeIterable(items ?: emptyList())
@@ -143,6 +156,8 @@ fun box(): String {
     if (smartCastArm(c, null) !== c || smartCastArm(Shape(), null) === c) return "fail smart cast arm"
     val d = Circle()
     if (smartCastArm(c, d) !== d) return "fail smart cast arm value"
+    if (joinedForSink(SinkLeft(), SinkRight()) != 1 || joinedForSink(null, SinkRight()) != 2) return "fail joined for sink"
+    if (joinedForChars("ab", StringBuilder("c")) != 2 || joinedForChars(null, StringBuilder("cde")) != 3) return "fail joined for chars"
     if (argument(null) != 0 || argument(listOf("a", "b")) != 2) return "fail argument"
     if (collected(mutableListOf(), null) != 0 || collected(mutableListOf("x"), setOf("a", "b")) != 3) return "fail collected"
     if (appended(mutableListOf(), null) != 0 || appended(mutableListOf("x"), setOf("a")) != 2) return "fail appended"

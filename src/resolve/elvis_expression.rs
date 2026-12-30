@@ -204,8 +204,12 @@ impl Checker<'_> {
                         && declared
                         // A parameter's type reaches the elvis as a bound on its type variable; an
                         // operand that is already closed leaves the join its own type, and only
-                        // an open call (`emptyList()`) is solved at the parameter's type.
-                        && (declared_by_frame || self.argument_uses_context_only_result(scope, rhs))
+                        // an open call (`emptyList()`) is solved at the parameter's type. Operands
+                        // that need a join between them keep it, and the parameter's type then
+                        // converts the whole elvis once.
+                        && (declared_by_frame
+                            || (lt.non_null() == rt
+                                && self.argument_uses_context_only_result(scope, rhs)))
                         && rt != Ty::Nothing
                         && result != wide
                         && !result.is_platform_nullable()
