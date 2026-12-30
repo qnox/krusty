@@ -146,7 +146,7 @@ fn drop_generated_return_landing(node: &mut MethodNode) {
     else {
         return;
     };
-    if !matches!(node.nodes[landing], Node::Insn(Insn::Op(RETURN)))
+    if !matches!(&node.nodes[landing], Node::Insn(insn) if is_return(insn))
         || is_marked_return(&node.nodes, landing)
     {
         return;
