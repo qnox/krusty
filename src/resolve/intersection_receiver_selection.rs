@@ -333,8 +333,31 @@ impl Checker<'_> {
             // The proofs in the order they were made, then the declaration.
             bounds.sort_by_key(|&bound| bound == declared.non_null());
         }
+        // A property the site cannot see is no candidate beside one it can.
+        let (seen, hidden): (Vec<Ty>, Vec<Ty>) = bounds
+            .iter()
+            .copied()
+            .partition(|&bound| !self.hides_member_property(bound, name));
+        if let ([only], false) = (seen.as_slice(), hidden.is_empty()) {
+            return Some(*only);
+        }
+        if !seen.is_empty() {
+            bounds = seen;
+        }
         self.first_of_unrelated_mutable_properties(&bounds, name)
             .or_else(|| self.intersection_property_receiver(&bounds, name, write))
+    }
+
+    fn hides_member_property(&self, bound: Ty, name: &str) -> bool {
+        self.resolver()
+            .select_member_property(bound, name)
+            .is_some_and(|member| {
+                let callable = member
+                    .property
+                    .as_ref()
+                    .and_then(|property| property.getter.external_identity);
+                !self.receiver_property_visible(member.visibility, member.owner, bound, callable)
+            })
     }
 
     /// The first constituent declaring `name` where every one that does declares a `var` and their
