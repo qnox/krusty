@@ -1152,9 +1152,9 @@ pub(crate) fn lower_value_classes(
     // A NON-value class whose primary ctor has a value-class-typed param gets kotlinc's private-primary +
     // synthetic marker accessor ABI — recorded BEFORE erasure loses the value-class identity of the param.
     let mut value_param_ctors: Vec<(TypeName, Vec<Ty>)> = Vec::new();
-    let hiding = hidden_constructors::classes_hiding_the_primary(ir, hides_constructor);
+    let hiding = hidden_constructors::hiding_classes(ir, hides_constructor);
     for c in ir.classes.iter_mut() {
-        if !c.is_value && !c.is_object && !c.is_interface && hiding.contains(&c.fq_name) {
+        if !c.is_value && !c.is_object && !c.is_interface && hiding.primary.contains(&c.fq_name) {
             // Capture the DECLARED ctor param types before the erase below rewrites them — the
             // class metadata constructor record must name the value classes.
             value_param_ctors.push((c.fq_name, c.ctor_args.iter().map(|a| a.ty).collect()));
@@ -1189,7 +1189,8 @@ pub(crate) fn lower_value_classes(
         for sc in c.secondary_ctors.iter_mut() {
             // Record the value-class fact BEFORE erasure: it drives kotlinc's private+marker ABI for
             // this constructor (a synthetic marker-disambiguated ctor keeps its own convention).
-            if !sc.synthetic && sc.params.iter().any(hides_constructor) {
+            let captured = hiding.captures.contains(&c.fq_name);
+            if !sc.synthetic && (captured || sc.params.iter().any(hides_constructor)) {
                 sc.vc_params = true;
             }
             parameter_guards::retain_secondary_constructor_guards(sc, &under);

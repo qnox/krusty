@@ -145,7 +145,12 @@ pub(super) fn erase_side_table_slots(ir: &mut IrFile, under: &super::Under) {
     for declared in ir.deferred_local_types.values_mut() {
         *declared = super::erase(declared, under);
     }
-    for element in ir.shared_class_capture_fields.values_mut() {
+    let captured = ir
+        .shared_class_capture_fields
+        .values_mut()
+        .chain(ir.shared_super_capture_parameters.values_mut())
+        .chain(ir.shared_secondary_super_capture_parameters.values_mut());
+    for element in captured {
         let carrier = super::erase(element, under);
         if holder_class(&carrier).0 != holder_class(element).0 {
             *element = carrier;

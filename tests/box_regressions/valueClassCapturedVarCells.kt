@@ -54,9 +54,36 @@ fun box(): String {
     Next().advance()
     val add = { l = L(l.n + i.n) }
     add()
-    val got = "$before;$after;$i $s $l"
+    var o: I = I(1)
+    open class Base {
+        open fun current(): Any = o
+    }
+    class Sub : Base() {
+        override fun current(): Any {
+            o = I(7)
+            return super.current()
+        }
+    }
+    val inherited = Sub().current()
+    var p = I(3)
+    class Held(val label: String) {
+        constructor(q: Int) : this("q$q")
+
+        fun read() = "$p$label"
+    }
+    val held = Held(4)
+    p = I(5)
+    val fixed = I(6)
+    class Fixed(val label: String) {
+        constructor(q: Int) : this("f$q")
+
+        fun read() = "$fixed$label"
+    }
+    val secondary = held.read() + Held("k").read() + Fixed(1).read() + Fixed("j").read()
+    val got = "$before;$after;$i $s $l;$inherited $secondary"
     val want = "I(n=3) S(s=a) N(s=null) A(a=x) G(t=g) L(n=1) null null 4 a g;" +
         "I(n=9) S(s=b) N(s=n) A(a=2) G(t=h) L(n=2) I(n=4) S(s=w) 10 b h;" +
-        "I(n=10) S(s=b!) L(n=12)"
+        "I(n=10) S(s=b!) L(n=12);" +
+        "I(n=7) I(n=5)q4I(n=5)kI(n=6)f1I(n=6)j"
     return if (got == want) "OK" else got
 }

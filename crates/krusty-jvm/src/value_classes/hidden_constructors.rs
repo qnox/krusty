@@ -29,27 +29,39 @@ pub(super) fn selecting_slots(ir: &IrFile, class: ClassId) -> impl Iterator<Item
         })
 }
 
-/// The classes a value-class parameter in a selecting primary-constructor slot gives a hidden
-/// constructor.
-pub(super) fn classes_hiding_the_primary(
-    ir: &IrFile,
-    is_value_class: impl Fn(&Ty) -> bool,
-) -> HashSet<TypeName> {
-    ir.classes
-        .iter()
-        .enumerate()
-        .filter(|(class, declaration)| {
-            selecting_slots(ir, *class as ClassId)
-                .zip(&declaration.ctor_args)
-                .any(|(selects, argument)| selects && is_value_class(&argument.ty))
-        })
-        .map(|(_, declaration)| declaration.fq_name)
-        .collect()
+/// The classes whose constructors value-class parameters hide.
+pub(super) struct HidingClasses {
+    /// By any selecting slot of the primary constructor.
+    pub(super) primary: HashSet<TypeName>,
+    /// By a captured value, which every secondary constructor takes too.
+    pub(super) captures: HashSet<TypeName>,
+}
+
+pub(super) fn hiding_classes(ir: &IrFile, is_value_class: impl Fn(&Ty) -> bool) -> HidingClasses {
+    let mut hiding = HidingClasses {
+        primary: HashSet::default(),
+        captures: HashSet::default(),
+    };
+    for (class, declaration) in ir.classes.iter().enumerate() {
+        let hidden_by = selecting_slots(ir, class as ClassId)
+            .zip(&declaration.ctor_args)
+            .enumerate()
+            .filter(|(_, (selects, argument))| *selects && is_value_class(&argument.ty));
+        for (parameter, _) in hidden_by {
+            hiding.primary.insert(declaration.fq_name);
+            if parameter < declaration.constructor_prefix_count as usize {
+                hiding.captures.insert(declaration.fq_name);
+            }
+        }
+    }
+    hiding
 }
 
 /// The primary-constructor facts needed after expression erasure begins.
 pub(super) struct PrimaryConstructorSelection {
     selecting_slots: HashMap<TypeName, Vec<bool>>,
+    /// The leading slots of each class that take a captured `var`'s holder, in every constructor.
+    holder_slots: HashSet<(TypeName, usize)>,
     constructions: HashSet<ExprId>,
 }
 
@@ -76,7 +88,21 @@ impl PrimaryConstructorSelection {
                     .then_some(expression)
             })
             .collect();
+        let holder_slots = ir
+            .classes
+            .iter()
+            .enumerate()
+            .flat_map(|(class, declaration)| {
+                (0..declaration.constructor_prefix_count as usize)
+                    .filter(move |&parameter| {
+                        ir.constructor_shared_cell_element(class as ClassId, parameter)
+                            .is_some()
+                    })
+                    .map(move |parameter| (declaration.fq_name, parameter))
+            })
+            .collect();
         Self {
+            holder_slots,
             selecting_slots,
             constructions,
         }
@@ -99,7 +125,9 @@ impl PrimaryConstructorSelection {
                 .iter()
                 .zip(slots)
                 .any(|(parameter, &selects)| selects && is_value_class(parameter)),
-            None => parameters.iter().any(is_value_class),
+            None => parameters.iter().enumerate().any(|(slot, parameter)| {
+                !self.holder_slots.contains(&(owner, slot)) && is_value_class(parameter)
+            }),
         }
     }
 }
