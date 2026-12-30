@@ -252,15 +252,22 @@ pub(crate) fn classifier_type_name(class: &ClassName) -> Result<TypeName, String
     Ok(current)
 }
 
-/// Decodes `identity` back into a semantic [`Ty`], refusing annotations and unresolved type
-/// parameters. Star projections use the target parameter's declared bound from `platform` when
+/// Decodes `identity` back into a semantic [`Ty`], refusing annotations other than the flexibility
+/// ones [`checked_identity`] writes, and unresolved type parameters. Star projections use the target parameter's declared bound from `platform` when
 /// its classifier is known.
 pub(crate) fn ty_from_identity(
     identity: &TypeIdentity,
     platform: &dyn SemanticPlatform,
 ) -> Result<Ty, String> {
-    if !identity.annotations.is_empty() {
-        return Err("an annotated type".into());
+    let (mut flexible_nullability, mut flexible_mutability) = (false, false);
+    for annotation in &identity.annotations {
+        if *annotation == flexibility("FlexibleNullability") {
+            flexible_nullability = true;
+        } else if *annotation == flexibility("FlexibleMutability") {
+            flexible_mutability = true;
+        } else {
+            return Err("an annotated type".into());
+        }
     }
     let base = match &identity.classifier {
         Classifier::Class { class, arguments } => {
@@ -310,7 +317,16 @@ pub(crate) fn ty_from_identity(
             return Err("a type parameter in a non-generic function body".into())
         }
     };
-    Ok(if identity.nullable {
+    // A type of unknown nullability already leaves a platform's mutable collection open.
+    let implied = flexible_nullability && platform.platform_flexible_upper_bound(base) != base;
+    let base = if flexible_mutability && !implied {
+        Ty::mutability_flexible(base)
+    } else {
+        base
+    };
+    Ok(if flexible_nullability {
+        Ty::platform_nullable(base)
+    } else if identity.nullable {
         Ty::nullable(base)
     } else {
         base
