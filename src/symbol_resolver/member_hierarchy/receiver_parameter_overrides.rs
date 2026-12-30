@@ -1,6 +1,8 @@
 //! Overrides between a Kotlin extension and a declaration of a language without extension
 //! receivers.
 //!
+//! Context parameters flatten the same way, ahead of the receiver.
+//!
 //! Java has no extension receivers, so kotlinc's Java override checker matches a Kotlin
 //! extension's receiver against a Java method's first parameter: `void foo(T t)` in a Java
 //! interface overrides `fun B.foo()` of its Kotlin supertype `Base<T>`, and a Kotlin class then
@@ -34,8 +36,7 @@ pub(super) fn function_receiver_parameter_slots_match(
     inherited: &FunctionInfo,
     implementation: &FunctionInfo,
 ) -> bool {
-    if inherited.kind != FnKind::Extension
-        || inherited.context_count != 0
+    if inherited.kind != FnKind::Extension && inherited.context_count == 0
         || !declares_receiver_as_parameter(implementation)
         || implementation.callable.owner == inherited.callable.owner
         || !resolution_subtype(
@@ -46,17 +47,20 @@ pub(super) fn function_receiver_parameter_slots_match(
     {
         return false;
     }
-    let Some(receiver) = inherited.semantic_receiver() else {
-        return false;
-    };
-    let mut inherited_params = vec![receiver];
-    inherited_params.extend(inherited.semantic_params().iter().copied());
+    let mut inherited_params = inherited.semantic_params().into_owned();
+    if inherited.kind == FnKind::Extension {
+        let Some(receiver) = inherited.semantic_receiver() else {
+            return false;
+        };
+        inherited_params.insert(inherited.context_count, receiver);
+    }
     let implementation_params = implementation.semantic_params();
     override_input_shapes_match(
         source,
         OverrideInputShape {
             params: &inherited_params,
             receiver: None,
+            context_count: 0,
             ..function_override_input_shape(inherited, &[])
         },
         function_override_input_shape(implementation, &implementation_params),
@@ -74,10 +78,7 @@ pub(crate) fn extension_overrides_receiver_parameter(
     implementation: OverrideInputShape<'_>,
 ) -> bool {
     let owner = inherited.callable.owner;
-    let Some(receiver) = implementation.receiver else {
-        return false;
-    };
-    if implementation.context_count != 0
+    if implementation.receiver.is_none() && implementation.context_count == 0
         || !declares_receiver_as_parameter(inherited)
         || implementation_owner == owner
         || !resolution_subtype(
@@ -110,8 +111,10 @@ pub(crate) fn extension_overrides_receiver_parameter(
     if !overrides_extension {
         return false;
     }
-    let mut implementation_params = vec![receiver];
-    implementation_params.extend(implementation.params.iter().copied());
+    let mut implementation_params = implementation.params.to_vec();
+    if let Some(receiver) = implementation.receiver {
+        implementation_params.insert(implementation.context_count, receiver);
+    }
     let inherited_params = inherited.semantic_params();
     override_input_shapes_match(
         source,
@@ -119,6 +122,7 @@ pub(crate) fn extension_overrides_receiver_parameter(
         OverrideInputShape {
             params: &implementation_params,
             receiver: None,
+            context_count: 0,
             ..implementation
         },
     )

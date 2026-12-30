@@ -5,6 +5,8 @@
 //! the way kotlinc's override checkers match: ordinary declarations by their substituted semantic
 //! signatures, with platform-specific override equivalence supplied as a normalized provider slot.
 
+mod java_extension_accessors;
+
 use super::Checker;
 use crate::libraries::{FunctionInfo, LibraryType, PropertyInfo};
 use crate::symbol_source::SymbolSource;
@@ -649,7 +651,8 @@ fn unimplemented_abstract_members_in_source(
                             declared,
                         )
                 })
-            }) {
+            }) || java_extension_accessors::property_implements_method(source, &families, function)
+            {
                 continue;
             }
             // An override of a superclass's implementation takes its place in the family, so the
@@ -737,8 +740,17 @@ fn unimplemented_abstract_members_in_source(
                     .as_ref()
                     .is_some_and(|setter| !setter.is_abstract)
             });
-            let missing_getter = requires_getter && !has_concrete_getter;
-            let missing_setter = requires_setter && !has_concrete_setter;
+            let method_implements = |setter| {
+                declarations.iter().any(|property| {
+                    java_extension_accessors::method_implements_property(
+                        source, &families, property, setter,
+                    )
+                })
+            };
+            let missing_getter =
+                requires_getter && !has_concrete_getter && !method_implements(false);
+            let missing_setter =
+                requires_setter && !has_concrete_setter && !method_implements(true);
             if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {
                 continue;
             }
@@ -1109,9 +1121,7 @@ fn implements_abstract_function(
     implementation: &FunctionInfo,
     declaration: &FunctionInfo,
 ) -> bool {
-    if implementation.flags.suspend != declaration.flags.suspend
-        || implementation.context_count != declaration.context_count
-    {
+    if implementation.flags.suspend != declaration.flags.suspend {
         return false;
     }
     // The shared override rule also relates a Java method to a Kotlin extension it overrides.
@@ -1120,6 +1130,7 @@ fn implements_abstract_function(
         declaration,
         implementation,
     ) || implementation.kind == declaration.kind
+        && implementation.context_count == declaration.context_count
         && flexible_function_keys_match(implementation, declaration);
     // An override whose inputs match the declaration implements it: kotlinc reports a result that
     // does not refine the declaration's as its own error, not as a missing implementation.

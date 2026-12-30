@@ -84,7 +84,19 @@ pub(super) fn java_accessor_role(
                 .collect::<Vec<_>>(),
             false,
         ),
-        1 => {
+        // A getter with parameters and a setter with more than the value are the accessors of an
+        // extension or context property, which take its receiver and contexts first.
+        _ if method.strip_prefix("set").is_none() => (
+            accessor_property_name(method)
+                .map(|property| PropertyAccessorCandidate {
+                    property,
+                    counterparts: Box::new([setter_name_for_getter(method)]),
+                })
+                .into_iter()
+                .collect::<Vec<_>>(),
+            false,
+        ),
+        _ => {
             let stem = method.strip_prefix("set")?;
             let getter = format!("get{stem}");
             let is_getter = format!("is{stem}");
@@ -103,7 +115,6 @@ pub(super) fn java_accessor_role(
             }
             (candidates, true)
         }
-        _ => return None,
     };
     (!candidates.is_empty()).then(|| crate::libraries::PropertyAccessorRole {
         candidates: candidates.into_boxed_slice(),

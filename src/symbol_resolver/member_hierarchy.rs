@@ -221,7 +221,7 @@ pub(crate) fn function_override_input_slots_match(
             inherited,
             implementation,
         )
-        || implementation.kind == FnKind::Extension
+        || (implementation.kind == FnKind::Extension || implementation.context_count != 0)
             && receiver_parameter_overrides::extension_overrides_receiver_parameter(
                 source,
                 inherited,
