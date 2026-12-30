@@ -16,7 +16,7 @@ pub(super) fn ir_signature(declaration: &KlibDeclarationSignature) -> KlibIrSign
     }
 }
 
-pub(super) fn declaration_signature(
+pub(in super::super) fn declaration_signature(
     signature: &KlibIrSignature,
 ) -> Option<KlibDeclarationSignature> {
     match signature {
