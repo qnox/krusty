@@ -10,7 +10,7 @@
 
 use super::collect_reachable;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{CtorDelegateTarget, ExprId, IrExpr, IrFile};
+use krusty::ir::{CtorDelegateTarget, ExprId, IrEnumEntry, IrExpr, IrFile};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
 use krusty::types::Ty;
 
@@ -43,6 +43,30 @@ pub(super) fn slot_map(
 }
 
 /// Per class (parallel to `ir.classes`), the slot types of every constructor-owned root.
+/// What an enum entry's arguments run over and cross into.
+struct EnumEntryCall {
+    /// Entries number their locals independently.
+    slots: SlotTypes,
+    /// The parameters the entry supplies, in argument order: an omitted one takes no argument.
+    supplied: Vec<Ty>,
+}
+
+impl EnumEntryCall {
+    fn capture(ir: &IrFile, under: &super::Under, entry: &IrEnumEntry) -> Self {
+        let supplied = entry
+            .constructor_parameter_types
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !entry.default_parameters.contains(&(*index as u32)))
+            .map(|(_, &parameter)| parameter)
+            .collect();
+        Self {
+            slots: slot_map(ir, under, entry.args.iter().copied(), &[]),
+            supplied,
+        }
+    }
+}
+
 pub(super) struct ConstructorSlots {
     init: Vec<Option<SlotTypes>>,
     secondary: Vec<Vec<SlotTypes>>,
@@ -50,6 +74,8 @@ pub(super) struct ConstructorSlots {
     primary_defaults: Vec<Vec<(ExprId, SlotTypes)>>,
     /// The companion initializer each class's `<clinit>` runs, with the locals it declares.
     companion_initializer: Vec<Option<(ExprId, SlotTypes)>>,
+    /// Per class, each enum entry's constructor call.
+    enum_entries: Vec<Vec<EnumEntryCall>>,
 }
 
 impl ConstructorSlots {
@@ -91,6 +117,16 @@ impl ConstructorSlots {
                         .collect()
                 })
                 .collect(),
+            enum_entries: classes
+                .clone()
+                .map(|(_, declaration)| {
+                    declaration
+                        .enum_entries
+                        .iter()
+                        .map(|entry| EnumEntryCall::capture(ir, under, entry))
+                        .collect()
+                })
+                .collect(),
             super_args: classes
                 .clone()
                 .map(|(class, declaration)| {
@@ -124,7 +160,7 @@ impl ConstructorSlots {
 
     /// Every constructor delegation's arguments with the parameters they are passed to and the
     /// slot types they run over: each class's superclass call, then each secondary constructor's
-    /// `this(...)` or `super(...)`. The parameters are the selected declaration's, so a generic
+    /// `this(...)` or `super(...)`, then each enum entry's constructor call. The parameters are the selected declaration's, so a generic
     /// target's bare `T` still says the argument crosses as a box.
     pub(super) fn delegations<'a>(
         &'a self,
@@ -152,7 +188,14 @@ impl ConstructorSlots {
                         )),
                         CtorDelegateTarget::ImplicitEnumBase => None,
                     });
-                primary.chain(secondary)
+                let entries = declaration
+                    .enum_entries
+                    .iter()
+                    .zip(&self.enum_entries[class])
+                    .map(|(entry, call)| {
+                        (&call.slots, entry.args.as_slice(), call.supplied.as_slice())
+                    });
+                primary.chain(secondary).chain(entries)
             })
     }
 
@@ -188,6 +231,13 @@ impl ConstructorSlots {
             .chain(&declaration.super_args)
             .copied();
         out.extend(super_roots.map(|root| (root, self.super_args[class].clone())));
+        for (entry, call) in declaration
+            .enum_entries
+            .iter()
+            .zip(&self.enum_entries[class])
+        {
+            out.extend(entry.args.iter().map(|&root| (root, call.slots.clone())));
+        }
     }
 }
 
@@ -223,6 +273,11 @@ pub(super) fn erase_delegation_targets(ir: &mut IrFile, under: &super::Under) {
                 target_params,
                 &mut passed_to_scalars,
             );
+        }
+        for entry in &mut class.enum_entries {
+            for parameter in &mut entry.constructor_parameter_types {
+                *parameter = super::erase(parameter, under);
+            }
         }
     }
     // The stand-in for an omitted argument was typed as the value class, so it is `null`; where

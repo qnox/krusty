@@ -1169,15 +1169,6 @@ pub(crate) fn lower_value_classes(
             }
             a.ty = erase(&a.ty, &under);
         }
-        // Common IR keeps the exact semantic constructor selected for each enum entry. The entry
-        // arguments have now been rewritten to their JVM carriers, so realize the parallel
-        // descriptor types here as part of the same backend-owned value-class erasure. A bodied
-        // entry's selection is its subclass's superclass call.
-        for entry in &mut c.enum_entries {
-            for parameter in &mut entry.constructor_parameter_types {
-                *parameter = erase(parameter, &under);
-            }
-        }
         // A regular class's secondary-`<init>` value-class params erase too (`Test(x: String, s: S)` →
         // `(String, String)`); a value class's own secondary ctors were already consumed into static
         // `constructor-impl`s by `synth_value_members`, so this only touches regular classes.
@@ -1475,14 +1466,6 @@ pub(crate) fn lower_value_classes(
     }
     for class in 0..ir.classes.len() {
         constructor_slots.push_bodies(ir, class, &mut s4_bodies);
-        for entry in &ir.classes[class].enum_entries {
-            s4_bodies.extend(
-                entry
-                    .args
-                    .iter()
-                    .map(|&argument| (argument, HashMap::default())),
-            );
-        }
     }
     // Top-level property initializers run in the facade `<clinit>` (static, no params). A value-class
     // construction here (`val p = arrayListOf(X(0))`) must rewrite `new X` → `constructor-impl` too;
