@@ -1114,7 +1114,8 @@ fn a_failed_compilation_reports_its_warnings_only_when_asked_to() {
         // The reference compiler server names a source relative to its own directory.
         let named_by_file = |report: &str| {
             let directory = format!("{}/", scratch.display());
-            let relative = directory.trim_start_matches(concat!(env!("CARGO_MANIFEST_DIR"), "/"));
+            let checkout = format!("{}/", krusty::toolchain::checkout_root());
+            let relative = directory.trim_start_matches(checkout.as_str());
             report.replace(&directory, "").replace(relative, "")
         };
         assert_eq!(
