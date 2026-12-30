@@ -333,6 +333,10 @@ pub(crate) fn check_body_group(
         );
         return None;
     }
+    // Publication populates signatures, property shapes, supertypes, and inherited visibilities
+    // onto already-allocated local declarations without changing `declaration_count`. Clear any
+    // cached pre-publication projections so re-entries and later groups read the published model.
+    streamed_cache.invalidate();
     // The body-local override plans published above can name external declarations no checked
     // selection reached; freeze their builtin implementation facts with the unit's own.
     if let Err(identity) = crate::resolve::record_override_edges(

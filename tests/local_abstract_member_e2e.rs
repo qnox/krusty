@@ -24,6 +24,23 @@ fn local_and_anonymous_classes_leave_members_open() {
 }
 
 #[test]
+fn local_and_anonymous_classes_leave_dependency_interface_members_open() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "Main.kt",
+            "fun use() {\n\
+             \x20   class E1 : Comparable<String>\n\
+             \x20   val o1 = object : Comparable<String> {}\n\
+             \x20   val o2 = object : Iterable<Int> {}\n\
+             \x20   val o3 = object : Iterator<String> {}\n\
+             \x20   class E2 : Runnable\n\
+             }\n",
+        )],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+}
+
+#[test]
 fn local_classes_that_inherit_or_extend_owe_nothing() {
     common::expect_box_same_as_kotlinc(
         include_str!("box_regressions/localClassesImplementInheritedMembers.kt"),

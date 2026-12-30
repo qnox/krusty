@@ -1324,7 +1324,7 @@ impl Checker<'_> {
                 checker.this_extension_receiver = Some(receiver_span);
                 checker.symbolic_signature_inference = true;
             }
-            let prop_ty = checked_declared_property
+            let mut prop_ty = checked_declared_property
                 .or_else(|| declared_property.map(|(property_ty, _)| property_ty))
                 .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
                 .or(body_inferred_property_type)
@@ -1357,6 +1357,22 @@ impl Checker<'_> {
                             prop_ty,
                             cl.is_interface(),
                         );
+                        if bp.declared_ty().is_none()
+                            && deferred_property_header
+                            && extension_receiver.is_some()
+                        {
+                            checker.record_deferred_member_extension_property(
+                                dispatch_scope,
+                                owner,
+                                bp,
+                                super::body_local_property_selection::DeferredBodyProperty {
+                                    source_member,
+                                    stable_declaration: stable_property,
+                                    interface: cl.is_interface(),
+                                },
+                                Some(prop_ty),
+                            );
+                        }
                     }
                 }
             }
@@ -1399,6 +1415,55 @@ impl Checker<'_> {
                         declaration: stable_property,
                     };
                     checker.check_getter_body(scope, bp, getter, result);
+                    if bp.declared_ty().is_none()
+                        && (prop_ty.mentions_error() || prop_ty.mentions_pending())
+                    {
+                        if let FunBody::Expr(body) = getter {
+                            if let Some(inferred) = checker
+                                .expr_types
+                                .get(body.0 as usize)
+                                .copied()
+                                .map(|it| checker.inferred_declaration_value_ty(*body, it))
+                                .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                            {
+                                prop_ty = inferred;
+                                checker
+                                    .property_decl_types
+                                    .insert((bp.span.lo, bp.span.hi), prop_ty);
+                                if body_local_class {
+                                    checker.record_checked_source_member_result(
+                                        source_member,
+                                        stable_property,
+                                        prop_ty,
+                                    );
+                                    if let Some(owner) = current_owner {
+                                        checker.record_checked_local_property(
+                                            owner,
+                                            bp,
+                                            source_member,
+                                            stable_property,
+                                            prop_ty,
+                                            cl.is_interface(),
+                                        );
+                                        if deferred_property_header && extension_receiver.is_some()
+                                        {
+                                            checker.record_deferred_member_extension_property(
+                                                dispatch_scope,
+                                                owner,
+                                                bp,
+                                                super::body_local_property_selection::DeferredBodyProperty {
+                                                    source_member,
+                                                    stable_declaration: stable_property,
+                                                    interface: cl.is_interface(),
+                                                },
+                                                Some(prop_ty),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if let Some(setter) = &bp.setter {
                     if let Some(body) = setter.body.as_ref().filter(|body| {

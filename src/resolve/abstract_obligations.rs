@@ -370,6 +370,42 @@ fn delegated_property_key(property: &crate::fir::ResolvedDelegatedProperty) -> P
     }
 }
 
+fn local_member_extension_property_key(
+    name: &str,
+    property: &super::member_extension_properties::MemberExtPropSig,
+) -> PropertyKey {
+    let normalize = |ty| {
+        crate::types::ty_canonicalize_params(
+            neutral_formal_occurrences(ty, &property.type_params),
+            &property.type_params,
+        )
+    };
+    PropertyKey {
+        name: name.to_owned(),
+        formal_count: property.type_params.len(),
+        formal_bounds: (0..property.type_params.len())
+            .map(|index| {
+                semantic_bound_set(
+                    property
+                        .formal_bounds
+                        .get(index)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                    &normalize,
+                )
+            })
+            .collect(),
+        receiver: Some(normalize(property.receiver)),
+        context_parameters: property
+            .context_params
+            .iter()
+            .copied()
+            .map(normalize)
+            .collect(),
+    }
+}
+
 impl Checker<'_> {
     /// The abstract members of `owner`'s normalized hierarchy whose nearest declaration is not
     /// implemented, in hierarchy and declaration order.
@@ -731,22 +767,11 @@ fn unimplemented_abstract_members_in_source(
                     .any(|local| {
                         !local.is_abstract
                             && (!writable || local.is_var)
-                            && local.type_params.len() == key.formal_count
-                            && key.receiver.is_some_and(|receiver| {
-                                crate::symbol_resolver::override_parameter_types_match(
-                                    source,
-                                    &[crate::types::ty_canonicalize_params(
-                                        neutral_formal_occurrences(
-                                            local.receiver,
-                                            &local.type_params,
-                                        ),
-                                        &local.type_params,
-                                    )],
-                                    &[],
-                                    &[receiver],
-                                    &[],
-                                )
-                            })
+                            && property_slots_match(
+                                source,
+                                &local_member_extension_property_key(name, local),
+                                &key,
+                            )
                     })
             };
             let has_concrete_getter = local_property(false)
