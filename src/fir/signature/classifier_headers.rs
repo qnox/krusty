@@ -339,12 +339,17 @@ impl ResolvedModuleIndex {
         sealed_subclasses: impl IntoIterator<Item = TypeName>,
     ) -> Result<(), UnpublishableType> {
         let interfaces_before_superclass = superclass.map_or(0, |parent| parent.interfaces_before);
+        // A type parameter is no supertype; the body check reports it.
         let superclass = superclass
-            .map(|parent| ResolvedTy::new(parent.ty))
+            .filter(|parent| !parent.ty.non_null().is_ty_param())
+            .map(|parent| ResolvedTy::new(parent.ty.non_null()))
             .transpose()?;
+        // A nullable supertype, written through a typealias, is diagnosed by the body check; the
+        // hierarchy itself names the classifier.
         let interfaces = interfaces
             .into_iter()
-            .map(ResolvedTy::new)
+            .filter(|parent| !parent.non_null().is_ty_param())
+            .map(|parent| ResolvedTy::new(parent.non_null()))
             .collect::<Result<Vec<_>, _>>()?
             .into_boxed_slice();
         assert!(
