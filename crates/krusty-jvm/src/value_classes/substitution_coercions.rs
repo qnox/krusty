@@ -54,22 +54,32 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         else {
             continue;
         };
-        // A generic result crosses the declaration's read and then the consumer's: the unbox sits
-        // on the producer beneath every coercion only this chain uses.
-        let arg = sole_use_producer(ir, &uses, arg);
-        let unbox = match op {
-            BoxOp::Box(_) => BoxOp::Unbox(value_class),
-            BoxOp::BoxNull(_) if unboxes.contains(&(arg, BoxOp::UnboxNull(value_class))) => {
-                BoxOp::UnboxNull(value_class)
+        // A generic result crosses the declaration's read and then the consumer's: the unbox may
+        // sit on the coercion directly beneath, or on a producer beneath coercions only this chain
+        // uses.
+        let mut operand = arg;
+        loop {
+            let unbox = match op {
+                BoxOp::Box(_) => BoxOp::Unbox(value_class),
+                BoxOp::BoxNull(_)
+                    if unboxes.contains(&(operand, BoxOp::UnboxNull(value_class))) =>
+                {
+                    BoxOp::UnboxNull(value_class)
+                }
+                BoxOp::BoxNull(_) => BoxOp::Unbox(value_class),
+                _ => unreachable!("guarded box operation"),
+            };
+            if unboxes.contains(&(operand, unbox)) {
+                candidates
+                    .entry(operand)
+                    .or_default()
+                    .push((coercion, op, unbox));
+                break;
             }
-            BoxOp::BoxNull(_) => BoxOp::Unbox(value_class),
-            _ => unreachable!("guarded box operation"),
-        };
-        if unboxes.contains(&(arg, unbox)) {
-            candidates
-                .entry(arg)
-                .or_default()
-                .push((coercion, op, unbox));
+            let Some(beneath) = sole_use_coercion_operand(ir, &uses, operand) else {
+                break;
+            };
+            operand = beneath;
         }
     }
 
@@ -90,21 +100,20 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
     ops.retain(|operation| !identities.contains(operation));
 }
 
-/// The producer beneath the implicit coercions over `expression` that nothing else reads, or
-/// `expression` itself when the first coercion has another use.
-fn sole_use_producer(ir: &IrFile, uses: &HashMap<ExprId, usize>, mut expression: ExprId) -> ExprId {
-    while let IrExpr::TypeOp {
-        op: IrTypeOp::ImplicitCoercion,
-        arg,
-        ..
-    } = ir.exprs[expression as usize]
-    {
-        if uses.get(&expression).copied().unwrap_or_default() != 1 {
-            break;
-        }
-        expression = arg;
+/// The operand of `expression` when it is an implicit coercion nothing else reads.
+fn sole_use_coercion_operand(
+    ir: &IrFile,
+    uses: &HashMap<ExprId, usize>,
+    expression: ExprId,
+) -> Option<ExprId> {
+    match ir.exprs[expression as usize] {
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if uses.get(&expression).copied().unwrap_or_default() == 1 => Some(arg),
+        _ => None,
     }
-    expression
 }
 
 /// Drop an `unbox-impl` only when every use of its operand is a discarded implicit coercion, and
