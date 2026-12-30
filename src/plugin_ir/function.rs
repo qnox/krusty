@@ -1165,8 +1165,13 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             offsets: self.offsets,
             calls: self.calls,
             positions: self.positions,
+            property_positions: self.property_positions,
+            constructors: self.constructors,
+            classes: self.classes,
             has_dispatch_receiver: false,
             values: vec![ValueSlot::Temporary; self.values.len()],
+            subject_reads: Vec::new(),
+            temporaries: 0,
         };
         let statements = nested.lambda_statements(unit_result, span)?;
         Ok(FunctionExpressionIr {
