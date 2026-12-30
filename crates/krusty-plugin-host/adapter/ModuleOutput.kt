@@ -75,6 +75,7 @@ internal class ModuleWriter(
     private sealed interface ModuleCallee {
         class TopLevel(val file: Int, val function: Int) : ModuleCallee
         class Member(val file: Int, val classIndex: Int, val function: Int) : ModuleCallee
+        class Accessor(val file: Int, val classIndex: Int?, val property: Int, val setter: Boolean) : ModuleCallee
     }
 
     /** Each function of the module as it is now, by its file (and class) and position. */
@@ -107,9 +108,15 @@ internal class ModuleWriter(
                         memberFunctions.forEachIndexed { fnIndex, fn ->
                             functions[fn] = ModuleCallee.Member(fileIndex, classIndex, fnIndex)
                         }
+                        classProperties.getValue(declaration).forEachIndexed { index, property ->
+                            numberAccessors(fileIndex, classIndex, index, property)
+                        }
                         classes += declaration to memberFunctions
                     }
-                    is IrProperty -> properties += declaration
+                    is IrProperty -> {
+                        numberAccessors(fileIndex, null, properties.size, declaration)
+                        properties += declaration
+                    }
                     else -> throw uncovered(declaration, "a top-level declaration other than a function, property or class")
                 }
             }
@@ -123,6 +130,11 @@ internal class ModuleWriter(
             for (file in files) writeFile(file)
         }.flush()
         return bytes.toByteArray()
+    }
+
+    private fun numberAccessors(file: Int, classIndex: Int?, index: Int, property: IrProperty) {
+        property.getter?.let { functions[it] = ModuleCallee.Accessor(file, classIndex, index, setter = false) }
+        property.setter?.let { functions[it] = ModuleCallee.Accessor(file, classIndex, index, setter = true) }
     }
 
     private fun classFunctions(irClass: IrClass): List<IrSimpleFunction> {
@@ -665,6 +677,14 @@ internal class ModuleWriter(
                 writeInt(module.file)
                 writeInt(module.classIndex)
                 writeInt(module.function)
+            }
+            is ModuleCallee.Accessor -> {
+                writeByte(3)
+                writeInt(module.file)
+                writeBoolean(module.classIndex != null)
+                module.classIndex?.let(::writeInt)
+                writeInt(module.property)
+                writeBoolean(module.setter)
             }
             null -> {
                 writeByte(1)

@@ -23,12 +23,13 @@ use crate::fir::{
     StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_module_call, publish_module_classifier, DependencyInlineTemplates,
-    DependencyTemplateCache, DispatchOperand, ModuleCallRequest,
+    lower_plugin_module_call, publish_module_classifier, publish_property,
+    DependencyInlineTemplates, DependencyTemplateCache, DispatchOperand, ModuleCallRequest,
 };
 use crate::frontend::StreamingSourceSetAnalysis;
 use crate::ir::{
-    ExprId, FunId, IrCatch, IrCheckedArgument, IrConcatForm, IrConst, IrExpr, IrWhenOrigin,
+    ExprId, FunId, IrCatch, IrCheckedArgument, IrCheckedOperation, IrConcatForm, IrConst, IrExpr,
+    IrWhenOrigin,
 };
 use crate::kt_string::KtString;
 use crate::libraries::{SemanticPlatform, TypeKind};
@@ -1117,8 +1118,117 @@ impl BodyDecoder<'_, '_> {
                     call_start,
                 )
             }
+            Callee::ModuleAccessor {
+                file,
+                class,
+                property,
+                setter,
+            } => self.module_property(call, call_ty, (*file, *class, *property), *setter),
             Callee::External(identity) => self.external_call(call, call_ty, identity, call_start),
         }
+    }
+
+    /// The call of the getter or setter of the module's own property, as the checked property
+    /// read or write every backend realizes.
+    fn module_property(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        (file, class, property): (u32, Option<u32>, u32),
+        setter: bool,
+    ) -> Result<(ExprId, Ty), String> {
+        let unknown = || format!("plugin IR accessed unknown module property ({file}, {property})");
+        let encoded = self.encoded.files.get(file as usize).ok_or_else(unknown)?;
+        let (target, owner) = match class {
+            None => (encoded.properties.get(property as usize), None),
+            Some(class) => {
+                let class = encoded.classes.get(class as usize).ok_or_else(unknown)?;
+                (
+                    class.properties.get(property as usize),
+                    Some(class.classifier),
+                )
+            }
+        };
+        let target = *target.ok_or_else(unknown)?;
+        let header = self.index.property(target).ok_or_else(unknown)?;
+        let ty = self
+            .index
+            .signature(header.declaration)
+            .ok_or_else(unknown)?
+            .result
+            .get();
+        let name = self
+            .index
+            .declaration_name(header.declaration)
+            .ok_or_else(unknown)?;
+        if !call.type_arguments.is_empty() {
+            return Err(format!(
+                "plugin IR passed type arguments to property `{name}`"
+            ));
+        }
+        if setter && !header.mutable {
+            return Err(format!("plugin IR wrote the `val` `{name}`"));
+        }
+        let expected = usize::from(owner.is_some()) + usize::from(setter);
+        if call.arguments.len() != expected || call.arguments.iter().any(Option::is_none) {
+            return Err(format!(
+                "plugin IR passed {} arguments to an accessor of `{name}` expecting {expected}",
+                call.arguments.len()
+            ));
+        }
+        let mut arguments = call.arguments.iter().flatten();
+        let dispatch_receiver = match owner {
+            None => None,
+            Some(owner) => {
+                let receiver = arguments.next().ok_or_else(unknown)?;
+                let (receiver, receiver_ty) = self.expression(receiver)?;
+                self.require_assignable(
+                    receiver_ty,
+                    Ty::obj_name(owner),
+                    &format!("passed receiver to an accessor of `{name}`"),
+                )?;
+                publish_module_classifier(self.index, self.ir, owner).map_err(|failure| {
+                    format!("plugin IR cannot publish the class of `{name}`: {failure:?}")
+                })?;
+                Some(receiver)
+            }
+        };
+        let value = match arguments.next() {
+            None => None,
+            Some(value) => {
+                let (value, value_ty) = self.expression(value)?;
+                self.require_assignable(value_ty, ty, &format!("assigned to `{name}`"))?;
+                Some(value)
+            }
+        };
+        let result = if setter { Ty::Unit } else { ty };
+        self.require_assignable(result, call_ty, &format!("typed access of `{name}`"))?;
+        publish_property(self.index, self.ir, target).map_err(|failure| {
+            format!("plugin IR cannot publish property `{name}`: {failure:?}")
+        })?;
+        let operation = match value {
+            None => IrCheckedOperation::PropertyRead {
+                target,
+                dispatch_receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                substitutions: Vec::new(),
+            },
+            Some(value) => IrCheckedOperation::PropertyWrite {
+                target,
+                dispatch_receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                value,
+                substitutions: Vec::new(),
+            },
+        };
+        let expr = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
+        if let Some(owner) = owner {
+            self.ir.dispatch_classes.insert(expr, owner);
+        }
+        self.ir.set_logical_type(expr, result);
+        Ok((expr, result))
     }
 
     fn module_call(

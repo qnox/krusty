@@ -88,6 +88,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     /** The module's member functions, by file, class, and position in that class. */
     private val memberFunctions = mutableListOf<List<List<IrSimpleFunction>>>()
 
+    /** The module's top-level properties, by file and then by position in it. */
+    private val properties = mutableListOf<List<IrProperty>>()
+
+    /** The module's member properties, by file, class, and position in that class. */
+    private val memberProperties = mutableListOf<List<List<IrProperty>>>()
+
     /** Top-level classes declared in this module, keyed by [ClassId] before types/bodies are built. */
     private val classesById = HashMap<ClassId, IrClassSymbol>()
 
@@ -106,6 +112,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 function
             }
             functions += fileFunctions
+            val fileMemberProperties = mutableListOf<List<IrProperty>>()
             val fileMemberFunctions = mutableListOf<List<IrSimpleFunction>>()
             val fileClasses = pending.classes.map { pendingClass ->
                 val irClass = pendingClass.irClass
@@ -160,12 +167,15 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 irClass.declarations.sortBy { if (it.startOffset < 0) Int.MAX_VALUE else it.startOffset }
                 addAnyFakeOverrides(irClass)
                 fileMemberFunctions += classFunctions
+                fileMemberProperties += classProperties
                 irClass
             }
             memberFunctions += fileMemberFunctions
+            memberProperties += fileMemberProperties
             val fileProperties = pending.properties.map { property ->
                 buildPropertyShell(property, pending.file, null, initializers)
             }
+            properties += fileProperties
             pending.file.declarations +=
                 (fileFunctions + fileProperties + fileClasses).sortedBy { it.startOffset }
         }
@@ -814,6 +824,22 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 ({
                     memberFunctions.getOrNull(file)?.getOrNull(classIdx)?.getOrNull(index)?.symbol
                         ?: throw Refused("the module has no member function $index in class $classIdx in file $file")
+                })
+            }
+            3 -> {
+                val file = readInt()
+                val classIdx = if (readBoolean()) readInt() else null
+                val index = readInt()
+                val setter = readBoolean()
+                ({
+                    val declared = if (classIdx == null) {
+                        properties.getOrNull(file)
+                    } else {
+                        memberProperties.getOrNull(file)?.getOrNull(classIdx)
+                    }
+                    val property = declared?.getOrNull(index) ?: throw Refused("the module has no property $index in file $file")
+                    val accessor = if (setter) property.setter else property.getter
+                    accessor?.symbol ?: throw Refused("the module's property ${property.name} has no setter")
                 })
             }
             else -> throw Refused("unknown callee kind $tag")
