@@ -1173,7 +1173,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::SingleElementListIsArrayList
         | Quirk::NativeUnboxedScalarIsReboxed
         | Quirk::ArrayListAddAllAsksItsArgumentsSize
-        | Quirk::NativeListKeepsBoxedInts => None,
+        | Quirk::NativeListKeepsBoxedInts
+        | Quirk::NativeLibraryLoopHandsOnTheBoxItRead => None,
     }
 }
 
@@ -1198,6 +1199,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
             kotlinc_native: "new box; new box",
             krusty: "same box; same box",
+        }),
+        Quirk::NativeLibraryLoopHandsOnTheBoxItRead => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/libraryLoopHandsOnTheBoxItRead.kt"),
+            kotlinc_native: "same box",
+            krusty: "new box",
         }),
         Quirk::ArrayListAddAllAsksItsArgumentsSize => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/arrayListAddAllAsksItsArgumentsSize.kt"),

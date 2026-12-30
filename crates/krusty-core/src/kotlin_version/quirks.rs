@@ -941,6 +941,17 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
+    /// Kotlin/Native runs an expanded library loop such as `filter` over the boxes its receiver
+    /// holds: the element it stores into the destination is the object it read (`===`). krusty's
+    /// Native runtime reads the element as its number, hands the number to the loop's body, and
+    /// boxes it where the destination wants a reference, so the destination holds a second box.
+    /// Kotlin promises nothing about the identity of a boxed number.
+    NativeLibraryLoopHandsOnTheBoxItRead {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
     /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
     /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm

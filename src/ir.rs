@@ -52,6 +52,8 @@ mod constants;
 mod constructors;
 mod default_arguments;
 mod endless_loops;
+mod enum_static_member;
+pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
 mod shared_cell_aliases;
 pub mod version_overloads;
@@ -88,6 +90,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+mod held_types;
 mod inline_copies;
 pub mod number_runtime;
 mod range_runtime;
@@ -2095,8 +2098,8 @@ pub struct IrFile {
         crate::fx_hash::HashMap<crate::types::TypeName, crate::spelling::DeclaredSpellings>,
     /// Where a class's declared superclass stands in its source supertype list, keyed by the class's
     /// fully-qualified name. `@Metadata` lists supertypes in source order (`class C : I, Base(), J`
-    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. Absent when
-    /// the superclass is written first or none is declared.
+    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. A written
+    /// superclass has an entry, `kotlin.Any` included; an implicit one has none.
     pub class_superclass_positions: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     /// The same, for a class PROPERTY, keyed by `(class fully-qualified name, stable declaration
     /// order)`. Source spelling is metadata payload, not declaration identity: an ordinary property
