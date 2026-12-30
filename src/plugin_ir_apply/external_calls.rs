@@ -977,7 +977,7 @@ fn resolve_external_callable(
         ));
     }
 
-    let receiver_class = if identity.classes.is_empty() {
+    let owner_class = if identity.classes.is_empty() {
         None
     } else {
         Some(classifier_type_name(&ClassName {
@@ -986,7 +986,7 @@ fn resolve_external_callable(
         })?)
     };
 
-    let candidates: Vec<CandidateExternal> = if let Some(class_tn) = receiver_class {
+    let candidates: Vec<CandidateExternal> = if let Some(class_tn) = owner_class {
         let Some(classifier) = platform.classifier(class_tn) else {
             return Err(format!(
                 "plugin IR named unknown dependency class `{}` in `{}`",
@@ -996,7 +996,16 @@ fn resolve_external_callable(
         };
         let receiver_self = classifier.declared_self_type(class_tn);
         let family = members_in_hierarchy(platform, receiver_self, member_name);
-        candidate_ids_for_kind(&identity.kind, family.functions(), family.properties())
+        let mut candidates =
+            candidate_ids_for_kind(&identity.kind, family.functions(), family.properties());
+        // A static member is no instance member: the class's own namespace declares it.
+        let statics = platform.symbols(SymbolNamespace::Classifier(class_tn), member_name);
+        candidates.extend(candidate_ids_for_kind(
+            &identity.kind,
+            statics.callables.functions(),
+            statics.callables.properties(),
+        ));
+        candidates
     } else {
         let package = package_type_name(&identity.package)?;
         let resolved = platform.symbols(SymbolNamespace::Package(package), member_name);
@@ -1013,12 +1022,13 @@ fn resolve_external_callable(
             continue;
         };
         let Ok((candidate_identity, layout)) =
-            external_callable_identity(platform, &realization, receiver_class)
+            external_callable_identity(platform, &realization, owner_class)
         else {
             continue;
         };
         if &candidate_identity == identity {
             let property = realization.callable.external_property_identity;
+            let receiver_class = owner_class.filter(|_| layout.dispatch);
             let overridden_declarations = if candidate.overridden_declarations.is_empty() {
                 realization.callable.overridden_declarations.clone()
             } else {

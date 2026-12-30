@@ -245,6 +245,17 @@ fn platform_narrowing_path() -> &'static str {
     &PATH
 }
 
+fn static_calls_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/StaticCalls.kt"
+        )
+    });
+    &PATH
+}
+
 fn field_writes_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -1536,6 +1547,22 @@ fn krusty_builds_the_ir_of_platform_narrowing_as_kotlinc_does() {
     let module = krusty_ir(&runtime, platform_narrowing_path());
     let expected = kotlinc_dump(&runtime, platform_narrowing_path());
     let out = temporary("krusty-platform-narrowing-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A Java static method is the call of its class's member, with no receiver.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_java_static_calls_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, static_calls_path());
+    let expected = kotlinc_dump(&runtime, static_calls_path());
+    let out = temporary("krusty-static-calls-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)
