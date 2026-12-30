@@ -10,11 +10,23 @@
 //! where the object is used: a result nothing uses is not checked, and `null` passes, as in
 //! kotlinc-native.
 //!
+//! An `Any?` that common lowering itself narrows by a coercion is not such an object: the type flow
+//! states its type, and nothing remains to ask it.
+//!
 //! A number read where a scalar is wanted is checked by its unboxing instead.
 
 use super::*;
 use krusty::fx_hash::HashSet;
 use krusty::ir::ExprId;
+
+/// Who says that a value is of the type it is read at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Narrowing {
+    /// Nobody: the position reads the value at its own type.
+    Position,
+    /// A coercion of common lowering, which the type flow stated.
+    Stated,
+}
 
 /// The results a coercion of common lowering checks against the type they are read at.
 pub(in super::super) fn coerced_results(ir: &IrFile) -> HashSet<ExprId> {
@@ -35,8 +47,9 @@ impl BodyLowering<'_, '_, '_> {
         expression: u32,
         value: Value,
         target: Ty,
+        narrowing: Narrowing,
     ) -> Result<Value, Unsupported> {
-        let Some(read) = self.library_result_type(expression, target) else {
+        let Some(read) = self.library_result_type(expression, target, narrowing) else {
             return Ok(value);
         };
         let target = read.non_null();
@@ -73,9 +86,11 @@ impl BodyLowering<'_, '_, '_> {
 
     /// The class type the object `expression` answers is read at, when the library declaration that
     /// answers it promises only a type parameter.
-    fn library_result_type(&self, expression: u32, target: Ty) -> Option<Ty> {
+    fn library_result_type(&self, expression: u32, target: Ty, narrowing: Narrowing) -> Option<Ty> {
         let physical = self.physical_type(expression)?;
-        let read = if physical.non_null().is_ty_param() || physical.is_semantic_top() {
+        let erased = physical.non_null().is_ty_param()
+            || (physical.is_semantic_top() && narrowing == Narrowing::Position);
+        let read = if erased {
             if self.bound_proves(physical, target) {
                 return None;
             }

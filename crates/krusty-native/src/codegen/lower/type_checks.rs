@@ -11,7 +11,7 @@
 mod exact_class;
 mod library_results;
 
-pub(super) use library_results::coerced_results;
+pub(super) use library_results::{coerced_results, Narrowing};
 
 use super::*;
 use crate::intrinsics::reflection_types;
@@ -368,7 +368,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 if self.terminated {
                     return Ok(None);
                 }
-                self.checked_library_result(operand, value, ty)?
+                self.checked_library_result(operand, value, ty, Narrowing::Position)?
             }
             None => self.reference(operand)?,
         };
@@ -821,7 +821,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let arg = self
                     .erased_nullable_carrier(arg, type_operand)
                     .unwrap_or(arg);
-                self.coerce(arg, type_operand)
+                self.coerce_narrowed(arg, type_operand, Narrowing::Stated)
             }
         }
     }

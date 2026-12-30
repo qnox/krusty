@@ -1,5 +1,6 @@
 //! Semantic-to-physical value representation at the Native lowering boundary.
 
+use super::type_checks::Narrowing;
 use super::*;
 use krusty::types::TypeName;
 
@@ -49,7 +50,20 @@ pub(super) fn runtime_value_box(
 impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
-        let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
+        self.coerce_narrowed(arg, target, Narrowing::Position)
+    }
+
+    /// [`Self::coerce`] of a value `narrowing` says is a `target`.
+    pub(super) fn coerce_narrowed(
+        &mut self,
+        arg: u32,
+        target: Ty,
+        narrowing: Narrowing,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (arg, narrowing) = match self.smart_cast_operand(arg, target) {
+            Some(operand) => (operand, Narrowing::Stated),
+            None => (arg, narrowing),
+        };
         let Some(value) = self.expression(arg)? else {
             // `Unit` is a value in Kotlin, and a position that wants a reference wants that value:
             // `val u: Any = Unit`, an argument of type `Any?`, a `Unit`-returning lambda's result.
@@ -62,7 +76,7 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(Some(value));
         }
-        let value = self.checked_library_result(arg, value, target)?;
+        let value = self.checked_library_result(arg, value, target, narrowing)?;
         let source = self.physical_type(arg);
         let Some(boxed) = self.held_box_type(arg, source, target) else {
             return self.convert(value, source, target);
