@@ -143,6 +143,13 @@ impl Parser<'_> {
                     }
                     continue;
                 }
+                // A nominal supertype may be written in grouping parentheses (`: (Base)`).
+                let group_start = sup_span.lo;
+                let mut groups = 0;
+                while self.eat(TokenKind::LParen) {
+                    groups += 1;
+                }
+                let sup_span = self.tok().span;
                 let segments = self.parse_qualified_name_segments();
                 let callee_span = segments.last().map(|(_, span)| *span);
                 self.file
@@ -173,7 +180,10 @@ impl Parser<'_> {
                 } else {
                     Vec::new()
                 };
-                self.record_written_type_span(sup_span, sup_span.lo);
+                for _ in 0..groups {
+                    self.expect(TokenKind::RParen, "')'");
+                }
+                self.record_written_type_span(sup_span, group_start);
                 let has_primitive_targ = targs.iter().any(|ta| {
                     !ta.nullable()
                         && matches!(

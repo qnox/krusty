@@ -395,3 +395,11 @@ fn a_parenthesized_function_supertype() {
         "parenthesized-function-supertype",
     );
 }
+
+#[test]
+fn grouping_parentheses_around_a_supertype() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/groupedSupertypes.kt"),
+        "grouped-supertypes",
+    );
+}

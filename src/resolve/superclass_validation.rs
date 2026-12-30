@@ -487,7 +487,7 @@ impl Checker<'_> {
         for (parent, span, has_constructor_call) in parents {
             self.check_written_supertype_validity(
                 parent,
-                span,
+                self.file.written_type_span(span),
                 has_constructor_call,
                 requires_init,
             );

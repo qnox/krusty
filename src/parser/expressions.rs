@@ -1936,7 +1936,8 @@ impl Parser<'_> {
         let mut depth = 0i32;
         // Parentheses opening the entry may wrap the whole function type (`((A) -> R)`), so its
         // arrow sits as deep as they do; a type argument's arrow is below a `<` as well.
-        let wrappers = self.t[self.i..]
+        let suspends = usize::from(self.at(TokenKind::Ident) && self.keyword_text("suspend"));
+        let wrappers = self.t[self.i + suspends..]
             .iter()
             .take_while(|token| token.kind == TokenKind::LParen)
             .count() as i32;

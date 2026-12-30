@@ -2952,8 +2952,19 @@ impl<'a> Parser<'a> {
                 if self.eat_type_nullable() {
                     inner.set_nullable(true);
                 }
+                // `suspend (() -> R)` is the suspending form of the grouped function type.
+                let suspends_group = fun_suspend
+                    && context_types.is_empty()
+                    && inner.arg.is_some()
+                    && inner.name == "<fun>"
+                    && !inner.fun_suspend()
+                    && !inner.nullable();
                 if self.at_extension_function_type_tail() {
                     self.parse_extension_function_type(inner, context_types, fun_suspend, span)
+                } else if suspends_group {
+                    inner.flags = inner.flags.with_fun_suspend(true);
+                    inner.span = span;
+                    inner
                 } else if fun_suspend || !context_types.is_empty() {
                     self.report_function_type_arrow_expected(span);
                     Self::error_type_ref(span)
