@@ -14,15 +14,12 @@ fn a_suspend_value_class_beside_a_carrier_is_merged_as_a_box() {
     );
 }
 
-/// An elvis into a supertype boxes in another place than kotlinc's, over a suspend call, so only
-/// what it prints is compared here.
+/// An elvis into a supertype keeps both boxes it is handed.
 #[test]
-fn a_suspend_value_class_elvis_into_a_supertype_prints_as_the_box() {
-    assert_eq!(
-        common::compile_and_run_with_stdlib(
-            &ELVIS_ANY.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline"),
-            "SuspendValueClassElvis"
-        ),
-        Some("OK".to_string())
+fn a_suspend_value_class_elvis_into_a_supertype_keeps_the_box() {
+    common::assert_classes_identical_to_kotlinc(
+        "ValueClassSuspendElvisAny",
+        &ELVIS_ANY.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline"),
+        &["ValueClassSuspendElvisAnyKt", "Count"],
     );
 }
