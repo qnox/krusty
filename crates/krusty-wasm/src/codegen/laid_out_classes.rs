@@ -165,6 +165,9 @@ enum PublishedConstructor {
 pub(super) struct LaidOutClasses {
     source_module: Option<String>,
     classes: HashMap<TypeName, LaidOutClass>,
+    /// The default bodies of the interfaces earlier files of the source module declare, each with
+    /// its function type, which a `super` call of a later file enters.
+    interface_defaults: HashMap<CallableId, (u32, u32)>,
     /// Canonical program-owned source layouts, independent of constructor selections.
     published_source: HashMap<KlibClassIdentity, LaidOutClass>,
     /// Constructor linkage only indexes the canonical class layout and its producer ordinal.
@@ -192,6 +195,7 @@ impl LaidOutClasses {
         if self.source_module.as_deref() != Some(module_name) {
             self.source_module = Some(module_name.to_owned());
             self.classes.clear();
+            self.interface_defaults.clear();
         }
         self.active_source.clear();
 
@@ -325,6 +329,18 @@ impl LaidOutClasses {
                 records.insert(class, laid_out);
             }
         }
+    }
+
+    /// Record the default bodies a file of the source module defines for its interfaces.
+    pub(super) fn insert_interface_defaults(
+        &mut self,
+        defaults: impl IntoIterator<Item = (CallableId, (u32, u32))>,
+    ) {
+        self.interface_defaults.extend(defaults);
+    }
+
+    pub(super) fn interface_defaults(&self) -> &HashMap<CallableId, (u32, u32)> {
+        &self.interface_defaults
     }
 
     /// Record the exported form under its exact provider identities, never by a rendered class

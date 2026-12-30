@@ -310,6 +310,8 @@ pub(super) struct FileClasses {
     bases: Vec<OwnedBase>,
     /// The record of every superclass an earlier file laid out that a class here extends.
     laid_out: HashMap<TypeName, LaidOutClass>,
+    /// The default bodies of the interfaces earlier files declare.
+    interface_defaults: HashMap<CallableId, (u32, u32)>,
     /// The function each slot of each class's table holds; empty for an interface.
     entries: Vec<Vec<Option<u32>>>,
     /// Each class's struct, then every struct it is declared a subtype of, nearest first; empty
@@ -329,6 +331,31 @@ pub(super) struct FileClasses {
     pub(super) refusals: Vec<Option<Unsupported>>,
     /// Which of `kotlin.Any`'s members each class's table has a body for, by class and slot.
     realized: Vec<[bool; ANY_SLOTS as usize]>,
+}
+
+/// The default bodies a file defines for its interfaces, by identity: an interface has no layout,
+/// so a later file's `super` call finds its member here. `functions` and `signatures` are the
+/// file's function indices and types, by `FunId`.
+pub(super) fn interface_defaults(
+    ir: &IrFile,
+    functions: &[Option<u32>],
+    signatures: &[Option<u32>],
+) -> Vec<(CallableId, (u32, u32))> {
+    ir.checked_callable_functions
+        .iter()
+        .filter_map(|(&callable, &method)| {
+            let declaration = &ir.functions[method as usize];
+            declaration.body?;
+            let owner = ir.class_id_by_name(declaration.dispatch_receiver?)?;
+            let class = &ir.classes[owner as usize];
+            if !class.is_interface || class.ownership == krusty::ir::ClassOwnership::EarlierUnit {
+                return None;
+            }
+            let function = (*functions.get(method as usize)?)?;
+            let ty = (*signatures.get(method as usize)?)?;
+            Some((callable, (function, ty)))
+        })
+        .collect()
 }
 
 /// The functions of a file a laid-out record names: each function's index and type by `FunId`,
@@ -404,11 +431,12 @@ impl FileClasses {
     }
 
     /// The function and type of `callable`, a method with a body of a superclass an earlier file
-    /// laid out.
+    /// laid out, or of an interface it declares.
     pub(super) fn laid_out_method(&self, callable: CallableId) -> Option<(u32, u32)> {
         self.laid_out
             .values()
             .find_map(|superclass| superclass.methods.get(&callable).copied())
+            .or_else(|| self.interface_defaults.get(&callable).copied())
     }
 
     /// What a later file extending each class of this file reads of it. `functions` and
@@ -1226,6 +1254,7 @@ pub(super) fn declare(
         bases,
         realized,
         laid_out: superclasses,
+        interface_defaults: laid_out.interface_defaults().clone(),
         entries,
         ancestors: ancestry,
         interface_bodies: vec![HashMap::default(); classes],

@@ -505,6 +505,11 @@ pub(super) fn lower_file(
             laid_out_classes.insert(name, record);
         }
     }
+    laid_out_classes.insert_interface_defaults(super::classes::interface_defaults(
+        ir,
+        &indices,
+        &signatures,
+    ));
     let mut reach = reach.into_inner();
     if let Some(classes) = &classes {
         for class in 0..ir.classes.len() {
