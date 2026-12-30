@@ -1,7 +1,54 @@
-//! A concrete class whose supertypes Kotlin declares in this module must implement every abstract
-//! member they leave open. The complete reports are compared with kotlinc.
+//! A concrete class must implement every abstract member its supertypes leave open, whether Kotlin
+//! or Java declares them. The complete reports are compared with kotlinc.
 
 use super::common;
+
+const JAVA_CHAR_SEQUENCE: &str = "public class Text implements CharSequence {\n\
+    \x20   public int length() { return 0; }\n\
+    \x20   public char charAt(int index) { return 'a'; }\n\
+    \x20   public CharSequence subSequence(int start, int end) { return this; }\n\
+    }\n";
+
+const JAVA_READER: &str = "public interface Reader<T> { void read(T value); }\n";
+
+const JAVA_RAW_READER: &str = "@SuppressWarnings(\"rawtypes\")\n\
+    public abstract class RawReader implements Reader {\n\
+    \x20   public void read(Object value) {}\n\
+    }\n";
+
+#[test]
+fn a_class_leaves_java_members_open() {
+    common::assert_errors_match_kotlinc(
+        &[
+            ("Reader.java", JAVA_READER),
+            (
+                "main.kt",
+                "class A : Reader<String>\n\
+                 object O : Runnable\n",
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn java_implementations_leave_nothing_open() {
+    common::assert_errors_match_kotlinc(
+        &[
+            ("Text.java", JAVA_CHAR_SEQUENCE),
+            ("Reader.java", JAVA_READER),
+            ("RawReader.java", JAVA_RAW_READER),
+            (
+                "main.kt",
+                "class Both : Text()\n\
+                 class Inherits : RawReader()\n\
+                 class Overrides : RawReader() { override fun read(value: Any?) {} }\n\
+                 val rejected: Int = \"\"\n",
+            ),
+        ],
+        &[],
+    );
+}
 
 fn assert_matches_kotlinc(source: &str) {
     common::assert_error_blocks_match_kotlinc(

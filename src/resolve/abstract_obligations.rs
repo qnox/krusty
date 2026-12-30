@@ -32,6 +32,20 @@ impl UnimplementedMember {
         declaring == class
     }
 
+    /// The classifier that declares the member, as the hierarchy names it: a builtin's member
+    /// realized by a platform class belongs to the builtin.
+    fn declaring_classifier(&self) -> TypeName {
+        let (callable, owner) = match &self.declaration {
+            UnimplementedDeclaration::Function(function) => {
+                (&function.callable, function.callable.owner_type())
+            }
+            UnimplementedDeclaration::Property(property) => (&property.getter, property.owner),
+        };
+        callable
+            .declaration_owner
+            .map_or(owner, |declaring| declaring.name())
+    }
+
     /// Whether the member is package-private to a package other than `class`'s own, so no
     /// subclass there can implement it.
     pub(super) fn is_invisible_from(&self, class: TypeName) -> bool {
@@ -754,8 +768,53 @@ fn unimplemented_abstract_members_in_source(
     // non-abstract class`), not an unimplemented inherited one.
     let mut members = unresolved;
     members.retain(|member| !member.is_declared_by(owner));
+    let unnamed = reached_only_through_unusable_supertypes(source, root, &hierarchy_classifiers);
+    members.retain(|member| !unnamed.contains(&member.declaring_classifier()));
     members.sort_by_key(|member| member.order);
     members
+}
+
+/// The classifiers of `root`'s hierarchy that only an unusable reference reaches: a supertype a
+/// source class writes with another number of type arguments than its classifier declares names no
+/// type, so it leaves the class nothing to implement.
+fn reached_only_through_unusable_supertypes(
+    source: &dyn SymbolSource,
+    root: Ty,
+    hierarchy_classifiers: &[TypeName],
+) -> Vec<TypeName> {
+    let mut reached = crate::fx_hash::HashSet::<TypeName>::default();
+    let mut pending = vec![root];
+    while let Some(current) = pending.pop() {
+        let Some(owner) = current.non_null().kotlin_class_internal() else {
+            continue;
+        };
+        if !reached.insert(owner) {
+            continue;
+        }
+        let written_in_source = source
+            .classifier(owner)
+            .is_some_and(|classifier| classifier.source_file.is_some());
+        pending.extend(
+            crate::symbol_resolver::direct_supertypes(source, current)
+                .into_iter()
+                .filter(|supertype| {
+                    !written_in_source
+                        || supertype
+                            .non_null()
+                            .kotlin_class_internal()
+                            .and_then(|name| source.classifier(name))
+                            .is_none_or(|classifier| {
+                                supertype.non_null().type_args().len()
+                                    == classifier.type_params.len()
+                            })
+                }),
+        );
+    }
+    hierarchy_classifiers
+        .iter()
+        .copied()
+        .filter(|classifier| !reached.contains(classifier))
+        .collect()
 }
 
 /// The declaration an unimplemented, hierarchy-specialized `function` was specialized from: the
