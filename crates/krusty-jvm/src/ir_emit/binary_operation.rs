@@ -51,6 +51,24 @@ impl Emitter<'_> {
         let lt = self.value_ty(lhs);
         match op {
             Add | Sub | Mul | Div | Rem => {
+                for operand in [lhs, rhs] {
+                    // A written `toInt()` is its own coercion, to its own type.
+                    let written_conversion =
+                        self.ir.builtin_calls.get(&operand).is_some_and(|call| {
+                            call.kind == krusty::ir::IrBuiltinCallKind::NumericConversion
+                        });
+                    if written_conversion {
+                        continue;
+                    }
+                    if let krusty::ir::IrExpr::TypeOp {
+                        op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                        arg,
+                        ..
+                    } = self.ir.expr(operand)
+                    {
+                        self.arithmetic_operand_values.insert(*arg);
+                    }
+                }
                 // A branchy RHS (`result*31 + <nullable-field hashCode ternary>`): keep the numeric LHS on
                 // the operand stack across the RHS's branch — matching kotlinc. Final-bytecode analysis
                 // carries that prefix through every edge, so emitter-side frame annotation is unnecessary. A

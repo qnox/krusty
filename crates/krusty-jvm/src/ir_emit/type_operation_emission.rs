@@ -14,7 +14,7 @@ use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
 use super::method_defaults::is_value_class_box_result;
-use super::scalar_coercion::{numeric_unbox_source, unbox_number_then_convert};
+use super::scalar_coercion::{is_signed_number, numeric_unbox_source, unbox_number_then_convert};
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
     semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter, TempRole,
@@ -1121,7 +1121,14 @@ impl Emitter<'_> {
             .map(|ty| ir_ty_to_jvm(&ty))
             .unwrap_or_else(|| self.value_ty(*source))
             .is_reference();
-        if source_is_reference && ir_ty_to_jvm(&stored_value_ty(*intermediate)).is_reference() {
+        let intermediate = ir_ty_to_jvm(&stored_value_ty(*intermediate));
+        let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
+        // An arithmetic operand widened after its unbox (`Int` in a `Long` sum) is one coercion
+        // to kotlinc: `Number.longValue`, not `intValue` and `i2l`.
+        let widens = self.arithmetic_operand_values.contains(&arg)
+            && is_signed_number(intermediate)
+            && is_signed_number(target);
+        if source_is_reference && (intermediate.is_reference() || widens) {
             *source
         } else {
             arg
