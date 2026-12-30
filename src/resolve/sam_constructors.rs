@@ -175,6 +175,40 @@ fn complete_expected_application(
     validate_fixed_application(source, applied, result, actual)
 }
 
+/// The function shape a SAM constructor's argument is expected to have.
+///
+/// The enclosing call's parameter is this constructor's expected type, delivered as the function
+/// shape of the interface it expects (`Comparator<in String>` as `(String, String) -> Int`). The
+/// classifier's formals the written arguments leave open are completed from it by the selection the
+/// body check applies to the operand, so the lambda is entered with those types, not the formals
+/// themselves.
+pub(crate) fn sam_argument_shape(
+    source: &dyn SymbolSource,
+    sam: &SamSignature,
+    expected: Option<Ty>,
+) -> Ty {
+    let shape = function_shape(sam);
+    match expected {
+        Some(contextual)
+            if shape.mentions_ty_param() && matches!(contextual.kind(), TyKind::Fun(_)) =>
+        {
+            select_sam_constructor(source, sam.clone(), None, contextual)
+                .map_or(shape, |selected| function_shape(&selected.signature))
+        }
+        _ => shape,
+    }
+}
+
+fn function_shape(signature: &SamSignature) -> Ty {
+    Ty::fun_with_shape(
+        signature.params.clone(),
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+        signature.suspend,
+    )
+}
+
 /// Select a SAM construction: validate the operand against `fixed`, or infer the application from
 /// it. An expectation-derived target that does not fit is inferred again from the classifier's own
 /// formals. Written type arguments are not an expected type, so a failed validation stays failed.
