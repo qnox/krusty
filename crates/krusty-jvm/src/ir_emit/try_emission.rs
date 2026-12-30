@@ -445,6 +445,10 @@ impl Emitter<'_> {
             result,
         } = parts;
         let inline_cleanup_result = self.ir.inline_cleanup_results.contains(&expression);
+        // The `try` of an inline body's copy: kotlinc's inliner sorts its exception entries.
+        let inlined_try = [expression, body]
+            .into_iter()
+            .any(|part| self.is_inlined_copy_expression(part));
         let physical_result = self.try_physical_result(expression, result);
         let rt = ir_ty_to_jvm(&physical_result);
         // A typed join containing a void signature-polymorphic call must still receive Unit
@@ -796,7 +800,11 @@ impl Emitter<'_> {
             // Preserve catch declaration priority: register every body segment for this catch
             // before moving to the next typed catch.
             for &(range_start, range_end) in &typed_catch_ranges {
-                code.add_exception(range_start, range_end, handler, exc_ci);
+                if inlined_try {
+                    code.add_inlined_exception(range_start, range_end, handler, exc_ci);
+                } else {
+                    code.add_exception(range_start, range_end, handler, exc_ci);
+                }
             }
         }
 
@@ -845,7 +853,11 @@ impl Emitter<'_> {
             }
             // `catch_type` 0 = catch-all (any throwable), matching kotlinc's `finally` table entry.
             for (rs, re) in fin_ranges {
-                code.add_exception(rs, re, fin_handler, 0);
+                if inlined_try {
+                    code.add_inlined_exception(rs, re, fin_handler, 0);
+                } else {
+                    code.add_exception(rs, re, fin_handler, 0);
+                }
             }
         }
 

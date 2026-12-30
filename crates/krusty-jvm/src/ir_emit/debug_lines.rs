@@ -147,7 +147,6 @@ impl Emitter<'_> {
                 .map(|line| (first, line))
         });
         if let Some((expression, line)) = entry {
-            self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
             // kotlinc marks the first child of the `finally` before the handler's store; the
             // normal-path copy left the block's closing line in effect (`mark_block_exit`), so a
@@ -250,7 +249,6 @@ impl Emitter<'_> {
             return;
         };
         if !code.is_dead() {
-            self.note_inlined_expression(call, code);
             let line = self.mapped_expression_line(call, line);
             code.mark_line(line);
         }
@@ -389,7 +387,6 @@ impl Emitter<'_> {
             self.ir.source_line(expression)
         };
         let line = line.filter(|&line| line != 0)?;
-        self.note_inlined_expression(expression, code);
         Some(self.mapped_expression_line(expression, line))
     }
 
@@ -401,7 +398,6 @@ impl Emitter<'_> {
             return;
         };
         if line != 0 && !code.is_dead() {
-            self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
             code.mark_line(line);
         }
@@ -419,7 +415,6 @@ impl Emitter<'_> {
         if line == 0 {
             return 0;
         }
-        self.note_inlined_expression(expression, code);
         let restate = self
             .ir
             .external_frame_lines
@@ -434,19 +429,15 @@ impl Emitter<'_> {
         line
     }
 
-    /// An inline copy sorts its exception table the way kotlinc's inliner does. The flag follows
-    /// the expression, so a mapped line and a finalizer handler that reopens the same line both
-    /// record it.
-    fn note_inlined_expression(&self, expression: ExprId, code: &mut CodeBuilder) {
-        let inlined = self.ir.external_frame_lines.contains_key(&expression)
+    /// Whether `expression` belongs to an inline body's copy, whose own `try` blocks kotlinc's
+    /// inliner sorts in the exception table.
+    pub(super) fn is_inlined_copy_expression(&self, expression: ExprId) -> bool {
+        self.ir.external_frame_lines.contains_key(&expression)
             || self.ir.inline_synthetic_lines.contains(&expression)
             || self
                 .ir
                 .inline_copy_provenance(expression)
-                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()));
-        if inlined {
-            code.note_inlined_bytecode();
-        }
+                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()))
     }
 
     /// The call line of the outermost same-module expansion `expression` was copied under.
