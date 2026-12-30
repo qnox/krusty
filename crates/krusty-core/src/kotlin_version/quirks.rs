@@ -1433,6 +1433,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// The serialization plugin's `write$Self` compares an array element with its default by
+    /// reference, so an array equal to its default is still written; 2.5 compares contents. The
+    /// program is checked on the JVM, the platform the defects harness gives a plugin runtime.
+    SerializationComparesArrayDefaultsByReference {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// The serialization plugin includes sealed classes in its published property order.
     SerializationMetadataIncludesSealedPropertyOrder {
         since: Some(KotlinVersion::V2_5_0),

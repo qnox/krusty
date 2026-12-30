@@ -1,5 +1,6 @@
-//! An array element with a default is omitted when its contents equal the default's, as kotlinc
-//! compares them. The program is
+//! An array element with a default is compared with it as kotlinc compares them: by content from
+//! Kotlin 2.5, which `tests/kotlinc_defects_e2e.rs` pins on both sides of that release with
+//! `tests/kotlinc_defects/serializationArrayDefault.kt`. The program here is
 //! `tests/box_regressions/serialization/arrayDefaultContent.kt`, which every lane runs.
 
 use super::serialization_test_support::both_compilers_box;

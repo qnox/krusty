@@ -563,15 +563,19 @@ impl SerializationRuntime {
 
     /// Whether values of `ty` are compared by content, which every array is.
     pub(super) fn compares_by_content(ir: &IrFile, ty: Ty) -> bool {
-        Self::of(ir).content_comparison(ty).is_some()
+        Self::content_comparison(ir, ty).is_some()
     }
 
-    fn content_comparison(&self, ty: Ty) -> Option<&BoundRuntimeFunction> {
+    fn content_comparison(ir: &IrFile, ty: Ty) -> Option<BoundRuntimeFunction> {
+        if ir.reproduces_array_default_compared_by_reference() {
+            return None;
+        }
         let array = ty.non_null().kotlin_class_internal()?;
-        self.content_equals
+        Self::of(ir)
+            .content_equals
             .iter()
             .find(|comparison| comparison.array == array)
-            .map(|comparison| &comparison.function)
+            .map(|comparison| comparison.function.clone())
     }
 
     /// The call that compares two values of `ty` by content, when `ty` is an array: kotlinc
@@ -582,7 +586,7 @@ impl SerializationRuntime {
         value: ExprId,
         default: ExprId,
     ) -> Option<ExprId> {
-        let function = Self::of(ir).content_comparison(ty)?.clone();
+        let function = Self::content_comparison(ir, ty)?;
         let mut params = function.params.clone();
         params.remove(function.extension_receiver_position.unwrap_or(0) as usize);
         let call = ir.add_expr(IrExpr::Call {

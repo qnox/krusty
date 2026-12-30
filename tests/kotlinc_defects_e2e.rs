@@ -909,6 +909,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::SerializationComparesArrayDefaultsByReference => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/serializationArrayDefault.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("1111".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ArrayLiteralReadsSpreadsWhenFilled => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: SPREAD_CHANGED_BY_A_LATER_OPERAND,
