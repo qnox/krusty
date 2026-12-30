@@ -546,6 +546,15 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// `==` and `!=` with a nullable value class variable on the left (`UInt?` included) and a
+    /// computed value on the right read the variable after the right operand has run, so a right
+    /// operand that assigns it changes what is compared.
+    NullableVariableComparisonReadsAfterRightOperand {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM SAM lambda whose type parameter has several bounds instantiates the interface method at
     /// the parameter's erasure, its first bound, so the metafactory cannot convert the slot to a
     /// lambda parameter written as another bound, and the program dies at its first call. From 2.5

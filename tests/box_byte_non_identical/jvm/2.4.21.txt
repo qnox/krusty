@@ -351,7 +351,6 @@ inlineClasses/defaultFunctionsFromAnyForInlineClass.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
-inlineClasses/equalityForIndyLambdaParameter.kt
 inlineClasses/genericUnderlyingValue/array.kt
 inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt

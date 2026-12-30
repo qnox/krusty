@@ -12,9 +12,14 @@
 //! An operand that is not already a variable read goes to a temporary, in source order, which the
 //! bytecode optimizer folds back onto the stack as kotlinc's does. `!=` negates the same
 //! expression. Two boxed operands, or a value class only on the right, keep the boxed `areEqual`.
+//!
+//! A variable on the left needs no temporary for kotlinc, which therefore reads it after the right
+//! operand has run ([`Quirk::NullableVariableComparisonReadsAfterRightOperand`]). Once that defect
+//! is fixed, the variable is held first whenever the right operand is computed.
 
 use super::{desc, erase, Repr, ReprCtx, Under};
 use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile};
+use krusty::kotlin_version::{KotlincPlatform, Quirk};
 use krusty::libraries::InlineKind;
 use krusty::types::{Ty, TypeName};
 
@@ -147,9 +152,16 @@ pub(super) fn realize(
         ir.settle_positions(built..ir.exprs.len(), position);
         return;
     }
+    let reads_late = reads_left_variable_late(ir);
+    let computed_right = !matches!(
+        ir.exprs[rhs as usize],
+        IrExpr::GetValue(_) | IrExpr::Const(_)
+    );
     let mut stmts = Vec::new();
-    let mut hold = |ir: &mut IrFile, value: ExprId, ty: Ty| match ir.exprs[value as usize] {
-        IrExpr::GetValue(slot) => slot,
+    let mut hold = |ir: &mut IrFile, value: ExprId, ty: Ty, copy_variable: bool| match ir.exprs
+        [value as usize]
+    {
+        IrExpr::GetValue(slot) if !copy_variable => Held::Slot(slot),
         _ => {
             let slot = *fresh;
             *fresh += 1;
@@ -159,31 +171,38 @@ pub(super) fn realize(
                 init: Some(value),
                 named: false,
             }));
-            slot
+            Held::Slot(slot)
         }
     };
-    let left_slot = hold(ir, lhs, left.ty);
-    let right_slot = hold(ir, rhs, right.ty);
-    let read = |ir: &mut IrFile, slot: u32| ir.add_expr(IrExpr::GetValue(slot));
-    let mut left_value = read(ir, left_slot);
+    // A captured variable is read through its holder, which stays a variable read.
+    let held_left = match ir.exprs[lhs as usize] {
+        IrExpr::RefGet { holder, elem } if reads_late && computed_right => {
+            Held::Captured { holder, elem }
+        }
+        _ => hold(ir, lhs, left.ty, !reads_late && computed_right),
+    };
+    let held_right = hold(ir, rhs, right.ty, false);
+    let mut left_value = held_left.read(ir);
     if left_check && !left.unboxed {
         left_value = unbox(ir, left_value, owner);
     }
-    let right_value = read(ir, right_slot);
+    let right_value = held_right.read(ir);
     let mut equals = compare(ir, owner, &carrier, right.unboxed, left_value, right_value);
     if right_check {
         let unequal = constant(ir, IrConst::Boolean(false));
-        equals = if_null(ir, right_slot, unequal, equals);
+        let checked = held_right.read(ir);
+        equals = if_null(ir, checked, unequal, equals);
     }
     if left_check {
         let both_null = if right.nullable {
-            let right_value = read(ir, right_slot);
+            let right_value = held_right.read(ir);
             let null = constant(ir, IrConst::Null);
             ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, right_value, null))
         } else {
             constant(ir, IrConst::Boolean(false))
         };
-        equals = if_null(ir, left_slot, both_null, equals);
+        let checked = held_left.read(ir);
+        equals = if_null(ir, checked, both_null, equals);
     }
     let block = ir.add_expr(IrExpr::Block {
         stmts,
@@ -191,6 +210,36 @@ pub(super) fn realize(
     });
     ir.exprs[id as usize] = negated_if(ir, block, matches!(op, IrBinOp::Ne));
     ir.settle_positions(built..ir.exprs.len(), position);
+}
+
+/// Whether the compilation reads a left variable after the right operand, as kotlinc does.
+pub(crate) fn reads_left_variable_late(ir: &IrFile) -> bool {
+    ir.reference.has_on(
+        Quirk::NullableVariableComparisonReadsAfterRightOperand,
+        KotlincPlatform::Jvm,
+    )
+}
+
+/// Where the comparison reads an operand from, each time it needs it.
+#[derive(Clone, Copy)]
+enum Held {
+    /// A local: the operand's own variable or a temporary.
+    Slot(u32),
+    /// The holder of a captured variable.
+    Captured { holder: ExprId, elem: Ty },
+}
+
+impl Held {
+    fn read(self, ir: &mut IrFile) -> ExprId {
+        match self {
+            Self::Slot(slot) => ir.add_expr(IrExpr::GetValue(slot)),
+            Self::Captured { holder, elem } => {
+                let holder = ir.exprs[holder as usize].clone();
+                let holder = ir.add_expr(holder);
+                ir.add_expr(IrExpr::RefGet { holder, elem })
+            }
+        }
+    }
 }
 
 /// `value`, or `value == false` for `!=`, which kotlinc emits as the negated branch over it.
@@ -261,9 +310,8 @@ pub(super) fn compare(
     call
 }
 
-/// `if (slot == null) when_null else otherwise`.
-fn if_null(ir: &mut IrFile, slot: u32, when_null: ExprId, otherwise: ExprId) -> ExprId {
-    let value = ir.add_expr(IrExpr::GetValue(slot));
+/// `if (value == null) when_null else otherwise`.
+fn if_null(ir: &mut IrFile, value: ExprId, when_null: ExprId, otherwise: ExprId) -> ExprId {
     let null = constant(ir, IrConst::Null);
     let is_null = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, value, null));
     ir.add_when(

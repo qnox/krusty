@@ -10,11 +10,13 @@
 //!   `==` result with the opposite sense.
 //!
 //! Two carriers stay on the numeric comparison, and two boxes stay on `Intrinsics.areEqual`. When
-//! the right operand must be stored, the left value is stored first, including a local: that
-//! operand can assign the local. A constant on the left is reloaded. Temporary elimination then
-//! folds those stores the way an ordinary spill does.
+//! the right operand must be stored, the left value is stored first, and temporary elimination
+//! folds those stores the way an ordinary spill does. A constant on the left is reloaded. A
+//! variable on the left is reloaded too while the compilation reproduces kotlinc reading it after
+//! the right operand (`Quirk::NullableVariableComparisonReadsAfterRightOperand`).
 
 use super::*;
+use crate::value_classes::equality::reads_left_variable_late;
 use krusty::ir::IrBinOp;
 
 /// Which mixed representation `==` this comparison is.
@@ -195,10 +197,15 @@ impl Emitter<'_> {
             .scalar_value_repr()
             .expect("an unsigned class has a primitive carrier");
         let right_stored = !Self::reloads_in_place(self.ir.expr(rhs));
-        // A local is not stable across the right operand. Capture it first, including a plain
-        // `GetValue`: `var left = 1u; left == run { left = 2u; 1u }` compares the original `1u`.
-        // A constant cannot observe the assignment.
-        let left_stored = right_stored && !matches!(self.ir.expr(lhs), IrExpr::Const(_));
+        // A variable is not stable across the right operand: `left == run { left = 2u; 1u }`
+        // compares the original value only if it is stored first. A constant cannot observe the
+        // assignment.
+        let reads_late = matches!(
+            self.ir.expr(lhs),
+            IrExpr::GetValue(_) | IrExpr::RefGet { .. }
+        ) && reads_left_variable_late(self.ir);
+        let left_stored =
+            right_stored && !reads_late && !matches!(self.ir.expr(lhs), IrExpr::Const(_));
         let mut releases = Vec::new();
         let left_local = if left_stored {
             self.emit_value(lhs, code);
@@ -210,8 +217,13 @@ impl Emitter<'_> {
             None
         };
         let right_local = if right_stored {
+            // The temporary is declared before its value, as kotlinc declares it: a value that
+            // declares locals of its own, an inlined lambda's, numbers them after it.
+            let temporary = self.frame.enter_temp(TempRole::OperandSpill, carrier);
+            let slot = temporary.slot();
             self.emit_value(rhs, code);
-            let (slot, _, lease) = self.spill_operand(rhs, carrier, code);
+            store(carrier, slot, code);
+            let lease = self.lease_frame_temporary(temporary, carrier);
             releases.push(lease);
             Some(slot)
         } else {
