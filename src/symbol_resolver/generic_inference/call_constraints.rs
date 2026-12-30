@@ -577,6 +577,15 @@ impl CallInferenceConstraints {
         if actual.mentions_error() {
             return false;
         }
+        // A variable of a nested call that nothing in that call fixes is solved by this call's
+        // parameter, so relating it to `name` constrains that nested variable, not `name`:
+        // `lc(S(), L())` for `lc(t: T, d: L<T>)` fixes `T` from `S()` alone.
+        if matches!(
+            actual.non_null().kind(),
+            TyKind::TyParam(nested, _) if crate::types::is_nested_result_type_variable(nested.as_str())
+        ) {
+            return false;
+        }
         let actual = inference_actual(actual);
         if matches!(actual.kind(), TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _) if actual_name == name)
         {

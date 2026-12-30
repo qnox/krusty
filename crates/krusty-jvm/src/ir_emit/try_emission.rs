@@ -489,6 +489,11 @@ impl Emitter<'_> {
         });
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
+            if inline_cleanup_result {
+                if let Some(line) = self.expression_start_line(expression, code) {
+                    self.inlined_finalizer_lines.insert(finalizer, line);
+                }
+            }
         }
         let stores_body = !is_stmt && !body_diverges;
         // A diverging body stores nothing. The result temporary, when one is entered below, only
@@ -536,7 +541,9 @@ impl Emitter<'_> {
             if inline_cleanup_result {
                 if let Some(line) = self.expression_start_line(expression, code) {
                     let line = line.min(u32::from(u16::MAX)) as u16;
-                    if !code.line_anchored_by_trailing_nop(line) {
+                    if !code.line_anchored_by_trailing_nop(line)
+                        && !code.line_marked_at_cursor(line)
+                    {
                         code.inlined_line(line);
                     }
                 }
@@ -870,6 +877,11 @@ impl Emitter<'_> {
             // Every path diverges — `after` is dead; bind it so any stray reference resolves, but emit
             // no frame (nothing reaches it) and leave no value (the `try` is `Nothing`-typed).
             self.bind(after, code);
+            // The call an inlined cleanup belongs to ends under its own line, even where nothing
+            // follows it.
+            if let Some(&line) = finally.and_then(|f| self.inlined_finalizer_lines.get(&f)) {
+                code.mark_line_ending_dead_code(line);
+            }
         }
         // kotlinc leaves the result temporary when the `try`'s value is read (or discarded).
         if let Some(temp) = result_temp {
