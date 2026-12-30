@@ -317,10 +317,9 @@ KByteArray *kt_bytes_new(kt_int length) {
     return (KByteArray *)kt_array_new(&kt_type_byte_array, length);
 }
 
-static const uint32_t kt_string_references[] = {offsetof(KObject, as.string.storage),
-                                                offsetof(KString, checkpoints)};
+static const uint32_t kt_string_references[] = {offsetof(KString, checkpoints)};
 
-KT_TYPE_WITH(kt_type_string, "kotlin.", "String", sizeof(KString), 2, kt_string_references, kt_text_interfaces)
+KT_TYPE_WITH(kt_type_string, "kotlin.", "String", sizeof(KString), 1, kt_string_references, kt_text_interfaces)
 KT_TYPE_WITH(kt_type_byte, "kotlin.", "Byte", sizeof(KObject), 0, NULL, kt_number_interfaces)
 KT_TYPE_WITH(kt_type_short, "kotlin.", "Short", sizeof(KObject), 0, NULL, kt_number_interfaces)
 KT_TYPE_WITH(kt_type_int, "kotlin.", "Int", sizeof(KObject), 0, NULL, kt_number_interfaces)
@@ -348,19 +347,22 @@ KRef kt_new(const KType *type) { return (KRef)kt_gc_allocate(type, sizeof(KObjec
 
 /* ---- strings ------------------------------------------------------------------------------- */
 
-KRef kt_string_of(KRef storage, const char *bytes, kt_int byte_length) {
-    KRef object = (KRef)kt_gc_allocate(&kt_type_string, sizeof(KString));
-    object->as.string.storage = storage;
-    object->as.string.bytes = bytes;
-    object->as.string.byte_length = byte_length;
-    object->as.string.units_plus_one = 0;
-    ((KString *)object)->cursor = 0;
-    ((KString *)object)->checkpoints = NULL;
-    return object;
+KRef kt_string_alloc(kt_int byte_length) {
+    KString *string = (KString *)kt_gc_allocate(&kt_type_string, sizeof(KString) + (size_t)byte_length + 1);
+    string->byte_length = byte_length;
+    string->units_plus_one = 0;
+    string->cursor = 0;
+    string->checkpoints = NULL;
+    string->text[byte_length] = 0;
+    return (KRef)string;
 }
 
+/* A string of a copy of the bytes. `bytes` may lie inside a heap object the caller keeps alive, which
+   the allocation does not move. */
 KRef kt_string_utf8(const char *bytes, kt_int byte_length) {
-    return kt_string_of(NULL, bytes, byte_length);
+    KRef string = kt_string_alloc(byte_length);
+    memcpy(kt_string_bytes(string), bytes, (size_t)byte_length);
+    return string;
 }
 
 /* The text a value holds, for the questions Kotlin asks about a string's CONTENT.
@@ -385,8 +387,8 @@ kt_int kt_string_length(KRef self) {
         return KT_WALK(self->header.type, walk_length)(self);
     }
     bool string = self != NULL && self->header.type == &kt_type_string;
-    if (string && self->as.string.units_plus_one != 0) {
-        return self->as.string.units_plus_one - 1;
+    if (string && ((KString *)self)->units_plus_one != 0) {
+        return ((KString *)self)->units_plus_one - 1;
     }
     bool builder = self != NULL && self->header.type == &kt_type_string_builder;
     if (builder && ((KStringBuilder *)self)->units_plus_one != 0) {
@@ -405,7 +407,7 @@ kt_int kt_string_length(KRef self) {
     /* `units_plus_one` is signed. An all-ASCII string may legitimately have INT32_MAX units, so
        leave that one uncached rather than overflowing while encoding the zero sentinel. */
     if (string && units < INT32_MAX) {
-        self->as.string.units_plus_one = units + 1;
+        ((KString *)self)->units_plus_one = units + 1;
     }
     if (builder && units < INT32_MAX) {
         ((KStringBuilder *)self)->units_plus_one = units + 1;
@@ -445,12 +447,12 @@ kt_char kt_string_get(KRef self, kt_int index) {
        tells the two apart, and costs no more than the first walk would have. */
     if (self != NULL && self->header.type == &kt_type_string) {
         kt_int units = kt_string_length(self);
-        if (units == self->as.string.byte_length) {
+        if (units == ((KString *)self)->byte_length) {
             if (index >= units) {
                 kt_text_index_out_of_bounds(self, index, units);
                 return 0;
             }
-            return (kt_char)(unsigned char)self->as.string.bytes[index];
+            return (kt_char)(unsigned char)kt_string_bytes(self)[index];
         }
     }
     kt_boolean split = 0;
@@ -601,23 +603,27 @@ static kt_boolean kt_is_whitespace(uint32_t code) {
            || code == 0x2029u || code == 0x202Fu || code == 0x205Fu || code == 0x3000u;
 }
 
-/* A string over the receiver's bytes from `from` (inclusive) to `to`, sharing the receiver's
-   storage where it can.
+/* A piece of ASCII text is ASCII: when the receiver's unit count is known and equals its byte
+   count, the piece's count is its own byte count, which saves counting it again. */
+static void kt_string_inherit_ascii(KRef source, KRef piece) {
+    if (source->header.type == &kt_type_string) {
+        const KString *whole = (const KString *)source;
+        if (whole->units_plus_one != 0 && whole->units_plus_one - 1 == whole->byte_length) {
+            ((KString *)piece)->units_plus_one = ((KString *)piece)->byte_length + 1;
+        }
+    }
+}
 
-   A STRING's text is immutable, so a slice of it is a view — the same trade `substring` makes. A
-   BUILDER's is not: a later `append` may replace the very array the text lives in, so a string cut
-   from one takes a copy. Both shapes reach here because the `kotlin.text` members these serve are
-   declared on `CharSequence`. */
+/* A string of the receiver's bytes from `from` (inclusive) to `to`: a copy, for a string's text lives
+   in its own object. The allocation may collect, so the receiver's bytes are read after it. */
 static KRef kt_string_slice(KRef self, kt_int from, kt_int to) {
     kt_int byte_length = 0;
-    const char *bytes = kt_text_of(self, &byte_length);
+    (void)kt_text_of(self, &byte_length);
     kt_int length = to - from;
-    if (self->header.type == &kt_type_string_builder) {
-        KByteArray *copied = kt_bytes_new(length);
-        memcpy(kt_bytes_of(copied), bytes + from, (size_t)length);
-        return kt_string_of((KRef)copied, kt_bytes_of(copied), length);
-    }
-    return kt_string_of(self->as.string.storage, self->as.string.bytes + from, length);
+    KRef slice = kt_string_alloc(length);
+    memcpy(kt_string_bytes(slice), kt_text_of(self, &byte_length) + from, (size_t)length);
+    kt_string_inherit_ascii(self, slice);
+    return slice;
 }
 
 static kt_int kt_render_char(kt_char unit, char *buffer);
@@ -673,7 +679,7 @@ static KRef kt_string_checkpoints(KRef self, const char *bytes, kt_int byte_leng
 }
 
 bool kt_string_kept_long_hash(KRef self, uint32_t *hash) {
-    if (self->as.string.byte_length <= KT_HASH_AGAIN_BYTES) {
+    if (((KString *)self)->byte_length <= KT_HASH_AGAIN_BYTES) {
         return false;
     }
     KRef table = __atomic_load_n(&((KString *)self)->checkpoints, __ATOMIC_ACQUIRE);
@@ -688,11 +694,11 @@ bool kt_string_kept_long_hash(KRef self, uint32_t *hash) {
 /* Two threads may each build and publish a table; the one replaced takes its hash with it, and the
    next call keeps the same value again. */
 void kt_string_keep_long_hash(KRef self, uint32_t hash) {
-    kt_int byte_length = self->as.string.byte_length;
+    kt_int byte_length = ((KString *)self)->byte_length;
     if (byte_length <= KT_HASH_AGAIN_BYTES) {
         return;
     }
-    KRef table = kt_string_checkpoints(self, self->as.string.bytes, byte_length,
+    KRef table = kt_string_checkpoints(self, kt_string_bytes(self), byte_length,
                                        kt_string_length(self));
     __atomic_store_n((uint64_t *)kt_bytes_of((KByteArray *)table), ((uint64_t)1 << 32) | hash,
                      __ATOMIC_RELAXED);
@@ -863,13 +869,14 @@ static KRef kt_string_cut(KRef self, kt_int from, kt_boolean from_split, kt_int 
     /* A copy for either shape of receiver: the halves exist in no storage to share. The text is
        read again after the allocation, so what the collector must keep across it is `self`, which
        this frame still names. */
-    KByteArray *cut = kt_bytes_new(length);
-    char *out = kt_bytes_of(cut);
+    KRef cut = kt_string_alloc(length);
+    char *out = kt_string_bytes(cut);
     bytes = kt_text_of(self, &byte_length);
+    kt_string_inherit_ascii(self, cut);
     memcpy(out, head, (size_t)head_length);
     memcpy(out + head_length, bytes + whole_from, (size_t)whole);
     memcpy(out + head_length + whole, tail, (size_t)tail_length);
-    return kt_string_of((KRef)cut, out, length);
+    return cut;
 }
 
 /* `substring` and `subSequence`, on a `String` or a `StringBuilder` receiver: Kotlin declares the
@@ -1150,12 +1157,12 @@ KRef kt_string_repeat(KRef self, kt_int count) {
     if (total > (uint64_t)INT32_MAX) {
         kt_fail_oom();
     }
-    KByteArray *joined = kt_bytes_new((kt_int)total);
+    KRef joined = kt_string_alloc((kt_int)total);
     for (kt_int time = 0; time < count; time++) {
-        memcpy(kt_bytes_of(joined) + (size_t)time * (size_t)byte_length, bytes,
+        memcpy(kt_string_bytes(joined) + (size_t)time * (size_t)byte_length, bytes,
                (size_t)byte_length);
     }
-    return kt_string_of((KRef)joined, kt_bytes_of(joined), (kt_int)total);
+    return joined;
 }
 
 /* `s.reversed()`. Reversal is by CHARACTER, not by UTF-16 unit: Kotlin's own answer keeps a
@@ -1173,7 +1180,7 @@ KRef kt_string_reversed(KRef self) {
         memcpy(out + written, bytes + at, (size_t)width);
         at += width;
     }
-    return kt_string_of((KRef)reversed, out, byte_length);
+    return kt_string_utf8(out, byte_length);
 }
 
 /* `s.first()` and `s.last()` — the UTF-16 unit at either end. Kotlin raises
@@ -1275,7 +1282,7 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size) {
             written += kt_render_char((kt_char)unit, out + written);
         }
     }
-    return kt_string_of((KRef)text, out, written);
+    return kt_string_utf8(out, written);
 }
 
 KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
@@ -1321,9 +1328,9 @@ const char *kt_render(KRef value, kt_int *byte_length, KRef *storage) {
     }
     const KType *type = value->header.type;
     if (type == &kt_type_string) {
-        *storage = value->as.string.storage;
-        *byte_length = value->as.string.byte_length;
-        return value->as.string.bytes;
+        *storage = value;
+        *byte_length = ((KString *)value)->byte_length;
+        return kt_string_bytes(value);
     }
     if (type == &kt_type_boolean) {
         if (value->as.boolean_value) {
@@ -1383,9 +1390,9 @@ const char *kt_render(KRef value, kt_int *byte_length, KRef *storage) {
             *byte_length = 4;
             return "null";
         }
-        *storage = text->as.string.storage;
-        *byte_length = text->as.string.byte_length;
-        return text->as.string.bytes;
+        *storage = text;
+        *byte_length = ((KString *)text)->byte_length;
+        return kt_string_bytes(text);
     }
     KByteArray *buffer = kt_bytes_new(24);
     *byte_length = kt_render_long(number, kt_bytes_of(buffer));
@@ -1403,7 +1410,7 @@ KRef kt_to_string(KRef value) {
     kt_int length = 0;
     KRef storage = NULL;
     const char *bytes = kt_render(value, &length, &storage);
-    return kt_string_of(storage, bytes, length);
+    return kt_string_utf8(bytes, length);
 }
 
 /* Whether the three bytes at `bytes` are a lone surrogate as `kt_render_char` writes one: a high
@@ -1457,8 +1464,8 @@ KRef kt_string_plus(KRef a, KRef b) {
         kt_fail_oom();
     }
     kt_int length = (kt_int)total;
-    KByteArray *joined = kt_bytes_new(length);
-    char *out = kt_bytes_of(joined);
+    KRef joined = kt_string_alloc(length);
+    char *out = kt_string_bytes(joined);
     memcpy(out, left, (size_t)kept_left);
     if (pair) {
         kt_int width = 0;
@@ -1472,7 +1479,7 @@ KRef kt_string_plus(KRef a, KRef b) {
     }
     memcpy(out + length - (right_length - skipped_right), right + skipped_right,
            (size_t)(right_length - skipped_right));
-    return kt_string_of((KRef)joined, out, length);
+    return joined;
 }
 
 /* ---- string builders ------------------------------------------------------------------------
@@ -1520,8 +1527,8 @@ static const char *kt_text_of(KRef self, kt_int *byte_length) {
         /* An empty builder has a zero-length array, whose body is still a valid address to name. */
         return kt_bytes_of((KByteArray *)builder->storage);
     }
-    *byte_length = self->as.string.byte_length;
-    return self->as.string.bytes;
+    *byte_length = ((KString *)self)->byte_length;
+    return kt_string_bytes(self);
 }
 
 /* `StringBuilder(capacity)`. A capacity is a hint to a builder that grows anyway, but a NEGATIVE
@@ -1885,9 +1892,9 @@ static KRef kt_string_builder_to_string(KRef self) {
     const KStringBuilder *builder = (const KStringBuilder *)self;
     kt_int length = builder->byte_length;
     /* `self` stays a root in the caller's frame across this allocation. */
-    KByteArray *copied = kt_bytes_new(length);
-    memcpy(kt_bytes_of(copied), kt_bytes_of((KByteArray *)builder->storage), (size_t)length);
-    return kt_string_of((KRef)copied, kt_bytes_of(copied), length);
+    KRef copied = kt_string_alloc(length);
+    memcpy(kt_string_bytes(copied), kt_bytes_of((KByteArray *)builder->storage), (size_t)length);
+    return copied;
 }
 
 kt_boolean kt_is_string_builder(KRef value) {
@@ -3055,7 +3062,7 @@ static KRef kt_range_to_string(KRef self) {
            negation cannot overflow. */
         length += kt_render_long(descending ? -range->step : range->step, out + length);
     }
-    return kt_string_of((KRef)buffer, kt_bytes_of(buffer), length);
+    return kt_string_utf8(kt_bytes_of(buffer), length);
 }
 
 /* Copy `source`'s elements into `destination` starting at `at`, and answer where the next element
