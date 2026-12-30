@@ -934,7 +934,6 @@ compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/visib
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/visibilityOfContextTypeOnProperty.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/withNestedContext.kt
 compiler/testData/diagnostics/tests/contextParameters/deeplyGenericTypeCheckWithMaxTypeDepth.kt
-compiler/testData/diagnostics/tests/contextParameters/deeplyGenericTypeMismatch.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/ambigousContext.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/anonymousFunctionsWithModifiers.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/anonymousFunctionsWithModifiersTillBackend.kt
@@ -954,7 +953,6 @@ compiler/testData/diagnostics/tests/contextParameters/diagnostics/receiverShadow
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/receiverShadowedSubtype.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/unsupportedContextParameters.kt
 compiler/testData/diagnostics/tests/contextParameters/dslMarker.kt
-compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnContextType.kt
 compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnFunctionType.kt
 compiler/testData/diagnostics/tests/contextParameters/dslMarker/multipleDslMarkers.kt
 compiler/testData/diagnostics/tests/contextParameters/expectActualMismatch.kt
@@ -982,7 +980,6 @@ compiler/testData/diagnostics/tests/contextParameters/inferringContextOfType.kt
 compiler/testData/diagnostics/tests/contextParameters/inline.kt
 compiler/testData/diagnostics/tests/contextParameters/invoke.kt
 compiler/testData/diagnostics/tests/contextParameters/invokeWithReceiverAgainstContextFunctionTypeContextDisabled.kt
-compiler/testData/diagnostics/tests/contextParameters/localDeclsDisambiguation.kt
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/contextInFunctionAsAType.kt
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/contextInPropertyAsAType.kt
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/extensionFunWithContextInExpectActual.kt

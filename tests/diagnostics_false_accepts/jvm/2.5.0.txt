@@ -181,7 +181,6 @@ compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/param
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/parameterWithDefault.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/visibilityOfContextTypeOnProperty.kt
 compiler/testData/diagnostics/tests/contextParameters/deeplyGenericTypeCheckWithMaxTypeDepth.kt
-compiler/testData/diagnostics/tests/contextParameters/deeplyGenericTypeMismatch.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/ambigousContext.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/contextParameterOnPackage.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/coroutineContextIsReserved.kt
@@ -190,7 +189,6 @@ compiler/testData/diagnostics/tests/contextParameters/diagnostics/danglingContex
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/dispatchReceiverShadowed.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/inapplicableModifier.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/receiverShadowedMemberExtension.kt
-compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnContextType.kt
 compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnFunctionType.kt
 compiler/testData/diagnostics/tests/contextParameters/explicit/anonymousFunctions.kt
 compiler/testData/diagnostics/tests/contextParameters/inferringContextOfType.kt
