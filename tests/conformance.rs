@@ -90,6 +90,8 @@ mod native_dependency_file_private_class_properties;
 mod native_dependency_inherited_stable_property;
 #[path = "native_dependency_initializer_captures.rs"]
 mod native_dependency_initializer_captures;
+#[path = "native_dependency_local_function_reference.rs"]
+mod native_dependency_local_function_reference;
 #[path = "native_dependency_super_secondary_constructor.rs"]
 mod native_dependency_super_secondary_constructor;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]

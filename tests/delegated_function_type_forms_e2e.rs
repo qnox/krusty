@@ -7,6 +7,6 @@ use super::common;
 /// `invoke` the class also overrides, and a local class or object expression that delegates one.
 #[test]
 fn a_class_delegates_a_function_type() {
-    let source = include_str!("box_regressions/delegatedFunctionTypeSupertype.kt");
-    common::expect_box_same_as_kotlinc(source, "delegated_function_type_supertype");
+    let source = include_str!("box_regressions/delegatedFunctionTypeForms.kt");
+    common::expect_box_same_as_kotlinc(source, "delegated_function_type_forms");
 }
