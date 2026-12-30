@@ -30,7 +30,14 @@ fn a_range_of_unrelated_operands_is_rejected() {
     let observed = |output: &str| {
         errors(output)
             .iter()
-            .map(|error| (error.file.clone(), error.line, error.column, error.message.clone()))
+            .map(|error| {
+                (
+                    error.file.clone(),
+                    error.line,
+                    error.column,
+                    error.message.clone(),
+                )
+            })
             .collect::<Vec<_>>()
     };
     let mismatch = |line, column, actual: &str, expected: &str| {
