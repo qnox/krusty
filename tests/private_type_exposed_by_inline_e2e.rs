@@ -114,7 +114,7 @@ internal inline fun fromRun() {
 }
 internal inline fun fromDefault(block: () -> Unit = { construct() }) = block()
 "#;
-    common::assert_errors_match_kotlinc(&[("Main.kt", source)], &[]);
+    common::assert_accepted_like_kotlinc(source);
 }
 
 /// Private inline accessors are followed like functions, and a companion is reached through its

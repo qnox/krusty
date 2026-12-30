@@ -4,8 +4,8 @@
 //! applications written for that use-site (`@get:OptIn(M::class)`) and the accessor's own
 //! (`@OptIn(M::class) get()`), nested in the property's declaration policies.
 
-use crate::ast::{ExprId, FunBody, PropAccessor, PropDecl, Visibility};
-use crate::types::{PropertyAnnotationSite, Ty};
+use crate::ast::{ExprId, FunBody, PropAccessor, PropDecl};
+use crate::types::{PropertyAnnotationSite, Ty, Visibility};
 
 use super::private_inline_exposure::InlinedBody;
 use super::scope::PathRoot;

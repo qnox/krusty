@@ -15,6 +15,7 @@
 use super::checked_declaration_references::{
     record_expr_lowering_declarations, record_stmt_lowering_declarations,
 };
+use super::expression_qualifiers::QualifierBinding;
 use super::lexical_policies::LexicalPolicy;
 use super::*;
 use crate::fir::DeclarationId;
@@ -34,6 +35,9 @@ pub(super) struct PrivateInlineExposure {
     /// Private inline bodies being checked, innermost last.
     open: Vec<InlinedDeclaration>,
     reaches: HashMap<InlinedDeclaration, Reach>,
+    /// Type arguments written in private inline bodies. Erasure keeps only the outer
+    /// classifier, so what stands at one of these is not referenced.
+    erased_positions: HashSet<(u32, u32)>,
     /// Non-private inline bodies of the file, with the policies in force on each.
     published_bodies: Vec<(Span, Vec<LexicalPolicy>)>,
     /// Function calls written in a non-private inline body.
@@ -78,8 +82,11 @@ impl PrivateInlineExposure {
         function: InlinedDeclaration,
         barriers: &Barriers,
     ) -> Option<TypeName> {
-        let kept =
-            |span: &Span| !within(&barriers.detached, *span) && !within(&barriers.constants, *span);
+        let kept = |span: &Span| {
+            !within(&barriers.detached, *span)
+                && !within(&barriers.constants, *span)
+                && !self.erased_positions.contains(&(span.lo, span.hi))
+        };
         let mut pending = vec![function];
         let mut seen = HashSet::default();
         while let Some(next) = pending.pop() {
@@ -102,6 +109,14 @@ impl PrivateInlineExposure {
             );
         }
         None
+    }
+
+    fn reach_containing(&mut self, span: Span) -> Option<&mut Reach> {
+        self.reaches.values_mut().find(|reach| {
+            reach
+                .body
+                .is_some_and(|body| body.lo <= span.lo && span.hi <= body.hi)
+        })
     }
 
     /// Remember a non-private inline body, whose direct uses of private inline bodies are judged.
@@ -152,6 +167,65 @@ impl Checker<'_> {
             reach
                 .types
                 .extend(private.into_iter().map(|class| (span, class)));
+        }
+    }
+
+    /// A type the body being checked writes.
+    pub(super) fn note_private_inline_written_type(&mut self, written: &TypeRef, ty: Ty) {
+        if self.inline_access.exposure.open.is_empty() {
+            return;
+        }
+        let mut pending = vec![written];
+        while let Some(next) = pending.pop() {
+            let arguments = next
+                .targs
+                .iter()
+                .chain(next.arg.as_deref())
+                .chain(next.fun_params.iter());
+            for argument in arguments {
+                self.inline_access
+                    .exposure
+                    .erased_positions
+                    .insert((argument.span.lo, argument.span.hi));
+                pending.push(argument);
+            }
+        }
+        self.note_private_inline_use(written.span, &[ty]);
+    }
+
+    /// `Owner.member` reaches `Owner`'s companion through the field the class holds it in, so it
+    /// refers to the class though the source names no value of it.
+    fn note_private_companion_accesses(&mut self) {
+        let mut uses = Vec::new();
+        for index in 0..self.file.expr_spans.len() {
+            let expression = ExprId(index as u32);
+            let Expr::Member { receiver, name } = self.file.expr(expression) else {
+                continue;
+            };
+            let Some(QualifierBinding::Classifier(owner)) = self
+                .bound_qualifier_segments
+                .get(receiver)
+                .map(|segment| segment.binding)
+            else {
+                continue;
+            };
+            let Some(class) = self.private_class_referenced_through(owner) else {
+                continue;
+            };
+            let in_companion = self
+                .resolver()
+                .classifier(owner)
+                .and_then(|owner| owner.companion_object.as_ref().map(|(_, ty)| *ty))
+                .and_then(|companion| self.resolver().classifier(companion))
+                .is_some_and(|companion| companion.declared_callables.contains_key(name));
+            if in_companion {
+                uses.push((self.span(expression), class));
+            }
+        }
+        for (span, class) in uses {
+            if let Some(reach) = self.inline_access.exposure.reach_containing(span) {
+                reach.types.push((span, class));
+            }
         }
     }
 
@@ -253,6 +327,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn report_private_types_exposed_by_inline(&mut self) {
+        self.note_private_companion_accesses();
         let barriers = self.private_inline_barriers();
         // Property reads and writes are selections of their own, found by the declaration they
         // select once every body has been checked.
@@ -279,11 +354,7 @@ impl Checker<'_> {
             if !exposure.reaches.contains_key(&access) {
                 continue;
             }
-            if let Some(reach) = exposure.reaches.values_mut().find(|reach| {
-                reach
-                    .body
-                    .is_some_and(|body| body.lo <= span.lo && span.hi <= body.hi)
-            }) {
+            if let Some(reach) = exposure.reach_containing(span) {
                 reach.calls.push((span, access));
             } else if let Some((_, policies)) = exposure
                 .published_bodies

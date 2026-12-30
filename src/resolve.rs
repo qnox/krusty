@@ -29289,7 +29289,7 @@ impl<'a> Checker<'a> {
         // Nullability on the written use is part of the intermediate type kotlinc quotes. The
         // conflict spans belong to this application; nested alias arguments already reported theirs.
         self.report_alias_projection_conflicts(&conflicts, resolved);
-        self.note_private_inline_use(r.span, &[resolved]);
+        self.note_private_inline_written_type(r, resolved);
         resolved
     }
 
