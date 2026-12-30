@@ -9,8 +9,8 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 const SOURCE: &str = "fun main() {
     val builder = StringBuilder(\"ab\")
     builder.setCharAt(0, 'c')
-    builder.toString().toUpperCase()
-    mutableListOf(1).remove(index = 0)
+    val upper = builder.toString().toUpperCase()
+    val removed = mutableListOf(1).remove(index = 0)
 }
 ";
 
@@ -34,10 +34,10 @@ fn a_deprecated_stdlib_declaration_is_refused_as_kotlinc_refuses_it() {
             krusty::frontend::PlatformProvider::new(target, Box::new(libraries.for_compilation())),
             &krusty::features::LangFeatures::from_environment(),
         );
-        // The reference records each error as `file:line:column: message`.
+        // The reference records each error as `file:line:column: message`; a diagnostic of any
+        // other severity keeps its severity here and so fails the comparison.
         let reported = common::diagnostic_locations(SOURCE, &records)
             .iter()
-            .filter(|report| report.contains(": error: "))
             .map(|report| format!("Use.kt:{}", report.replacen(" error:", "", 1)))
             .collect::<Vec<_>>();
         assert_eq!(reported, reference.errors, "{target:?}");
@@ -99,7 +99,6 @@ fn a_deprecated_generic_library_declaration_names_its_type_parameters() {
     );
     let reported = common::diagnostic_locations(GENERIC_USE, &records)
         .iter()
-        .filter(|report| report.contains(": error: "))
         .map(|report| format!("Use.kt:{}", report.replacen(" error:", "", 1)))
         .collect::<Vec<_>>();
     assert_eq!(reported, reference.errors);
