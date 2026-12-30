@@ -160,16 +160,11 @@ impl Checker<'_> {
                 ) {
                     return Some(Ty::Error);
                 }
-                // A receiver over a postponed call's type variables adds its constraint to that
-                // call's system, as it does for a top-level extension.
-                if self.postponed_call_mentions(extension_receiver) {
-                    self.expect_assignable(
-                        candidate.extension_receiver,
-                        extension_receiver,
-                        self.call_callee_name_span(call),
-                        "extension receiver",
-                    );
-                }
+                self.constrain_postponed_receiver(
+                    candidate.extension_receiver,
+                    extension_receiver,
+                    self.call_callee_name_span(call),
+                );
                 // Dispatch opcode is a fact of the selected OWNER, not of where its declaration was
                 // loaded from. Query the same federated type shape used during selection so a member
                 // extension inherited from a dependency interface cannot silently become invokevirtual.

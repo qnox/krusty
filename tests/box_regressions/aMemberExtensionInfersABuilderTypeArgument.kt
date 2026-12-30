@@ -1,4 +1,5 @@
-// A member extension called or read on a builder's receiver constrains the builder's type argument.
+// A member extension selected on a builder's receiver, whether called, read, written or used as an
+// operator, constrains the builder's type argument.
 class Sink<T> {
     private val items = mutableListOf<T>()
     fun put(item: T) { items.add(item) }
@@ -40,6 +41,20 @@ class Frames {
 
     private fun MutableList<String>.mark() { add("k") }
 
+    private operator fun Sink<Double>.plusAssign(amount: Double) = put(amount)
+
+    private fun <E : Any> Sink<List<E>>.many(element: E) = put(listOf(element))
+
+    private var Sink<Long>.weight: Long
+        get() = 1L
+        set(value) { put(value) }
+
+    fun added(): List<Double> = build { this += 1.5 }.items()
+
+    fun nested(): List<List<String>> = build { many("x") }.items()
+
+    fun written(): List<Long> = build { this.weight = 3L }.items()
+
     fun last() = seen
 }
 
@@ -48,5 +63,7 @@ fun box(): String {
     val result = frames.called() + frames.explicit() + frames.read() + frames.yielded()
     if (result != listOf("f", "f", "m", "y", "y")) return "$result"
     if (frames.listed() != 1 || frames.last() != "k") return frames.last()
+    if (frames.added() != listOf(1.5) || frames.written() != listOf(3L)) return "operator or write"
+    if (frames.nested() != listOf(listOf("x"))) return frames.nested().toString()
     return "OK"
 }

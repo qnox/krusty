@@ -1118,6 +1118,15 @@ impl Checker<'_> {
             .any(|constraints| constraints.mentions_formal(ty))
     }
 
+    /// A selected extension whose `actual` receiver names a postponed call's type variables adds
+    /// the constraint against its `declared` receiver to that call. Only the commit of the
+    /// selection records it, so a candidate that loses leaves no evidence.
+    pub(super) fn constrain_postponed_receiver(&mut self, declared: Ty, actual: Ty, span: Span) {
+        if self.postponed_call_mentions(actual) {
+            self.expect_assignable(declared, actual, span, "extension receiver");
+        }
+    }
+
     /// Remember `ty` while it still names an enclosing postponed variable. A closed recheck
     /// substitutes the solution, but a relation no instantiation can meet is reported against
     /// this open type.

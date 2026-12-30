@@ -205,12 +205,7 @@ impl super::Checker<'_> {
     ) {
         if let Some(actual) = property.postponed_receiver {
             let span = self.span(expression);
-            self.expect_assignable(
-                property.declared_receiver,
-                actual,
-                span,
-                "extension receiver",
-            );
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
         }
         self.record_flexible_member_extension_property(expression, &property);
         self.mark_extension_receiver_used(expression, property.dispatch_receiver);

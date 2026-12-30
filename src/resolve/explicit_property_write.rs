@@ -396,6 +396,10 @@ impl Checker<'_> {
                 target_span,
             );
         }
+        if let Some(actual) = property.postponed_receiver {
+            let span = self.span(site.receiver);
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
+        }
         self.mark_extension_receiver_stmt_used(site.stmt, property.dispatch_receiver);
         for source in &property.context_args {
             let ResolvedContextArgument::ImplicitReceiver(selected) = source else {

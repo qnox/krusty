@@ -682,6 +682,7 @@ impl Checker<'_> {
         ) {
             return Err(());
         }
+        self.constrain_postponed_receiver(candidate.extension_receiver, extension_receiver, span);
         let interface = self
             .resolver()
             .classifier(candidate.owner)
