@@ -103,6 +103,7 @@ impl Parser<'_> {
         }
         self.record_declaration_prefix(declaration_start);
         let is_vararg = modifiers.iter().any(|m| m == "vararg");
+        let binding_start = self.tok().span.lo;
         let (is_property, is_var) = match self.kind() {
             TokenKind::KwVal => {
                 self.bump();
@@ -129,6 +130,7 @@ impl Parser<'_> {
             name,
             ty,
             span,
+            binding_start,
             declaration_span: Span::new(declaration_start, declaration_end),
             decl_line: 0,
             decl_start_line: 0,
