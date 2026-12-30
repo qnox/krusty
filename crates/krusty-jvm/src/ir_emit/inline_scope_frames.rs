@@ -12,16 +12,21 @@ use krusty::ir::IrDebugLocalProvenance;
 use krusty::jvm::classfile::inline_scope_frames::{InlineScopeFrame, InlineScopeFrameKind};
 
 impl Emitter<'_> {
-    /// Reserve a Kotlin 2.5 default stub's root scope before its defaults emit numbered scopes.
-    /// The current generator first assigns the enclosing callee scopes whose markers have already
-    /// appeared. Placed lambdas belong to their own generators and are numbered when placed.
-    pub(super) fn reserve_default_body_scope(&mut self, code: &mut CodeBuilder) -> Option<i32> {
-        let scopes = self.inline_scopes.as_mut()?;
+    /// Number the enclosing callee scopes whose markers have already appeared, ahead of an inner
+    /// numbering that starts inside them: a default stub's root, or a call the bytecode inliner
+    /// expands. Placed lambdas belong to their own generators and are numbered when placed.
+    ///
+    /// `false`, having numbered nothing, where no table is kept or the release numbers an inlined
+    /// root after what its bytecode numbered.
+    pub(super) fn number_enclosing_scope_frames(&mut self, code: &mut CodeBuilder) -> bool {
+        let Some(scopes) = self.inline_scopes.as_mut() else {
+            return false;
+        };
         if scopes
             .reference
             .has(krusty::kotlin_version::Quirk::NumberedInlineRootFollowsBytecodeOrder)
         {
-            return None;
+            return false;
         }
         let unit = self.inline_scope_units.last().map(|&(id, _)| id);
         let pending = code
@@ -35,6 +40,15 @@ impl Emitter<'_> {
             scopes.inlined += 1;
             frame.scope = scopes.inlined;
         }
+        true
+    }
+
+    /// Reserve a Kotlin 2.5 default stub's root scope before its defaults emit numbered scopes.
+    pub(super) fn reserve_default_body_scope(&mut self, code: &mut CodeBuilder) -> Option<i32> {
+        if !self.number_enclosing_scope_frames(code) {
+            return None;
+        }
+        let scopes = self.inline_scopes.as_mut()?;
         scopes.inlined += 1;
         Some(scopes.inlined)
     }
@@ -55,7 +69,7 @@ impl Emitter<'_> {
         let unit = self.inline_scope_units.last().map(|&(unit, _)| unit);
         let kind = match self.ir.debug_local_provenance(declaration) {
             Some(
-                IrDebugLocalProvenance::FunctionFrameMarker
+                IrDebugLocalProvenance::FunctionFrameMarker { .. }
                 | IrDebugLocalProvenance::AccessorFrameMarker { .. },
             ) => InlineScopeFrameKind::Function,
             Some(IrDebugLocalProvenance::LambdaFrameMarker { depth, .. }) => {

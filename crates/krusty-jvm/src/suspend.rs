@@ -44,12 +44,15 @@ pub(crate) mod cps;
 pub(crate) use cps::{EmitTimeMachines, SuspendLambdaClass, TransformedMachine};
 mod debug_metadata;
 mod finally_linearization;
+mod function_continuation_bindings;
 use finally_linearization::{
     linearize_finally_returns, linearize_suspending_finally, separate_catches_from_finally,
 };
 mod emission_facts;
 pub(crate) use emission_facts::SuspendLoweringFacts;
-pub use emission_facts::{ContinuationMetadata, ContinuationMetadataMap};
+pub use emission_facts::{
+    ContinuationEnclosingMethod, ContinuationMetadata, ContinuationMetadataMap,
+};
 pub(crate) use emission_facts::{
     IntrinsicProbeContinuations, ProbedContinuation, SuspendedResultReturn, SuspendedResultReturns,
 };
@@ -587,9 +590,17 @@ pub(crate) fn lower_suspend(
             // resolves it to `$completion`) allocates exactly the slots the emitting pass will.
             let b = body.expect("a spliced-inline suspension implies a body");
             let mut recorded = Vec::new();
+            let bound = function_continuation_bindings::bound_continuation_slots(
+                ir,
+                b,
+                &spliced_suspensions,
+            );
             for &call in &spliced_suspensions {
                 let resumed_box = boxed_on_resume(ir, call, &suspend_set);
-                let cont = ir.add_expr(IrExpr::CurrentContinuation);
+                let cont = match bound.get(&call) {
+                    Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+                    None => ir.add_expr(IrExpr::CurrentContinuation),
+                };
                 if !append_continuation(ir, call, cont, outputs.default_call_operands) {
                     return false;
                 }
@@ -1334,12 +1345,11 @@ fn build_state_machine(
             c: cont_owner.replace('/', "."),
             v: 2,
             enclosing_class: cont_owner.clone(),
-            enclosing_method: fname.clone(),
+            enclosing_method: ContinuationEnclosingMethod::Function(fid),
             enclosing_descriptor: krusty::jvm::method_descriptors::ir_method_desc(
                 &physical_parameters(ir, fid, &ir.functions[fid as usize].params),
                 &ir.functions[fid as usize].ret,
             ),
-            enclosing_function: Some(fid),
         };
         continuation_metadata.insert(krusty::types::type_name(&cont_internal), metadata);
     }

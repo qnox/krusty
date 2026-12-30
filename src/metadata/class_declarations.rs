@@ -554,6 +554,28 @@ impl ClassDeclarationRecord {
         self.method_origins.splice(at..at, origins);
     }
 
+    /// The origin of each function in the order the class's metadata lists it. The metadata
+    /// builds its functions in `member_order`, then any function that order leaves out in index
+    /// order, so the index order of `method_origins` differs from it for a class whose
+    /// generated or delegated members sort among its own.
+    pub(crate) fn function_origins_in_metadata_order(&self) -> Vec<FunctionOrigin> {
+        let mut placed = vec![false; self.method_origins.len()];
+        let mut order = Vec::with_capacity(self.method_origins.len());
+        for member in &self.member_order {
+            if let ClassMemberOrder::Function(index) = *member {
+                if index < placed.len() && !placed[index] {
+                    placed[index] = true;
+                    order.push(index);
+                }
+            }
+        }
+        order.extend((0..placed.len()).filter(|index| !placed[*index]));
+        order
+            .into_iter()
+            .map(|index| self.method_origins[index])
+            .collect()
+    }
+
     /// Whether a source file declares the class; see the field.
     pub(crate) fn has_source_file(&self) -> bool {
         self.has_source_file
@@ -1755,6 +1777,8 @@ fn declared_supertypes(
     // `kotlin/Any` when none was declared. The record lists only the supertypes source DECLARED,
     // so drop that implicit `Any`; leaving it in shows every consumer a supertype the declaration
     // never wrote. Both shapes then agree: a superclass slot exists exactly when one was declared.
+    let superclass_position = ir.class_superclass_positions.get(&c.fq_name_id());
+    let has_declared_superclass = superclass != any || superclass_position.is_some();
     if superclass == any
         && supertypes
             .first()
@@ -1768,9 +1792,12 @@ fn declared_supertypes(
         }
         supertypes.extend(c.interfaces.iter_ids().map(Ty::obj_name));
     }
+    // A written `kotlin/Any` is listed like any other declared superclass.
+    if superclass == any && superclass_position.is_some() {
+        supertypes.insert(0, Ty::obj_name(any));
+    }
     // The header's spellings have to follow the same shape, or every abbreviation lands on the
     // neighbouring supertype.
-    let has_declared_superclass = superclass != any;
     let class_spellings = ir
         .class_declared_spellings
         .get(&c.fq_name_id())
@@ -1778,8 +1805,7 @@ fn declared_supertypes(
         .unwrap_or_default();
     let mut supertype_spellings = class_spellings.supertype_spellings(has_declared_superclass);
     // Both lists lead with the superclass; the record lists it where the source wrote it.
-    let superclass_position = ir.class_superclass_positions.get(&c.fq_name_id());
-    if let Some(position) = superclass_position.filter(|_| has_declared_superclass) {
+    if let Some(position) = superclass_position {
         let position = *position as usize;
         // An interface without a spelling has no entry yet; it must not shift the superclass's.
         if supertype_spellings.len() <= position {

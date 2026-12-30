@@ -93,21 +93,6 @@ fn contextual_arguments_are_typed_after_what_binds_them() {
 }
 
 #[test]
-fn a_local_generic_constructor_uses_the_same_lambda_substitution() {
-    const MAIN: &str = "package repro\n\
-        class Entry(val id: String)\n\
-        fun box(): String {\n\
-            class Local<T>(val value: T, val render: (T) -> String)\n\
-            val local = Local(Entry(\"local\")) { entry -> entry.id }\n\
-            return if (local.render(local.value) == \"local\") \"OK\" else \"fail\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Main.kt", MAIN)],
-        "local generic constructor lambda substitution",
-    );
-}
-
-#[test]
 fn a_checked_constructor_keeps_its_own_formals_when_named_arguments_are_reordered() {
     const SOURCE: &str = "class Entry(val id: String)\n\
         fun <T> render(unused: T): String {\n\

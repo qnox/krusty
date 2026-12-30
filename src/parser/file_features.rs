@@ -13,6 +13,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.deprecation_warning_format("ProhibitVarInJsModuleFile");
     file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
+    file.language.extension_function_supertypes =
+        features.has("FunctionalTypeWithExtensionAsSupertype");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
     file.language.contextual_reference_requires_opt_in = features
@@ -69,6 +71,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         crate::diag::unsupported_feature(features, "CollectionLiterals");
     file.language.prioritized_enum_entries = features.has("PrioritizedEnumEntries");
     file.language.lateinit_vals = features.has("LateinitVals");
+    file.language.legacy_constructor_header_resolution =
+        !features.has("ImprovedResolutionInSecondaryConstructors");
     file.language.implicit_signed_to_unsigned_integer_conversion =
         features.has("ImplicitSignedToUnsignedIntegerConversion");
     file.language.data_copy_respects_ctor_visibility =

@@ -25,6 +25,7 @@ pub(crate) fn expression_may_complete_normally(file: &File, expression: ExprId) 
             cond,
             then_branch,
             else_branch,
+            ..
         } => {
             expression_may_complete_normally(file, *cond)
                 && (expression_may_complete_normally(file, *then_branch)
@@ -70,7 +71,7 @@ pub(crate) fn expression_may_complete_normally(file: &File, expression: ExprId) 
             receiver: operand, ..
         } => expression_may_complete_normally(file, *operand),
         Expr::Template(parts) => parts.iter().all(|part| match part {
-            TemplatePart::Str(_) => true,
+            TemplatePart::Str(..) => true,
             TemplatePart::Expr(expression) => expression_may_complete_normally(file, *expression),
         }),
         // A short-circuit/safe/null branch can skip the conditional operand, so a normally
@@ -458,6 +459,7 @@ mod tests {
                 subject: Some(asserted),
                 arms: Vec::new(),
                 keyword_span: crate::diag::Span::new(0, 0),
+                used_as_expression: true,
             },
         );
         assert_eq!(visited(&file, when), vec![value, asserted, when]);

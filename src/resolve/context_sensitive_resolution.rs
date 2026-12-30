@@ -3,6 +3,7 @@
 //! Contextual candidates use the ordinary classifier and property selectors. This rung
 //! checks that the selected declaration belongs to the expected classifier's scope.
 
+use super::classifier_binding::LexicalRung;
 use super::{
     Checker, CheckerScope, ExprLowering, ImplicitReceiver, PropertyReadSelection,
     ResolvedPropertyAccess, TopLevelPropertySelection,
@@ -48,6 +49,20 @@ impl Checker<'_> {
         name: &str,
         expected: Option<Ty>,
     ) -> Option<Ty> {
+        match self.lexical_singleton_rung(scope, name) {
+            LexicalRung::Bound((classifier, through_alias)) => {
+                return self.classifier_name_value_of(
+                    scope,
+                    expression,
+                    name,
+                    expected,
+                    classifier,
+                    through_alias,
+                );
+            }
+            LexicalRung::InvalidAlias | LexicalRung::Ambiguous => return None,
+            LexicalRung::Absent => {}
+        }
         let mut explicit = Vec::new();
         for (namespace, declared_name) in self.function_import_scope.explicit_targets(name) {
             let record = self.fed_source().symbols(namespace, &declared_name);
@@ -190,16 +205,7 @@ impl Checker<'_> {
             && !self.file.language.reference.has(
                 crate::kotlin_version::Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier,
             )
-            && self
-                .classifier_singleton_value(classifier)
-                .is_some_and(|singleton| {
-                    [classifier, singleton.classifier].into_iter().any(|owner| {
-                        self.classifier_deprecated_use(owner)
-                            .is_some_and(|use_site| {
-                                use_site.deprecation.level == crate::types::DeprecationLevel::Hidden
-                            })
-                    })
-                });
+            && self.singleton_value_is_hidden(classifier);
         if hidden_yields_to_contextual
             && expected.is_none()
             && self.defer_context_sensitive_name == Some(expression)
@@ -211,6 +217,20 @@ impl Checker<'_> {
             .then(|| self.context_sensitive_name_ty(scope, expression, name, expected))
             .flatten()
             .or_else(|| self.classifier_value_ty(expression, classifier, through_alias))
+    }
+
+    /// Whether the object value `classifier` denotes is a `HIDDEN` deprecation, through the
+    /// classifier itself or its companion.
+    pub(super) fn singleton_value_is_hidden(&self, classifier: TypeName) -> bool {
+        self.classifier_singleton_value(classifier)
+            .is_some_and(|singleton| {
+                [classifier, singleton.classifier].into_iter().any(|owner| {
+                    self.classifier_deprecated_use(owner)
+                        .is_some_and(|use_site| {
+                            use_site.deprecation.level == crate::types::DeprecationLevel::Hidden
+                        })
+                })
+            })
     }
 
     /// The one representative classifier a declared expected type contributes. Multiple bounds
@@ -451,7 +471,7 @@ impl Checker<'_> {
         }
     }
 
-    fn context_sensitive_name_matches(
+    pub(super) fn context_sensitive_name_matches(
         &self,
         scope: &CheckerScope<'_>,
         name: &str,
@@ -629,6 +649,8 @@ impl Checker<'_> {
             current: false,
             receiver_depth: usize::MAX,
             dsl_shadowed: false,
+            unavailable: false,
+            proven_present: false,
         })
     }
 }

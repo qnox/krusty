@@ -727,6 +727,16 @@ impl SemanticPlatform for DependencyPlatform {
             .inherited_accessor_properties(source, receiver, property)
     }
 
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        source: &dyn crate::symbol_source::SymbolSource,
+        receiver: Ty,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.platform
+            .kotlin_receiver_synthetic_setter(source, receiver, property)
+    }
+
     fn builtin_type_internal(&self, simple_name: &str) -> Option<String> {
         self.platform.builtin_type_internal(simple_name)
     }
@@ -820,6 +830,7 @@ mod tests {
             supertype_templates: Vec::new(),
             constructors: Vec::new(),
             hidden_member_properties: Default::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: Default::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),

@@ -223,9 +223,6 @@ impl<'a> CommonIrBodySink<'a> {
         super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
         super::class_activation::record(index, self.ir);
-        // Equality with a safe-call operand short-circuits the other operand when the receiver is
-        // null. Record that source evaluation order in common IR before any backend consumes it.
-        super::safe_call_equality::fold_safe_call_equalities(self.ir);
         super::version_wrappers::publish(index, self.source, self.ir, &mut self.lowering_context)?;
         super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
@@ -298,6 +295,17 @@ impl<'a> CommonIrBodySink<'a> {
         self.predeclare_functions(index)
     }
 
+    /// Consume retained Pass-1 inline FIR before ordinary Pass-2 bodies run. Local/anonymous
+    /// classifiers that own a capture environment wait for their Pass-2 enclosing host body to
+    /// establish constructor capture fields (or are materialized on demand as inline dependencies).
+    pub fn accept_initial_inline_bodies(
+        &mut self,
+        index: &ResolvedModuleIndex,
+        bodies: &InlineBodyStore,
+    ) -> Result<(), FirFileLoweringFailure> {
+        self.accept_inline_bodies_filtered(index, bodies, true)
+    }
+
     /// Consume retained Pass-1 inline FIR whose exact semantic owners are complete.
     ///
     /// The compiler invokes this before ordinary callers for already-complete declarations and
@@ -306,6 +314,15 @@ impl<'a> CommonIrBodySink<'a> {
         &mut self,
         index: &ResolvedModuleIndex,
         bodies: &InlineBodyStore,
+    ) -> Result<(), FirFileLoweringFailure> {
+        self.accept_inline_bodies_filtered(index, bodies, false)
+    }
+
+    fn accept_inline_bodies_filtered(
+        &mut self,
+        index: &ResolvedModuleIndex,
+        bodies: &InlineBodyStore,
+        defer_local_capture_owners: bool,
     ) -> Result<(), FirFileLoweringFailure> {
         self.ir
             .record_external_builtin_implementations(bodies.builtin_implementations())
@@ -324,7 +341,12 @@ impl<'a> CommonIrBodySink<'a> {
                     matches!(
                         semantic_owner(index, header.declaration),
                         SemanticOwner::Complete(_)
-                    )
+                    ) && (!defer_local_capture_owners
+                        || index.enclosing_classifier(header.declaration).is_none_or(
+                            |classifier| {
+                                !index.owns_local_capture_environment(classifier.declaration)
+                            },
+                        ))
                 })
             })
             .collect::<Vec<_>>();
@@ -724,6 +746,21 @@ impl<'a> CommonIrBodySink<'a> {
         }
         self.ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
         attach_callable_generic_facts(index, declaration, function, self.ir);
+        let annotations = index
+            .declaration_applied_annotations(declaration)
+            .iter()
+            .filter_map(|application| {
+                index
+                    .checked_annotation_retention(application.annotation)
+                    .map(|retention| (application, retention))
+            })
+            .collect::<Vec<_>>();
+        if !annotations.is_empty() {
+            let annotations = crate::ir::DeclarationAnnotations::from_resolved(annotations);
+            if annotations.declares_annotations() {
+                self.ir.function_annotations.insert(function, annotations);
+            }
+        }
         self.ir
             .checked_callable_functions
             .insert(callable.id, function);
@@ -1257,13 +1294,6 @@ impl<'a> CommonIrBodySink<'a> {
             };
             let class = &mut self.ir.classes[class as usize];
             for argument in &mut class.ctor_args {
-                if let crate::ir::IrCtorParameterProvenance::InterfaceDelegate { field, .. } =
-                    &mut argument.provenance
-                {
-                    *field = field
-                        .checked_add(1)
-                        .expect("inner-class field index overflow");
-                }
                 if let Some(field) = &mut argument.field_index {
                     *field = field
                         .checked_add(1)
@@ -1706,6 +1736,7 @@ impl<'a> CommonIrBodySink<'a> {
             .map_or(OriginId::from_raw(0), |statement| statement.origin);
         let expected_result = self.ir.functions[function as usize].ret;
         let header_line = body.header_line();
+        let parameter_lines = body.parameter_lines().to_vec();
         let close_line = body.close_line();
         let lowered = lower_body_with_context(body, index, self.ir, &mut self.lowering_context)
             .map_err(FirFileLoweringFailure::Body)?;
@@ -1816,6 +1847,7 @@ impl<'a> CommonIrBodySink<'a> {
         if close_line != 0 {
             self.ir.function_position_mut(function).close_line = Some(close_line);
         }
+        self.ir.function_position_mut(function).parameter_lines = parameter_lines;
 
         self.attach_callable_defaults(
             callable,

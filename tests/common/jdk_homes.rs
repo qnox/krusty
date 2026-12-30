@@ -32,7 +32,7 @@ pub fn available_jdks(releases: &[u32]) -> BTreeMap<u32, PathBuf> {
     let cache = std::env::var_os("KRUSTY_JDK_CACHE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cache/jdks"));
+        .unwrap_or_else(|| Path::new(krusty::toolchain::checkout_root()).join("target/cache/jdks"));
     homes.extend(
         releases
             .iter()

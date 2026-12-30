@@ -79,6 +79,7 @@ pub(super) fn materialize(
                 target_name: None,
                 property_implementation: None,
                 suspends: false,
+                forwarded_member: None,
             });
         }
         targets.insert(implementation, name);

@@ -22,7 +22,7 @@ pub(super) enum PropertyWriteSelection {
     /// properties are read-only, but still terminate write lookup so a farther mutable property
     /// cannot become a fallback target.
     ClassifierProperty(Box<crate::libraries::ClassifierProperty>),
-    MissingContext(MissingContextParameter, Vec<String>),
+    MissingContext(MissingContextParameters, Vec<String>),
     AccessorAmbiguous(Vec<String>),
     Ambiguous,
 }
@@ -254,16 +254,24 @@ impl Checker<'_> {
         &self,
         resolution: &ImplicitPropertyWriteResolution,
     ) -> ImplicitPropertyWriteTarget {
-        let receiver = self.implicit_receiver_selection(resolution.receiver);
+        let receiver = self.implicit_write_receiver_selection(resolution.receiver);
         if let Some(access) = &resolution.extension {
             ImplicitPropertyWriteTarget::Extension {
                 receiver,
                 access: Box::new(access.clone()),
             }
         } else {
+            // The target names the property once: its own declaration, or the one its getter was
+            // selected from when the write resolution carries none.
+            let stable_declaration = resolution.stable_declaration.or_else(|| {
+                resolution
+                    .getter
+                    .as_ref()
+                    .and_then(|getter| getter.member.stable_declaration)
+            });
             ImplicitPropertyWriteTarget::Member {
                 receiver,
-                stable_declaration: resolution.stable_declaration,
+                stable_declaration,
                 property_ty: resolution.property_ty,
                 context_args: resolution.context_args.clone(),
                 getter: resolution.getter.clone().map(Box::new),

@@ -1,17 +1,26 @@
-//! kotlinc folds an inlined body's temporaries before the body's line numbers are dropped
-//! (`preprocessNodeBeforeInline`), and `astore t; aload y; aload t` becomes `aload y; swap` only
-//! when the three instructions are adjacent. A line number's label standing between the store and
-//! the lambda load of `firstNotNullOfOrNull`'s `element` keeps the temporary in the body, so the
-//! lambda's parameter and the body's own `result` land one slot higher and share a slot.
+//! kotlinc drops an `@InlineOnly` body's line numbers in `prepareNode`, before the body's
+//! temporaries are folded (`preprocessNodeBeforeInline`), so no line label stands between a store
+//! and its loads when the fold looks at them. A nested `firstNotNullOfOrNull` and a `runCatching`
+//! result folded through `Result.fold` take their local slots from that fold alone.
 use super::common;
 
-const SOURCE: &str = include_str!("box_regressions/InlineOnlyLineLabels.kt");
+const FIRST_NOT_NULL: &str = include_str!("box_regressions/InlineOnlyLineLabels.kt");
+const FOLD: &str = include_str!("box_regressions/InlineOnlyFoldAfterRunCatching.kt");
 
 #[test]
-fn a_line_label_between_an_inline_only_bodys_store_and_load_keeps_its_temporary() {
+fn an_inline_only_body_folds_its_temporaries_without_its_line_numbers() {
     common::assert_class_code_matches_kotlinc(
         "InlineOnlyLineLabels",
-        SOURCE,
+        FIRST_NOT_NULL,
         "InlineOnlyLineLabelsKt",
+    );
+}
+
+#[test]
+fn a_result_fold_after_run_catching_keeps_no_slot_for_its_exception_temporary() {
+    common::assert_class_code_matches_kotlinc(
+        "InlineOnlyFoldAfterRunCatching",
+        FOLD,
+        "InlineOnlyFoldAfterRunCatchingKt",
     );
 }

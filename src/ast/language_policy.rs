@@ -38,6 +38,9 @@ pub struct FileLanguagePolicy {
     /// `+ExplicitContextArguments`: named context parameters may be supplied at a call site instead
     /// of being selected from the implicit receiver and lexical scope.
     pub explicit_context_arguments: bool,
+    /// `+FunctionalTypeWithExtensionAsSupertype`: a function type with an extension receiver or
+    /// context parameters may be a supertype.
+    pub extension_function_supertypes: bool,
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
@@ -71,6 +74,10 @@ pub struct FileLanguagePolicy {
     /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
     /// declaration. With the legacy feature disabled, the companion rung is considered first.
     pub prioritized_enum_entries: bool,
+    /// `-ImprovedResolutionInSecondaryConstructors`: a constructor header resolves a name against
+    /// the class under construction first, so a member it cannot read yet is reported even when an
+    /// enclosing scope has an applicable candidate.
+    pub legacy_constructor_header_resolution: bool,
     /// `+LateinitVals` permits a read-only lateinit property with a default accessor.
     pub lateinit_vals: bool,
     /// Whether signed integer constant expressions may adapt to unsigned parameters explicitly

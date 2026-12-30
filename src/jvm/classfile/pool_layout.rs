@@ -157,7 +157,7 @@ impl<'a> Layout<'a> {
             .enumerate()
             .map(|(at, method)| (method.index, at))
             .collect();
-        let mut parts: Vec<[Vec<u16>; 4]> = relaid.iter().map(|_| Default::default()).collect();
+        let mut parts: Vec<[Vec<u16>; 5]> = relaid.iter().map(|_| Default::default()).collect();
         // Another rewritten method naming an entry does not keep it at the position its owner
         // assigned when it interned the entry.
         let mut owner: Vec<Option<usize>> = vec![None; count];
@@ -178,8 +178,13 @@ impl<'a> Layout<'a> {
                     parts[at][part_order(part)].push(slot.index);
                     method
                 }),
+                Holder::Annotation(method) => by_method.get(&method).map(|&at| {
+                    parts[at][0].push(slot.index);
+                    method
+                }),
                 Holder::Class
                 | Holder::EarlyClass
+                | Holder::LateClass(_)
                 | Holder::AttributeName
                 | Holder::CodeAttribute(_)
                 | Holder::Parameter(_) => None,
@@ -373,7 +378,12 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
             Holder::CodeAttribute(method) => {
                 attribute.entry(method).or_insert(position);
             }
-            Holder::Class | Holder::EarlyClass | Holder::AttributeName | Holder::Parameter(_) => {}
+            Holder::Class
+            | Holder::EarlyClass
+            | Holder::LateClass(_)
+            | Holder::AttributeName
+            | Holder::Annotation(_)
+            | Holder::Parameter(_) => {}
         }
     }
     for (method, position) in attribute {
@@ -382,15 +392,15 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
     body
 }
 
-/// Where each method's node is replayed into kotlinc's writer: its first `MethodParameters` name,
-/// else its code.
+/// Where each method's node is replayed into kotlinc's writer: its first `MethodParameters` name
+/// or annotation (ASM's `MethodNode.accept` visits parameters, then annotations), else its code.
 fn method_replay_starts(
     read: &ClassSlots,
     code_starts: &HashMap<usize, usize>,
 ) -> HashMap<usize, usize> {
     let mut starts = code_starts.clone();
     for (position, slot) in read.visit_order().enumerate() {
-        if let Holder::Parameter(method) = slot.holder {
+        if let Holder::Parameter(method) | Holder::Annotation(method) = slot.holder {
             let start = starts.entry(method).or_insert(position);
             *start = (*start).min(position);
         }
@@ -491,10 +501,7 @@ fn orphan_anchors(
                         .and_then(|method| code_starts.get(&method).copied())
                         .is_some_and(|code_start| position > code_start)
                 {
-                    pending.push((
-                        index,
-                        matches!(slot.holder, Holder::Class | Holder::Parameter(_)),
-                    ));
+                    pending.push((index, slot.holder.is_header_or_class()));
                 } else if !attribute_name && !seen[index] && !orphaned[index] {
                     // `reached` follows ASM's component interning order. Settle at the next
                     // freshly interned component, not the numerically smallest old pool index:
@@ -504,10 +511,7 @@ fn orphan_anchors(
                 // Only a header entry the visit interns itself places what is pending after it; a
                 // name or descriptor an earlier method's code already interned leaves the orphan
                 // pending until the method's code interns its first fresh entry.
-                if !attribute_name
-                    && !orphaned[index]
-                    && matches!(slot.holder, Holder::Class | Holder::Parameter(_))
-                {
+                if !attribute_name && !orphaned[index] && slot.holder.is_header_or_class() {
                     named_max = named_max.max(index);
                     if !seen[index] {
                         header_max = header_max.max(index);
@@ -591,11 +595,13 @@ impl Reach {
     }
 }
 
+/// A part's place among a rewritten method's parts: its annotations (place 0) come first.
 fn part_order(part: Part) -> usize {
     Part::ASM_ORDER
         .iter()
         .position(|&at| at == part)
         .expect("every part has an ASM position")
+        + 1
 }
 
 /// Mark `index` and every entry it names as reached.

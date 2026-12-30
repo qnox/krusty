@@ -32,12 +32,14 @@ use crate::plugins::atomicfu::AtomicfuPlugin;
 use crate::plugins::cli::{
     PluginConfig, PluginOption, ALLOPEN_PLUGIN_ID, ASSIGNMENT_PLUGIN_ID, ATOMICFU_PLUGIN_ID,
     COMPOSE_PLUGIN_ID, KAPT_PLUGIN_ID, KSP_PLUGIN_ID, NOARG_PLUGIN_ID, PARCELIZE_PLUGIN_ID,
-    SAM_WITH_RECEIVER_PLUGIN_ID, SCRIPTING_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
+    POWER_ASSERT_PLUGIN_ID, SAM_WITH_RECEIVER_PLUGIN_ID, SCRIPTING_PLUGIN_ID,
+    SERIALIZATION_PLUGIN_ID,
 };
 use crate::plugins::compose::{ComposeOptions, ComposePlugin};
 use crate::plugins::convention::ConventionInstance;
 use crate::plugins::parcelize::ParcelizePlugin;
 use crate::plugins::plugin_order::{self, PluginOrderConstraint, PluginOrderCycle};
+use crate::plugins::powerassert::PowerAssertPlugin;
 use crate::plugins::serialization::{SerializationAbi, SerializationPlugin};
 use crate::plugins::{IrPlugin, PluginHost};
 
@@ -83,6 +85,10 @@ pub enum ExtensionKind {
     /// construct it does not cover yet; a build asking which compilations krusty takes is refused
     /// one that requests it, so the build compiles it with kotlinc until the coverage is complete.
     PartialNative(NativeBuilder),
+    /// A [`ExtensionKind::PartialNative`] pass that covers less than the plugin itself: a driver
+    /// with a module-IR host runs the plugin's own jar, and the pass takes it only where there is
+    /// no host.
+    PartialNativeWithoutHost(NativeBuilder),
     /// krusty hosts the real plugin out-of-process (codegen-only: KSP/APT).
     CodegenHost,
     /// The plugin acts only on Kotlin script sources, which krusty does not compile, so requesting
@@ -348,6 +354,8 @@ pub struct NativePlugins {
     /// The compilation these extensions were stamped for. A plugin reads it when it selects a
     /// target representation.
     compilation_target: Option<CompilationTarget>,
+    /// Plugins the driver hosts outside the compiler whose status transformers the frontend asks.
+    status_plugin: Option<std::sync::Arc<dyn krusty_plugin_api::fir::DeclarationStatusPlugin>>,
 }
 
 #[derive(Clone, Debug)]
@@ -366,7 +374,25 @@ impl NativePlugins {
             config: PluginConfig::none(),
             classpath: Vec::new(),
             compilation_target: None,
+            status_plugin: None,
         }
+    }
+
+    /// Ask `plugin`'s status transformers about every declaration this compilation publishes.
+    pub fn with_status_plugin(
+        self,
+        plugin: std::sync::Arc<dyn krusty_plugin_api::fir::DeclarationStatusPlugin>,
+    ) -> Self {
+        Self {
+            status_plugin: Some(plugin),
+            ..self
+        }
+    }
+
+    pub(crate) fn status_plugin(
+        &self,
+    ) -> Option<&dyn krusty_plugin_api::fir::DeclarationStatusPlugin> {
+        self.status_plugin.as_deref()
     }
 
     /// Record the compilation these extensions run in, so a plugin can select its target
@@ -398,6 +424,17 @@ impl NativePlugins {
             && self
                 .host(module_name)
                 .passes_transformed_entry_defaults(entry)
+    }
+
+    /// The functions whose overloads the enabled plugins of module `module_name` choose among.
+    pub fn runtime_overload_requirements(
+        &self,
+        module_name: &str,
+    ) -> Vec<crate::plugins::runtime_declarations::RuntimeOverloads> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        self.host(module_name).runtime_overload_requirements()
     }
 
     /// The runtime functions the enabled plugins of module `module_name` may call.
@@ -465,10 +502,10 @@ fn build_compose(
 fn build_serialization(
     act: &Activation,
     _options: &[PluginOption],
-    _target: Option<CompilationTarget>,
+    target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
     let abi = SerializationAbi::from_classpath(act.classpath).unwrap_or_default();
-    Box::new(SerializationPlugin::new(abi, act.module_name.to_string()))
+    Box::new(SerializationPlugin::new(abi, act.module_name.to_string()).for_target(target))
 }
 
 /// Build the native all-open plugin from the compilation's options for it.
@@ -524,6 +561,15 @@ fn build_parcelize(
     _target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
     Box::new(ParcelizePlugin::from_options(options))
+}
+
+/// Build the native Power-Assert plugin from the compilation's options for it.
+fn build_powerassert(
+    _act: &Activation,
+    options: &[PluginOption],
+    _target: Option<CompilationTarget>,
+) -> Box<dyn IrPlugin> {
+    Box::new(PowerAssertPlugin::from_options(options))
 }
 
 /// Build the native assignment plugin from the compilation's options for it.
@@ -614,6 +660,13 @@ impl PluginRegistry {
             )],
         });
         r.register(RegisteredExtension {
+            plugin_id: POWER_ASSERT_PLUGIN_ID,
+            registrar: "org.jetbrains.kotlin.powerassert.PowerAssertCompilerPluginRegistrar",
+            kind: ExtensionKind::PartialNativeWithoutHost(build_powerassert),
+            option_keys: Some(&["function"]),
+            unimplemented_options: &[],
+        });
+        r.register(RegisteredExtension {
             plugin_id: KSP_PLUGIN_ID,
             registrar: "com.google.devtools.ksp.KotlinSymbolProcessingComponentRegistrar",
             kind: ExtensionKind::CodegenHost,
@@ -671,6 +724,7 @@ impl PluginRegistry {
                         options: Vec::new(),
                     }),
                     ExtensionKind::PartialNative(_)
+                    | ExtensionKind::PartialNativeWithoutHost(_)
                     | ExtensionKind::CodegenHost
                     | ExtensionKind::ScriptsOnly
                     | ExtensionKind::ConfiguredOnly => None,
@@ -692,6 +746,7 @@ impl PluginRegistry {
             config: act.config.clone(),
             classpath: act.classpath.to_vec(),
             compilation_target: None,
+            status_plugin: None,
         };
         let order_constraints = match plugin_order::parse_constraints(&act.config.order_constraints)
         {
@@ -738,7 +793,16 @@ impl PluginRegistry {
                 }
             };
 
-        for ext in &self.extensions {
+        // The extensions that answer this compilation; a host answers for the others.
+        let answering = self
+            .extensions
+            .iter()
+            .filter(|ext| {
+                !(act.module_ir_host
+                    && matches!(ext.kind, ExtensionKind::PartialNativeWithoutHost(_)))
+            })
+            .collect::<Vec<_>>();
+        for ext in answering.iter().copied() {
             let jar = jars
                 .iter()
                 .find(|(_, registrars)| {
@@ -774,8 +838,12 @@ impl PluginRegistry {
                         option: option.clone(),
                     }),
             );
-            if let (ExtensionKind::Native(_) | ExtensionKind::PartialNative(_), Some(jar)) =
-                (&ext.kind, jar.as_deref())
+            if let (
+                ExtensionKind::Native(_)
+                | ExtensionKind::PartialNative(_)
+                | ExtensionKind::PartialNativeWithoutHost(_),
+                Some(jar),
+            ) = (&ext.kind, jar.as_deref())
             {
                 if let Some(release) = declared_release(jar)
                     .filter(|release| !reproduces_plugin_release(release, act.reproduced_releases))
@@ -805,7 +873,8 @@ impl PluginRegistry {
                         jar,
                     });
                 }
-                ExtensionKind::PartialNative(build) => {
+                ExtensionKind::PartialNative(build)
+                | ExtensionKind::PartialNativeWithoutHost(build) => {
                     native.enabled.push(EnabledNative {
                         plugin_id: ext.plugin_id,
                         build,
@@ -843,8 +912,7 @@ impl PluginRegistry {
                 registrars
                     .iter()
                     .filter(|registrar| {
-                        !self
-                            .extensions
+                        !answering
                             .iter()
                             .any(|ext| ext.registrar == registrar.as_str())
                     })
@@ -891,7 +959,7 @@ impl PluginRegistry {
         if !act.module_ir_host || hosted_jars.is_empty() {
             let mut flagged_ids: Vec<&str> = Vec::new();
             for opt in &act.config.options {
-                let known = self.extensions.iter().any(|e| e.plugin_id == opt.id);
+                let known = answering.iter().any(|e| e.plugin_id == opt.id);
                 if !known && !flagged_ids.contains(&opt.id.as_str()) {
                     flagged_ids.push(&opt.id);
                     diagnostics.push(PluginDiagnostic::Unsupported {
@@ -904,7 +972,7 @@ impl PluginRegistry {
                 .config
                 .options
                 .iter()
-                .filter(|opt| !self.extensions.iter().any(|e| e.plugin_id == opt.id))
+                .filter(|opt| !answering.iter().any(|e| e.plugin_id == opt.id))
                 .map(|opt| format!("plugin:{}:{}={}", opt.id, opt.key, opt.value))
                 .collect();
         }
@@ -1659,6 +1727,35 @@ mod tests {
             }]
         );
         assert!(resolved.has_errors());
+    }
+
+    /// Power-Assert's rewrite covers less than its plugin, so the plugin's own jar runs wherever
+    /// a host can run it, and the rewrite takes it only where none can.
+    #[test]
+    fn a_host_takes_the_power_assert_jar_and_the_rewrite_takes_it_without_one() {
+        let registrar = registrar_of(POWER_ASSERT_PLUGIN_ID);
+        let jar = plugin_jar("power-assert.jar", &[registrar]);
+        let option = "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require";
+        let c = cfg(&[&format!("-Xplugin={jar}"), "-P", option]);
+
+        let hosted = PluginRegistry::with_builtins().resolve(&Activation {
+            module_ir_host: true,
+            ..activation(&c, &[])
+        });
+        assert_eq!(
+            hosted.hosted_jars,
+            vec![HostedJar {
+                jar: jar.clone(),
+                registrars: vec![registrar.to_string()],
+            }]
+        );
+        assert_eq!(hosted.hosted_options, vec![option.to_string()]);
+        assert_eq!(hosted.native.plugin_ids(), Vec::<&str>::new());
+
+        let rewritten = PluginRegistry::with_builtins().resolve(&activation(&c, &[]));
+        assert_eq!(rewritten.hosted_jars, Vec::new());
+        assert_eq!(rewritten.hosted_options, Vec::<String>::new());
+        assert_eq!(rewritten.native.plugin_ids(), vec![POWER_ASSERT_PLUGIN_ID]);
     }
 
     /// kotlinc finds a plugin through the registrar its jar declares, whatever the file is called; so

@@ -13,7 +13,9 @@ use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::plugins::registry::NativePlugins;
 use crate::script_definitions::ScriptDefinition;
 
+mod census;
 mod declaration_outline;
+mod diagnostic_recovery;
 mod explicit_api;
 mod external_modifier_targets;
 mod header_validation;
@@ -25,14 +27,19 @@ pub(crate) use local_class_names::{
     settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ResolvedNamingFacts,
     SettledGeneratedClassNames,
 };
+mod context_parameter_modifiers;
 mod local_function_names;
 mod modifier_containing_declarations;
+mod modifier_pairs;
+mod modifier_targets;
 mod no_expect_for_actual;
+pub(crate) mod pass_two;
 mod plugin_declarations;
 mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
 mod type_alias_annotation_defaults;
+mod underscore_type_usage;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
@@ -55,6 +62,8 @@ pub use crate::source::{SourceInput, SourceKind};
 pub use crate::spelling::{
     DeclaredSpellings as FrontendDeclaredSpellings, Spelled as FrontendSpelled,
 };
+pub use census::{check_frontend_only, FrontendCensus, FrontendFailure, FrontendStage};
+pub(crate) use diagnostic_recovery::recover_pass_two_diagnostics;
 
 /// Analysis result for a jointly compiled source set.
 ///
@@ -915,7 +924,7 @@ pub fn parse_source(src: &str, features: &LangFeatures, diags: &mut DiagSink) ->
 
 fn parse_source_kind(
     source: &SourceInput<'_>,
-    script_definition: &ScriptDefinition,
+    script_definition: Option<&ScriptDefinition>,
     features: &LangFeatures,
     diags: &mut DiagSink,
 ) -> (File, Vec<literal_spacing::SpacingError>) {
@@ -931,7 +940,7 @@ fn parse_source_kind(
             source.text,
             &tokens,
             source.file_stem,
-            script_definition,
+            script_definition.expect("a script source has its script definition"),
             features,
             diags,
         ),
@@ -1297,31 +1306,34 @@ where
     for (index, source) in sources.iter().enumerate() {
         diags.set_file(index as u32);
         let features = project_features.for_source(source.text);
-        let script_definition = source
-            .script_definition
-            .cloned()
-            .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
-            .on_classpath(|template| {
-                platform
-                    .platform
-                    .as_ref()
-                    .is_ok_and(|platform| platform.classifier(template).is_some())
-            });
+        // Only a script has a definition, and resolving it asks the classpath for its template.
+        let script_definition = (source.kind == SourceKind::KotlinScript).then(|| {
+            source
+                .script_definition
+                .cloned()
+                .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
+                .on_classpath(|template| {
+                    platform
+                        .platform
+                        .as_ref()
+                        .is_ok_and(|platform| platform.classifier(template).is_some())
+                })
+        });
         reparse_sources.sources.push(ReparseSource {
             kind: source.kind,
             is_common: source.is_common,
             fragment: source.fragment,
             text: source.text.into(),
             file_stem: source.file_stem.map(Into::into),
-            script_definition: (source.kind == SourceKind::KotlinScript)
-                .then(|| script_definition.clone()),
+            script_definition: script_definition.clone(),
             #[cfg(test)]
             parse_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
-        let (mut file, spacing) = parse_source_kind(source, &script_definition, &features, diags);
+        let (mut file, spacing) =
+            parse_source_kind(source, script_definition.as_ref(), &features, diags);
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
@@ -1337,7 +1349,9 @@ where
         if source.kind == SourceKind::Kotlin {
             header_validation::validate(&file, diags);
             reserved_declaration_names::check(&file, diags);
-            modifier_containing_declarations::check(&file, diags);
+            underscore_type_usage::check(&file, diags);
+            modifier_containing_declarations::check(&file, &features, diags);
+            context_parameter_modifiers::check(&file, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
             // it emitted an artifact that could not link: a call to an unmatched `expect fun` was
@@ -1545,6 +1559,7 @@ where
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        let incompatible_classifier_pairs = actualization.incompatible_classifiers.clone();
         aliased_annotation_defaults =
             type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
@@ -1576,6 +1591,52 @@ where
             &files,
             &pass1_headers,
             session.reference(),
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_incompatible_classifiers(
+            &incompatible_classifier_pairs,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_mismatched_callables(
+            &mismatches.incompatible_actuals,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_weak_incompatibilities(
+            &mismatches.weak_incompatibilities,
+            &files,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_ir_unactualized_members(
+            &mismatches.unactualized_members,
+            &files,
+            &pass1_headers,
+            session,
             target,
             &no_expect_for_actual::ModuleNames {
                 sources,
@@ -1686,6 +1747,10 @@ where
     symbols
         .source_fragments
         .publish_expect_sources(actual_expect_sources, aliased_expects);
+    // The reference compiler stops at syntax errors, and the declarations of a file that did not
+    // parse have no inventory to be paired by, so nothing is said about what they implement.
+    let actualization_unanswerable =
+        expect_bodies_rejected || syntax_errors.iter().any(|&error| error);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {
@@ -1696,7 +1761,7 @@ where
                 session,
                 sources,
                 target,
-                silent: expect_bodies_rejected,
+                silent: actualization_unanswerable,
             },
             &mut parse_errors,
             diags,
@@ -1796,7 +1861,7 @@ where
         // published one: an inferred return (`actual fun f() = 1`) is `<not determined>` before
         // this point. The declarations themselves were selected while every file's syntax was
         // still live.
-        if !expect_bodies_rejected {
+        if !actualization_unanswerable {
             let counterparts = no_expect_for_actual::Counterparts {
                 incompatible_members: &mismatches.incompatible_members,
                 rejected: &mismatches.incompatible_actuals,
@@ -1804,6 +1869,7 @@ where
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
+                weak_incompatibilities: &mismatches.weak_incompatibilities,
                 expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(
@@ -1916,6 +1982,21 @@ where
             "Pass 1 signature finalization failed for declarations {:?}",
             streamed_index.failures,
         );
+        // Each failed declaration is named when no source error explains the failure, so a
+        // refusal that recorded no finding is still located.
+        for declaration in &streamed_index.failures {
+            if let Some((source, range, kind)) = pass1_headers.declaration_location(*declaration) {
+                diags.record_unexplained_failure(
+                    source.raw(),
+                    range,
+                    format!(
+                        "the signature of this {} could not be determined and no finding \
+                         explains it",
+                        kind.description()
+                    ),
+                );
+            }
+        }
         // Keep only successfully finalized declarations for diagnostic recovery. Failed
         // signatures are absent—not represented by `Pending` or `Error`—and the complete lazy
         // graph/header syntax is consumed here before the second source pass begins.

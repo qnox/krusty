@@ -355,59 +355,6 @@ fn unpartitionable_delegate_owner_and_opaque_signatures_keep_storage() {
 }
 
 #[test]
-fn an_interface_delegate_keeps_its_operand_and_moves_only_its_storage_coordinate() {
-    let mut ir = captured_class();
-    let interface = Ty::obj("p/Interface");
-    ir.classes[0].interfaces.push("p/Interface");
-    ir.classes[0].supertypes.push(interface);
-    ir.classes[0]
-        .fields
-        .push(IrField::new("delegate".into(), interface).with_is_final(true));
-    let mut argument = ir.classes[0].ctor_args[0].clone();
-    argument.ty = interface;
-    argument.is_field = false;
-    argument.field_index = None;
-    argument.capture = None;
-    argument.capture_identity = None;
-    argument.provenance = IrCtorParameterProvenance::InterfaceDelegate {
-        interface,
-        field: 1,
-    };
-    ir.classes[0].ctor_args.push(argument);
-    ir.classes[0].constructor_prefix_count = 2;
-    ir.class_capture_order.remove(&0);
-    ir.checked_interface_delegation_fields
-        .insert((DeclarationId::from_raw(1), 0), 1);
-    let receiver = ir.add_expr(IrExpr::GetValue(0));
-    let operand = ir.add_expr(IrExpr::GetValue(2));
-    let store = ir.add_expr(IrExpr::SetField {
-        receiver,
-        class: 0,
-        index: 1,
-        value: operand,
-    });
-    ir.classes[0].init_body = Some(store);
-    retire_fixture(&mut ir);
-    assert_eq!(ir.classes[0].constructor_prefix_count, 2);
-    assert_eq!(ir.classes[0].ctor_args.len(), 2);
-    assert_eq!(
-        ir.classes[0].ctor_args[1].provenance,
-        IrCtorParameterProvenance::InterfaceDelegate {
-            interface,
-            field: 0
-        }
-    );
-    assert_eq!(ir.classes[0].ctor_args[1].field_index, None);
-    assert_eq!(
-        ir.checked_interface_delegation_fields[&(DeclarationId::from_raw(1), 0)],
-        0
-    );
-    assert!(
-        matches!(ir.expr(store), IrExpr::SetField { index: 0, value, .. } if *value == operand)
-    );
-}
-
-#[test]
 fn legacy_implicit_field_mapping_keeps_the_entire_owner_layout() {
     let mut ir = captured_class();
     let mut implicit = ir.classes[0].ctor_args[0].clone();
@@ -1064,4 +1011,88 @@ fn contextual_property_reference_delegate_retires_capture_storage() {
     assert_eq!(local_cls.constructor_prefix_count, 1);
     assert!(!local_cls.ctor_args[0].is_field);
     assert_eq!(local_cls.ctor_args[0].field_index, None);
+}
+
+#[test]
+fn constructor_only_local_delegate_captures_omit_fields_and_member_uses_keep_them() {
+    let source = "\
+        class Delegate(var value: String) {\n\
+            operator fun getValue(thisRef: Any?, prop: Any?) = value\n\
+            operator fun setValue(thisRef: Any?, prop: Any?, v: String) { value = v }\n\
+        }\n\
+        fun test() {\n\
+            var x by Delegate(\"O\")\n\
+            class ReadInit { val v = x }\n\
+            class WriteInit { init { x = \"A\" } }\n\
+            class LambdaRead { val fn = { x } }\n\
+            class LambdaWrite { val fn = { x = \"B\" } }\n\
+            class ReadBoth { val v = x; fun m() = x }\n\
+            data class DataInit(val y: Int) { val v = x }\n\
+            class ObjInInit { val v = object { val inner = x }.inner }\n\
+            class ObjInMethod { fun m() = object { val inner = x }.inner }\n\
+            ReadInit(); WriteInit(); LambdaRead(); LambdaWrite()\n\
+            ReadBoth(); DataInit(0); ObjInInit(); ObjInMethod()\n\
+        }\n";
+    let ir = completed_source(source);
+    let local_named = |name: &str| -> &crate::ir::IrClass {
+        ir.classes
+            .iter()
+            .enumerate()
+            .find(|(id, _)| {
+                ir.local_class_name_provenance
+                    .get(&(*id as ClassId))
+                    .and_then(|p| p.segments.last())
+                    .map(String::as_str)
+                    == Some(name)
+            })
+            .map(|(_, c)| c)
+            .unwrap_or_else(|| panic!("missing local class {name}"))
+    };
+
+    for name in [
+        "ReadInit",
+        "WriteInit",
+        "LambdaRead",
+        "LambdaWrite",
+        "ObjInInit",
+    ] {
+        let cls = local_named(name);
+        assert!(
+            !cls.fields.iter().any(|f| f.name.ends_with("$delegate")),
+            "{name} unexpectedly kept delegate field: {:?}",
+            cls.fields.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+        assert_eq!(cls.constructor_prefix_count, 1, "{name}");
+        assert!(!cls.ctor_args[0].is_field, "{name}");
+        assert_eq!(cls.ctor_args[0].field_index, None, "{name}");
+    }
+
+    let anon_objs: Vec<_> = ir
+        .classes
+        .iter()
+        .filter(|c| c.is_anonymous_object)
+        .collect();
+    assert_eq!(anon_objs.len(), 2);
+    for obj in anon_objs {
+        assert!(
+            !obj.fields.iter().any(|f| f.name.ends_with("$delegate")),
+            "inner anonymous object {} unexpectedly kept delegate field: {:?}",
+            obj.fq_name(),
+            obj.fields.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+        assert_eq!(obj.constructor_prefix_count, 1);
+        assert!(!obj.ctor_args[0].is_field);
+        assert_eq!(obj.ctor_args[0].field_index, None);
+    }
+
+    for name in ["ReadBoth", "DataInit", "ObjInMethod"] {
+        let cls = local_named(name);
+        assert!(
+            cls.fields.iter().any(|f| f.name.ends_with("$delegate")),
+            "{name} must keep delegate field: {:?}",
+            cls.fields.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+        assert!(cls.ctor_args[0].is_field, "{name}");
+        assert!(cls.ctor_args[0].field_index.is_some(), "{name}");
+    }
 }

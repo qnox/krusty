@@ -11,6 +11,7 @@ fn declaration() -> BackendCallableFact {
         name: "<init>".into(),
         physical_name: None,
         reflection_name: None,
+        multifile_facade: None,
         physical_owner: owner,
         visibility: krusty::types::Visibility::Public,
         declaration_owner: Some(SemanticCallableOwner::Classifier(owner)),
@@ -58,10 +59,13 @@ fn declaration() -> BackendCallableFact {
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
         synthetic_parameters: Default::default(),
+        companion_extension: false,
+        klib_compiled_function_parameters: None,
         target_scheme: None,
         annotations: Box::new([]),
         signature_polymorphic: false,
         contract: None,
+        collection_barrier: None,
     }
 }
 
@@ -216,4 +220,26 @@ fn finally_input_requires_the_completion_proof_for_its_actual_use() {
     assert_eq!(finally_input(&ir, &declared, diverging, true), Ok(true));
     assert_eq!(finally_input(&ir, &declared, producer, false), Ok(false));
     assert_eq!(finally_input(&ir, &declared, producer, true), Ok(false));
+}
+
+#[test]
+fn a_loop_without_an_exit_proves_a_finally_input_diverges() {
+    let mut ir = IrFile::default();
+    let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: Vec::new(),
+        value: None,
+    });
+    let endless = ir.add_expr(IrExpr::While {
+        cond,
+        body,
+        update: None,
+        post_test: false,
+        label: None,
+        inline_return_frame: false,
+    });
+    let declared = HashMap::default();
+    for discarded in [false, true] {
+        assert_eq!(finally_input(&ir, &declared, endless, discarded), Ok(true));
+    }
 }

@@ -102,7 +102,9 @@ fn a_dependency_super_call_uses_its_frozen_nonvirtual_target() {
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
         synthetic_parameters: Default::default(),
+        klib_compiled_function_parameters: None,
         target_scheme: None,
+        companion_extension: false,
     };
     let mut facts = CheckedBackendCallables::default();
     facts

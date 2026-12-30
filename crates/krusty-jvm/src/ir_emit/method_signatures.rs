@@ -83,6 +83,7 @@ pub(super) fn method_signature_parts(
     // with `or_else` would incorrectly treat an encoding error as permission to try a less complete
     // shape. `JvmSignatureFormatter` records a precise emit error for the latter case.
     let vararg = ir.vararg_parameter_position(fid);
+    let formatter = &formatter.for_function(fid);
     if let (Some(generic), Some((_, declared_ret))) =
         (ir.signatures.get(&fid), ir.suspend_declared_sigs.get(&fid))
     {
@@ -100,14 +101,10 @@ pub(super) fn method_signature_parts(
         let mut generic = value_class_signatures::physical_generic_signature(ir, fid, &wrapped);
         // A shared mutable capture is passed as its cell, as in the non-generic signature
         // (`signature_function_params`).
-        for ordinal in 0..generic.params.len() {
-            let key = (
-                fid,
-                u32::try_from(ordinal).expect("too many JVM function parameters"),
-            );
-            if let Some(element) = ir.shared_capture_parameters.get(&key) {
-                generic.to_mut().params[ordinal] = crate::shared_captures::holder_ty(element);
-            }
+        if let std::borrow::Cow::Owned(params) =
+            declaration_types::shared_capture_cells(ir, fid, &generic.params)
+        {
+            generic.to_mut().params = params;
         }
         return formatter.method_signature_parts(&generic, f, vararg);
     }
@@ -116,6 +113,7 @@ pub(super) fn method_signature_parts(
         ir.suspend_declared_sigs.get(&fid),
     ) {
         let params = wrapped_type_variable_parameters(ir, fid, params);
+        let params = declaration_types::shared_capture_cells(ir, fid, &params);
         return suspend_method_sig(formatter, &params, ret, vararg);
     }
     if let Some((params, ret)) = value_class_signatures::physical_member_signature(ir, fid) {
@@ -133,7 +131,8 @@ pub(super) fn method_signature_parts(
             .get(&fid)
             .map(|(_, _, value_class_ret)| value_class_ret)
             .unwrap_or(declared_ret);
-        return suspend_method_sig(formatter, params, ret, vararg);
+        let params = declaration_types::shared_capture_cells(ir, fid, params);
+        return suspend_method_sig(formatter, &params, ret, vararg);
     }
     if let Some((params, ret)) = value_class_signatures::declared_value_class_signature(ir, fid) {
         return formatter.method_positions_parts(&params, &ret, vararg);

@@ -1,5 +1,6 @@
-//! The `ci-and-conformance` job in `.github/workflows/ci.yml`: the single non-matrix check a branch
-//! ruleset can require in place of individual jobs, green only when every merge gate is green.
+//! The jobs of `.github/workflows/ci.yml`: the `ci-and-conformance` job, the single non-matrix check
+//! a branch ruleset can require in place of individual jobs, green only when every merge gate is
+//! green, and the build settings other jobs depend on.
 
 use std::fs;
 use std::io::Write;
@@ -9,7 +10,7 @@ use std::process::{Command, Stdio};
 const AGGREGATE: &str = "ci-and-conformance";
 
 fn workflow() -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci workflow")
 }
 
@@ -171,4 +172,17 @@ fn only_the_jvm_conformance_row_installs_the_older_jdks() {
     for release in ["8.0.", "11.0.", "17.0.", "21.0."] {
         assert!(!other.contains(release), "the other rows skip {release}");
     }
+}
+
+#[test]
+fn the_binaries_the_lanes_sample_keep_frame_pointers() {
+    let workflow = workflow();
+    let build = job(&workflow, "build-tool-bins");
+    assert_eq!(
+        build
+            .matches("\n    env:\n      RUSTFLAGS: -C force-frame-pointers=yes\n")
+            .count(),
+        1,
+        "scripts/ci-perf.sh unwinds by frame pointer"
+    );
 }

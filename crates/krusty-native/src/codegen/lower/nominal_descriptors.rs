@@ -38,6 +38,21 @@ fn descriptor_symbol(identity: &KlibClassIdentity) -> String {
 }
 
 impl FileLowering<'_> {
+    /// The descriptor a class's library superclass puts on its chain: the runtime's own when the
+    /// runtime makes objects of it, else the one derived from its declaration, else `Any`'s.
+    pub(super) fn library_superclass_descriptor(
+        &mut self,
+        parent: TypeName,
+    ) -> Result<DataId, Unsupported> {
+        if let Some(symbol) = super::classifier_shapes::runtime_provided_descriptor(parent) {
+            return self.import_data(symbol);
+        }
+        match self.nominal_descriptor(Ty::obj_name(parent))? {
+            Some(descriptor) => Ok(descriptor),
+            None => self.import_data("kt_type_any"),
+        }
+    }
+
     /// Called only after the source, published and built-in descriptor paths have been checked.
     pub(super) fn nominal_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         let Some(name) = ty.obj_internal() else {
@@ -57,6 +72,15 @@ impl FileLowering<'_> {
             || super::classifier_shapes::has_runtime_representation(self.classifiers, name)
         {
             return Ok(None);
+        }
+        // A carried pointed class no unit lays out wears the address-box descriptor built for it,
+        // so a check against it names that one, not a second descriptor for the same classifier.
+        if krusty::backend::address_carriers::native_pointed_carrier(self.classifiers, name)
+            .is_some()
+        {
+            return self
+                .address_box_descriptor(name)
+                .map(|boxed| Some(boxed.descriptor));
         }
         let interface = fact.kind == TypeKind::Interface;
         let Some(identity) = fact.klib_identity.as_ref() else {

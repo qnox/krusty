@@ -652,22 +652,24 @@ fn emit_bridge(
     // keeps only the runtime-visible ones: the binary-retained annotations, the plugin's own
     // among them, stay on the function.
     let target_annotations = entry.is_none().then(|| {
-        b.target_function.and_then(|function| {
-            let annotations = ir.function_annotations.get(&function)?;
-            Some(if ir.plugin_extended_signatures.contains(&function) {
-                std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
-                    annotations
-                        .iter()
-                        .filter(|annotation| {
-                            annotation.retention == krusty::types::AnnotationRetention::Runtime
-                        })
-                        .cloned()
-                        .collect(),
-                ))
-            } else {
-                std::borrow::Cow::Borrowed(annotations)
+        b.target_function
+            .or(b.forwarded_member)
+            .and_then(|function| {
+                let annotations = ir.function_annotations.get(&function)?;
+                Some(if ir.plugin_extended_signatures.contains(&function) {
+                    std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
+                        annotations
+                            .iter()
+                            .filter(|annotation| {
+                                annotation.retention == krusty::types::AnnotationRetention::Runtime
+                            })
+                            .cloned()
+                            .collect(),
+                    ))
+                } else {
+                    std::borrow::Cow::Borrowed(annotations)
+                })
             })
-        })
     });
     let target_annotations = target_annotations.flatten();
     if let Some(annotations) = target_annotations.as_deref() {
@@ -1286,7 +1288,7 @@ fn emit_inherited_collection_bridge(
                     continue;
                 }
                 code.aload(slot);
-                if check.nullable {
+                if check.nullable && check.jumps_past_type_test {
                     // kotlinc's null shortcut: a null argument passes before the type test.
                     let tested = code.new_label();
                     code.dup();
@@ -1294,8 +1296,23 @@ fn emit_inherited_collection_bridge(
                     code.pop();
                     code.goto(pass);
                     code.bind(tested);
+                    code.instance_of(cw.class_ref(&check.class_name));
+                } else if check.nullable {
+                    // kotlinc's `null || is T` test: a null argument yields `true` where the type
+                    // test would, and both reach the one branch on that value.
+                    let tested = code.new_label();
+                    let joined = code.new_label();
+                    code.dup();
+                    code.ifnonnull(tested);
+                    code.pop();
+                    code.push_int(1, cw);
+                    code.goto(joined);
+                    code.bind(tested);
+                    code.instance_of(cw.class_ref(&check.class_name));
+                    code.bind(joined);
+                } else {
+                    code.instance_of(cw.class_ref(&check.class_name));
                 }
-                code.instance_of(cw.class_ref(&check.class_name));
                 code.ifne(pass);
                 emit_inherited_failure(
                     &mut code,
@@ -1374,6 +1391,10 @@ fn emit_inherited_collection_bridge(
             ..
         } => 0x1041,
     };
+    // The local table is visited after the body and before the frames' classes.
+    if let Some(locals) = inherited_bridge_locals(class, &params, &bridge.parameter_names) {
+        cw.reserve_local_table_names(&locals);
+    }
     finish_inherited(
         env.run,
         cw,
@@ -1398,8 +1419,9 @@ fn emit_inherited_collection_bridge(
 }
 
 /// Emit a `checkcast` from one reference bridge value to a distinct, non-`Object` reference
-/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns
-/// (leaving array-to-array conversions uncast).
+/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns. An
+/// array already is an `Object[]`, so only that conversion is left uncast; an array of another
+/// class (`HolderSlot[]` over `AbstractSlot[]`) is cast.
 pub(super) fn emit_reference_bridge_cast(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
@@ -1408,9 +1430,12 @@ pub(super) fn emit_reference_bridge_cast(
 ) {
     if target.is_reference()
         && source.is_reference()
-        && (!target.is_array() || !source.is_array())
         && !krusty::jvm::names::same_type_descriptor(source, target)
-        && krusty::jvm::names::instanceof_internal_name(target) != "java/lang/Object"
+        && match krusty::jvm::names::instanceof_internal_name(target).as_str() {
+            "java/lang/Object" => false,
+            "[Ljava/lang/Object;" => !source.is_array(),
+            _ => true,
+        }
     {
         let class_name = krusty::jvm::names::instanceof_internal_name(target);
         let class_ref = cw.class_ref(&class_name);
@@ -1460,14 +1485,27 @@ fn attach_inherited_bridge_debug(
     parameters: &[Ty],
     parameter_names: &[String],
 ) {
-    if class.decl_line == 0 {
+    let Some(locals) = inherited_bridge_locals(class, parameters, parameter_names) else {
         return;
-    }
+    };
     let line = if class.decl_start_line == 0 {
         class.decl_line
     } else {
         class.decl_start_line
     };
+    cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
+}
+
+/// The `LocalVariableTable` rows of an inherited collection bridge: its receiver and every
+/// physical parameter. A class with no declaration behind it has none.
+fn inherited_bridge_locals(
+    class: &krusty::ir::IrClass,
+    parameters: &[Ty],
+    parameter_names: &[String],
+) -> Option<Vec<(String, String, u16)>> {
+    if class.decl_line == 0 {
+        return None;
+    }
     assert_eq!(
         parameters.len(),
         parameter_names.len(),
@@ -1483,7 +1521,7 @@ fn attach_inherited_bridge_debug(
         ));
         slot += slot_words(*parameter);
     }
-    cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
+    Some(locals)
 }
 
 struct InheritedBridgeMethod<'a> {

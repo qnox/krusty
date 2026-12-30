@@ -1,0 +1,49 @@
+# Every workflow step that can save to the repository's GitHub Actions cache, checked by
+# scripts/check-cache-writers.sh. Format: workflow | job | action | step name ('-' when unnamed).
+# After the '#': the size of one saved entry (compressed) and the refs that may save it.
+# The repository cache holds 10 GB; one generation of everything the conformance lanes restore is
+# about 3 GB, so a writer that saves more than a few hundred MB per run, or saves on a schedule
+# without restoring what it saved, needs a reason here.
+
+# rust-cache: restores everywhere; the master-only ones pass save-if. Large (GBs per entry).
+ci.yml | build-release | Swatinem/rust-cache | -                   # release/schedule on master only (job if:)
+ci.yml | build-tool-bins | Swatinem/rust-cache | -                  # save-if master
+ci.yml | ci | Swatinem/rust-cache | -                               # save-if master
+ci.yml | lint | Swatinem/rust-cache | -                             # save-if master
+ci.yml | plugin-host | Swatinem/rust-cache | -                      # save-if master
+coverage.yml | coverage | Swatinem/rust-cache | -                   # save-if master
+macos-compile-bench.yml | bench | Swatinem/rust-cache | -          # manual and nightly bench
+oss-corpus.yml | build | Swatinem/rust-cache | -                    # nightly on master, manual elsewhere
+
+# Toolchains and inputs, saved by master when their key misses.
+ci.yml | ci | actions/cache/save | save Kotlin Toolchain distribution       # master
+ci.yml | ci | actions/cache/save | save Kotlin Toolchain oracle output      # master
+ci.yml | ci | actions/cache/save | save box corpus                         # master, ~32 MB
+ci.yml | ci | actions/cache/save | save cross-architecture packages         # master, ~25 MB
+ci.yml | ci | actions/cache/save | save kotlinc ${{ steps.max-version.outputs.version }}  # master, ~86 MB
+ci.yml | ci | actions/cache/save | save serialization and KSP corpora       # master
+ci.yml | ci | actions/cache/save | save the Maven artifacts entry           # when it grew, ~38 MB
+ci.yml | e2e | actions/cache/save | save the Maven artifacts entry          # when it grew, ~38 MB
+ci.yml | e2e | actions/cache/save | save recorded kotlinc bytes             # master, ~16 MB
+ci.yml | gradle | actions/cache/save | save the Android integration SDK      # master, ~200 MB
+ci.yml | plugin-host | actions/cache/save | save plugin host runtime         # master, ~306 MB
+ci.yml | plugin-host | actions/cache | -                                    # plugin-host e2e entry, ~60 MB
+ci.yml | flamegraphs | actions/cache | restore inferno                      # ~2 MB
+ci.yml | lint | actions/cache | restore pinned IntelliJ sources              # <1 MB
+coverage.yml | coverage | actions/cache | -                                  # coverage's Gradle workspace
+
+# Per-version conformance entries: one generation each, master only, older generations dropped by
+# scripts/drop-superseded-caches.sh.
+ci.yml | conformance | actions/cache/save | save KLIB box reference bytes                  # master, 70-90 MB each
+ci.yml | conformance | actions/cache/save | save Wasm target KLIB dependencies (${{ matrix.version }})  # master, ~121 MB each
+ci.yml | conformance | actions/cache/save | save box corpus (${{ matrix.version }})        # master, ~32 MB
+ci.yml | conformance | actions/cache/save | save kotlinc ${{ matrix.version }}             # master, ~86 MB
+ci.yml | conformance | actions/cache/save | save kotlinc box references (${{ matrix.version }})  # master, 11-164 MB
+ci.yml | conformance | actions/cache/save | save plugin host adapters (${{ matrix.version }})    # master, ~1 MB
+ci.yml | conformance | actions/cache/save | save plugin jars (${{ matrix.version }})      # master, ~121 MB
+ci.yml | conformance | actions/cache/save | save recorded kotlinc bytes (${{ matrix.version }})  # master, ~16 MB
+ci.yml | conformance | actions/cache/save | save recorded kotlinc-native bytes            # master
+ci.yml | conformance | actions/cache/save | save serialization and KSP conformance inputs (${{ matrix.version }})  # master, ~138 MB
+
+# The queue's delta merge replaces master's generation of one of the entries above.
+kotlinc-cache.yml | merge | actions/cache/save | save ${{ matrix.entry.prefix }}      # master scope, same sizes as above

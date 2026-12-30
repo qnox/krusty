@@ -196,6 +196,7 @@ impl ExistingLibrary {
                 supertype_templates: Vec::new(),
                 constructors: Vec::new(),
                 hidden_member_properties: Default::default(),
+                hidden_constructors: Vec::new(),
                 hidden_deprecated_callables: Default::default(),
                 declared_callables: declared_callables.into(),
                 declared_callable_order: Vec::new(),
@@ -1071,7 +1072,7 @@ fn unavailable_context_of_the_only_mapped_candidate_is_reported() {
         [
             "Conflicting overloads:\ncontext(scope: Scope) fun choose(other: Int): String",
             "Conflicting overloads:\ncontext(scope: Scope) fun choose(value: Int): Int",
-            "no context argument for 'scope: Scope' found.",
+            "No context argument for 'scope: Scope' found.",
         ]
     );
 }
@@ -1984,7 +1985,7 @@ fn frontend_keeps_nullability_distinct_overloads_after_actualization() {
         |_, _| {},
         &mut diagnostics,
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
 
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -2125,7 +2126,7 @@ fn preinferred_local_enum_keeps_its_semantic_owner() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "modifier 'enum' is not applicable to 'local class'.",
+            "Modifier 'enum' is not applicable to 'local class'.",
             "Unresolved reference 'Missing'.",
             "Unresolved reference 'Choice'.",
         ]

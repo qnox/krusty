@@ -117,8 +117,9 @@ impl Emitter<'_> {
                 nullable,
             } => {
                 let carrier = super::ir_ty_to_jvm(&carrier);
-                if let Some(internal) = carrier.obj_internal() {
-                    let class = self.cw.class_ref(&internal.render());
+                if carrier.obj_internal().is_some() || carrier.is_array() {
+                    let class = krusty::jvm::names::instanceof_internal_name(carrier);
+                    let class = self.cw.class_ref(&class);
                     code.checkcast(class);
                 }
                 let owner = classifier.render();
@@ -181,11 +182,19 @@ impl Emitter<'_> {
         // `inline` functions) and debug-range boundaries retain it.
         // An inlined expansion that ended on its own closing `nop` keeps the `Unit` it produced
         // under that line; the return takes its line at the physical return after it.
-        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop();
+        // A method with its own state machine has no discarded `Unit` to leave the pair: the
+        // transformer took it, so the expansion ends on the `nop` alone.
+        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop()
+            || (self.transformer_owns_method()
+                && self.owes_closing_nop(code)
+                && value.is_some_and(|value| matches!(self.ir.expr(value), IrExpr::UnitInstance)));
         let fallthrough_line = self.ir.fallthrough_return_line(returned);
         let deferred_line = fallthrough_line
             .or_else(|| value.and_then(|value| self.ir.source_line(value)))
             .filter(|_| after_frame_nop);
+        // The closing line's `nop` follows its mark ahead of the value, which then carries the
+        // return's own line at the physical return.
+        self.pay_closing_nop(code);
         // The coroutine transformer removes the closing line kotlinc writes ahead of a join that
         // only a branch reaches, when the code falling into that mark ended on a suspension
         // point that never returns.
@@ -241,7 +250,10 @@ impl Emitter<'_> {
             code.mark_line(line);
         }
         let transfer = self.emit_finalizers_before_return(code);
-        if !completes_without_result {
+        // The cleanup an inlined call carries ends under that call's line: the return states no
+        // line of its own after it.
+        let through_inlined_cleanup = self.returns_through_inlined_cleanup();
+        if !completes_without_result && !through_inlined_cleanup {
             self.mark_return(returned, code);
         }
         if transfer.survives {
@@ -249,6 +261,21 @@ impl Emitter<'_> {
         }
         transfer.finish(code);
         self.reopen_finally_segments(code);
+        // kotlinc still states the return's line once the cleanup is behind it, in the code that
+        // follows the return; the dead-code pass leaves that line where reachable code resumes.
+        if !completes_without_result && through_inlined_cleanup {
+            let kept = code.set_kept_dead_lines(true);
+            self.mark_return(returned, code);
+            code.set_kept_dead_lines(kept);
+            code.keep_dead_lines_after_cleanup();
+        }
+    }
+
+    /// Whether a `finally` an inlined call brought along is active here.
+    fn returns_through_inlined_cleanup(&self) -> bool {
+        self.return_finalizers
+            .iter()
+            .any(|finalizer| self.inlined_finalizer_lines.contains_key(finalizer))
     }
 
     /// Run every active `finally` ahead of a return of the function's value, which is on the stack;
@@ -285,9 +312,26 @@ impl Emitter<'_> {
         // handler frame recorded while a finalizer is emitted must type it: the lease does that.
         let temp = self.frame.enter_temp(TempRole::ReturnValue, ret);
         let slot = temp.slot();
+        // A `finally` an inlined call brought along runs under that call's line, and kotlinc
+        // marks that line at the instruction spilling the value ahead of it.
+        let inlined_cleanup_line = self
+            .return_finalizers
+            .last()
+            .and_then(|finalizer| self.inlined_finalizer_lines.get(finalizer))
+            .copied();
+        let spill_start = code.bytes.len();
+        if let Some(line) = inlined_cleanup_line {
+            code.mark_line(line);
+        }
         store(ret, slot, code);
         let parked = self.lease_frame_temporary(temp, ret);
-        let transfer = self.emit_transfer_finalizers(floor, code);
+        let mut transfer = self.emit_transfer_finalizers(floor, code);
+        if inlined_cleanup_line.is_some() {
+            // The spill belongs to the inlined call, outside the lambda's locals.
+            for (_, start) in &mut transfer.cuts {
+                *start = spill_start;
+            }
+        }
         if transfer.survives {
             load(ret, slot, code);
         }

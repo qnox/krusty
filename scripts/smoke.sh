@@ -10,17 +10,37 @@
 # master or of a parent pull request bring code their own runs already checked, so they select
 # nothing here.
 #
+# What would fail a run late is checked first (scripts/smoke-preflight.sh): a shallow clone is
+# completed, and a missing tool or JDK stops the run before any build. The reference toolchain and
+# the JDKs the tests use are provisioned before the build, and a failed download stops the run.
+#
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
 #      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
 #      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
-#      the pinned IntelliJ patch, the site's reading of the quirk table, and, when the change
+#      the pinned IntelliJ patch, the site's build and tests, and, when the change
 #      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
-#      processes over the whole workspace exhaust a 16 GB machine);
-#   4. the lib tests of krusty and of the backend crates;
+#      processes over the whole workspace exhaust a 16 GB machine). Inside a cargo run, a compile
+#      starts only when its measured peak fits beside the ones running, within the memory the
+#      machine had free when that run started (scripts/rustc-memory-admission.sh), so a sandbox
+#      whose memory several builds share is not OOM-killed. Each of these cargo runs (the test
+#      binaries, the CLI, clippy) also holds a
+#      machine-wide advisory lock (scripts/build-lock.sh, `flock` on ${XDG_RUNTIME_DIR:-/tmp}/
+#      krusty-build.lock, dropped by the kernel when its holder dies), so the builds of concurrent smoke
+#      runs take turns and print `smoke: waiting for another build ...` instead of being OOM-killed
+#      together. The lock is held around a build only, never across a run, so conformance lanes are not
+#      queued behind another run's build; a warm build waits as long as the build in front of it
+#      (minutes, if that one is cold), and KRUSTY_SMOKE_NO_BUILD_LOCK=1 skips the wait;
+#   4. the downloads the lib tests need and do not provision themselves (scripts/smoke-provision.sh:
+#      the plugin corpus jars and KLIB runtimes, the coroutines runtime, the target stdlib KLIBs;
+#      cached ones are skipped), then the lib tests of krusty and of the backend crates. A failed
+#      download is reported as `smoke: environment: could not download <artifact> (<reason>)` and
+#      does not stop the run: the lib tests that do not need it still run, a test that does fails
+#      with its own message, and the run ends with a line saying the failure followed an
+#      environment problem;
 #   5. the e2e modules (`tests/*_e2e.rs`) this change touches, and those that name a plugin whose
 #      source (`src/plugins/<name>/`) it touches, then the build-tools packaging
 #      (`scripts/package-build-tools.sh`: compile, test, jar twice) for every supported Kotlin
@@ -46,6 +66,9 @@
 # 7200), KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
 # KRUSTY_SMOKE_BYTE_IDENTITY=0 (sample the newest version's JVM lane too, skipping the whole-corpus
 # byte-identity run; its deadline is KRUSTY_SMOKE_BYTE_IDENTITY_TIMEOUT_SECONDS, default 3600),
+# KRUSTY_SMOKE_PROVISION=0 (skip the download step), KRUSTY_SMOKE_PROVISION_TIMEOUT_SECONDS (deadline of
+# each of its two sources, default 3600),
+# KRUSTY_SMOKE_NO_BUILD_LOCK=1 (skip the machine-wide build lock, below),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
 set -euo pipefail
 
@@ -54,6 +77,12 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 cd "$repo_root"
 source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
+source scripts/smoke-preflight.sh
+source scripts/build-lock.sh
+source scripts/rustc-memory-budget.sh
+
+# A shallow clone fails history checks deep into a run, so it is completed before anything else.
+require_full_history
 
 base="${1:-origin/master}"
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || {
@@ -91,7 +120,7 @@ select_lanes() {
       crates/krusty-native/* | tests/box_expected_failures/native* | tests/klib_uncovered_implementations/native/*) native=1 ;;
       crates/krusty-wasm/* | tests/box_expected_failures/wasm*) wasm=1 ;;
       src/klib_lowering/* | src/klib/*) native=1 wasm=1 ;;
-      *.md | docs/* | scripts/smoke.sh | scripts/test-smoke-selection.sh | .github/*) ;;
+      *.md | docs/* | scripts/smoke.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
       src/* | crates/* | tests/* | scripts/* | build.rs | Cargo.toml | Cargo.lock | .cargo/* | justfile)
         jvm=1 native=1 wasm=1 ;;
     esac
@@ -151,6 +180,15 @@ if [ -n "${KRUSTY_SMOKE_PRINT_JVM_SCOPE:-}" ]; then
   exit 0
 fi
 
+# The budget alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_RUSTC_MEMORY:-}" = 1 ]; then
+  budget_rustc_memory
+  printf '%s\n' "$KRUSTY_RUSTC_MEMORY_MIB"
+  exit 0
+fi
+
+require_smoke_tools "$lanes"
+
 step "attribution and outcome lists ($fork..HEAD)"
 bash scripts/check-attribution.sh "$fork..HEAD"
 bash scripts/check-outcome-lists.sh "$fork" HEAD
@@ -197,10 +235,11 @@ step "lint checks on the merge with origin/master (parallel)"
 lint_job "rustfmt" just fmt-check
 lint_job "legacy baseline" just legacy-baseline-check
 lint_job "workflow pins" scripts/check-workflow-pins.sh
-lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh
+lint_job "cache writers" scripts/check-cache-writers.sh
+lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh origin/master
 lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
-# The site's compatibility page reads the quirk table; CI rejects an entry the page cannot read.
-lint_job "the site reads the quirk table" scripts/check-quirk-table.sh
+# The site is built from files outside site/; CI rejects a change the page cannot follow.
+lint_job "the site builds and its tests pass" scripts/check-site.sh
 # The scripts' own tests, which `just lint` depends on. A merge that changes none of them runs the
 # very scripts and recipes master's own run already checked.
 if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then
@@ -224,12 +263,17 @@ finish_lint() {
   [ "$failed_lint" = 0 ] || { echo "smoke: lint checks failed" >&2; exit 1; }
 }
 
+# Exported here as well as inside the locked builds below, which run in subshells: whatever builds
+# later (an e2e test, the packaging script) then shares the same target and the same admission.
+budget_rustc_memory
 # The lanes and the target lib tests read the exact reference toolchain of the version under test.
 v="${KRUSTY_LANGUAGE_VERSION:-$(just max-version)}"
 export KRUSTY_LANGUAGE_VERSION="$v"
-export KRUSTY_KOTLINC="${KRUSTY_KOTLINC:-$(just kotlinc "$v")}"
-export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
-export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+require_provisioned KRUSTY_KOTLINC just kotlinc "$v"
+require_provisioned KRUSTY_KOTLIN_BOX_DIR just box-corpus "$v"
+require_provisioned KRUSTY_KOTLIN_NATIVE just kotlin-native "$v"
+provision_smoke_jdks
+just platform-libraries "$v" >/dev/null
 export KRUSTY_DEPS_CACHE="${KRUSTY_DEPS_CACHE:-$PWD/target/cache/krusty-deps}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}"
 # A local checkout has no published recorded-byte archive, so the reference compiler compiles a
@@ -251,10 +295,14 @@ for package in "${libs[@]}"; do build+=(-p "$package"); done
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
 artifacts="$(mktemp)"
-cargo test --no-run --profile gate "${build[@]}" --message-format=json \
-  | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
-  | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
-      | [.target.name, (.target.kind | join(",")), .executable] | @tsv' >"$artifacts"
+build_test_binaries() {
+  budget_rustc_memory
+  cargo test --no-run --profile gate "${build[@]}" --message-format=json \
+    | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
+    | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
+        | [.target.name, (.target.kind | join(",")), .executable] | @tsv' >"$artifacts"
+}
+with_build_lock build_test_binaries
 binary() { # <target name> <target kind>
   awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { path = $3 } END { print path }' "$artifacts"
 }
@@ -267,10 +315,14 @@ binary() { # <target name> <target kind>
 # first among them, so a lone CLI build compiled the compiler a second time. Here every unit is
 # already fresh and only the CLI's own crates compile and link. A run that builds no test target
 # (no lane, no e2e module) has no feature set to share, and the build is then its own.
+build_cli_binary() {
+  budget_rustc_memory
+  cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
+}
 build_cli() {
   [ -z "${KRUSTY_BIN:-}" ] || return 0
   step "building the CLI (beside the test binaries' units)"
-  cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
+  with_build_lock build_cli_binary
   export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
 }
 
@@ -281,14 +333,28 @@ finish_lint
 # OOM kill on a 16 GB machine even with one job each. So it runs here, once the build is done and
 # its rustc is gone, not beside it.
 step "clippy baseline on the merge with origin/master (after the build, never beside it)"
-(cd "$merge_dir" && just clippy-baseline-check)
+clippy_baseline_check() {
+  budget_rustc_memory
+  (cd "$merge_dir" && just clippy-baseline-check)
+}
+with_build_lock clippy_baseline_check
+
+# A download that fails does not stop the run: the lib tests that do not need it still run and a
+# real failure still shows. The summary line below tells an environment problem from a test failure.
+step "downloads the lib tests need"
+provision_failed=0
+scripts/smoke-provision.sh "$(binary krusty lib)" "$v" || provision_failed=1
 
 step "lib tests"
 for package in "${libs[@]}"; do
   lib_bin="$(binary "${package//-/_}" lib)"
   [ -x "$lib_bin" ] || { echo "smoke: no lib test binary for $package" >&2; exit 1; }
-  run_with_deadline "$KRUSTY_TEST_TIMEOUT_SECONDS" "$lib_bin" -q
+  if ! run_with_deadline "$KRUSTY_TEST_TIMEOUT_SECONDS" "$lib_bin" -q; then
+    [ "$provision_failed" = 0 ] || echo "smoke: environment: the lib tests failed after a failed download (see the environment lines above); a failure naming that artifact is the environment, not the change" >&2
+    exit 1
+  fi
 done
+[ "$provision_failed" = 0 ] || echo "smoke: environment: a download failed (see above) but no lib test needed it" >&2
 
 if [ "${#e2e_modules[@]}" -gt 0 ]; then
   step "changed e2e modules: ${e2e_modules[*]}"
@@ -351,11 +417,11 @@ esac
 cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
 # Every job is itself multi-threaded and several share one machine, so half the cores run at once
 # and the deadlines are CI's, not the plain gate's two minutes.
-# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, so the
-# parallel jobs are also bounded by what the host (or its container limit) holds, and never below
+# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, budgeted at
+# the 5632 MiB CI reserves for one (two jobs together peaked at 9.4 GiB), so the parallel jobs are also bounded by what the host (or its container limit) holds, and never below
 # one: a small host runs the jobs one after another, not into the kernel's OOM kill.
 cpu_jobs=$(( cores / 2 > 2 ? cores / 2 : 2 ))
-memory_jobs="$(bash scripts/memory-workers.sh 6144 2048)"
+memory_jobs="$(bash scripts/memory-workers.sh 5632 2048)"
 jobs_max="${KRUSTY_SMOKE_JOBS:-$(( memory_jobs < cpu_jobs ? memory_jobs : cpu_jobs ))}"
 # Each test process budgets its persistent server JVMs as if it owned the host (the host's memory
 # less the larger of 3.5 GiB and two fifths of it), so parallel jobs share that budget between them.
@@ -371,14 +437,6 @@ export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_
 # regression first runs the target's reference compiler as its oracle (5 to 8 seconds a case), and
 # the 2,384 wasm cases took over an hour on a 4-CPU host, so that run has a deadline of its own.
 regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
-
-# The JDKs the CLI corpus names (8, 11, 17, 21) and the box runner's 25, downloaded into
-# target/cache/jdks when no installed home provides them (scripts/provision-jdks.sh).
-# The helper's status is checked before any export, so a failed download leaves nothing half set.
-jdk_homes="$(scripts/provision-jdks.sh 8 11 17 21 25)" || exit 1
-while IFS='=' read -r name home; do
-  export "$name=$home"
-done <<<"$jdk_homes"
 
 export KRUSTY_BOX_CASE_TIMEOUT_MS="${KRUSTY_BOX_CASE_TIMEOUT_MS:-8000}"
 export KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE=1
@@ -487,7 +545,7 @@ run_versions() {
     kotlinc_of[$v]="$kc"
     box_of[$v]="$bc"
     case " $lanes " in
-      *" native "*) kn="$(just kotlin-native "$v")" || exit 1; native_of[$v]="$kn" ;;
+      *" native "*) kn="$(just kotlin-native "$v")" || exit 1; native_of[$v]="$kn"; just platform-libraries "$v" >/dev/null || exit 1 ;;
     esac
   done
   for v in "$@"; do

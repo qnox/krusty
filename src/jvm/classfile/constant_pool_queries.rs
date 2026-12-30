@@ -81,6 +81,35 @@ impl ConstPool {
         self.utf8_at(*descriptor_idx)
     }
 
+    /// The `BootstrapMethods` entry an `invokedynamic` call site constant names.
+    pub(super) fn invoke_dynamic_bootstrap(&self, idx: u16) -> Option<u16> {
+        match self.entry_at(idx)? {
+            Const::InvokeDynamic(bootstrap, _) => Some(*bootstrap),
+            _ => None,
+        }
+    }
+
+    /// Name every call site constant's bootstrap entry through `renumber`, keeping the pool's
+    /// lookup of existing entries in step.
+    pub(super) fn renumber_bootstrap_entries(&mut self, renumber: &[u16]) {
+        for slot in 1..=self.slot_entries.len() {
+            let Some(&entry) = self.slot_entries.get(slot - 1) else {
+                continue;
+            };
+            let Some(Const::InvokeDynamic(bootstrap, name_and_type)) =
+                self.entries.get_mut(entry as usize)
+            else {
+                continue;
+            };
+            let old = Const::InvokeDynamic(*bootstrap, *name_and_type);
+            *bootstrap = renumber[usize::from(*bootstrap)];
+            let new = Const::InvokeDynamic(*bootstrap, *name_and_type);
+            if self.dedup.remove(&old).is_some() {
+                self.dedup.insert(new, slot as u16);
+            }
+        }
+    }
+
     /// The descriptor of an `invokedynamic` call site.
     pub(super) fn invokedynamic_descriptor(&self, idx: u16) -> Option<&str> {
         let Const::InvokeDynamic(_, name_and_type) = self.entry_at(idx)? else {
@@ -249,7 +278,30 @@ impl ClassWriter {
         builder: &super::CodeBuilder,
     ) -> Option<MethodNode> {
         let pool = PoolLookup::new(&self.cp, &self.bootstrap_methods);
-        let mut node = MethodNode::read_code(access, name, desc, code, &pool).ok()?;
+        // A line dead code put in effect, which reachable code resumed under, is written at offset
+        // 0 in the place kotlinc's dead-code pass removed its label: it is no row of the code's
+        // first instruction, so the node keeps it as a dead line.
+        let same_code = code.code == builder.bytes;
+        let (lines, dead_lines) = if same_code
+            && code.dead_lines.is_empty()
+            && !builder.has_copied_line_starts(code.lines)
+        {
+            crate::jvm::method_node::split_dead_lines(code.lines, |index| {
+                builder.revived_dead_line_pc(index)
+            })
+        } else {
+            (code.lines.to_vec(), Vec::new())
+        };
+        let split = CodeAttribute {
+            lines: &lines,
+            dead_lines: if dead_lines.is_empty() {
+                code.dead_lines
+            } else {
+                &dead_lines
+            },
+            ..*code
+        };
+        let mut node = MethodNode::read_code(access, name, desc, &split, &pool).ok()?;
         if code.code == builder.bytes && builder.has_copied_line_starts(code.lines) {
             builder.restore_copied_line_starts(&mut node, true)?;
         }
@@ -406,9 +458,9 @@ mod tests {
         let mut lookup = PoolLookup::new(&writer.cp, &writer.bootstrap_methods);
         let bootstrap = Handle {
             kind: 6,
-            owner: "B".to_string(),
-            name: "bootstrap".to_string(),
-            desc: "()V".to_string(),
+            owner: "B".to_string().into(),
+            name: "bootstrap".to_string().into(),
+            desc: "()V".to_string().into(),
             interface: false,
         };
         assert_eq!(lookup.invoke_dynamic("run", "()V", &bootstrap, &[]), 0);

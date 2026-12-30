@@ -5,7 +5,6 @@ use crate::libraries::GenericSig;
 use crate::types::Ty;
 
 use super::super::SymbolTable;
-use crate::diag::DiagnosticIdentity;
 
 /// A written bound: its type parameter, syntax, reference and the parameter's declared span.
 pub(super) type DeclaredBound = (String, crate::fir::HeaderTypeId, TypeRef, crate::diag::Span);
@@ -65,7 +64,7 @@ pub(super) fn enclosing(
     index: &crate::fir::ResolvedModuleIndex,
     declaration: crate::fir::DeclarationId,
 ) -> crate::types::TyParamBindings {
-    let mut visible = crate::fx_hash::HashMap::default();
+    let mut visible = crate::types::TyParamBindings::default();
     let mut scope = declaration;
     while let Some(header) = index.declaration_header(scope) {
         let Some(current) = header.owner else {
@@ -139,14 +138,19 @@ pub(super) fn symbolic(
             types,
             identities,
             is_classifier,
-            &mut |span, message| {
-                let identity = DiagnosticIdentity::CyclicUpperBound { reference: span };
+            super::super::cyclic_upper_bounds::forbids_array_upper_bounds(
+                semantics.table.compilation_target,
+            ),
+            &mut |kind, span, message| {
                 semantics.record_unconditional_diagnostic_at(
                     declaration,
                     source,
                     span,
-                    identity,
-                    message,
+                    kind.identity(span),
+                    crate::diag::Finding {
+                        name: kind.array_name(),
+                        message,
+                    },
                 );
             },
         )
@@ -700,7 +704,7 @@ mod tests {
             assert_eq!(signature.result.get(), Ty::Unit);
         }
 
-        let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         assert!(census.failures.is_empty(), "{:?}", census.failures);
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     }

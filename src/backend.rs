@@ -22,6 +22,7 @@ mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
 pub mod kotlinc_crashes;
+pub mod number_reads;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -31,6 +32,7 @@ pub mod enums;
 pub(crate) mod function_value_conversions;
 pub mod instance_links;
 pub mod interface_identity;
+pub mod ktype_objects;
 pub mod local_properties;
 mod module_facts;
 pub mod module_links;
@@ -47,6 +49,7 @@ pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
 
 pub use crate::fir::{BuiltinImplementation, BuiltinOverrideDeclaration};
+pub use crate::libraries::FloatingPointText;
 pub use constructor_selection::selected_constructor;
 pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, DependencyExportCall};
 #[cfg(any(test, feature = "test-support"))]
@@ -77,11 +80,11 @@ pub use crate::ir::MainEntryParameters;
 pub use entry::ProgramEntry;
 pub use entry::{Entry, BOX_RESULT_FRAME};
 
-pub use module_facts::{
+pub use crate::classifier_facts::{
     AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
-    BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor, EnumEntriesAccessor,
-    UndeterminedType,
+    CStructValueLayout, EnumEntriesAccessor, UndeterminedType,
 };
+pub use module_facts::{BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor};
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
     SourcePropertyReceivers,
@@ -136,9 +139,39 @@ pub struct CheckedIrFile<'a> {
     /// Where each checked node came from. A backend that declines a construct reports it at the
     /// source span of the node it declined, which common IR identifies by origin.
     pub origins: &'a crate::fir::OriginStore,
+    /// The compiler plugins have realized what they declared at the handoff and rewritten this
+    /// file's bodies. A file is realized once, by whichever consumer needs the realized IR first.
+    pub(crate) plugins_realized: bool,
+    /// Set once safe-call equalities have taken their guarded form.
+    pub(crate) safe_call_equalities_folded: bool,
 }
 
 impl<'a> CheckedIrFile<'a> {
+    /// Realize the compiler plugins' declarations in this file, once, for a target that
+    /// serializes or lowers IR as the plugins left it. A KLIB target names no JVM type descriptor
+    /// for them.
+    pub(crate) fn realize_plugins(&mut self) {
+        if std::mem::replace(&mut self.plugins_realized, true) {
+            return;
+        }
+        crate::plugins::complete_enabled_for_klib(
+            &mut self.ir,
+            self.native_plugins,
+            self.module_name,
+            &self.classifiers,
+        );
+    }
+
+    /// Fold each equality with a safe-call operand into the call's null guard, so a null receiver
+    /// short-circuits the other operand. This runs after compiler plugins, which see the comparison
+    /// as written, and before anything normalizes the order operands are evaluated in. Both the
+    /// common preparation and the emission handoff ask for it; the first one does it.
+    pub(crate) fn fold_safe_call_equalities(&mut self) {
+        if !std::mem::replace(&mut self.safe_call_equalities_folded, true) {
+            self.ir.fold_safe_call_equalities();
+        }
+    }
+
     /// The source file (by index into the module's sources) and span a checked node came from.
     pub fn origin_span(&self, origin: crate::fir::OriginId) -> Option<(u32, crate::diag::Span)> {
         self.origins
@@ -172,6 +205,8 @@ impl<'a> CheckedIrFile<'a> {
             program_module_name: meta.module_name,
             stems: meta.stems,
             origins: meta.origins,
+            plugins_realized: false,
+            safe_call_equalities_folded: false,
         }
     }
 }
@@ -188,13 +223,6 @@ pub struct TestSupportUnit<'a> {
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
 pub type Artifact = (String, Vec<u8>);
 
-/// Exact declarations the selected standard library uses to format floating-point values.
-pub struct FloatingPointText {
-    pub companion: DependencyClassifier,
-    pub float: KlibDependencyCallable,
-    pub double: KlibDependencyCallable,
-}
-
 /// Target-owned policy for common IR lowerings which run before emission closure.
 #[derive(Clone, Copy)]
 pub struct CommonIrPreparation {
@@ -204,6 +232,9 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
+    /// Realize the read of a number out of an erased generic result as a `Number` conversion
+    /// call ([`number_reads::realize`]) instead of leaving it to the target's own box reads.
+    pub number_reads: number_reads::NumberReads,
     /// The target's own rewrite of the calls it realizes itself, run once the common lowerings
     /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
     /// as the companion of `T`. It runs ahead of the emission closure because the dependency
@@ -218,6 +249,8 @@ pub enum CommonIrPreparationError {
     Suspend(coroutines::ContinuationDecline),
     /// A compiler-owned preparation invariant failed after source-shape validation.
     Invariant(String),
+    /// The target cannot lower a construct of the program, named for its capability decline.
+    Decline(String),
 }
 
 /// A target's lowering of checked files. One backend lowers the files of a module from several
@@ -259,9 +292,16 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) {
         match decline {
-            CommonIrPreparationError::Suspend(declined) => diags.error(
+            CommonIrPreparationError::Suspend(declined) => {
+                let mut message = self.capability_decline(declined.construct());
+                if let Some(function) = declined.function() {
+                    message.push_str(&format!(", in the function `{function}`"));
+                }
+                diags.error(crate::diag::Span::new(0, 0), message)
+            }
+            CommonIrPreparationError::Decline(construct) => diags.error(
                 crate::diag::Span::new(0, 0),
-                self.capability_decline(declined.construct()),
+                self.capability_decline(construct),
             ),
             CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
@@ -346,6 +386,16 @@ pub trait Backend: Sync {
         false
     }
 
+    /// Whether the target leaves this member of a classifier it represents to the library: the
+    /// target answers a member of such a classifier at its receiver only where it names the exact
+    /// declaration, so every other member runs its serialized body as a function of its receiver.
+    fn leaves_represented_member_to_library(
+        &self,
+        _declaration: DependencyCallableSignature<'_>,
+    ) -> bool {
+        false
+    }
+
     /// [`represents_dependency_classifier`](Self::represents_dependency_classifier) as a value
     /// common lowering keeps for the file, which is how it decides what the target lays out.
     fn dependency_classifier_representation(
@@ -422,6 +472,18 @@ pub trait Backend: Sync {
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
+
+    /// Plan a dependency support unit's classes (layouts, slots, interface numbers) before the
+    /// support units its bodies select are lowered, so those units read the plan instead of
+    /// waiting for this unit's object. The plan is made once: [`Backend::lower_ir_file`] of the
+    /// same unit consumes it. A backend whose units do not read each other's layouts plans nothing.
+    fn plan_dependency_unit(
+        &self,
+        _file: &mut CheckedIrFile<'_>,
+        _state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) {
+    }
 
     /// The state one source file lowers against on its own, for a backend whose files are
     /// independent: lowering a file reads what the module fixed before its first file and never

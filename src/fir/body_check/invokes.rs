@@ -200,11 +200,25 @@ impl BodyFirChecker<'_> {
                     enclosing_depth,
                     binding,
                 }) => self.delegated_read(expression, enclosing_depth, *binding)?,
-                Some(outer_values::LexicalBinding::Local(binding)) => self.body.add_expr(FirExpr {
-                    origin: origin_id,
-                    ty: binding.ty,
-                    kind: FirExprKind::ValueRead(binding.value),
-                }),
+                Some(outer_values::LexicalBinding::Local(binding)) => {
+                    // The checker selected the nearest binding of this name that holds a function
+                    // value; a nearer one that cannot be called (`val designer = Designer()`
+                    // beside the parameter `designer: Designer.() -> Unit`) does not hide it.
+                    let binding = if binding.ty.get().is_fun() {
+                        binding
+                    } else {
+                        self.lexical_binding_sources(&name)
+                            .find(|(depth, candidate)| {
+                                depth.is_none() && candidate.ty.get().is_fun()
+                            })
+                            .map_or(binding, |(_, candidate)| candidate)
+                    };
+                    self.body.add_expr(FirExpr {
+                        origin: origin_id,
+                        ty: binding.ty,
+                        kind: FirExprKind::ValueRead(binding.value),
+                    })
+                }
                 Some(outer_values::LexicalBinding::OuterValue {
                     enclosing_depth,
                     binding,
@@ -359,61 +373,22 @@ impl BodyFirChecker<'_> {
         })
     }
 
+    /// The type a selected invoke publishes. A function value publishes the result of its own
+    /// function type; an `operator fun invoke` is an ordinary selected call, so it publishes the
+    /// checker's call-site result, which has the receiver's type arguments applied.
     pub(super) fn invoke_result_type(
         &self,
         expression: ExprId,
         kind: &FirExprKind,
     ) -> Result<ResolvedTy, BodyCheckFailure> {
-        let result = match kind {
-            FirExprKind::FunctionInvoke { result, .. } => result.get(),
-            FirExprKind::Call(call) => match &call.target {
-                FirCallTarget::Module(target) => {
-                    let callable = self.index.callable(*target).ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::MissingStableCallTarget,
-                        )
-                    })?;
-                    let signature =
-                        self.index.signature(callable.declaration).ok_or_else(|| {
-                            self.failure(
-                                self.file.expr_span(expression),
-                                BodyCheckFailureKind::MissingStableCallTarget,
-                            )
-                        })?;
-                    let bindings = call
-                        .substitutions
-                        .iter()
-                        .filter_map(|substitution| {
-                            let FirTypeParameterRef::Module(parameter) = substitution.parameter
-                            else {
-                                return None;
-                            };
-                            self.index
-                                .type_parameter_semantic_name(parameter)
-                                .map(|name| (name.to_owned(), substitution.value.get()))
-                        })
-                        .collect::<crate::fx_hash::HashMap<_, _>>();
-                    crate::types::ty_subst_keep_unbound(signature.result.get(), &bindings)
-                }
-                FirCallTarget::External { result, .. }
-                | FirCallTarget::Intrinsic { result, .. }
-                | FirCallTarget::Classifier { result, .. }
-                | FirCallTarget::Super { result, .. } => result.get(),
-            },
-            _ => {
-                return Err(self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::UnsupportedCallShape,
-                ));
-            }
-        };
-        self.resolved_type(
-            self.file
-                .expr_span(expression)
-                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
-            result,
-        )
+        match kind {
+            FirExprKind::FunctionInvoke { result, .. } => Ok(*result),
+            FirExprKind::Call(_) => self.expression_type(expression),
+            _ => Err(self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnsupportedCallShape,
+            )),
+        }
     }
 
     pub(super) fn invoke(

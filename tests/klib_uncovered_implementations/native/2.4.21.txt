@@ -5,8 +5,6 @@ module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[14:Jvm
 module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[14:JvmPackageName,4:name] member=4231860309499509769 mask=1} name=10:<get-name> member=5879344792307730109 mask=1
 module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[20:JvmSuppressWildcards,8:suppress] member=15323165639594827163 mask=1} name=14:<get-suppress> member=6548270838644338413 mask=1
 module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[7:JvmName,4:name] member=4231860309499509769 mask=1} name=10:<get-name> member=5879344792307730109 mask=1
-module=6:stdlib public package=1[6:kotlin] declaration=1[12:countOneBits] member=8679383371692314069 mask=0
-module=6:stdlib public package=1[6:kotlin] declaration=1[12:countOneBits] member=9100127058063304337 mask=0
 module=6:stdlib public package=1[6:kotlin] declaration=2[3:Int,3:dec] member=13285654550061492453 mask=0
 module=6:stdlib public package=1[6:kotlin] declaration=2[3:Int,3:inc] member=12041752761119811655 mask=0
 module=6:stdlib public package=1[6:kotlin] declaration=2[4:Byte,3:dec] member=13285654550061492453 mask=0
@@ -42,7 +40,6 @@ module=6:stdlib public package=2[6:kotlin,10:concurrent] declaration=1[9:getAndS
 module=6:stdlib public package=2[6:kotlin,10:concurrent] declaration=1[9:getAndSet] member=16343775082591179359 mask=0
 module=6:stdlib public package=2[6:kotlin,10:concurrent] declaration=1[9:getAndSet] member=7087368710665989708 mask=0
 module=6:stdlib public package=2[6:kotlin,2:io] declaration=1[12:readlnOrNull] member=7812724542178902408 mask=0
-module=6:stdlib public package=2[6:kotlin,2:io] declaration=1[15:printlnToStdErr] member=7388995851591833220 mask=0
 module=6:stdlib public package=2[6:kotlin,2:io] declaration=1[8:readLine] member=4068756944774542915 mask=0
 module=6:stdlib public package=2[6:kotlin,2:js] declaration=2[10:JsFileName,6:<init>] member=1280618353163213788 mask=1
 module=6:stdlib public package=2[6:kotlin,2:js] declaration=2[11:JsNoRuntime,6:<init>] member=12801060637557984885 mask=1
@@ -72,8 +69,6 @@ module=6:stdlib public package=2[6:kotlin,3:jvm] declaration=2[9:JvmStatic,6:<in
 module=6:stdlib public package=2[6:kotlin,3:jvm] declaration=2[9:Transient,6:<init>] member=12801060637557984885 mask=1
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[11:nextTowards] member=12808147801151157588 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[11:nextTowards] member=8244211504767263672 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[2:ln] member=16639480173298512013 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[2:ln] member=7406827925932421658 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[3:abs] member=10603389079070891864 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[3:abs] member=1567567147741815228 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[3:abs] member=1840881636821437986 mask=0
@@ -116,17 +111,13 @@ module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:hypot] member=
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:hypot] member=4442171946421579874 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:log10] member=14155589311284549705 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:log10] member=7077268533810606095 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:round] member=14480982603584829723 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[5:round] member=8869478556114314105 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[7:IEEErem] member=5124011709508336959 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[7:IEEErem] member=7431005492303784907 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[8:withSign] member=15505329312181616443 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[8:withSign] member=3760283456254916017 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[12:insertString] member=1389012328624175106 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[12:isISOControl] member=17943489282247053696 mask=0
-module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[18:unsafeStringToUtf8] member=17803051194081785767 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[25:unsafeStringFromCharArray] member=6386906829983007785 mask=0
-module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[25:unsafeStringToUtf8OrThrow] member=14467856947435988215 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[9:insertInt] member=3341598123475014914 mask=0
 module=6:stdlib public package=2[6:kotlin,4:time] declaration=1[21:formatToExactDecimals] member=6649157683906723019 mask=0
 module=6:stdlib public package=2[6:kotlin,5:enums] declaration=1[20:enumEntriesIntrinsic] member=7527170682385595389 mask=0
@@ -168,29 +159,6 @@ module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:getObjCC
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:objc_release] member=5817402585512959494 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[13:getRawPointer] member=13358632860653994462 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:objCGetSelector] member=7226938156896272892 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=10702180802402939445 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=12038640903749901503 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=12141382542883448058 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=12839882258802241136 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=12968957504304340813 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=13183792990971308897 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=13567369024405434667 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=14786467691464584588 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=16152687730644567090 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=16579571929788886067 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=16852596983977163057 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=18421718588698691503 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=2552839001594356066 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=4612860620645930935 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=484728568882458727 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=5489322025954859350 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=6321355641635807180 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=6680736241008246628 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=7324182688843271587 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=750400751469042049 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=783828457578089629 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=8301553036875457741 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=9651462313298994652 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[17:getMessengerStret] member=1737283994901462987 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[17:interpretCPointer] member=10274728333636721539 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[21:createObjCSuperStruct] member=690260300691367206 mask=0
@@ -297,8 +265,6 @@ module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[11:
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[11:NSSetAsKSet,8:contains] member=14957674162582652904 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[11:NSSetAsKSet,8:iterator] member=8062689420742628886 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[14:NSArrayAsKList,3:get] member=17040240128607434727 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[14:NativePtrArray,3:get] member=17040240128607434727 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[14:NativePtrArray,3:set] member=7290224226179343645 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[18:NSDictionaryAsKMap,11:containsKey] member=9731690865476434608 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[18:NSDictionaryAsKMap,13:containsValue] member=5884482582806051058 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[18:NSDictionaryAsKMap,3:get] member=17313154185234348010 mask=0

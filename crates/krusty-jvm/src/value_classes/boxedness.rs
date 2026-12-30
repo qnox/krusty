@@ -54,6 +54,17 @@ impl ReprCtx<'_> {
         ) {
             return false;
         }
+        // A coercion to a non-null `x` promises the carrier, whatever its operand's slot erases to.
+        if let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            type_operand,
+            ..
+        } = &exprs[id as usize]
+        {
+            if matches!(target(type_operand, under), Target::UnboxedX(target) if target == x) {
+                return false;
+            }
+        }
         // An erased-top physical slot holds the box only for a generic result. A carrier that is itself
         // `Object` (`value class Box(val item: Any)`) records the same physical type once this pass has
         // unboxed that result, so the recorded unbox of `x` decides. A property declared as `x`
@@ -169,7 +180,6 @@ impl ReprCtx<'_> {
                 // A surviving coercion to a boxed `X?` is one whose operand already was the box (an
                 // unboxed operand was rewritten to `box-impl`), even an erased generic read.
                 match target(type_operand, under) {
-                    Target::UnboxedX(target) if target == x => false,
                     Target::Boxed if is_x(type_operand) => true,
                     _ => self.is_boxed_vc(*arg, x),
                 }

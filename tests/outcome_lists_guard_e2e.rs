@@ -82,7 +82,7 @@ impl Repo {
     }
 
     fn check(&self, base: &str, head: &str) -> Output {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let script = Path::new(krusty::toolchain::checkout_root())
             .join("scripts")
             .join("check-outcome-lists.sh");
         isolated_command("bash")

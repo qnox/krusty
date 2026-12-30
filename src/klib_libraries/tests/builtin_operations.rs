@@ -11,6 +11,39 @@ use crate::symbol_source::SymbolNamespace;
 use crate::types::{type_name, ArrayFactoryKind, SemanticCallRole, Ty};
 
 #[test]
+fn a_struct_a_manifest_forward_declares_is_a_class_and_no_other_struct_is() {
+    use super::super::external_identities::ExternalIdentities;
+    use super::super::inventory::PackageInventory;
+
+    let mut inventory = PackageInventory::from_packages(Vec::new()).expect("empty KLIB inventory");
+    inventory
+        .attach_forward_declarations(["cnames.structs.__dirstream", "objcnames.classes.NSObject"]);
+    let identities = ExternalIdentities::default();
+    let package = SymbolNamespace::Package(type_name("cnames/structs"));
+    let declared = declared_symbols(&inventory, &identities, package, "__dirstream");
+    let class = declared
+        .classifier
+        .expect("the forward-declared struct class");
+    assert_eq!(
+        class.supertypes.iter_ids().collect::<Vec<_>>(),
+        [type_name("kotlinx/cinterop/COpaque")]
+    );
+    assert!(
+        declared_symbols(&inventory, &identities, package, "undeclared")
+            .classifier
+            .is_none()
+    );
+    assert!(declared_symbols(
+        &inventory,
+        &identities,
+        SymbolNamespace::Package(type_name("objcnames/classes")),
+        "NSObject"
+    )
+    .classifier
+    .is_none());
+}
+
+#[test]
 fn language_function_invocations_have_opaque_classifier_owned_identities() {
     use super::super::external_identities::ExternalIdentities;
     use super::super::inventory::PackageInventory;
@@ -111,13 +144,13 @@ fn klib_string_plus_requires_selected_stdlib_authority() {
     for (provider, trusted) in [(&trusted, true), (&untrusted, false)] {
         let class = classifier_record(
             &provider.inventory,
-            &provider.identities,
+            &provider.per.identities,
             type_name("kotlin/String"),
         )
         .unwrap();
         let package = declared_symbols(
             &provider.inventory,
-            &provider.identities,
+            &provider.per.identities,
             SymbolNamespace::Package(type_name("kotlin")),
             "plus",
         );
@@ -177,7 +210,7 @@ fn only_the_selected_native_stdlib_realizes_its_result_check_helpers() {
     for (provider, trusted) in [(&libraries, true), (&untrusted, false)] {
         let symbols = declared_symbols(
             &provider.inventory,
-            &provider.identities,
+            &provider.per.identities,
             SymbolNamespace::Package(package),
             name,
         );
@@ -205,7 +238,7 @@ fn an_int_plus_member_is_the_primitive_addition() {
     };
     let record = classifier_record(
         &libraries.inventory,
-        &libraries.identities,
+        &libraries.per.identities,
         type_name("kotlin/Int"),
     )
     .expect("the stdlib declares kotlin.Int");
@@ -230,7 +263,7 @@ fn an_int_array_of_is_the_primitive_array_factory() {
     };
     let symbols = declared_symbols(
         &libraries.inventory,
-        &libraries.identities,
+        &libraries.per.identities,
         SymbolNamespace::Package(type_name("kotlin")),
         "intArrayOf",
     );
@@ -248,6 +281,28 @@ fn an_int_array_of_is_the_primitive_array_factory() {
     );
 }
 
+/// The Native standard library's `compareValues` is the one declaration whose call may order two
+/// scalars by value.
+#[test]
+fn native_stdlib_compare_values_is_the_scalar_order_declaration() {
+    let Some(libraries) = native_stdlib() else {
+        return;
+    };
+    let symbols = declared_symbols(
+        &libraries.inventory,
+        &libraries.per.identities,
+        SymbolNamespace::Package(type_name("kotlin/comparisons")),
+        "compareValues",
+    );
+    let intrinsics: Vec<_> = symbols
+        .callables
+        .functions()
+        .iter()
+        .map(|function| function.callable.compiler_intrinsic)
+        .collect();
+    assert_eq!(intrinsics, [Some(CompilerIntrinsic::CompareValues)]);
+}
+
 #[test]
 fn a_kcallable_name_property_is_the_callable_reference_name() {
     let Some(libraries) = native_stdlib() else {
@@ -255,7 +310,7 @@ fn a_kcallable_name_property_is_the_callable_reference_name() {
     };
     let record = classifier_record(
         &libraries.inventory,
-        &libraries.identities,
+        &libraries.per.identities,
         type_name("kotlin/reflect/KCallable"),
     )
     .expect("the stdlib declares kotlin.reflect.KCallable");
@@ -305,7 +360,7 @@ fn target_stdlib_list_factories_publish_their_exact_storage_plans() {
         ] {
             let symbols = declared_symbols(
                 &libraries.inventory,
-                &libraries.identities,
+                &libraries.per.identities,
                 SymbolNamespace::Package(type_name("kotlin/collections")),
                 name,
             );
@@ -343,7 +398,7 @@ fn target_klibs_attach_unsigned_bitwise_operations_to_the_exact_members() {
         for (owner, element) in [("kotlin/UInt", Ty::UInt), ("kotlin/ULong", Ty::ULong)] {
             let record = classifier_record(
                 &libraries.inventory,
-                &libraries.identities,
+                &libraries.per.identities,
                 type_name(owner),
             )
             .unwrap_or_else(|| panic!("{target:?} stdlib declares {owner}"));
@@ -390,7 +445,7 @@ fn target_klibs_authenticate_the_exact_floating_range_builders() {
         };
         let functions = declared_symbols(
             &libraries.inventory,
-            &libraries.identities,
+            &libraries.per.identities,
             SymbolNamespace::Package(type_name("kotlin/ranges")),
             "rangeTo",
         );
@@ -426,7 +481,7 @@ fn target_klibs_authenticate_only_the_complete_enum_entries_declaration() {
         };
         let functions = declared_symbols(
             &libraries.inventory,
-            &libraries.identities,
+            &libraries.per.identities,
             SymbolNamespace::Package(type_name("kotlin/enums")),
             "enumEntries",
         );
@@ -481,7 +536,7 @@ fn wasm_klibs_authenticate_the_mixed_closed_range_contains_overloads() {
         };
         let functions = declared_symbols(
             &libraries.inventory,
-            &libraries.identities,
+            &libraries.per.identities,
             SymbolNamespace::Package(type_name("kotlin/ranges")),
             "contains",
         );
@@ -538,7 +593,7 @@ fn only_the_selected_wasm_stdlib_realizes_its_coroutine_start_intrinsics() {
                     .map(|loaded| {
                         super::super::lookup::published_function(
                             &provider.inventory,
-                            &provider.identities,
+                            &provider.per.identities,
                             loaded,
                             crate::libraries::CallablePlacement::Package(package),
                             &crate::libraries::EnclosingBounds::default(),

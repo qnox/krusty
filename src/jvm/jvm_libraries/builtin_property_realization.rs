@@ -22,7 +22,7 @@ impl JvmLibraries {
         &self,
         recv: Ty,
         name: &str,
-        functions: &FunctionSet,
+        functions: &mut FunctionSet,
         mapped_property: Option<&MappedBuiltinMember>,
         function_renames: &[MappedBuiltinMember],
     ) -> Option<PropertyInfo> {
@@ -62,9 +62,23 @@ impl JvmLibraries {
             };
         getter.ret = ty;
         getter.enhanced_result.marks = marks;
+        // The realizing method and the builtin property are one declaration, however the mapping
+        // reached this classifier: the method is not also a source function, or interface
+        // delegation would forward both.
+        let (physical_name, descriptor) =
+            (getter.physical_name().to_owned(), getter.descriptor.clone());
+        let return_value_status = function.flags.return_value_status;
+        let visibility = function.visibility;
+        let overrides = self.overrides_superclass_function(owner, &physical_name, &descriptor);
+        functions.overloads.retain(|candidate| {
+            !candidate.callable.params.is_empty()
+                || candidate.callable.physical_name() != physical_name
+                || candidate.callable.descriptor != descriptor
+                || (overrides && candidate.flags.realizes_kotlin_property)
+        });
         Some(PropertyInfo {
             stores_backing_field: false,
-            return_value_status: function.flags.return_value_status,
+            return_value_status,
             name: name.to_string(),
             kind: PropKind::Member,
             receiver: Some(recv),
@@ -78,7 +92,7 @@ impl JvmLibraries {
             context_parameter_identities: Vec::new(),
             getter,
             setter: None,
-            setter_visibility: function.visibility,
+            setter_visibility: visibility,
             setter_parameter_name: None,
             is_const: false,
             implicit_integer_coercion: false,
@@ -87,7 +101,7 @@ impl JvmLibraries {
             deprecated_hidden: false,
             accessor_availability: Default::default(),
             is_final: false,
-            visibility: function.visibility,
+            visibility,
             owner,
             receiver_rank: 0,
             source_key: None,

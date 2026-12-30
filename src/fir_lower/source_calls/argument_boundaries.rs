@@ -2,6 +2,10 @@ use crate::ir::{ExprId, IrCheckedArgument, IrDeclarationArgumentBoundary, IrExpr
 use crate::types::Ty;
 
 /// Whether source-order operands already follow declaration parameter order.
+///
+/// `preceding_parameter` is the parameter of an extension receiver the call evaluates itself. The
+/// context arguments declared before it come from the enclosing scope and are evaluated ahead of
+/// that receiver, as kotlinc orders a call's operands: they do not count as out of order.
 pub(in super::super) fn follow_parameter_order(
     arguments: &[IrCheckedArgument],
     preceding_parameter: Option<u32>,
@@ -17,6 +21,9 @@ pub(in super::super) fn follow_parameter_order(
             } if !elements.is_empty() => *parameter,
             IrCheckedArgument::Default { .. } | IrCheckedArgument::Vararg { .. } => continue,
         };
+        if preceding_parameter.is_some_and(|extension| parameter < extension) {
+            continue;
+        }
         if previous.is_some_and(|previous| parameter < previous) {
             return false;
         }

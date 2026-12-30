@@ -3,11 +3,11 @@
 
 mod annotation_values;
 pub mod any_member;
-pub use annotation_values::AnnotationValue;
+pub use annotation_values::{AnnotationValue, ExactFloat};
 mod builtin_classes;
-pub use annotation_values::ExactFloat;
 pub use builtin_classes::REPRESENTED_BUILTINS;
 mod classifier_declarations;
+mod declared_bounds;
 mod deprecation;
 mod diagnostic_rendering;
 mod intersection;
@@ -169,7 +169,7 @@ pub fn intern_bools(values: &[bool]) -> &'static [bool] {
 
 /// A function type's signature: parameter types and return type. Interned (`intern_fnsig`) so
 /// `Ty::Fun` stays `Copy`. Lets a `Fun`-typed call recover its real return type (not erased `Object`).
-#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+#[derive(crate::canonical::Canonical, Clone, PartialEq, Eq, Debug, Hash)]
 pub struct FnSig {
     pub params: Vec<Ty>,
     pub ret: Ty,
@@ -185,14 +185,14 @@ pub struct FnSig {
 }
 
 /// One type-use annotation of a function type: where it was written and the annotation classifier.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct FnAnnotation {
     pub site: FnAnnotationSite,
     pub annotation: TypeName,
 }
 
 /// The part of a function type a type-use annotation applies to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum FnAnnotationSite {
     /// The whole function type: `@Ann A.() -> Unit`.
     Type,
@@ -744,6 +744,9 @@ impl Ty {
                     current = bound
                 }
                 TyKind::Captured(_, bounds) => current = bounds.upper,
+                TyKind::Intersection(parts) => {
+                    return parts.iter().copied().all(Ty::upper_bound_admits_null);
+                }
                 _ => return false,
             }
         }
@@ -2118,7 +2121,7 @@ pub fn ty_mentions_undeclared_param<F: TyParamKey>(ty: Ty, names: &[F]) -> bool 
 /// declaration fact that Kotlin metadata records (`Function.flags` bits 16-17, `Property.flags` bits
 /// 17-18) and that an override inherits from the first declaration it overrides; with the return
 /// value checker disabled (every supported kotlinc's default) inheritance is its only source.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum ReturnValueStatus {
     #[default]
     Unspecified,
@@ -2150,7 +2153,7 @@ impl ReturnValueStatus {
 /// `LOCAL` is not represented (locals are never surfaced as declarations). This records what a
 /// declaration IS; whether a given call site may access it (`protected`/`internal`/`private`) is a
 /// separate context-dependent decision made during resolution.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Visibility {
     #[default]
     Public,
@@ -2176,7 +2179,7 @@ impl Visibility {
 /// Kotlin annotation retention after frontend resolution. `Default` is runtime retention without
 /// an explicit `@Retention` declaration; keeping it distinct lets metadata emission omit the Kotlin
 /// meta-annotation while still stamping the JVM runtime policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotationRetention {
     Default,
     Runtime,
@@ -2205,7 +2208,7 @@ impl AnnotationRetention {
 /// One resolved annotation application published as part of a classifier record. This is the
 /// provider-neutral semantic payload consumers may inspect: the annotation and every class-valued
 /// argument are stable semantic types, never descriptors or source spellings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct ResolvedAnnotation {
     pub annotation: TypeName,
     pub arguments: Vec<(String, AnnotationValue)>,
@@ -2216,7 +2219,7 @@ pub struct ResolvedAnnotation {
 }
 
 /// How a checked source application was written, beyond the values it folded to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct WrittenAnnotation {
     /// The annotation class's name as the source wrote it: its last segment, an import alias's
     /// name when the source used one. For rendering only; the application's identity is resolved.
@@ -2239,7 +2242,7 @@ impl ResolvedAnnotation {
 
 /// Provider-normalized meaning of an annotation application. Consumers inspect these facts instead
 /// of recovering semantics from an enum constant's source spelling or physical encoding.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AnnotationSemanticFacts {
     /// `@kotlin.Deprecated(level = DeprecationLevel.HIDDEN)`.
     pub deprecated_hidden: bool,
@@ -2365,7 +2368,7 @@ impl AppliedAnnotation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TypeVariance {
     #[default]
     Invariant,
@@ -2373,14 +2376,14 @@ pub enum TypeVariance {
     Out,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(crate::canonical::Canonical, Clone, Debug, Default)]
 pub struct TypeParameterView<B> {
     pub type_params: Vec<String>,
     pub type_param_bounds: B,
     pub type_param_variances: Vec<TypeVariance>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(crate::canonical::Canonical, Clone, Debug, Default)]
 pub struct TypeParameters<B>(TypeParameterView<B>);
 
 impl<B> std::ops::Deref for TypeParameters<B> {

@@ -7,7 +7,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::{Ty, TyKind};
 
-use super::{common_result_nullability, Checker};
+use super::Checker;
 
 impl Checker<'_> {
     /// Most-specific common classifier intersection for any number of lower constraints. Each
@@ -77,5 +77,16 @@ impl Checker<'_> {
         let mut seen = HashSet::default();
         views.retain(|view| seen.insert(*view));
         views
+    }
+}
+
+/// The nullability a joined type takes from the two types it joins.
+pub(super) fn common_result_nullability(a: Ty, b: Ty, base: Ty) -> Ty {
+    if matches!(a.kind(), TyKind::Nullable(_)) || matches!(b.kind(), TyKind::Nullable(_)) {
+        Ty::nullable(base)
+    } else if a.is_platform_nullable() || b.is_platform_nullable() {
+        Ty::platform_nullable(base.non_null())
+    } else {
+        base
     }
 }

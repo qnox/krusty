@@ -3,6 +3,118 @@
 use super::*;
 use crate::resolve::{AnonymousObjectCapture, AnonymousObjectCaptureSource};
 
+fn classifier_decl_in_unit(
+    file: &crate::ast::File,
+    index: &ResolvedModuleIndex,
+    session: &BodyCheckSession,
+    declaration: DeclarationId,
+) -> Option<crate::ast::DeclId> {
+    session
+        .active_source
+        .as_ref()
+        .and_then(|active| active.class(file, declaration).map(|(decl, _)| decl))
+        .or_else(|| {
+            let range = index.declaration_range(declaration)?;
+            file.decl_arena
+                .iter()
+                .enumerate()
+                .find_map(|(raw, candidate)| {
+                    if matches!(candidate, crate::ast::Decl::Class(class) if class.span == range) {
+                        Some(crate::ast::DeclId(u32::try_from(raw).ok()?))
+                    } else {
+                        None
+                    }
+                })
+        })
+}
+
+fn merge_outer_capture_bindings(
+    values: &mut HashMap<String, ClassCaptureBinding>,
+    capture_values: &mut Vec<(String, ClassCaptureBinding)>,
+    receivers: &mut Vec<ClassCaptureBinding>,
+    outer: &ClassBodyContext,
+    enclosing_depth: u32,
+) {
+    for (name, binding) in &outer.values {
+        values.entry(name.clone()).or_insert(ClassCaptureBinding {
+            enclosing_depth: binding
+                .enclosing_depth
+                .checked_add(enclosing_depth)
+                .expect("too many enclosing local classifiers"),
+            ..*binding
+        });
+    }
+    capture_values.extend(outer.capture_values.iter().map(|(name, binding)| {
+        (
+            name.clone(),
+            ClassCaptureBinding {
+                enclosing_depth: binding
+                    .enclosing_depth
+                    .checked_add(enclosing_depth)
+                    .expect("too many enclosing local classifiers"),
+                ..*binding
+            },
+        )
+    }));
+    receivers.extend(outer.receivers.iter().map(|binding| {
+        ClassCaptureBinding {
+            enclosing_depth: binding
+                .enclosing_depth
+                .checked_add(enclosing_depth)
+                .expect("too many enclosing local classifiers"),
+            semantic_receiver_depth: binding.semantic_receiver_depth.map(|depth| {
+                depth
+                    .checked_add(enclosing_depth)
+                    .expect("too many enclosing receiver coordinates")
+            }),
+            ..*binding
+        }
+    }));
+}
+
+/// Collect already-materialized local-class capture contexts from enclosing classifiers.
+pub(super) fn initial_class_body_context(
+    index: &ResolvedModuleIndex,
+    session: &BodyCheckSession,
+    enclosing_classifier: Option<&crate::fir::ResolvedClassifierHeader>,
+) -> ClassBodyContext {
+    let mut class_context = enclosing_classifier
+        .and_then(|classifier| session.class_bodies.get(&classifier.declaration))
+        .cloned()
+        .unwrap_or_default();
+    let mut enclosing = enclosing_classifier
+        .and_then(|classifier| index.declaration_anchor(classifier.declaration))
+        .and_then(|anchor| anchor.owner);
+    let mut enclosing_depth = 1u32;
+    while let Some(classifier) = enclosing.filter(|owner| index.classifier_header(*owner).is_some())
+    {
+        if let Some(outer) = session.class_bodies.get(&classifier) {
+            merge_outer_capture_bindings(
+                &mut class_context.values,
+                &mut class_context.capture_values,
+                &mut class_context.receivers,
+                outer,
+                enclosing_depth,
+            );
+            for (statement, (depth, callable)) in &outer.callables {
+                class_context.callables.entry(*statement).or_insert((
+                    depth
+                        .checked_add(enclosing_depth)
+                        .expect("too many enclosing local classifier bodies"),
+                    *callable,
+                ));
+            }
+        }
+        enclosing = index
+            .declaration_anchor(classifier)
+            .and_then(|anchor| anchor.owner);
+        enclosing_depth = enclosing_depth
+            .checked_add(1)
+            .expect("too many enclosing local classifiers");
+    }
+    class_context
+}
+
 /// Install the existing hidden constructor-prefix arities from the current checked source.
 pub(super) fn bind_constructor_prefix_shape(
     body: &mut FirBody,
@@ -25,25 +137,7 @@ pub(super) fn bind_constructor_prefix_shape(
         })
         .and(enclosing_classifier)
         .map(|classifier| {
-            let transient = session
-                .active_source
-                .as_ref()
-                .and_then(|active| {
-                    active
-                        .class(file, classifier.declaration)
-                        .map(|(declaration, _)| declaration)
-                })
-                .or_else(|| {
-                    let range = index.declaration_range(classifier.declaration)?;
-                    file.decl_arena.iter().enumerate().find_map(|(raw, declaration)| {
-                        if matches!(declaration, crate::ast::Decl::Class(class) if class.span == range)
-                        {
-                            Some(crate::ast::DeclId(u32::try_from(raw).ok()?))
-                        } else {
-                            None
-                        }
-                    })
-                });
+            let transient = classifier_decl_in_unit(file, index, session, classifier.declaration);
             let captures = transient
                 .and_then(|declaration| {
                     info.local_class_captures_by_class
@@ -92,29 +186,12 @@ pub(super) fn bind_constructor_prefix_shape(
 }
 
 impl BodyFirChecker<'_> {
-    pub(super) fn bind_signature_constructor_capture_prefix(
-        &mut self,
-        active: &ActiveSourceDeclarations,
-        constructor: DeclarationId,
+    fn build_checked_local_capture_context(
+        &self,
+        classifier: &crate::fir::ResolvedClassifierHeader,
+        transient: crate::ast::DeclId,
         span: Span,
-    ) -> Result<(), BodyCheckFailure> {
-        let classifier = self
-            .index
-            .enclosing_classifier(constructor)
-            .ok_or_else(|| {
-                self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
-            })?;
-        if !self
-            .index
-            .owns_local_capture_environment(classifier.declaration)
-        {
-            return Ok(());
-        }
-        let (transient, _) = active
-            .class(self.file, classifier.declaration)
-            .ok_or_else(|| {
-                self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
-            })?;
+    ) -> Result<Option<ClassBodyContext>, BodyCheckFailure> {
         let inventory = if self
             .file
             .anonymous_object_classes
@@ -128,7 +205,7 @@ impl BodyFirChecker<'_> {
         // Absence does not establish an empty layout. Leave the environment unavailable;
         // a captured read still requires its exact selected binding through the ordinary checker.
         let Some(captures) = inventory else {
-            return Ok(());
+            return Ok(None);
         };
         let mut context = ClassBodyContext::default();
         let mut identities = HashMap::<ClassCaptureIdentity, ClassCaptureBinding>::default();
@@ -220,15 +297,122 @@ impl BodyFirChecker<'_> {
                 }
             }
         }
+        Ok(Some(context))
+    }
+
+    fn install_direct_capture_context(&mut self, owner: DeclarationId, context: ClassBodyContext) {
         self.class_values
-            .retain(|_, binding| binding.owner != classifier.declaration);
+            .retain(|_, binding| binding.owner != owner);
         self.class_values.extend(context.values);
         self.class_capture_values
-            .retain(|(_, binding)| binding.owner != classifier.declaration);
+            .retain(|(_, binding)| binding.owner != owner);
         self.class_capture_values.extend(context.capture_values);
         self.class_receivers
-            .retain(|binding| binding.owner != classifier.declaration);
+            .retain(|binding| binding.owner != owner);
         self.class_receivers.extend(context.receivers);
+    }
+
+    /// Populate capture environments from the current checked unit for local/anonymous
+    /// classifiers whose enclosing host constructor/method was not materialized into
+    /// `session.class_bodies` (notably retained Pass-1 inline methods on local classes).
+    pub(super) fn bind_missing_local_capture_environments(
+        &mut self,
+        owner: BodyOwnerId,
+        span: Span,
+    ) -> Result<(), BodyCheckFailure> {
+        let declaration = DeclarationId::from_raw(owner.raw());
+        let enclosing_classifier = self.index.enclosing_classifier(declaration);
+        if let Some(classifier) = enclosing_classifier.filter(|classifier| {
+            self.index
+                .owns_local_capture_environment(classifier.declaration)
+                && !self
+                    .session
+                    .class_bodies
+                    .contains_key(&classifier.declaration)
+        }) {
+            if let Some(transient) =
+                classifier_decl_in_unit(self.file, self.index, self.session, classifier.declaration)
+            {
+                if let Some(context) =
+                    self.build_checked_local_capture_context(classifier, transient, span)?
+                {
+                    self.install_direct_capture_context(classifier.declaration, context);
+                }
+            }
+        }
+        let mut enclosing = enclosing_classifier
+            .and_then(|classifier| self.index.declaration_anchor(classifier.declaration))
+            .and_then(|anchor| anchor.owner);
+        let mut enclosing_depth = 1u32;
+        while let Some(classifier) = enclosing.and_then(|owner| self.index.classifier_header(owner))
+        {
+            if self
+                .index
+                .owns_local_capture_environment(classifier.declaration)
+                && !self
+                    .session
+                    .class_bodies
+                    .contains_key(&classifier.declaration)
+            {
+                if let Some(transient) = classifier_decl_in_unit(
+                    self.file,
+                    self.index,
+                    self.session,
+                    classifier.declaration,
+                ) {
+                    if let Some(outer) =
+                        self.build_checked_local_capture_context(classifier, transient, span)?
+                    {
+                        merge_outer_capture_bindings(
+                            &mut self.class_values,
+                            &mut self.class_capture_values,
+                            &mut self.class_receivers,
+                            &outer,
+                            enclosing_depth,
+                        );
+                    }
+                }
+            }
+            enclosing = self
+                .index
+                .declaration_anchor(classifier.declaration)
+                .and_then(|anchor| anchor.owner);
+            enclosing_depth = enclosing_depth
+                .checked_add(1)
+                .expect("too many enclosing local classifiers");
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind_signature_constructor_capture_prefix(
+        &mut self,
+        active: &ActiveSourceDeclarations,
+        constructor: DeclarationId,
+        span: Span,
+    ) -> Result<(), BodyCheckFailure> {
+        let classifier = self
+            .index
+            .enclosing_classifier(constructor)
+            .ok_or_else(|| {
+                self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
+            })?;
+        if !self
+            .index
+            .owns_local_capture_environment(classifier.declaration)
+        {
+            return Ok(());
+        }
+        let (transient, _) = active
+            .class(self.file, classifier.declaration)
+            .ok_or_else(|| {
+                self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
+            })?;
+        let Some(context) =
+            self.build_checked_local_capture_context(classifier, transient, span)?
+        else {
+            return Ok(());
+        };
+        self.install_direct_capture_context(classifier.declaration, context);
         Ok(())
     }
 

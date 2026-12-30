@@ -64,6 +64,9 @@ enum CheckedApplicationSite {
     /// parameters. A primary constructor's `val`/`var` parameter is one too: its applications
     /// are published here as written, whatever site each lands on.
     Parameter(DeclarationId, u32),
+    /// The applications of a property that the language puts on `site` of it: what was targeted
+    /// there and what defaulted there.
+    PropertySite(DeclarationId, crate::types::PropertyAnnotationSite),
 }
 
 /// Fully checked annotation applications. Values are folded against the selected annotation
@@ -169,18 +172,16 @@ impl ResolvedModuleIndex {
         self.body_local_ownership.root(declaration)
     }
 
-    /// One outward lexical step for a declaration. A hoisted local classifier's published lexical
-    /// root precedes its header/anchor owner so every lexical owner walk shares one rule.
+    /// One outward lexical step for a declaration. Direct header/anchor owners preserve any
+    /// enclosing executable member before falling back to a hoisted local classifier's lexical root.
     pub fn lexical_owner_step(&self, declaration: DeclarationId) -> Option<DeclarationId> {
-        self.local_classifier_lexical_root(declaration)
-            .or_else(|| {
-                self.declaration_header(declaration)
-                    .and_then(|header| header.owner)
-            })
+        self.declaration_header(declaration)
+            .and_then(|header| header.owner)
             .or_else(|| {
                 self.declaration_anchor(declaration)
                     .and_then(|anchor| anchor.owner)
             })
+            .or_else(|| self.local_classifier_lexical_root(declaration))
     }
 
     pub(in crate::fir) fn publish_local_classifier_lexical_roots(
@@ -517,6 +518,15 @@ impl ResolvedModuleIndex {
             .map(Box::as_ref)
     }
 
+    pub fn property_site_applied_annotations(
+        &self,
+        property: DeclarationId,
+        site: crate::types::PropertyAnnotationSite,
+    ) -> &[crate::types::ResolvedAnnotation] {
+        self.checked_annotation_applications
+            .get(CheckedApplicationSite::PropertySite(property, site))
+    }
+
     /// The checked applications on `property`'s `accessor`, whether written on the accessor or
     /// targeted at it from the property declaration (`@get:A`, `@set:A`), in source order with the
     /// targeted ones first.
@@ -598,6 +608,18 @@ impl ResolvedModuleIndex {
     ) {
         self.checked_annotation_applications.publish(
             CheckedApplicationSite::Declaration(declaration),
+            annotations,
+        );
+    }
+
+    pub fn publish_property_site_applied_annotations(
+        &mut self,
+        property: DeclarationId,
+        site: crate::types::PropertyAnnotationSite,
+        annotations: impl IntoIterator<Item = crate::types::ResolvedAnnotation>,
+    ) {
+        self.checked_annotation_applications.publish(
+            CheckedApplicationSite::PropertySite(property, site),
             annotations,
         );
     }

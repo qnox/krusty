@@ -7,7 +7,8 @@ parameters.
 
 The `e2e` target declares one module for every `tests/*_e2e.rs` file, through
 `krusty_test_modules::declare_test_modules!` in `tests/e2e.rs`, so a new test file needs no list
-edit anywhere. A module's own child modules live in `tests/<parent>_e2e/` without the suffix, so
+edit anywhere. The Native box conformance test declares every file of
+`tests/kotlin_box_native_conformance/` the same way (`"kotlin_box_native_conformance/*.rs"`). A module's own child modules live in `tests/<parent>_e2e/` without the suffix, so
 they are not also declared at the root; the macro rejects a suffixed child at compile time. Cargo does not notice a file appearing or disappearing, so
 the generated `declared_test_modules_match_the_tests_directory` test fails until the target is
 rebuilt; touch `tests/e2e.rs` to rebuild it. `cargo fmt` does not follow macro-declared modules,
@@ -52,6 +53,25 @@ existing runner recovery. Native e2e verdict failures retain source, executable 
 CI uploads these directories as `e2e-failures` and `conformance-failures-<version>-<target>`, including
 when the test step fails. These are outputs of the original attempt, not diagnostic reruns.
 
+## Test and lint reports
+
+With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the formats other tools read:
+
+- **JUnit XML** for tests. `run_test_binary` (`scripts/quiet-test-binary.sh`) records libtest's JSON
+  events and `cargo2junit` converts them, one `<phase>.xml` per run, with every test's time and each
+  failure's whole output. A test that was still running when its run timed out or died has failed. A
+  box lane also writes `box-<lane>.xml` (`tests/box_junit.rs`) with one test case per corpus case,
+  named by its corpus key. A failure's `type` is `outcome-changed`, `stale-expectation` (the message
+  names the list to remove the case from) or `invalid-expectation`; a known failure is skipped.
+- **SARIF** for diagnostics. `scripts/sarif-report.sh` hands `clippy-sarif` the errors of a build that
+  did not compile, or the findings `just clippy-baseline-check` rejected. `scripts/run-jvm-build.sh`
+  does the same with `errorformat` for the kotlinc and javac errors of a Gradle or Maven build.
+
+The CI jobs set the variable, add the JUnit reports Gradle writes itself, and upload the directory as
+the artifact `reports-<job id>`, on success and failure alike. A failure outside these (a formatting
+check, a download, a lost runner) has no report: read the job's log. `scripts/install-report-tools.sh`
+pins the converters. Without them the harness runs the same and says which report is missing.
+
 ## Agent Quick Reference
 
 - Use `./run-tests.sh` for the full suite; it provisions kotlinc and the Kotlin codegen/box corpus.
@@ -74,6 +94,13 @@ when the test step fails. These are outputs of the original attempt, not diagnos
   more than it looks: kotlinc is the correctness oracle, so a change validated
   without it has been checked against an expectation rather than against the reference — which is
   exactly the mistake the differential harness exists to prevent.
+- **Test-input KLIBs are built from their sources, not committed.** `scripts/check-binary-files.sh`
+  fails on a tracked binary that `scripts/binary-files.allowlist` does not list. A fixture KLIB comes
+  from `krusty_test_support::fixture_klib`, which runs the kotlinc-js/kotlinc-wasm of the release that
+  originally wrote it. Two older releases are therefore downloaded besides the supported ones: 2.0.0
+  and 2.3.20, each with its Wasm JS standard library, only when a fixture is not already cached.
+  Integration tests record the archive under the shared reference archive; the library's unit tests
+  keep it in `fixture-klibs` under `KRUSTY_DEPS_CACHE` (default `target/cache`).
 - Use focused harness runs, not raw `cargo test`, while iterating. Standalone suites still use `./run-tests.sh --test <name> -- --nocapture`; grouped e2e tests use a test-name filter, e.g. `./run-tests.sh --test e2e lambda_e2e::lambdas_run -- --nocapture`.
 - Use `./run-tests.sh --survey --parse-only --report /tmp/krusty-parse.tsv` for the syntax-only
   conformance gate. It parses every Kotlin block independently, ignores Java fixture blocks, checks
@@ -86,7 +113,12 @@ when the test step fails. These are outputs of the original attempt, not diagnos
 - `gate` is a Cargo *profile* (`--profile gate`), never a target directory. `--target-dir target/gate`
   or `CARGO_TARGET_DIR=target/gate` silently builds the *dev* profile into `target/gate/debug`; the
   harness refuses that shape. It also prunes orphan `*.rcgu.o` codegen temporaries (left by any rustc
-  killed mid-build) older than six hours before building — cargo never garbage-collects `target/`
+  killed mid-build) older than six hours before building, and old incremental sessions: per
+  `<profile>/incremental/<crate>-<hash>/` it keeps the newest finalized session and any younger than
+  `KRUSTY_TARGET_PRUNE_SESSION_HOURS` (default 24), and deletes the rest. It never touches a `-working`
+  session, a session whose rustc `s-<stamp>-<id>.lock` is held (probed with `flock -n`), a symlink, or
+  anything outside the target dir. `KRUSTY_TARGET_PRUNE_DRY_RUN=1` lists what would go without deleting
+  (`scripts/test-target-hygiene.sh`, run by `just lint-tests`). Cargo never garbage-collects `target/`
   itself, so stale profile/feature variants still need an occasional
   `cargo clean -p krusty -p krusty-cli -p krusty-lsp --profile gate` (drops only workspace crates,
   keeps third-party deps).
@@ -502,6 +534,20 @@ same default the tests read; export one value for both), with
 retries, and fails when one cannot be fetched. A test process fetches a missing jar lazily under one
 shared download budget, so a slow transfer there starves every later case; the conformance rows run
 this script first, with a cache keyed by the descriptors.
+
+`scripts/smoke.sh` runs `scripts/smoke-provision.sh` after building the test binaries and before the
+lib tests, because a few lib tests read downloads they do not provision themselves and an empty cache
+(a fresh checkout, or a sandbox restarted with its caches gone) made them fail like a real regression.
+It runs the script above, then the krusty lib test binary's ignored
+`toolchain::tests::provision_lib_test_downloads`, which resolves the coroutines runtime and the target
+stdlib KLIBs through the same `crate::toolchain` functions the tests call, so the coordinates live in
+one place. Cached artifacts are skipped, so a warm cache prints nothing. A download that fails prints
+`smoke: environment: could not download <artifact> (<reason>); lib tests that need it will fail` and
+smoke keeps going: the lib tests that do not need it still run, a test that does fails with its own
+message, and a failing lib run after such a line ends with an `environment` summary line, so a missing
+download is not mistaken for a test failure. `KRUSTY_SMOKE_PROVISION=0` skips the step and
+`KRUSTY_SMOKE_PROVISION_TIMEOUT_SECONDS` (default 3600) bounds each of its two sources.
+`just smoke-provision-tests` covers it offline.
 
 ## CLI Corpus Ratchet
 
@@ -930,6 +976,29 @@ Performance-relevant harness state:
   stops another pool's server that has been idle for five seconds, or waits. A cold run that reaches
   every oracle at once otherwise holds six server JVMs beside the test process.
   `KRUSTY_SERVER_MEMORY_MIB=<n>` sets the budget, `0` removes it.
+- `scripts/smoke.sh` and `run-tests.sh` build behind `scripts/rustc-memory-admission.sh`, a
+  `RUSTC_WRAPPER` that starts a compile only when its measured peak memory fits beside the compiles
+  already running (`scripts/rustc-memory-budget.sh` sets the budget: the memory free when the build
+  starts, less 1 GiB). Cargo's job count cannot express this: peaks range from 0.1 GiB to 13 GiB
+  (the `krusty` unit-test harness; its library is 6.7 GiB), so on a 16 GiB, 4-CPU host the harness
+  ran beside the e2e binary and was OOM-killed. A compile that does not fit even alone still runs,
+  alone, so a host with less than 14 GiB free can still be killed on the harness. The budget respects
+  the memory limit of the command's own cgroup, which a sandbox can set below the host's memory, and
+  the harness is compiled without incremental state, which otherwise adds to its peak on a rebuild. The wrapper chains
+  an existing `RUSTC_WRAPPER` and does not change artifact identity, so a plain `cargo` build reuses
+  what it built. `KRUSTY_RUSTC_MEMORY_MIB=<n>` sets the budget; without `flock` compiles start at once.
+- `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on
+  `${XDG_RUNTIME_DIR:-/tmp}/krusty-build.lock`, or `KRUSTY_BUILD_LOCK`) around each of its heavy cargo
+  runs (the test binaries, the CLI, the clippy baseline; `scripts/build-lock.sh`), so smoke runs that
+  share a machine build one after another instead of together: the budget above looks at free
+  memory only when a build starts, and two builds that start while memory looks free overcommit it.
+  A run that has to wait prints `smoke: waiting for another build ...`. The lock is on a file
+  descriptor, so the kernel drops it when its holder dies; it is held around a build, never across a
+  run, so conformance lanes are not queued behind another run's build. The wait is the length of the
+  build in front: minutes after a cold build, seconds after a warm incremental one, and a run that only
+  needs a warm rebuild still waits for a cold one ahead of it. `KRUSTY_SMOKE_NO_BUILD_LOCK=1` skips
+  the lock; a host without `flock` builds unlocked after a note. `run-tests.sh` and the dev loops do
+  not take it.
 - Directory classpath entries are shipped into the box runner's per-request classloader, so lib
   static state is fresh per `box()` call and runner JVMs are shared across tests.
 

@@ -30,6 +30,16 @@ pub(super) fn attach(file: &mut File, src: &str) {
         .iter()
         .map(|&span| span_line_at(span, span.lo))
         .collect();
+    // A template literal piece starts the offsets of its own constant, on the line its text starts.
+    for expr in &mut file.expr_arena {
+        if let Expr::Template(parts) = expr {
+            for part in parts {
+                if let crate::ast::TemplatePart::Str(_, span, line) = part {
+                    *line = span_line_at(*span, span.lo);
+                }
+            }
+        }
+    }
     file.expr_source_lines = file
         .expr_arena
         .iter()
@@ -51,6 +61,17 @@ pub(super) fn attach(file: &mut File, src: &str) {
             for catch in catches {
                 catch.line = span_line_at(catch.keyword_span, catch.keyword_span.lo);
             }
+        }
+    }
+    // A local function's declaration line, where its `$default` stub maps.
+    for stmt in &mut file.stmt_arena {
+        if let crate::ast::Stmt::LocalFun(function) = stmt {
+            function.sig_line = span_line_at(function.span, function.span.lo);
+            function.param_lines = function
+                .params
+                .iter()
+                .map(|param| span_line_at(param.span, param.span.lo))
+                .collect();
         }
     }
     for stmt in &mut file.stmt_arena {
@@ -178,6 +199,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
                 // or every member method keeps line 0 and gets no `LineNumberTable`.
                 for m in &mut c.methods {
                     m.sig_line = line_at(m.span.lo);
+                    m.param_lines = m
+                        .params
+                        .iter()
+                        .map(|param| line_at(param.span.lo))
+                        .collect();
                     m.decl_line = body_line(&m.body, m.sig_line);
                     m.body_lines = function_lines(&m.body, m.span);
                 }
@@ -208,6 +234,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
                     e.decl_line = line_at(e.span.lo);
                     for m in &mut e.methods {
                         m.sig_line = line_at(m.span.lo);
+                        m.param_lines = m
+                            .params
+                            .iter()
+                            .map(|param| line_at(param.span.lo))
+                            .collect();
                         m.decl_line = body_line(&m.body, m.sig_line);
                         m.body_lines = function_lines(&m.body, m.span);
                     }
@@ -238,6 +269,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
             }
             Decl::Fun(f) => {
                 f.sig_line = line_at(f.span.lo);
+                f.param_lines = f
+                    .params
+                    .iter()
+                    .map(|param| line_at(param.span.lo))
+                    .collect();
                 f.decl_line = body_line(&f.body, f.sig_line);
                 f.body_lines = function_lines(&f.body, f.span);
             }

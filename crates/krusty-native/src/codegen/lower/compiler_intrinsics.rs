@@ -9,7 +9,9 @@
 //! declaration signature of its callee.
 
 use super::*;
-use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
+use krusty::backend::throwable_storage::{
+    suppression_list_type, StackAccessor, SuppressionAccessor,
+};
 
 impl<'a> BodyLowering<'a, '_, '_> {
     /// The provider's bit reinterpretation of `operand`, a `from` scalar, as the equal-width `to`.
@@ -153,6 +155,33 @@ impl<'a> BodyLowering<'a, '_, '_> {
         }))
     }
 
+    /// `KClass<*>.findAssociatedObject(keyClass)` of the platform stdlib: the object the rows of
+    /// the link associate with the receiver's class under the key's class, or `null`.
+    fn associated_object_lookup(
+        &mut self,
+        dispatch_receiver: Option<u32>,
+        args: &[u32],
+        extension_receiver_parameter: Option<u32>,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some((receiver, key)) =
+            exact_extension_pair(dispatch_receiver, args, extension_receiver_parameter)
+        else {
+            return Err("an associated-object lookup with malformed operands".into());
+        };
+        let klass = self.reference(receiver)?;
+        let key = self.reference(key)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call(
+            "kt_find_associated_object",
+            &[any(), any()],
+            ret,
+            &[klass, key],
+        )
+    }
+
     /// A builtin scalar's own `hashCode()`, by the rule Kotlin fixes for the receiver's type.
     fn primitive_hash_code(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
         let Some(ty) = self.checked_type(operand) else {
@@ -204,6 +233,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if let Some(accessor) = realization
+            .declared_signature()
+            .and_then(StackAccessor::from_declaration)
+        {
+            return Some(self.throwable_stack_access(
+                dispatch_receiver,
+                args,
+                extension_receiver_parameter,
+                accessor,
+            ));
+        }
         if let Some(operand) = realization
             .declared_signature()
             .and_then(krusty::backend::DependencyCallableSignature::native_c_integer_conversion)
@@ -230,6 +270,23 @@ impl<'a> BodyLowering<'a, '_, '_> {
             }
             // Every Native target addresses with one 64-bit word.
             return Some(Ok(Some(self.builder.ins().iconst(types::I32, 8))));
+        }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_static_c_function)
+        {
+            return Some(self.static_c_function(args));
+        }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_associated_object_lookup)
+        {
+            return Some(self.associated_object_lookup(
+                dispatch_receiver,
+                args,
+                extension_receiver_parameter,
+                ret,
+            ));
         }
         let intrinsic = realization
             .compiler_intrinsic
@@ -279,6 +336,10 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .declared_signature()
             .and_then(SuppressionAccessor::from_declaration)
             == Some(SuppressionAccessor::Getter)
+            || getter
+                .declared_signature()
+                .and_then(StackAccessor::from_declaration)
+                .is_some()
         {
             return Some(getter);
         }
@@ -300,6 +361,44 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .and_then(SuppressionAccessor::from_declaration)
             == Some(SuppressionAccessor::Setter))
         .then_some(setter)
+    }
+
+    /// The stack a `Throwable` carries: the addresses its construction captured, and the frames
+    /// they decode to, which the runtime builds on first read as Kotlin/Native's `by lazy` does.
+    fn throwable_stack_access(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        extension: Option<u32>,
+        accessor: StackAccessor,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (Some(receiver), None, []) = (receiver, extension, args) else {
+            return Err("a Throwable stack accessor with malformed operands".into());
+        };
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.null_check(object)?;
+        match accessor {
+            StackAccessor::Addresses => {
+                let pointer =
+                    self.carrier(krusty::backend::throwable_storage::stack_addresses_type());
+                let pointer = pointer.clif().expect("a native array is a reference");
+                Ok(Some(self.builder.ins().load(
+                    pointer,
+                    trusted(),
+                    object,
+                    crate::classes::THROWABLE_STACK_TRACE_OFFSET as i32,
+                )))
+            }
+            StackAccessor::Frames => self.runtime_call_unchecked(
+                "kt_throwable_stack_frames",
+                &[any()],
+                krusty::backend::throwable_storage::stack_frames_type(),
+                &[object],
+            ),
+        }
     }
 
     fn throwable_suppression_access(
@@ -631,6 +730,27 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     self.runtime_call("kt_string_range_equals", &params, ret, &arguments)
                 })());
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::StringReplaceChar) => {
+                let operands = match (receiver, args, extension_receiver_parameter) {
+                    (Some(this), [old_char, new_char], None) => [this, *old_char, *new_char],
+                    (None, &[this, old_char, new_char], Some(0)) => [this, old_char, new_char],
+                    _ => {
+                        return Some(Err("a String replacement with malformed operands".into()));
+                    }
+                };
+                let string = Ty::obj("kotlin/String");
+                if ret != string {
+                    return Some(Err("a String replacement with a non-String result".into()));
+                }
+                let params = [string, Ty::Char, Ty::Char];
+                return Some((|| {
+                    let arguments = self.arguments(&operands, &params)?;
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                    self.runtime_call("kt_string_replace_char", &params, ret, &arguments)
+                })());
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::StringIndexOf { sought, last }) => {
                 let operands = match (receiver, args, extension_receiver_parameter) {
                     (Some(this), [value, from], None) => [this, *value, *from],
@@ -783,6 +903,20 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     _ => {
                         return Some(Err("an exact `countLeadingZeroBits` of another type".into()))
                     }
+                };
+                return Some(self.scalar_runtime_call(symbol, operand, value, ret));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::CountOneBits { operand }) => {
+                let Some(value) = scalar_extension_operand(operand) else {
+                    return Some(Err("an exact `countOneBits` with malformed operands".into()));
+                };
+                if ret != Ty::Int {
+                    return Some(Err("an exact `countOneBits` with a non-Int result".into()));
+                }
+                let symbol = match operand {
+                    Ty::Int => "kt_count_one_bits_int",
+                    Ty::Long => "kt_count_one_bits_long",
+                    _ => return Some(Err("an exact `countOneBits` of another type".into())),
                 };
                 return Some(self.scalar_runtime_call(symbol, operand, value, ret));
             }

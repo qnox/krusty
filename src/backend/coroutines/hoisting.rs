@@ -15,7 +15,7 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::ir::{ExprId, IrExpr, IrFile};
+use crate::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use crate::types::Ty;
 
 use super::block_splicing::{
@@ -408,6 +408,23 @@ fn hoist_stmt(
     value_types: &mut HashMap<u32, Ty>,
     out: &mut Vec<ExprId>,
 ) {
+    // A statement's value is discarded, so the coercion that would adapt it never runs: the
+    // statement is its operand. The splitter reads it the same way, so a suspension nested in the
+    // operand has to be hoisted from there.
+    if let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[stmt as usize]
+    {
+        hoist_stmt(ir, arg, suspend_set, typing, value_types, out);
+        return;
+    }
+    // A discarded bottom value runs its producer and nothing else, as in the splitter.
+    if let IrExpr::BottomValue { producer, .. } = ir.exprs[stmt as usize] {
+        hoist_stmt(ir, producer, suspend_set, typing, value_types, out);
+        return;
+    }
     if let Some(statements) = diverging_value_consumer_statements(ir, &ir.exprs[stmt as usize]) {
         for statement in statements {
             hoist_stmt(ir, statement, suspend_set, typing, value_types, out);
@@ -781,6 +798,21 @@ fn hoist_protected_region(
             demote_block_value_to_statement(ir, region);
         }
         hoist_suspensions(ir, region, suspend_set, typing, value_types);
+        if produces_value {
+            // The region's value is evaluated last, inside the protected region: a suspension
+            // nested in it (an inlined body's result) comes out as a statement before it.
+            if let IrExpr::Block {
+                mut stmts,
+                value: Some(value),
+            } = ir.exprs[region as usize].clone()
+            {
+                let value = hoist_expr(ir, value, suspend_set, typing, value_types, &mut stmts);
+                ir.exprs[region as usize] = IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                };
+            }
+        }
         return;
     }
     let original = ir.add_expr(ir.exprs[region as usize].clone());
@@ -890,6 +922,27 @@ fn hoist_expr(
                 }
                 prelude.push(declaration);
                 prelude.push(conditional);
+                return value;
+            }
+        }
+    }
+    // A suspending value `try` (under its result coercions) in an operand position, such as the
+    // receiver of `runCatching { suspend() }.isSuccess`, becomes a statement `try` assigning one
+    // fresh local, which the enclosing expression then reads. The ordered-operand planner has
+    // already snapshotted every earlier operand, so lifting it into `prelude` keeps Kotlin's
+    // evaluation order, exactly as for a value conditional above.
+    if suspending_value_try(ir, e, suspend_set).is_some() {
+        if let Some(ty) = spliced_value_try_type(ir, e) {
+            if let Some((declaration, value_try, value)) =
+                bind_value_try_to_fresh_local(ir, typing.representation, e, &ty, suspend_set)
+            {
+                if let IrExpr::Variable { index, .. } = ir.exprs[declaration as usize] {
+                    value_types.insert(index, ty);
+                }
+                prelude.push(declaration);
+                // The statement `try` owns the operand's suspensions now: hoist them inside its
+                // regions, where they stay conditional on the protected body.
+                hoist_stmt(ir, value_try, suspend_set, typing, value_types, prelude);
                 return value;
             }
         }
@@ -1644,6 +1697,48 @@ mod tests {
     }
 
     #[test]
+    fn a_discarded_bottom_value_hoists_the_suspensions_of_its_producer() {
+        let mut ir = IrFile::default();
+        let suspension = ir.add_expr(IrExpr::UnitInstance);
+        ir.intrinsic_suspension_points.insert(
+            suspension,
+            IrIntrinsicSuspensionPoint {
+                result: Ty::String,
+                kept_call: None,
+            },
+        );
+        let returned = ir.add_expr(IrExpr::Return(Some(suspension)));
+        let producer = ir.add_expr(IrExpr::Block {
+            stmts: vec![returned],
+            value: None,
+        });
+        let discarded = ir.add_expr(IrExpr::BottomValue {
+            producer,
+            completion: crate::ir::IrBottomValueCompletion::FallThroughWhenDiscarded,
+        });
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![discarded],
+            value: None,
+        });
+
+        hoist_suspensions(
+            &mut ir,
+            body,
+            &HashSet::default(),
+            &typing(),
+            &mut HashMap::default(),
+        );
+
+        let IrExpr::Block { stmts, .. } = &ir.exprs[body as usize] else {
+            panic!("hoisting must retain the function body block")
+        };
+        assert!(
+            !stmts.contains(&discarded),
+            "the producer is a statement of the body, not wrapped in the discarded value"
+        );
+    }
+
+    #[test]
     fn a_suspension_in_a_checked_property_read_receiver_is_hoisted_ahead_of_the_read() {
         let mut ir = IrFile::default();
         let suspension = ir.add_expr(IrExpr::UnitInstance);
@@ -1952,7 +2047,7 @@ mod tests {
                 "bare-stmt" => invoke,
                 "nested-return" => {
                     let coerced = ir.add_expr(IrExpr::type_op(
-                        crate::ir::IrTypeOp::ImplicitCoercion,
+                        IrTypeOp::ImplicitCoercion,
                         invoke,
                         Ty::String,
                     ));

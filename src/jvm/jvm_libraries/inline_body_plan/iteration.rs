@@ -139,6 +139,30 @@ impl JvmLibraries {
             .iter()
             .find(|local| local.slot == element_slot)
             .map(|local| local.name.as_str().into());
+        // Every indexed template keeps its running counter in local 3.
+        let index_counter = index.as_ref().and_then(|_| {
+            body.locals
+                .iter()
+                .find(|local| local.slot == 3)
+                .map(|local| local.name.as_str().into())
+        });
+        let array_locals = match &traversal {
+            InlineIterationTraversal::Array => {
+                let local_ty = |slot: u16| {
+                    body.locals
+                        .iter()
+                        .find(|local| local.slot == slot)
+                        .map(|local| {
+                            crate::jvm::physical_type::descriptor_operand_ty(&local.descriptor)
+                        })
+                };
+                parameter_slots
+                    .first()
+                    .and_then(|slot| local_ty(*slot))
+                    .zip(local_ty(element_slot))
+            }
+            _ => None,
+        };
         // The body proves both facts itself: where it stores the iterator, and the class it casts
         // each erased `next()` to (`Map.forEach` stores a `Map.Entry`; `Iterable.forEach` has no
         // cast).
@@ -149,10 +173,16 @@ impl JvmLibraries {
             source: super::recognized_body_source(
                 &body,
                 &instructions,
-                8,
+                // An indexed template declares its counter (`iconst_0; istore`) before the loop.
+                if index.is_some() { 10 } else { 8 },
                 instructions.len() - 1,
                 iterator_store,
-                super::RecognizedElement { name, ty },
+                super::RecognizedElement {
+                    name,
+                    index_counter,
+                    array_locals,
+                    ty,
+                },
             ),
         };
         Some(InlineBodyPlan::Iteration {

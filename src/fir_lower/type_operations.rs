@@ -106,6 +106,69 @@ impl BodyLowering<'_> {
             .is_some_and(|header| header.flags.is_reified())
     }
 
+    pub(super) fn type_operation_expression(
+        &mut self,
+        expression: &crate::fir::FirExpr,
+        operation: crate::fir::FirTypeOperation,
+        operand_id: FirExprId,
+        target: Ty,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let operand_ty = self
+            .body
+            .expr(operand_id)
+            .ok_or(FirLoweringFailure::MissingExpression(operand_id))?
+            .ty
+            .get();
+        let operand = self.expression(operand_id)?;
+        let operand = if operand_ty == Ty::Unit
+            && !matches!(operation, crate::fir::FirTypeOperation::SafeCast(_))
+        {
+            self.unit_value_after_effect(operand, true, expression.origin)
+        } else {
+            operand
+        };
+        match operation {
+            crate::fir::FirTypeOperation::NotNullAssertion => {
+                unreachable!("handled before lowering the operand")
+            }
+            crate::fir::FirTypeOperation::SafeCast(plan) => {
+                self.safe_cast_expression(operand_id, target, &plan)
+            }
+            crate::fir::FirTypeOperation::Is(plan) => Ok(self.type_test(
+                false,
+                operand,
+                operand_ty,
+                target,
+                plan.same_erased_upper_bound,
+            )),
+            crate::fir::FirTypeOperation::NotIs(plan) => Ok(self.type_test(
+                true,
+                operand,
+                operand_ty,
+                target,
+                plan.same_erased_upper_bound,
+            )),
+            crate::fir::FirTypeOperation::Cast(plan) => {
+                let operand = self.declared_cast_operand(operand, plan.declared_operand);
+                let cast = self.ir.add_expr(
+                    IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
+                        .with_erased(plan.erased)
+                        .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                        .with_upcast(plan.statically_satisfied)
+                        .with_narrowed_operand(plan.narrowed_operand)
+                        .with_parameter_names(
+                            plan.parameter_names
+                                .and_then(|id| self.body.cast_parameter_names(id))
+                                .cloned()
+                                .map(Box::new),
+                        ),
+                );
+                self.ir.written_casts.insert(cast);
+                Ok(cast)
+            }
+        }
+    }
+
     /// Lower `value as? T` through the shape every common-IR producer shares
     /// ([`crate::ir::IrFile::safe_cast`]).
     pub(super) fn safe_cast_expression(
@@ -138,6 +201,8 @@ impl BodyLowering<'_> {
             .ty
             .get();
         let value = self.expression(operand)?;
+        let value = self.declared_cast_operand(value, plan.declared_operand);
+        let operand_type = plan.declared_operand.unwrap_or(operand_type);
         let shape = crate::ir::SafeCastShape {
             erased: plan.erased,
             same_erased_upper_bound: plan.same_erased_upper_bound,
@@ -259,7 +324,8 @@ impl BodyLowering<'_> {
             current = self.ir.add_expr(
                 IrExpr::type_op(op, current, effective_to)
                     .with_same_erased_upper_bound(same_erased_upper_bound)
-                    .with_upcast(upcast),
+                    .with_upcast(upcast)
+                    .with_flow_proven(true),
             );
             self.ir.set_logical_type(current, effective_to);
             current_ty = effective_to;
@@ -575,46 +641,40 @@ mod tests {
         assert_eq!(ir.checked_type(negation), Some(Ty::Boolean));
     }
 
-    /// The shape, not just the answer: a settled check folds the ANSWER and keeps the operand as an
-    /// evaluated statement. Asserting only the `false` would pass for a lowering that dropped the
-    /// operand, and an operand with effects would then stop running.
+    /// kotlinc does not fold a type test against `Nothing`: the test stays a type operation on
+    /// the operand, and each backend answers it from its own representation.
     #[test]
-    fn a_settled_nothing_check_keeps_its_operand_and_answers_a_constant() {
+    fn a_nothing_check_stays_a_type_operation_on_its_operand() {
         for (operation, expected) in [
             (
                 FirTypeOperation::Is(crate::fir::FirTypeTestPlan {
                     same_erased_upper_bound: false,
                 }),
-                false,
+                IrTypeOp::InstanceOf,
             ),
             (
                 FirTypeOperation::NotIs(crate::fir::FirTypeTestPlan {
                     same_erased_upper_bound: false,
                 }),
-                true,
+                IrTypeOp::NotInstanceOf,
             ),
         ] {
             let (ir, produced_id) = lowered_nothing_check(operation);
-            assert_eq!(ir.checked_type(produced_id), Some(Ty::Boolean));
-            let produced = ir.expr(produced_id).clone();
-            let IrExpr::Block { stmts, value } = produced else {
-                panic!("{operation:?}: a settled check lowers to a block, got {produced:?}");
+            let IrExpr::TypeOp {
+                op,
+                arg,
+                type_operand,
+                ..
+            } = ir.expr(produced_id).clone()
+            else {
+                panic!("{operation:?}: a check stays a type operation");
             };
-            assert_eq!(
-                stmts.len(),
-                1,
-                "{operation:?}: the operand is the statement"
-            );
+            assert_eq!(op, expected, "{operation:?}");
+            assert_eq!(type_operand, Ty::Nothing, "{operation:?}");
             assert!(
-                matches!(ir.expr(stmts[0]), IrExpr::Const(IrConst::Int(7))),
-                "{operation:?}: the operand is still evaluated, got {:?}",
-                ir.expr(stmts[0])
-            );
-            let value = value.expect("a settled check produces a value");
-            assert!(
-                matches!(ir.expr(value), IrExpr::Const(IrConst::Boolean(answer)) if *answer == expected),
-                "{operation:?}: the answer is the exact Boolean, got {:?}",
-                ir.expr(value)
+                matches!(ir.expr(arg), IrExpr::Const(IrConst::Int(7))),
+                "{operation:?}: the operand is tested, got {:?}",
+                ir.expr(arg)
             );
         }
     }

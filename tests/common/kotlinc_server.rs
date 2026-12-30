@@ -64,18 +64,23 @@ public class KotlincServer {
         URLClassLoader cl = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
         Class<?> k = cl.loadClass(a[2]);
         Method exec = k.getMethod("exec", PrintStream.class, String[].class);
-        Class<?> typedSettings = cl.loadClass("TypedLanguageSettingsUpdater");
-        Object typedSettingsUpdater = typedSettings.getDeclaredConstructor().newInstance();
-        Method selectLanguageSettings = typedSettings.getMethod("select", String.class, String.class);
-        Object configurationPhase = cl
-            .loadClass(a[3])
-            .getField("INSTANCE").get(null);
-        Field updatersField = cl.loadClass("org.jetbrains.kotlin.cli.pipeline.AbstractConfigurationPhase")
-            .getDeclaredField("configurationUpdaters");
-        updatersField.setAccessible(true);
-        ArrayList<Object> updaters = new ArrayList<>((List<?>) updatersField.get(configurationPhase));
-        updaters.add(typedSettingsUpdater);
-        updatersField.set(configurationPhase, Collections.unmodifiableList(updaters));
+        // A release without the typed configuration pipeline (the phase is "-") takes its language
+        // and API versions from its command line, as a Kotlin 2.0 compiler does.
+        Method selectLanguageSettings = null;
+        if (!a[3].equals("-")) {
+            Class<?> typedSettings = cl.loadClass("TypedLanguageSettingsUpdater");
+            Object typedSettingsUpdater = typedSettings.getDeclaredConstructor().newInstance();
+            selectLanguageSettings = typedSettings.getMethod("select", String.class, String.class);
+            Object configurationPhase = cl
+                .loadClass(a[3])
+                .getField("INSTANCE").get(null);
+            Field updatersField = cl.loadClass("org.jetbrains.kotlin.cli.pipeline.AbstractConfigurationPhase")
+                .getDeclaredField("configurationUpdaters");
+            updatersField.setAccessible(true);
+            ArrayList<Object> updaters = new ArrayList<>((List<?>) updatersField.get(configurationPhase));
+            updaters.add(typedSettingsUpdater);
+            updatersField.set(configurationPhase, Collections.unmodifiableList(updaters));
+        }
         // The reset the compile daemon uses: dispose the accumulated global application environment after
         // each compile so the next one starts clean — without this the reused compiler leaks and stalls.
         Method disposeAppEnv = cl.loadClass("org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment")
@@ -101,7 +106,7 @@ public class KotlincServer {
             PrintStream err = new PrintStream(errBuf, true, "UTF-8");
             int codeNum;
             try {
-                selectLanguageSettings.invoke(null, languageVersion, apiVersion);
+                if (selectLanguageSettings != null) selectLanguageSettings.invoke(null, languageVersion, apiVersion);
                 Object comp = k.getDeclaredConstructor().newInstance();
                 Object code = exec.invoke(comp, err, (Object) args);
                 codeNum = (int) code.getClass().getMethod("getCode").invoke(code);
@@ -109,7 +114,7 @@ public class KotlincServer {
                 t.printStackTrace(err);
                 codeNum = 2;
             } finally {
-                try { selectLanguageSettings.invoke(null, null, null); } catch (Throwable ignore) {}
+                try { if (selectLanguageSettings != null) selectLanguageSettings.invoke(null, null, null); } catch (Throwable ignore) {}
                 // Clear the leaky global compiler state — the key to reusing one JVM without degrading.
                 try { disposeAppEnv.invoke(null); } catch (Throwable ignore) {}
             }
@@ -217,7 +222,7 @@ pub fn kotlin_compiler_jar() -> Option<PathBuf> {
 /// Compile the reference driver and typed settings updater into a stable cache directory.
 /// The updater compiles against the selected Kotlin compiler; the driver loads it in that compiler's
 /// class loader. These infrastructure helpers require no annotation processing.
-fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf> {
+fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path, typed: bool) -> Option<PathBuf> {
     // The JDK is part of the cache key: a class compiled by a NEWER javac (another session's
     // JAVA_HOME) is unloadable by an older runtime, and the server-spawn failure then reads as
     // "kotlinc unavailable" — silently disabling every reference compile and cross-check.
@@ -229,11 +234,12 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
         .chain(TYPED_LANGUAGE_SETTINGS_UPDATER_SRC.bytes())
         .chain(super::producing_jdk::driver_cache_key(java_home))
         .chain(compiler_jar.to_string_lossy().bytes())
+        .chain([u8::from(typed)])
     {
         hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/kotlinc_server_{hash:016x}"));
+    let dir = Path::new(krusty::toolchain::checkout_root())
+        .join(format!("target/kotlinc_server_{hash:016x}"));
     let class = dir.join("KotlincServer.class");
     if class.is_file() {
         return Some(dir);
@@ -257,7 +263,9 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
     let src_path = dir.join("KotlincServer.java");
     let updater_src_path = dir.join("TypedLanguageSettingsUpdater.java");
     std::fs::write(&src_path, KOTLINC_SERVER_SRC).ok()?;
-    std::fs::write(&updater_src_path, TYPED_LANGUAGE_SETTINGS_UPDATER_SRC).ok()?;
+    if typed {
+        std::fs::write(&updater_src_path, TYPED_LANGUAGE_SETTINGS_UPDATER_SRC).ok()?;
+    }
     let javac = format!("{java_home}/bin/javac");
     if !Path::new(&javac).exists() {
         return None;
@@ -269,7 +277,7 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
         .arg("-d")
         .arg(&dir)
         .arg(&src_path)
-        .arg(&updater_src_path)
+        .args(typed.then_some(&updater_src_path))
         .output()
         .ok()?;
     if !class.is_file() {
@@ -490,19 +498,19 @@ pub fn kotlinc_lib_for_release(release: &str) -> Option<PathBuf> {
     provision_kotlinc(release).and_then(|jar| jar.parent().map(Path::to_path_buf))
 }
 
-fn compiler_jar_for_release(release: &str) -> Option<PathBuf> {
+pub fn compiler_jar_for_release(release: &str) -> Option<PathBuf> {
     let jar = kotlinc_lib_for_release(release)?.join("kotlin-compiler.jar");
     jar.is_file().then_some(jar)
 }
 
 fn cached_compiler_jar(release: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+    Path::new(krusty::toolchain::checkout_root()).join(format!(
         "target/cache/kotlinc/{release}/kotlinc/lib/kotlin-compiler.jar"
     ))
 }
 
 fn kotlinc_cache_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cache/kotlinc")
+    Path::new(krusty::toolchain::checkout_root()).join("target/cache/kotlinc")
 }
 
 fn distribution_is_complete(release: &str) -> bool {
@@ -517,6 +525,77 @@ fn build_identity(lib: &Path) -> Option<String> {
     byte_dump::cacheable_build_identity(line)
 }
 
+/// How long one run of the provisioning script may take. A run may wait for the lock while another
+/// process downloads (its curl retries for up to 300 s after a 30 s connect) and then download
+/// itself, so the limit is above both. A run past it is stuck, and a stuck run holds a test (and
+/// the runner) until the suite's own deadline, with nothing to say what it waited for.
+const PROVISIONING_LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// `command`'s output, or an error naming what it printed so far if it runs past `limit`.
+///
+/// The command runs in a process group of its own and the whole group is killed on timeout: the
+/// script runs `flock`, `curl` and `unzip` below it, and any of them that outlived a kill of the
+/// direct child would keep the output pipes open.
+fn output_within(
+    command: &mut Command,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let drain = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            let printed = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("the script ran past {limit:?}; it had printed: {printed}"),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 fn provision_kotlinc(release: &str) -> Option<PathBuf> {
     provision_distribution(&kotlinc_cache_root().join(release), release, None)
 }
@@ -525,11 +604,15 @@ fn provision_kotlinc(release: &str) -> Option<PathBuf> {
 /// writer of that cache (the `just kotlinc` recipe calls it too). `url` replaces the release
 /// archive's address.
 fn provision_distribution(dest: &Path, release: &str, url: Option<&str>) -> Option<PathBuf> {
-    let mut script =
-        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/provision-kotlinc.sh"));
+    let mut script = Command::new(
+        Path::new(krusty::toolchain::checkout_root()).join("scripts/provision-kotlinc.sh"),
+    );
     script.arg(release).arg(dest);
     script.args(url);
-    let provisioned = script.output().ok()?.status.success();
+    let provisioned = output_within(&mut script, PROVISIONING_LIMIT)
+        .ok()?
+        .status
+        .success();
     (provisioned && krusty::toolchain::kotlinc_distribution_complete(&dest.join("kotlinc")))
         .then(|| dest.join("kotlinc/lib/kotlin-compiler.jar"))
 }
@@ -650,10 +733,10 @@ pub fn kotlinc_compile_for_target(
     kotlinc_compile_on(target, None, args, language_version, api_version)
 }
 
-/// `jvm_jar` names another release's JVM compiler; it applies to the JVM target only.
-fn kotlinc_compile_on(
+/// `release_jar` names another release's compiler; the JVM and Wasm targets take one.
+pub fn kotlinc_compile_on(
     target: krusty::compilation_target::CompilationTarget,
-    jvm_jar: Option<&Path>,
+    release_jar: Option<&Path>,
     args: &[String],
     language_version: Option<&str>,
     api_version: Option<&str>,
@@ -670,7 +753,7 @@ fn kotlinc_compile_on(
     let mut properties = Vec::new();
     let (compiler_jar, class, phase) = match target {
         CompilationTarget::Jvm => (
-            match jvm_jar {
+            match release_jar {
                 Some(jar) => jar.to_path_buf(),
                 None => kotlin_compiler_jar()?,
             },
@@ -682,13 +765,20 @@ fn kotlinc_compile_on(
             "org.jetbrains.kotlin.cli.js.K2JSCompiler",
             "org.jetbrains.kotlin.cli.pipeline.web.JsConfigurationPhase",
         ),
+        // An earlier release has one JS compiler for both targets and no typed configuration
+        // pipeline.
+        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if release_jar.is_some() => (
+            release_jar?.to_path_buf(),
+            "org.jetbrains.kotlin.cli.js.K2JSCompiler",
+            "-",
+        ),
         CompilationTarget::WasmJs | CompilationTarget::WasmWasi => (
             kotlin_compiler_jar()?,
             "org.jetbrains.kotlin.cli.js.KotlinWasmCompiler",
             "org.jetbrains.kotlin.cli.pipeline.web.WasmConfigurationPhase",
         ),
         CompilationTarget::Native => {
-            let root = PathBuf::from(std::env::var_os("KRUSTY_KOTLIN_NATIVE")?);
+            let root = krusty::toolchain::environment_kotlin_native_distribution()?;
             properties.push(format!("-Dkonan.home={}", root.display()));
             (
                 root.join("konan/lib/kotlin-native-compiler-embeddable.jar"),
@@ -697,7 +787,7 @@ fn kotlinc_compile_on(
             )
         }
     };
-    let server_dir = setup_kotlinc_server(&java_home, &compiler_jar)?;
+    let server_dir = setup_kotlinc_server(&java_home, &compiler_jar, phase != "-")?;
     let compiler = SelectedCompiler {
         lib_dir: kotlinc_lib_of(&compiler_jar)?
             .to_string_lossy()
@@ -919,13 +1009,22 @@ mod provisioning_tests {
                 }
                 sightings
             });
+            // The reader polls until told to stop, and the scope waits for it, so a provisioner that
+            // fails must stop it too: otherwise a broken setup holds the runner until its deadline.
+            struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for StopReader<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _stop = StopReader(&done);
             let provisioners: Vec<_> = (0..4)
                 .map(|_| scope.spawn(|| provision_distribution(&dest, "9.9.8", Some(&url))))
                 .collect();
             for provisioner in provisioners {
                 assert!(provisioner.join().expect("provisioner").is_some());
             }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(_stop);
             reader
                 .join()
                 .expect("the reader never saw a partial payload");
@@ -958,6 +1057,24 @@ mod provisioning_tests {
             "lib/kotlin-compiler.jar"
         );
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    // A run that outlives the limit is killed with everything it started: a background process of
+    // the script keeps the output pipes open, so killing only the script would leave the wait stuck.
+    #[test]
+    fn a_run_past_the_limit_is_killed_with_the_processes_it_started() {
+        let started = std::time::Instant::now();
+        let mut script = Command::new("sh");
+        script.args(["-c", "sleep 60 & echo started >&2; sleep 60"]);
+        let error = super::output_within(&mut script, std::time::Duration::from_secs(1))
+            .expect_err("the run is past its limit");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("started"), "{error}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the wait outlived the killed script: {:?}",
+            started.elapsed()
+        );
     }
 
     // A host without `flock` takes the lock through Python, which must still hold it while the
@@ -1023,21 +1140,33 @@ mod provisioning_tests {
                     let _ = stream.write_all(&body);
                 }
             });
+            // A provisioner that fails or times out panics before the accept loop is woken below,
+            // and the scope waits for that loop; waking it on unwind lets the failure surface.
+            struct WakeServer<'a>(&'a AtomicUsize, std::net::SocketAddr);
+            impl Drop for WakeServer<'_> {
+                fn drop(&mut self) {
+                    self.0.store(usize::MAX / 2, Ordering::SeqCst);
+                    let _ = std::net::TcpStream::connect(self.1)
+                        .and_then(|mut stream| stream.write_all(b"x"));
+                }
+            }
+            let _wake = WakeServer(&requests, address);
             let provisioners: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(|| {
-                        Command::new(
-                            Path::new(env!("CARGO_MANIFEST_DIR"))
+                        let mut script = Command::new(
+                            Path::new(krusty::toolchain::checkout_root())
                                 .join("scripts/provision-kotlinc.sh"),
-                        )
-                        .args(["9.9.7"])
-                        .arg(&dest)
-                        .arg(&served_url)
-                        .env("PATH", &tools)
-                        .env("NO_PROXY", "127.0.0.1")
-                        .env("no_proxy", "127.0.0.1")
-                        .output()
-                        .expect("run the provisioning script")
+                        );
+                        script
+                            .args(["9.9.7"])
+                            .arg(&dest)
+                            .arg(&served_url)
+                            .env("PATH", &tools)
+                            .env("NO_PROXY", "127.0.0.1")
+                            .env("no_proxy", "127.0.0.1");
+                        super::output_within(&mut script, super::PROVISIONING_LIMIT)
+                            .expect("run the provisioning script")
                     })
                 })
                 .collect();

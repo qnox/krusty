@@ -64,7 +64,18 @@ impl BodyFirChecker<'_> {
             .info
             .delegate_getvalue(delegate)
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-        let get_value = self.delegate_call_target(delegate, delegate_ty, get_value_target)?;
+        // `provideDelegate` supplies the delegate: `getValue` and `setValue` are members of what it
+        // returns, not of the expression written after `by`.
+        let provide = self
+            .info
+            .delegate_provide(delegate)
+            .map(|target| self.delegate_call_target(delegate, delegate_ty, target))
+            .transpose()?;
+        let convention_receiver = provide
+            .as_ref()
+            .map_or(delegate_ty, |provide| provide.result);
+        let get_value =
+            self.delegate_call_target(delegate, convention_receiver, get_value_target)?;
         let get_value_dispatch =
             self.local_delegate_dispatch_parameter(&get_value, get_value_target)?;
         let (set_value, set_value_dispatch) = if mutable {
@@ -72,7 +83,7 @@ impl BodyFirChecker<'_> {
                 .info
                 .delegate_setvalue(delegate)
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-            let call = self.delegate_call_target(delegate, delegate_ty, target)?;
+            let call = self.delegate_call_target(delegate, convention_receiver, target)?;
             let dispatch = self.local_delegate_dispatch_parameter(&call, target)?;
             (Some(call), dispatch)
         } else {
@@ -81,9 +92,8 @@ impl BodyFirChecker<'_> {
 
         let declaration = self.allocate_local_delegated_property();
         let mut initializer = self.expression(delegate)?;
-        let storage_ty = if let Some(provide) = self.info.delegate_provide(delegate) {
+        let storage_ty = if let Some(provide) = provide {
             let delegate_origin = self.expression_origin(delegate)?;
-            let provide = self.delegate_call_target(delegate, delegate_ty, provide)?;
             let reference = self.local_property_reference(
                 delegate_origin,
                 declaration,
@@ -492,7 +502,7 @@ impl BodyFirChecker<'_> {
     ) -> Result<FirExprId, BodyCheckFailure> {
         let kind = match delegate.storage {
             DelegateStorage::ClassField(binding) => {
-                self.class_storage_read_kind(binding, origin)?
+                self.delegate_class_storage_read_kind(binding, origin)?
             }
             DelegateStorage::Local(storage) if depth == u32::MAX => {
                 FirExprKind::ValueRead(storage.value)
@@ -637,6 +647,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -655,6 +666,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: true,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -672,6 +684,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -768,13 +781,11 @@ pub(super) fn property_delegate_plan(
     let storage_type = provide_delegate
         .as_ref()
         .map_or(delegate_type, |call| call.result);
-    let get_value = info
-        .delegate_getvalue(delegate)
-        .ok_or(BodyCheckFailure {
-            span,
-            kind: BodyCheckFailureKind::MissingStableCallTarget,
-        })
-        .and_then(|target| selected_delegate_call(index, span, storage_type, target))?;
+    let get_value_target = info.delegate_getvalue(delegate).ok_or(BodyCheckFailure {
+        span,
+        kind: BodyCheckFailureKind::MissingStableCallTarget,
+    })?;
+    let get_value = selected_delegate_call(index, span, storage_type, get_value_target)?;
     let set_value = mutable
         .then(|| {
             info.delegate_setvalue(delegate)
@@ -816,6 +827,7 @@ pub(super) fn property_delegate_plan(
         provide_delegate,
         get_value,
         set_value,
+        get_value_is_platform: get_value_target.platform_result_checked(),
     })
 }
 
@@ -1454,6 +1466,7 @@ mod tests {
             object_receiver: None,
             context_parameter: true,
             context_receiver_role: None,
+            narrowed_to: None,
             construction_sites: Vec::new(),
         };
         let resolved = |ty| {
@@ -1489,6 +1502,7 @@ mod tests {
             stable_declaration: None,
             applied_receiver: Ty::Int,
             bindings: Default::default(),
+            platform_result_checked: false,
         };
 
         let failure = selected_delegate_call(

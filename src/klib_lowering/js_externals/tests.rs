@@ -81,9 +81,57 @@ fn a_serialized_caller_authenticates_the_external_getter_and_method_it_names() {
     assert!(authenticate(&libraries, bodies, send).unwrap().is_none());
 }
 
+/// The archive `directory`'s fixture sources compile to under the newest supported Kotlin/Wasm
+/// compiler, built once and kept in the fixture cache. `files` are the sources in compile order.
+fn built_host(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let release = krusty_test_support::fixture_klib::whole_program_release();
+    let stdlib = crate::toolchain::kotlin_stdlib_klib_for_release(
+        crate::compilation_target::CompilationTarget::WasmJs,
+        crate::kotlin_version::KotlinVersion::parse(&release).expect("a Kotlin release"),
+    )
+    .expect("the Kotlin/Wasm JS standard library of the producing release");
+    krusty_test_support::fixture_klib::cached_wasm_js_library_file(&release, &stdlib, name, files)
+        .unwrap_or_else(|error| panic!("build the {name} fixture: {error}"))
+}
+
+fn external_host_path() -> std::path::PathBuf {
+    built_host(
+        "host",
+        &[
+            (
+                "Producer.kt",
+                include_str!("../../../tests/fixtures/klib_wasm_js_external/Producer.kt"),
+            ),
+            (
+                "Pulse.kt",
+                include_str!("../../../tests/fixtures/klib_wasm_js_external/Pulse.kt"),
+            ),
+        ],
+    )
+}
+
+fn external_function_host_path() -> std::path::PathBuf {
+    built_host(
+        "host",
+        &[(
+            "Producer.kt",
+            include_str!("../../../tests/fixtures/klib_wasm_js_external_function/Producer.kt"),
+        )],
+    )
+}
+
+fn external_class_host_path() -> std::path::PathBuf {
+    built_host(
+        "host",
+        &[(
+            "Producer.kt",
+            include_str!("../../../tests/fixtures/klib_wasm_js_external_class/Producer.kt"),
+        )],
+    )
+}
+
 fn host_fixture() -> KlibLibraries {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external/host.klib");
+    let path = external_host_path();
     KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap()
 }
 
@@ -168,8 +216,7 @@ fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
 
 #[test]
 fn a_serialized_caller_authenticates_each_global_function_it_calls() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let path = external_function_host_path();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let mut operations = Vec::new();
@@ -367,8 +414,7 @@ fn a_serialized_caller_authenticates_each_global_function_it_calls() {
 
 #[test]
 fn a_serialized_caller_authenticates_each_file_private_external_it_calls() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let path = external_function_host_path();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let mut declarations = Vec::new();
@@ -443,8 +489,7 @@ fn a_serialized_caller_authenticates_each_file_private_external_it_calls() {
 
 #[test]
 fn a_serialized_caller_authenticates_nullable_scalar_operands_and_results() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let path = external_function_host_path();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let mut declarations = Vec::new();
@@ -538,8 +583,7 @@ fn a_serialized_caller_authenticates_nullable_scalar_operands_and_results() {
 
 #[test]
 fn a_serialized_callback_authenticates_its_reference_components() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let path = external_function_host_path();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let emitted = fixture_body(&libraries, "referenceCallback");
@@ -584,8 +628,7 @@ fn a_serialized_callback_authenticates_its_reference_components() {
 
 #[test]
 fn a_serialized_callback_authenticates_its_function_components() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let path = external_function_host_path();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let emitted = fixture_body(&libraries, "composed");
@@ -637,8 +680,7 @@ fn a_serialized_callback_authenticates_its_function_components() {
 
 #[test]
 fn an_external_returning_a_function_authenticates_its_function_result() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_function/host.klib");
+    let path = external_function_host_path();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let bodies = libraries.declaration_bodies();
     let emitted = fixture_body(&libraries, "functionResult");
@@ -760,8 +802,7 @@ fn fixture_body(libraries: &KlibLibraries, name: &str) -> Arc<EmittedBody> {
 }
 
 fn external_class_fixture() -> KlibLibraries {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external_class/host.klib");
+    let path = external_class_host_path();
     // `JsAny` is the Wasm stdlib's external class, so the fixture's `JsAny?` result resolves.
     let stdlib =
         crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::WasmJs)
@@ -869,5 +910,77 @@ fn the_constructor_and_methods_of_a_file_private_external_class_authenticate_as_
         authenticate_file_private_class_member(&libraries, bodies, &wrong_module)
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn a_constructor_initializer_reaches_the_file_private_external_class_it_constructs() {
+    let libraries = external_class_fixture();
+    let bodies = libraries.declaration_bodies();
+    let members = class_member_identities(&libraries);
+    let hold = fixture_body(&libraries, "hold");
+    let reached = hold
+        .callables
+        .iter()
+        .flat_map(|callee| {
+            bodies
+                .constructor_initializer_callables(callee, crate::klib_lowering::EMITTED_CALL_FORMS)
+        })
+        .collect::<Vec<_>>();
+    let constructor = members
+        .iter()
+        .find(|(name, _)| name == "<init>")
+        .map(|(_, identity)| identity)
+        .expect("the external class's constructor");
+    assert_eq!(
+        reached
+            .iter()
+            .filter(|callee| *callee == constructor)
+            .count(),
+        2,
+        "both property initializers of Holder construct the external class: {reached:?}"
+    );
+}
+
+#[test]
+fn a_class_initialization_reaches_the_file_private_external_class_it_constructs() {
+    let libraries = external_class_fixture();
+    let bodies = libraries.declaration_bodies();
+    let members = class_member_identities(&libraries);
+    let constructor = members
+        .iter()
+        .find(|(name, _)| name == "<init>")
+        .map(|(_, identity)| identity.clone())
+        .expect("the external class's constructor");
+    let hold = fixture_body(&libraries, "hold");
+    let holder = hold
+        .callables
+        .iter()
+        .find(|callee| {
+            bodies
+                .constructor_initializer_callables(callee, crate::klib_lowering::EMITTED_CALL_FORMS)
+                .contains(&constructor)
+        })
+        .expect("the constructor of the class whose initializers construct the external class");
+    let KlibDeclarationSignature::Public(signature) = &holder.declaration else {
+        panic!("a public constructor");
+    };
+    let (arena, class) = bodies
+        .module_class_declaring(
+            &holder.module,
+            &crate::metadata::klib_ir::KlibIrSignature::Public(signature.clone()),
+        )
+        .expect("the class the constructor belongs to");
+    let reached = bodies
+        .emitted_roots_reach(
+            &holder.module,
+            arena,
+            arena.class_initializer_roots(class),
+            crate::klib_lowering::EMITTED_CALL_FORMS,
+        )
+        .callables;
+    assert!(
+        reached.contains(&constructor),
+        "the initialization of Holder constructs the external class: {reached:?}"
     );
 }

@@ -318,7 +318,8 @@ fn compact_classifier_publication_does_not_restore_a_validated_cycle_edge() {
         diagnostics
             .diags
             .iter()
-            .any(|diagnostic| diagnostic.msg.contains("cycle in supertypes")),
+            .any(|diagnostic| diagnostic.name
+                == Some(crate::diag::names::CYCLIC_INHERITANCE_HIERARCHY)),
         "the invalid edge must still be diagnosed: {:?}",
         diagnostics.diags
     );
@@ -1892,7 +1893,7 @@ fun make(): Any {
         "the ordinary anonymous classifier's lexical parent belongs to Pass 2"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1984,7 +1985,7 @@ fun box(): String {
         "an explicit ordinary body must not enter the Pass-1 signature graph"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3745,7 +3746,7 @@ fn pcla_constraints_and_conditional_sibling_finalize_an_inferred_function() {
         .expect("inferred signature");
     assert_eq!(inferred.result.get(), Ty::String);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
 }
@@ -3787,7 +3788,7 @@ fn pcla_receiver_constraints_cross_nested_local_classifier_scopes() {
         .expect("inferred signature");
     assert_eq!(inferred.result.get().type_args(), &[Ty::String]);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
 }
@@ -5035,7 +5036,7 @@ fn nested_builder_constraints_finalize_the_enclosing_signature() {
         inferred.result.get().type_args(),
         &[Ty::obj("kotlin/Any"), Ty::obj("kotlin/Any")]
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
 }
@@ -5093,7 +5094,7 @@ fn star_captured_self_bound_keeps_the_callers_type_parameter_in_checked_fir() {
     );
 
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
 }
@@ -5124,7 +5125,7 @@ fn postponed_generic_result_preserves_its_non_null_formal_bound() {
     );
 
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
 }
@@ -5781,7 +5782,7 @@ fn assert_streaming_frontend(source: &str, stem: &str) {
     );
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
 }
 
@@ -5806,7 +5807,7 @@ fn assert_jvm_streaming_frontend(source: &str, stem: &str) {
     );
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
 }
 

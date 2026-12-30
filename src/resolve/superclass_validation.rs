@@ -6,6 +6,7 @@ use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId, File};
 use crate::diag::Span;
 use crate::fir::{DeclarationFlags, DeclarationId, StreamedModuleSymbols};
+use crate::kotlin_version::KotlinVersion;
 use crate::symbol_source::CompositeSource;
 use crate::types::{Ty, TypeName};
 
@@ -112,6 +113,56 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the class has a direct supertype whose obligations are checked here: an abstract
+    /// superclass, or an interface of a class whose members are published before its body is
+    /// checked, emitted in another unit than this file. A body-local class publishes its member
+    /// extensions only when its enclosing body finishes, so its interface obligations wait for
+    /// that publication.
+    fn has_checked_supertype_emitted_elsewhere(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        // A supertype this module declares is checked with its own declaration; the interface
+        // obligations checked here are those of an interface whose whole hierarchy a dependency or
+        // the platform declares.
+        let declared_by_a_dependency = |supertype: TypeName| {
+            let source = self.fed_source();
+            crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(supertype))
+                .iter()
+                .all(|(owner, _, _)| {
+                    self.resolved_type_name(*owner)
+                        .is_none_or(|shape| shape.source_file.is_none())
+                })
+        };
+        self.selected_superclass(class, current_owner).is_some_and(
+            |(_, superclass, separate_emission)| {
+                separate_emission
+                    && self
+                        .resolver()
+                        .classifier(superclass)
+                        .is_some_and(|shape| shape.inheritance.is_abstract)
+            },
+        ) || !(self.file.is_local_declaration(declaration)
+            || self.file.is_anonymous_object_class(declaration))
+            && current_owner.is_some_and(|owner| {
+                // A supertype counts when it names a classifier with the arguments it declares: an
+                // argument that does not resolve (`List<Unres>`) leaves the classifier's
+                // obligations, a wrong number of arguments (`Comparable`) names no usable type.
+                crate::symbol_resolver::direct_supertypes(&self.fed_source(), Ty::obj_name(owner))
+                    .into_iter()
+                    .filter_map(|supertype| {
+                        let internal = supertype.non_null().kotlin_class_internal()?;
+                        let shape = self.resolver().classifier(internal)?;
+                        (shape.kind == crate::libraries::TypeKind::Interface
+                            && supertype.non_null().type_args().len() == shape.type_params.len())
+                        .then_some(internal)
+                    })
+                    .any(declared_by_a_dependency)
+            })
+    }
+
     /// The class's own identity, its selected superclass, and whether that superclass is emitted
     /// in another unit than this file.
     fn selected_superclass(
@@ -155,6 +206,9 @@ impl Checker<'_> {
         let Some((_, superclass, separate_emission)) =
             self.selected_superclass(class, current_owner)
         else {
+            if !abstract_members_later {
+                self.check_class_abstract_members(declaration, class, current_owner);
+            }
             return;
         };
 
@@ -169,7 +223,16 @@ impl Checker<'_> {
         let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
-            Some(shape) if shape.kind == crate::libraries::TypeKind::Object => None,
+            // An object is reported with the written supertypes, and so is an interface called
+            // as a constructor.
+            Some(shape)
+                if matches!(
+                    shape.kind,
+                    crate::libraries::TypeKind::Object | crate::libraries::TypeKind::Interface
+                ) =>
+            {
+                None
+            }
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
@@ -201,9 +264,7 @@ impl Checker<'_> {
             diagnostic.file == self.file_index
                 && class.span.lo <= diagnostic.span.lo
                 && diagnostic.span.hi <= class.span.hi
-                && diagnostic
-                    .msg
-                    .contains("cycle in supertypes and/or containing declarations")
+                && diagnostic.name == Some(crate::diag::names::CYCLIC_INHERITANCE_HIERARCHY)
         })
     }
 
@@ -400,44 +461,162 @@ impl Checker<'_> {
         }
     }
 
+    /// An interface extends interfaces only. From 2.5 a typealias may spell `kotlin.Any` there;
+    /// `Any` written directly, or through an alias to `Any?`, is still a class.
+    fn check_interface_supertype(&mut self, parent: TypeName, span: Span) {
+        let Some(shape) = self.resolver().classifier(parent) else {
+            return;
+        };
+        if shape.kind == crate::libraries::TypeKind::Interface {
+            return;
+        }
+        let key = (span.lo, span.hi);
+        let aliased_any = parent == crate::types::wk::any()
+            && self
+                .resolved_type_tys
+                .get(&key)
+                .is_some_and(|ty| !ty.is_nullable())
+            && (self.selected_type_alias_applications.contains_key(&key)
+                || self
+                    .resolved_declaration_spellings
+                    .get(&key)
+                    .is_some_and(|spelling| spelling.alias.is_some()));
+        if aliased_any && self.file.language.reference.at_least(KotlinVersion::V2_5_0) {
+            return;
+        }
+        self.diags.error_named(
+            self.file.written_type_span(span),
+            crate::diag::names::INTERFACE_WITH_SUPERCLASS,
+            "an interface cannot extend a class.",
+        );
+    }
+
+    /// Only a typealias can hide the `?` of a supertype; the parser rejects a written one. The
+    /// published classifier header holds the type without it.
+    fn check_nullable_supertype(&mut self, span: Span) {
+        let nullable = self
+            .resolved_type_tys
+            .get(&(span.lo, span.hi))
+            .is_some_and(|ty| ty.is_nullable());
+        if nullable {
+            self.diags.error_named(
+                self.file.written_type_span(span),
+                crate::diag::names::NULLABLE_SUPERTYPE_THROUGH_TYPEALIAS_ERROR,
+                "supertypes through typealias cannot be nullable.",
+            );
+        }
+    }
+
     fn check_uninitialized_and_singleton_supertypes(
         &mut self,
         declaration: DeclId,
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) {
-        if self.has_cyclic_supertype_diagnostic(class) || class.is_enum() {
+        if self.has_cyclic_supertype_diagnostic(class) {
+            return;
+        }
+        if class.is_enum() {
+            for reference in &class.supertypes {
+                self.check_nullable_supertype(reference.span);
+            }
             return;
         }
         let requires_init =
             self.requires_superclass_initialization(declaration, class, current_owner);
-        let mut parents = class
+        // The supertypes in written order, the superclass among them.
+        let mut written = class
             .supertypes
             .iter()
-            .filter_map(|reference| {
-                let ty = self
-                    .resolved_type_tys
-                    .get(&(reference.span.lo, reference.span.hi))
-                    .copied()?;
-                if ty.mentions_error() {
-                    return None;
-                }
-                let owner = ty.non_null().kotlin_class_internal()?;
-                Some((owner, reference.span, false))
-            })
+            .map(|reference| (reference.span, None))
             .collect::<Vec<_>>();
-        if let Some((_, superclass, _)) = self.selected_superclass(class, current_owner) {
-            let span = class.base_class_span.unwrap_or(class.span);
-            let has_constructor_call = class
-                .base_class_span
-                .is_none_or(|span| self.file.base_class_callee_spans.contains_key(&span.lo));
-            parents.push((superclass, span, has_constructor_call));
+        // A superclass without a written span is synthesized as a constructor call, as a
+        // script's template is.
+        let mut synthesized_call = false;
+        let selected = self
+            .selected_superclass(class, current_owner)
+            .map(|(_, superclass, _)| superclass);
+        // A written superclass call is checked whether or not it names a classifier that could be
+        // selected: a type parameter is reported at the call.
+        match class.base_class_span {
+            Some(span) => written.push((span, selected)),
+            None if selected.is_some() => {
+                synthesized_call = true;
+                written.push((class.span, selected));
+            }
+            None => {}
         }
-        for (parent, span, has_constructor_call) in parents {
+        written.sort_by_key(|(span, _)| span.lo);
+        let call = |span: Span| self.file.supertype_call_spans.get(&span.lo).copied();
+        // One constructor call anywhere is the superclass call, so no other class lacks one.
+        let initialized = synthesized_call || written.iter().any(|&(span, _)| call(span).is_some());
+        let mut classes = 0;
+        for (span, superclass) in written {
+            let ty = self.resolved_type_tys.get(&(span.lo, span.hi)).copied();
+            if ty.is_some_and(|ty| ty.non_null().is_ty_param()) {
+                self.diags.error_named(
+                    self.file.written_type_span(span),
+                    crate::diag::names::SUPERTYPE_NOT_A_CLASS_OR_INTERFACE,
+                    "supertype is not a class or interface.",
+                );
+                continue;
+            }
+            let extension_function = ty.is_some_and(|ty| {
+                matches!(ty.non_null().kind(), crate::types::TyKind::Fun(signature)
+                    if signature.has_receiver || signature.context_count > 0)
+            });
+            if extension_function && !self.file.language.extension_function_supertypes {
+                self.diags.error_named(
+                    self.file.written_type_span(span),
+                    crate::diag::names::SUPERTYPE_IS_EXTENSION_OR_CONTEXT_FUNCTION_TYPE,
+                    "extension or contextual function type is not allowed as a supertype.",
+                );
+            }
+            let Some(parent) = superclass.or_else(|| {
+                ty.filter(|ty| !ty.mentions_error()).and_then(|ty| {
+                    crate::libraries::function_classifiers::supertype_classifier(ty.non_null())
+                        .kotlin_class_internal()
+                })
+            }) else {
+                continue;
+            };
+            let Some(kind) = self.resolver().classifier(parent).map(|shape| shape.kind) else {
+                continue;
+            };
+            let is_class = kind != crate::libraries::TypeKind::Interface;
+            if class.is_interface() {
+                self.check_interface_supertype(parent, span);
+            }
+            if is_class {
+                classes += 1;
+                if classes > 1 {
+                    self.diags.error_named(
+                        self.file.written_type_span(span),
+                        crate::diag::names::MANY_CLASSES_IN_SUPERTYPE_LIST,
+                        "only one class can appear in a supertype list.",
+                    );
+                }
+            }
+            self.check_nullable_supertype(span);
+            let arguments = self.file.supertype_call_spans.get(&span.lo).copied();
+            if class.is_interface() && arguments.is_some() {
+                self.diags.error_named(
+                    self.file.written_type_span(span),
+                    crate::diag::names::SUPERTYPE_INITIALIZED_IN_INTERFACE,
+                    "interfaces cannot initialize supertypes.",
+                );
+            }
+            if let Some(arguments) = arguments.filter(|_| !is_class) {
+                self.diags.error_named(
+                    arguments,
+                    crate::diag::names::NO_CONSTRUCTOR,
+                    "this type does not have a constructor.",
+                );
+            }
             self.check_written_supertype_validity(
                 parent,
                 span,
-                has_constructor_call,
+                initialized || classes > 1,
                 requires_init,
             );
         }
@@ -451,22 +630,94 @@ impl Checker<'_> {
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) {
-        let Some((owner, superclass, separate_emission)) =
-            self.selected_superclass(class, current_owner)
-        else {
+        if self.class_abstract_members_are_checked(declaration, class, current_owner) {
+            self.report_unimplemented_abstract_members(declaration, class, current_owner);
+        }
+    }
+
+    /// Whether the class's abstract-member obligations are checked at its own declaration: those
+    /// of a supertype emitted elsewhere, and those of a class whose supertypes are all Kotlin
+    /// declarations. A Java supertype is left out until the obligation check receives Java's
+    /// override equivalence from the provider (a raw supertype's erased slots, a built-in renamed
+    /// by its JVM name); the checker would reject programs kotlinc accepts. A body-local class
+    /// waits for its methods and is covered by [`Self::check_abstract_members_after_methods`].
+    fn class_abstract_members_are_checked(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
+            || !(self.file.is_local_declaration(declaration)
+                || self.file.is_anonymous_object_class(declaration))
+                && current_owner.is_some_and(|owner| {
+                    let source = self.fed_source();
+                    crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
+                        .iter()
+                        .all(|(classifier, _, _)| {
+                            crate::types::same(*classifier, crate::types::wk::any())
+                                || crate::types::same(*classifier, crate::types::wk::java_object())
+                                || self
+                                    .resolved_type_name(*classifier)
+                                    .is_none_or(|shape| shape.is_kotlin)
+                        })
+                })
+    }
+
+    /// The abstract-member checks that wait for the class's methods: a body-local class's own
+    /// check, and the members a rejected override leaves open.
+    pub(super) fn check_abstract_members_after_methods(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+        body_local_class: bool,
+    ) {
+        if body_local_class {
+            self.check_class_abstract_members(declaration, class, current_owner);
+        }
+        self.check_abstract_members_left_by_unmatched_overrides(declaration, class, current_owner);
+    }
+
+    /// The abstract members a class leaves unimplemented once an override of its own has been
+    /// reported as overriding nothing: the program is rejected either way, and kotlinc reports the
+    /// member the wrong signature left open beside it. A class that
+    /// [`Self::check_class_abstract_members`] already covered is not reported twice.
+    pub(super) fn check_abstract_members_left_by_unmatched_overrides(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) {
+        let reported_by_the_class_check =
+            self.class_abstract_members_are_checked(declaration, class, current_owner);
+        let overrides_nothing = self.diags.diags.iter().any(|diagnostic| {
+            diagnostic.file == self.file_index
+                && class.span.lo <= diagnostic.span.lo
+                && diagnostic.span.hi <= class.span.hi
+                && diagnostic.name == Some(crate::diag::names::NOTHING_TO_OVERRIDE)
+        });
+        if !reported_by_the_class_check && overrides_nothing {
+            self.report_unimplemented_abstract_members(declaration, class, current_owner);
+        }
+    }
+
+    fn report_unimplemented_abstract_members(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) {
+        let Some(owner) = current_owner else {
             return;
         };
-        let inheritance = self
-            .resolver()
-            .classifier(superclass)
-            .map(|shape| shape.inheritance);
-        let checks_abstract_members = !class.is_enum()
-            && separate_emission
-            && inheritance.is_some_and(|shape| shape.is_abstract)
+        let reports_abstract_members = !class.is_enum()
+            && !class.is_interface()
+            && !class.is_annotation()
             // `sealed` is abstract: its own subclasses discharge members the sealed class leaves
             // open, including members inherited from a superclass emitted in another unit.
             && !class.modality.is_abstract();
-        if !checks_abstract_members {
+        if !reports_abstract_members {
             return;
         }
         let (invisible, unimplemented): (Vec<_>, Vec<_>) = self
@@ -475,24 +726,35 @@ impl Checker<'_> {
             .partition(|member| member.is_invisible_from(owner));
         let source = self.fed_source();
         // kotlinc reports the members a class declares, then those an interface declares.
-        let rendered = [(false, "abstract base class "), (true, "abstract ")]
-            .into_iter()
-            .filter_map(|(in_interface, kind)| {
-                let members = unimplemented
-                    .iter()
-                    .filter(|member| member.in_interface == in_interface)
-                    .map(|member| match &member.declaration {
-                        UnimplementedDeclaration::Function(function) => {
-                            declaration_rendering::declared_function(&source, function)
-                        }
-                        UnimplementedDeclaration::Property(property) => {
-                            declaration_rendering::declared_property(&source, property)
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                (!members.is_empty()).then_some((kind, members))
-            })
-            .collect::<Vec<_>>();
+        let rendered = [
+            (
+                false,
+                "abstract base class ",
+                crate::diag::names::ABSTRACT_CLASS_MEMBER_NOT_IMPLEMENTED,
+            ),
+            (
+                true,
+                "abstract ",
+                crate::diag::names::ABSTRACT_MEMBER_NOT_IMPLEMENTED,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(in_interface, kind, name)| {
+            let members = unimplemented
+                .iter()
+                .filter(|member| member.in_interface == in_interface)
+                .map(|member| match &member.declaration {
+                    UnimplementedDeclaration::Function(function) => {
+                        declaration_rendering::declared_function(&source, function)
+                    }
+                    UnimplementedDeclaration::Property(property) => {
+                        declaration_rendering::declared_property(&source, property)
+                    }
+                })
+                .collect::<Vec<_>>();
+            (!members.is_empty()).then_some((kind, name, members))
+        })
+        .collect::<Vec<_>>();
         // kotlinc reports an abstract member no class of this package can implement as inherited
         // but invisible, instead of as unimplemented.
         let invisible = invisible
@@ -511,7 +773,14 @@ impl Checker<'_> {
         let span = if self.file.is_anonymous_object_class(declaration) {
             class.span
         } else {
-            self.classifier_signature_span(class)
+            let signature = self.classifier_signature_span(class);
+            // kotlinc reports a nameless `companion object` at its `object` keyword.
+            match self.file.declaration_prefixes.at(class.name_span.lo) {
+                Some(prefix) if prefix.classifier_keyword == Some(class.name_span) => {
+                    Span::new(class.name_span.lo, signature.hi)
+                }
+                _ => signature,
+            }
         };
         if !invisible.is_empty() {
             self.diags.error(
@@ -527,11 +796,13 @@ impl Checker<'_> {
                 ),
             );
         }
-        for (kind, members) in rendered {
-            self.diags.error(
+        let declaration_kind = if class.singleton { "Object" } else { "Class" };
+        for (kind, name, members) in rendered {
+            self.diags.error_named(
                 span,
+                name,
                 format!(
-                    "class '{label}' is not abstract and does not implement {kind}{}:\n{}",
+                    "{declaration_kind} '{label}' is not abstract and does not implement {kind}{}:\n{}",
                     if members.len() == 1 {
                         "member"
                     } else {

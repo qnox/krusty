@@ -12,11 +12,10 @@
 //! as plain as a call to a top-level function. An overridable member's machine is built in the
 //! `$suspendImpl` its body moves to (`jvm::suspend_impls`). Suspend lambdas of that shape go through
 //! `suspend_lambda`, which shares the eligibility and suspension collection here. An interface
-//! default whose own suspension points include a `super` call is taken the same way: the machine
-//! lives in its `$suspendImpl` and the super call is `invokespecial`. A suspension in the literal
+//! default is taken the same way: its machine lives in its `$suspendImpl`. A suspension in the literal
 //! lambda of a reified classpath inline callee, or of a classpath inline suspend callee spliced
 //! from its `$$forInline` copy, is taken as a point of this frame once the method inliner places
-//! the lambda. Other interface bodies, and other spliced inline bodies, keep the IR machine.
+//! the lambda. Other spliced inline bodies keep the IR machine.
 
 pub(super) mod spliced_lambdas;
 
@@ -27,7 +26,7 @@ use super::cps::{
     spliced_suspension_lambda_impls, TransformedMachine, TransformedSuspension,
 };
 use super::cps_returns::{ensure_fallthrough_return, return_tail_calls};
-use super::emission_facts::{ContinuationMetadata, MachineOutputs};
+use super::emission_facts::{ContinuationEnclosingMethod, ContinuationMetadata, MachineOutputs};
 use super::spill_layout::{suspension_points_in_order, SpillLayout};
 use super::{
     adopt_cps_signature, append_continuation, box_returns, build_continuation_class,
@@ -35,7 +34,7 @@ use super::{
     EmitTimeMachines, MachineContext,
 };
 use crate::local_class_names::name_continuation;
-use krusty::ir::{for_each_child, Callee, ExprId, IrExpr, IrFile};
+use krusty::ir::{for_each_child, ExprId, IrExpr, IrFile};
 use krusty::types::Ty;
 
 /// What a routed function needs from the rest of the pass.
@@ -98,9 +97,21 @@ pub(super) fn route(
     // it as a fake one.
     let calls = suspensions
         .iter()
-        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call));
-    for suspension in calls.collect::<Vec<_>>() {
-        let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call))
+        .collect::<Vec<_>>();
+    let bound = super::function_continuation_bindings::bound_continuation_slots(
+        ir,
+        body,
+        &calls
+            .iter()
+            .map(|suspension| suspension.call)
+            .collect::<Vec<_>>(),
+    );
+    for suspension in calls {
+        let continuation = match bound.get(&suspension.call) {
+            Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+            None => ir.add_expr(IrExpr::CurrentContinuation),
+        };
         // A generated call that enters its line only where its operands begin (a reference
         // carrier's `invoke`) enters it at the continuation it now reads too.
         if let Some(line) = ir.dispatch_line(suspension.call) {
@@ -121,16 +132,30 @@ pub(super) fn route(
     let tail_return_line = match ir.function_position(fid).close_line {
         Some(close) => Some(close),
         None => match ir.expr(body) {
-            IrExpr::Block { stmts, .. } => stmts
-                .last()
-                .and_then(|&last| ir.implicit_return_end_line(last)),
+            // A lambda's closing brace is not recorded on its function: its lowering marked
+            // the `return` that ends the body with it.
+            IrExpr::Block { stmts, .. } => stmts.last().and_then(|&last| {
+                ir.implicit_return_end_line(last)
+                    .or_else(|| ir.fallthrough_return_line(last))
+            }),
             _ => None,
         },
     };
     let own_result = route.context.orig_rets[fid as usize];
     let tail_calls: Vec<ExprId> = suspensions
         .iter()
-        .filter(|suspension| unit_return || suspension.result == own_result)
+        .filter(|suspension| {
+            unit_return
+                || suspension.result == own_result
+                // A generic result is the erased `Object` kotlinc returns as it is for a declared
+                // reference result; the function's own cast is the consumer's, not the tail's.
+                || (suspension.result.is_ty_param()
+                    && matches!(
+                        own_result.non_null().kind(),
+                        krusty::types::TyKind::Obj(classifier, _)
+                            if !ir.is_value_class_name(classifier)
+                    ))
+        })
         .map(|suspension| suspension.call)
         .collect();
     return_tail_calls(ir, body, &tail_calls, unit_return, tail_return_line);
@@ -189,31 +214,33 @@ pub(super) fn route(
     // overridable member's is the `$suspendImpl` its body moves to, which takes the receiver first.
     let function = &ir.functions[fid as usize];
     let cps_params = super::physical_parameters(ir, fid, &function.params);
-    let (method, method_params, enclosing_function) =
+    let (method, method_params, enclosing_method) =
         match receiver.filter(|_| crate::suspend_impls::moves_to_suspend_impl(ir, fid)) {
-            Some(owner) => (
-                crate::suspend_impls::suspend_impl_name(&name),
-                std::iter::once(Ty::obj_name(owner))
-                    .chain(cps_params)
-                    .collect(),
-                None,
-            ),
-            None => (name, cps_params, Some(fid)),
+            Some(owner) => {
+                let impl_name = crate::suspend_impls::suspend_impl_name(&name);
+                (
+                    impl_name.clone(),
+                    std::iter::once(Ty::obj_name(owner))
+                        .chain(cps_params)
+                        .collect(),
+                    ContinuationEnclosingMethod::Named(impl_name),
+                )
+            }
+            None => (name, cps_params, ContinuationEnclosingMethod::Function(fid)),
         };
     // The arrays the transformer computes replace these when the continuation class is written.
     route.outputs.continuation_metadata.insert(
         krusty::types::type_name(&continuation_class),
         ContinuationMetadata {
-            m: method.clone(),
+            m: method,
             c: owner.replace('/', "."),
             v: 2,
             enclosing_class: owner,
-            enclosing_method: method,
+            enclosing_method,
             enclosing_descriptor: krusty::jvm::method_descriptors::ir_method_desc(
                 &method_params,
                 &function.ret,
             ),
-            enclosing_function,
             ..ContinuationMetadata::default()
         },
     );
@@ -301,24 +328,12 @@ pub(super) fn eligible_points(
         }
         _ => suspension_points_in_order(ir, body, suspend_set),
     };
-    // A class member: its machine stays in the member, or, for an overridable one, moves with its
-    // body to `$suspendImpl`. An interface default is the same machine when one of its own
-    // suspension points is a `super` call; the IR machine declines that invokespecial.
-    let super_suspension = points.iter().any(|&call| {
-        matches!(
-            &ir.exprs[call as usize],
-            IrExpr::Call {
-                callee: call_callee,
-                ..
-            } if matches!(&**call_callee, Callee::Special { .. })
-        )
-    });
+    // A class or interface member: its machine stays in the member, or, for an overridable one,
+    // moves with its body to `$suspendImpl`.
     let class_member = !function.is_static
-        && function.dispatch_receiver.is_some_and(|owner| {
-            ir.classes.iter().any(|class| {
-                class.fq_name_id() == owner && (!class.is_interface || super_suspension)
-            })
-        });
+        && function
+            .dispatch_receiver
+            .is_some_and(|owner| ir.classes.iter().any(|class| class.fq_name_id() == owner));
     // Shapes the transformer cannot take at all: a suspension spliced in from an inline body, or
     // a read of the function's own continuation other than a named function's
     // `suspendCoroutineUninterceptedOrReturn` block, which kotlinc realizes through a fake one.
@@ -406,7 +421,11 @@ pub(super) fn eligible_points(
 /// `$completion`. kotlinc's inliner finds the fake continuation there, and its transformer puts the
 /// real one in its place.
 fn binds_inline_continuation_operand(ir: &IrFile, declaration: ExprId) -> bool {
-    ir.invocation_operand_bindings.contains(&declaration)
+    (ir.invocation_operand_bindings.contains(&declaration)
+        || matches!(
+            ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 1.. })
+        ))
         && matches!(
             ir.exprs[declaration as usize],
             IrExpr::Variable { init: Some(init), .. }

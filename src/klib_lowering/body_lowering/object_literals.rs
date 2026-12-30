@@ -8,6 +8,7 @@
 //! construction of it passes the values it captures and its constructor's arguments.
 
 use super::super::class_initialization::record_initializer;
+use super::super::function_type_invoke::InvokeImplementation;
 use super::{mismatch, unsupported, BodyLowering, KlibBodyDeclineReason, Lowered};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -1301,6 +1302,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            nested_reads: std::mem::take(&mut self.nested_reads),
             frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
@@ -1334,7 +1336,7 @@ impl<'a> BodyLowering<'a> {
         for (symbol, ty) in &storage.constructor_parameters {
             locals.temporary(symbol, *ty, false)?;
         }
-        let fields = super::instance_storage::InstanceStorageFrame::object_member(
+        let fields = super::instance_storage::InstanceStorageFrame::object_initializer(
             class_id,
             storage.declaring,
             storage.first_index,
@@ -1352,6 +1354,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            nested_reads: std::mem::take(&mut self.nested_reads),
             frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
@@ -1360,7 +1363,7 @@ impl<'a> BodyLowering<'a> {
     /// property with storage's initializer is stored into its field.
     fn initialize_object(
         &mut self,
-        class: &KlibIrClass,
+        class: &'a KlibIrClass,
         class_id: ClassId,
         owner: TypeName,
         captures: &HashMap<KlibIrSymbol, CaptureField>,
@@ -1388,7 +1391,7 @@ impl<'a> BodyLowering<'a> {
 
     fn object_initializers(
         &mut self,
-        class: &KlibIrClass,
+        class: &'a KlibIrClass,
         class_id: ClassId,
         owner: TypeName,
         stored: &[(&KlibIrField, Ty, u32, bool)],
@@ -1435,6 +1438,7 @@ impl<'a> BodyLowering<'a> {
         self.returnable_targets = frame.returnable_targets;
         self.returnable_frames = frame.returnable_frames;
         self.null_proven = frame.null_proven;
+        self.nested_reads = frame.nested_reads;
         self.frame_values_recorded = frame.frame_values_recorded;
     }
 
@@ -1465,7 +1469,29 @@ impl<'a> BodyLowering<'a> {
                 }
             }
         }
+        let suspend = self.ir.suspend_funs.contains(&fun);
+        for symbol in &function.overridden {
+            self.linker.publish_function_type_invoke(
+                self.ir,
+                symbol,
+                InvokeImplementation {
+                    implementation: None,
+                    function: Some(fun),
+                    owner,
+                    name: &function.name,
+                    parameters: params,
+                    parameter_identities: &[],
+                    result: ret,
+                    suspend,
+                },
+            )?;
+        }
         for record in records {
+            if record.suspend != suspend {
+                return Err(mismatch(
+                    "an override's suspend modifier differs from its member declaration",
+                ));
+            }
             let target = ResolvedFunctionOverrideTarget::External(
                 self.linker.external_override(&record.identity)?,
             );
@@ -1490,9 +1516,9 @@ impl<'a> BodyLowering<'a> {
                     applied_result: record.applied_result,
                     implementation_parameters: params.to_vec(),
                     implementation_parameter_identities: Vec::new(),
-                    overridden_parameter_identities: Vec::new(),
+                    overridden_parameter_identities: record.declared_parameter_identities,
                     implementation_result: ret,
-                    suspend: false,
+                    suspend,
                     has_kotlin_superclass_override: false,
                     depth: 1,
                 });
@@ -1511,6 +1537,9 @@ impl<'a> BodyLowering<'a> {
         interface: bool,
         ty: Ty,
     ) -> Lowered<()> {
+        if record.suspend || self.ir.suspend_funs.contains(&fun) {
+            return Err(mismatch("a property accessor override is suspend"));
+        }
         let target = crate::fir::ResolvedFunctionOverrideTarget::External(
             self.linker.external_override(&record.identity)?,
         );
@@ -1636,6 +1665,7 @@ struct MemberFrame<'a> {
     returnable_targets: Vec<KlibIrSymbol>,
     returnable_frames: Vec<super::compiler_blocks::ReturnableFrame>,
     null_proven: HashSet<super::safe_calls::NullProvenRead>,
+    nested_reads: HashSet<&'a KlibIrSymbol>,
     frame_values_recorded: bool,
 }
 

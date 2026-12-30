@@ -71,6 +71,7 @@ mod tests {
             name: "suspendCoroutine".into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: krusty::types::type_name("kotlin/coroutines/ContinuationKt"),
             visibility: krusty::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Package(owner)),
@@ -119,10 +120,13 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
+            collection_barrier: None,
         }
     }
 

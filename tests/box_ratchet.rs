@@ -90,7 +90,7 @@ pub fn not_applicable_path(platform: Platform, version: KotlinVersion) -> PathBu
 
 /// The directory the repository-wide inventories live under.
 fn tests_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+    Path::new(krusty::toolchain::checkout_root()).join("tests")
 }
 
 /// The file `version` reads under `tests/<directory>/<lane>/`: its own, or its predecessor's. A
@@ -347,8 +347,7 @@ pub fn expectations_subject(platform: Platform) -> PathBuf {
     PathBuf::from(format!("<{} box expectations>", platform.name()))
 }
 
-/// One failed subject as every box lane prints it. The merge queue's autoheal recipes read these
-/// lines, so each lane reports through this one format.
+/// One failed subject as every box lane prints it.
 pub fn failed_line(subject: &Path, reason: &str) -> String {
     format!("FAILED {}: {reason}", subject.display())
 }

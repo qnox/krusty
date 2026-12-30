@@ -307,10 +307,7 @@ impl Checker<'_> {
                 ty
             }
             Err(missing) => {
-                self.diags.error(
-                    self.reference_context_span(e),
-                    format!("no context argument for '{}' found.", missing.display(&[])),
-                );
+                self.no_context_arguments(self.reference_context_span(e), &missing, &[]);
                 self.set(e, Ty::Error);
                 Ty::Error
             }

@@ -65,7 +65,7 @@ fn posix_def_linker_options_name_the_target_c_library_and_its_program_stays_stat
         .arg("cinterop")
         .arg("-def")
         .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(krusty::toolchain::checkout_root())
                 .join("tests/fixtures/native_cinterop/posix_linker_options.def"),
         )
         .arg("-Xccall-mode")
@@ -104,8 +104,8 @@ fn posix_def_linker_options_name_the_target_c_library_and_its_program_stays_stat
             .iter()
             .map(|library| library.soname().to_owned())
             .collect::<Vec<_>>(),
-        Vec::<String>::new(),
-        "the target C library is not a library the program imports"
+        ["libc.so.6", "libpthread.so.0", "libdl.so.2"],
+        "the target C library is offered, and a program is dynamic only when it needs a name from it"
     );
 
     let inputs = [SourceInput::kotlin(SOURCE).with_file_stem("posixThread")];

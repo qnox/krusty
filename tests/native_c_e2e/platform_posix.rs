@@ -52,7 +52,7 @@ fun box(): String = if (stockOnly() == 7) \"OK\" else \"wrong\"
 ";
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop")
 }
 
 /// The host target, when it can link a Native program and Kotlin/Native and its stdlib KLIB are
@@ -205,7 +205,16 @@ fn compile(
     source: &str,
 ) -> (Vec<Vec<u8>>, String) {
     let (libraries, imports) = inputs.into_parts();
-    assert!(imports.is_empty(), "the stand-in links no C library");
+    // `krusty cinterop` carries the target C library's exports in every library it makes: it is
+    // offered to the link, and imported only for a name nothing else defines.
+    assert_eq!(
+        imports
+            .iter()
+            .map(|library| library.soname())
+            .collect::<Vec<_>>(),
+        ["libc.so.6", "libpthread.so.0", "libdl.so.2"],
+        "the stand-in is offered the target C library only"
+    );
     let sources = [SourceInput::kotlin(source).with_file_stem(stem)];
     let stems = [stem.to_owned()];
     let mut diags = DiagSink::new();

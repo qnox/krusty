@@ -10,7 +10,7 @@ use crate::plugins::runtime_declarations::{
     record_requirements, BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
     RuntimeRequirement,
 };
-use crate::types::{type_name, Ty};
+use crate::types::{type_name, FnSig, Ty};
 
 const RUNTIME: &str = "androidx/compose/runtime";
 const INTERNAL: &str = "androidx/compose/runtime/internal";
@@ -34,15 +34,31 @@ pub(super) fn composable_lambda() -> Ty {
 /// The type `ComposerParamTransformer` gives a composable function value that takes `parameters`
 /// (its receiver first): the same function of them, then the caller's composer and `$changed`.
 pub(super) fn composable_function(parameters: &[Ty]) -> Ty {
-    composable_callback(parameters, Ty::Unit)
+    with_composer_frame(parameters, Ty::Unit, 0, false)
 }
 
-/// The composer and change mask extend the callback's parameter list. Its result keeps the
-/// checked type at the `invoke` boundary.
-pub(super) fn composable_callback(parameters: &[Ty], result: Ty) -> Ty {
+/// The type `ComposerParamTransformer` gives a composable function-typed parameter declared as
+/// `signature`: its shape kept, so a receiver is still the `@ExtensionFunctionType` first
+/// argument, its result kept at the `invoke` boundary, and the caller's composer and `$changed`
+/// appended.
+pub(super) fn composable_function_of(signature: &FnSig) -> Ty {
+    with_composer_frame(
+        &signature.params,
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+    )
+}
+
+fn with_composer_frame(
+    parameters: &[Ty],
+    result: Ty,
+    context_count: usize,
+    has_receiver: bool,
+) -> Ty {
     let mut physical = parameters.to_vec();
     physical.extend([composer(), Ty::Int]);
-    Ty::fun(physical, result)
+    Ty::fun_with_shape(physical, result, context_count, has_receiver, false)
 }
 
 /// The runtime functions a restartable function calls.
@@ -253,12 +269,18 @@ pub(super) fn call(
     receiver: Option<ExprId>,
     args: Vec<ExprId>,
 ) -> ExprId {
+    // A source call of an extension checks the values it passes: its receiver is the call's
+    // receiver operand, not one of the checked parameters.
+    let mut params = function.params.clone();
+    if let Some(receiver) = function.extension_receiver_position {
+        params.remove(receiver as usize);
+    }
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
             delegated_forwarder: None,
             target: function.target,
             default_provider: None,
-            params: function.params.clone(),
+            params,
             ret: function.ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -364,6 +386,7 @@ mod tests {
                 type_parameters: Vec::new(),
                 params,
                 ret: result,
+                extension_receiver_position: None,
             };
             let expression = call(&mut ir, &function, receiver, args.clone());
             assert_eq!(ir.checked_type(expression), Some(result));
@@ -390,5 +413,39 @@ mod tests {
                 (function.target, &function.params, result)
             );
         }
+    }
+
+    /// kotlinc's `$composer.cache(false, calculation)`: `cache` is a top-level extension of
+    /// `Composer`, so its declared parameters lead with the receiver, which a source call of an
+    /// extension passes as its receiver operand and does not check among its parameters.
+    #[test]
+    fn a_generated_call_of_a_bound_extension_checks_only_the_values_it_passes() {
+        let mut ir = IrFile::default();
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(receiver, composer());
+        let invalid = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        let function = BoundRuntimeFunction {
+            target: crate::ir::ExternalCallableId::from_raw(0),
+            type_parameters: Vec::new(),
+            params: vec![composer(), Ty::Boolean],
+            ret: Ty::Int,
+            extension_receiver_position: Some(0),
+        };
+        let expression = call(&mut ir, &function, Some(receiver), vec![invalid]);
+        let IrExpr::Call { callee, .. } = ir.expr(expression) else {
+            panic!("a generated runtime call");
+        };
+        let Callee::External {
+            params,
+            extension_receiver_parameter,
+            ..
+        } = &**callee
+        else {
+            panic!("a call to the bound runtime declaration");
+        };
+        assert_eq!(
+            (params.as_slice(), *extension_receiver_parameter),
+            (&[Ty::Boolean][..], None)
+        );
     }
 }

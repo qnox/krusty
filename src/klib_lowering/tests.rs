@@ -11,12 +11,14 @@ mod captured_projections;
 mod checked_member_edges;
 mod closure_frames;
 mod closure_producers;
+mod compiled_property_abi;
 mod constructor_calls;
 mod constructor_contracts;
 mod constructor_exports;
 mod continuation_intrinsics;
 mod control_forms;
 mod demo_package;
+mod demo_references;
 mod elvis_blocks;
 mod enum_entries;
 mod enum_entry_frames;
@@ -30,6 +32,7 @@ mod object_literals;
 mod parameter_defaults;
 mod plugin_round_trip;
 mod primitive_calls;
+mod private_class_constructors;
 mod range_membership_producers;
 mod returnable_blocks;
 mod runtime_export_roots;
@@ -38,6 +41,7 @@ mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
 mod serialized_classes;
+mod stable_property_null_proofs;
 mod static_properties;
 mod super_call_roots;
 mod superclass_delegations;
@@ -1876,11 +1880,9 @@ pub(super) fn checked_backend_klib_facts(
 // --- The Kotlin/Native stdlib -----------------------------------------------------------------
 
 pub(super) fn distribution_root() -> Option<PathBuf> {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let root = crate::toolchain::environment_kotlin_native_distribution();
     if root.is_none() && std::env::var_os("KRUSTY_REQUIRE_KLIB").is_some() {
-        panic!("KRUSTY_REQUIRE_KLIB is set but KRUSTY_KOTLIN_NATIVE is not");
+        panic!("KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native distribution is provisioned");
     }
     root
 }

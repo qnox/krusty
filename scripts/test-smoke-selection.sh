@@ -14,6 +14,8 @@ done < <(git rev-parse --local-env-vars)
 while IFS= read -r variable; do
     unset "$variable"
 done < <(compgen -e | grep '^KRUSTY_SMOKE_' || true)
+# Nor by a job count the caller exported: the cases below set their own.
+unset CARGO_BUILD_JOBS
 
 source_scripts="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)
@@ -25,7 +27,9 @@ git config user.email fixture@example.invalid
 mkdir -p scripts tests/box_expected_failures/wasm-js-klib tests/box_expected_failures/native-klib \
     tests/box_expected_failures/jvm crates/krusty-wasm/src docs src/plugins/compose src/plugins/parcelize \
     tests/grouped_e2e
-cp "$source_scripts/smoke.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" scripts/
+cp "$source_scripts/smoke.sh" "$source_scripts/memory-workers.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" "$source_scripts/build-lock.sh" \
+    "$source_scripts/smoke-preflight.sh" "$source_scripts/require-jdk.sh" \
+    "$source_scripts/rustc-memory-budget.sh" scripts/
 echo a >tests/box_expected_failures/wasm-js-klib/2.4.21.txt
 echo b >tests/box_expected_failures/native-klib/2.4.21.txt
 echo c >tests/box_expected_failures/jvm/2.4.21.txt
@@ -150,6 +154,24 @@ expect_jvm_scope "the newest version runs the whole corpus for byte identity" "2
 expect_jvm_scope "an older version runs the sample" "2.4.20 2.4.21" sampled
 KRUSTY_SMOKE_BYTE_IDENTITY=0 expect_jvm_scope "the byte-identity run can be turned off" \
     "2.4.21 2.4.21" sampled
+
+# The memory a build's compiles share: what the machine has free when it starts, less 1 GiB for
+# cargo and the checks beside it. A caller's own figure is kept.
+machine_root="$fixture/machine"
+mkdir -p "$machine_root/proc"
+printf 'processor\t: 0\n\n' >"$machine_root/proc/cpuinfo"
+unset KRUSTY_RUSTC_MEMORY_MIB
+expect_rustc_memory() {
+    local scenario=$1 available_kib=$2 expected=$3 actual
+    printf 'MemTotal:       16357892 kB\nMemAvailable:   %s kB\n' "$available_kib" >"$machine_root/proc/meminfo"
+    actual=$(MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_RUSTC_MEMORY=1 bash scripts/smoke.sh master)
+    [ "$actual" = "$expected" ] || fail "$scenario: expected '$expected' MiB, got '$actual'"
+}
+expect_rustc_memory "an idle 16 GiB host" 15990000 14591
+expect_rustc_memory "a host that other builds share" 5242880 4096
+expect_rustc_memory "a full host still has a budget" 100000 1
+actual=$(KRUSTY_RUSTC_MEMORY_MIB=2000 MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_RUSTC_MEMORY=1 bash scripts/smoke.sh master)
+[ "$actual" = 2000 ] || fail "an explicit KRUSTY_RUSTC_MEMORY_MIB is kept: got '$actual'"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "smoke selection tests passed"

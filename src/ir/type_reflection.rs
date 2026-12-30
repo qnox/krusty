@@ -213,6 +213,17 @@ impl IrFile {
             .map(Vec::as_slice)
     }
 
+    /// Forget what was recorded for a lambda whose function id is `first` or later, so that a
+    /// lowering rolled back to a checkpoint leaves no entry for the ids a later lowering reuses.
+    pub(crate) fn truncate_lambda_type_parameters(&mut self, first: u32) {
+        self.type_reflection
+            .lambda_type_parameters
+            .retain(|lambda, _| *lambda < first);
+        self.type_reflection
+            .lambda_closure_type_parameters
+            .retain(|lambda, _| *lambda < first);
+    }
+
     pub(crate) fn record_lambda_type_parameters(
         &mut self,
         lambda: u32,
@@ -241,6 +252,69 @@ impl IrFile {
             previous.is_none(),
             "a lambda's closure type parameters are recorded once"
         );
+    }
+
+    /// The declaration of the type parameter `semantic_name` when an inline function declares it.
+    /// An inline body expanded into a frame keeps naming its own formals wherever the expansion
+    /// leaves one unbound (a value-class result a spliced `try` yields as `Result<R>`), and the
+    /// frame that holds the value declares the formal as its declaring function does. The identity
+    /// is unique to one declaration, so at most one inline function declares it.
+    pub(crate) fn inline_function_type_parameter(
+        &self,
+        semantic_name: &str,
+    ) -> Option<&IrTypeParameter> {
+        let mut functions = self.inline_fns.iter().copied().collect::<Vec<_>>();
+        functions.sort_unstable();
+        functions.into_iter().find_map(|function| {
+            self.signatures
+                .get(&function)?
+                .type_params
+                .iter()
+                .find(|parameter| parameter.semantic_name == semantic_name)
+        })
+    }
+
+    /// The type parameters of the callables the class `owner` is lexically declared in: the
+    /// callable it is declared in, that callable's own dispatch class's, and so on outward.
+    pub(crate) fn enclosing_callable_type_parameters(
+        &self,
+        owner: crate::types::TypeName,
+    ) -> Vec<&IrTypeParameter> {
+        let mut declared = Vec::new();
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut owner = Some(owner);
+        while let Some(current) = owner.take() {
+            if !seen.insert(current) {
+                break;
+            }
+            let Some(class) = self
+                .classes
+                .iter()
+                .find(|class| class.fq_name_id() == current)
+            else {
+                break;
+            };
+            let enclosing = match class.enclosure {
+                Some(
+                    super::IrEnclosure::Function(enclosing)
+                    | super::IrEnclosure::DefaultFunction(enclosing)
+                    | super::IrEnclosure::Lambda(enclosing)
+                    | super::IrEnclosure::VersionWrapper {
+                        function: enclosing,
+                        ..
+                    },
+                ) => enclosing,
+                _ => break,
+            };
+            if let Some(signature) = self.signatures.get(&enclosing) {
+                declared.extend(signature.type_params.iter());
+            }
+            owner = self
+                .functions
+                .get(enclosing as usize)
+                .and_then(|function| function.dispatch_receiver);
+        }
+        declared
     }
 
     /// The type parameters `lambda`'s closure mentions, when lowering published them.
@@ -459,5 +533,28 @@ mod classifier_remap_tests {
         ir.record_lambda_closure_type_parameters(7, vec![closure_parameter()]);
         ir.remap_lambda_type_parameter_classifiers(7, remap);
         assert_eq!(bounds(&ir, 7), vec![Ty::obj("kotlin/Any"), new_class()]);
+    }
+    #[test]
+    fn an_inline_function_declares_the_type_parameter_its_expansion_leaves_in_a_frame() {
+        let mut ir = IrFile::default();
+        let declared = closure_parameter();
+        let signature = |parameter: &IrTypeParameter| crate::ir::IrGenericSig {
+            type_params: vec![parameter.clone()],
+            params: Vec::new(),
+            ret: None,
+            supers: Vec::new(),
+        };
+        ir.signatures.insert(3, signature(&declared));
+        assert_eq!(
+            ir.inline_function_type_parameter("\0tp:closure:T"),
+            None,
+            "a function that is not inline declares no formal an expansion leaves"
+        );
+        ir.inline_fns.insert(3);
+        assert_eq!(
+            ir.inline_function_type_parameter("\0tp:closure:T"),
+            Some(&declared)
+        );
+        assert_eq!(ir.inline_function_type_parameter("\0tp:closure:U"), None);
     }
 }

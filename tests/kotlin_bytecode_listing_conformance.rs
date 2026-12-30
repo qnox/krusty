@@ -150,7 +150,7 @@ const SUITE: Suite = Suite {
 
 #[test]
 fn class_sam_callable_references_and_nested_explicit_sam_match_whole_listings() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let root = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/jvm/samCallableReferenceDeclarations");
     for name in [
         "callableRefGenericSamInterface.kt",
@@ -163,7 +163,7 @@ fn class_sam_callable_references_and_nested_explicit_sam_match_whole_listings() 
 
 #[test]
 fn inherited_default_bridges_keep_the_whole_annotation_listing() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixture = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/jvm/defaultCompatibilityBridgeAnnotations/annotations.kt");
     SUITE.assert_owned_case(&fixture);
 }

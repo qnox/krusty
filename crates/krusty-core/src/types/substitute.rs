@@ -6,7 +6,110 @@ use crate::types::TyKind;
 use super::{intern, Ty, TyParamName};
 
 /// A substitution of type parameters, keyed by their semantic identity.
-pub type TyParamBindings = HashMap<TyParamName, Ty>;
+///
+/// The map reads and writes like the plain `HashMap` it wraps. It also records which formals are
+/// *open*: a formal whose binding rests only on upper constraints is the tightest upper bound seen
+/// so far, not a fixed type, so its declared bounds intersect with it instead of being violated by
+/// it. The solver that produces the binding is the one place that knows this, so the fact travels
+/// with the bindings to every bound check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TyParamBindings {
+    map: HashMap<TyParamName, Ty>,
+    open: crate::fx_hash::HashSet<TyParamName>,
+}
+
+impl TyParamBindings {
+    /// Whether `formal`'s binding rests only on upper constraints.
+    pub fn is_open(&self, formal: &str) -> bool {
+        self.open.contains(formal) && self.map.contains_key(formal)
+    }
+
+    /// Record that `formal`'s binding rests only on upper constraints.
+    pub fn mark_open(&mut self, formal: TyParamName) {
+        self.open.insert(formal);
+    }
+
+    /// The formals whose binding rests only on upper constraints.
+    pub fn open_formals(&self) -> impl Iterator<Item = &TyParamName> {
+        self.open.iter()
+    }
+
+    /// Bind every formal of `inferred` that is still unbound here, keeping the formals it records
+    /// as open.
+    pub fn bind_missing(&mut self, inferred: Self) {
+        let Self { map, open } = inferred;
+        for (formal, actual) in map {
+            let is_open = open.contains(&formal);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(formal) {
+                slot.insert(actual);
+                if is_open {
+                    self.open.insert(formal);
+                }
+            }
+        }
+    }
+
+    /// Take the open formals of `other` that are still bound here.
+    pub fn absorb_open(&mut self, other: &Self) {
+        for formal in &other.open {
+            if self.map.contains_key(formal.as_str()) {
+                self.open.insert(*formal);
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for TyParamBindings {
+    type Target = HashMap<TyParamName, Ty>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for TyParamBindings {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.map
+    }
+}
+
+impl FromIterator<(TyParamName, Ty)> for TyParamBindings {
+    fn from_iter<I: IntoIterator<Item = (TyParamName, Ty)>>(iter: I) -> Self {
+        Self {
+            map: iter.into_iter().collect(),
+            open: Default::default(),
+        }
+    }
+}
+
+impl Extend<(TyParamName, Ty)> for TyParamBindings {
+    fn extend<I: IntoIterator<Item = (TyParamName, Ty)>>(&mut self, iter: I) {
+        self.map.extend(iter);
+    }
+}
+
+impl IntoIterator for TyParamBindings {
+    type Item = (TyParamName, Ty);
+    type IntoIter = <HashMap<TyParamName, Ty> as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a TyParamBindings {
+    type Item = (&'a TyParamName, &'a Ty);
+    type IntoIter = <&'a HashMap<TyParamName, Ty> as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut TyParamBindings {
+    type Item = (&'a TyParamName, &'a mut Ty);
+    type IntoIter = <&'a mut HashMap<TyParamName, Ty> as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter_mut()
+    }
+}
 
 fn compose_in_projection(inner: Ty) -> Ty {
     match inner.kind() {
@@ -67,6 +170,9 @@ where
                 BoundNarrowing::Flexible => flexible_binding(binding),
                 _ if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::Keep => binding,
+                // A flexible binding already stands for the non-null face too: `T : Comparable<T>`
+                // bound to `File!` reads `File!`, as kotlinc's substitution of the bound does.
+                BoundNarrowing::NonNull if binding.is_platform_nullable() => binding,
                 BoundNarrowing::NonNull => binding.non_null(),
                 BoundNarrowing::DefinitelyNonNull => binding.non_null().definitely_non_null(),
             })
@@ -560,7 +666,10 @@ pub fn ty_replace_formals_along(
 
 /// The type parameters `ty` names outside the supplied declaration scope, each as the type that
 /// names it (its bound included), in first-occurrence order and without repeating the same name.
+/// When a shallower reference carries only the default `kotlin/Any?` bound and a later occurrence
+/// carries an explicit bound, the existing entry is upgraded in place.
 pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut Vec<Ty>) {
+    let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
     let found = std::cell::RefCell::new(Vec::new());
     ty.mentions_marker(&|occurrence| {
         if let TyKind::TyParam(name, _) = occurrence.kind() {
@@ -572,7 +681,16 @@ pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut 
     });
     for parameter in found.into_inner() {
         let name = parameter.ty_param_name();
-        if !out.iter().any(|existing| existing.ty_param_name() == name) {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|existing| existing.ty_param_name() == name)
+        {
+            if existing.ty_param_bound() == Some(default_bound)
+                && parameter.ty_param_bound() != Some(default_bound)
+            {
+                *existing = parameter;
+            }
+        } else {
             out.push(parameter);
         }
     }
@@ -852,5 +970,21 @@ mod tests {
             ty_subst_applied_arguments(template, &bindings),
             Ty::obj_args("sample/Box", &[nullable])
         );
+    }
+
+    #[test]
+    fn undeclared_type_parameters_upgrades_default_bound_in_first_occurrence_order() {
+        let implicit = Ty::nullable(Ty::obj("kotlin/Any"));
+        let shallow_t = Ty::ty_param("T", implicit);
+        let bounded_t = Ty::ty_param("T", Ty::obj("kotlin/CharSequence"));
+        let other_u = Ty::ty_param("U", implicit);
+        let carrier = Ty::obj_args("sample/Pair", &[shallow_t, other_u]);
+        let bounded_carrier = Ty::obj_args("sample/Box", &[bounded_t]);
+
+        let mut found = Vec::new();
+        let none: &[String] = &[];
+        undeclared_type_parameters(carrier, none, &mut found);
+        undeclared_type_parameters(bounded_carrier, none, &mut found);
+        assert_eq!(found, vec![bounded_t, other_u]);
     }
 }

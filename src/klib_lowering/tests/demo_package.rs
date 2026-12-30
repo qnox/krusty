@@ -672,6 +672,22 @@ impl Body {
         type_arguments: &[T],
         ty: T,
     ) -> KlibIrExprId {
+        self.generic_call_omitting(
+            name,
+            arguments.into_iter().map(Some).collect(),
+            type_arguments,
+            ty,
+        )
+    }
+
+    /// [`Self::generic_call_with`] leaving the arguments `None` names to their defaults.
+    pub(super) fn generic_call_omitting(
+        &mut self,
+        name: &str,
+        arguments: Vec<Option<KlibIrExprId>>,
+        type_arguments: &[T],
+        ty: T,
+    ) -> KlibIrExprId {
         let signature = self.signatures[name].clone();
         let type_arguments = type_arguments
             .iter()
@@ -682,7 +698,7 @@ impl Body {
             KlibIrExprKind::Call {
                 access: KlibIrMemberAccess {
                     symbol: public_symbol(KlibIrSymbolKind::Function, signature),
-                    arguments: KlibIrArguments::Flat(arguments.into_iter().map(Some).collect()),
+                    arguments: KlibIrArguments::Flat(arguments),
                     type_arguments,
                     origin: None,
                 },
@@ -873,6 +889,18 @@ impl Body {
             KlibIrExprKind::Composite {
                 statements,
                 origin: None,
+            },
+        )
+    }
+
+    /// The declarations of a destructuring declaration: a composite serialized with the
+    /// `DESTRUCTURING_DECLARATION` origin, as older compilers wrote it.
+    pub(super) fn destructuring(&mut self, statements: Vec<KlibIrStatement>) -> KlibIrExprId {
+        self.expr(
+            T::Unit,
+            KlibIrExprKind::Composite {
+                statements,
+                origin: Some("DESTRUCTURING_DECLARATION".to_owned()),
             },
         )
     }
@@ -1324,6 +1352,27 @@ impl Demo {
         callees: &[&str],
     ) -> Result<FunId, KlibBodyDecline> {
         let callees = self.callees(callees);
+        unit.lower_function(self.callable(name), &self.bodies, &callees)
+    }
+
+    /// [`Self::lower`], with the `demo` functions `references` frozen as the exact provider
+    /// declarations a callable reference may name, each under its own provider handle.
+    pub(super) fn lower_referencing(
+        &self,
+        unit: &mut DependencyBodyUnit,
+        name: &str,
+        callees: &[&str],
+        references: &[&str],
+    ) -> Result<FunId, KlibBodyDecline> {
+        let callees = KlibCalleeFacts::with_reference_declarations(
+            callees.iter().map(|callee| self.callable(callee)),
+            references.iter().zip(1..).map(|(reference, handle)| {
+                (
+                    crate::fir::ExternalCallableId::from_raw(handle),
+                    self.callable(reference),
+                )
+            }),
+        );
         unit.lower_function(self.callable(name), &self.bodies, &callees)
     }
 

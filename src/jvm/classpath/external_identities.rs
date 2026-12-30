@@ -9,6 +9,7 @@ use super::{
     Classpath, ExternalCallableKind, ExternalCallableRealization, ExternalPropertyRealization,
 };
 use crate::fx_hash::HashMap;
+use crate::jvm::physical_type::declared_slot_ty;
 use crate::libraries::LibraryCallable;
 use crate::types::{SemanticCallableOwner, Ty, TypeName};
 
@@ -36,6 +37,22 @@ pub(super) struct JavaMemberParameterNames {
     method: String,
     descriptor: String,
     names: Vec<String>,
+}
+
+/// `callable` with physical types that name the slots its descriptor declares. A descriptor spells
+/// the box of an unsigned scalar as a class (`Lkotlin/ULong;` for `ULong?`), which the declaration
+/// parse reads as the scalar itself.
+fn with_physical_slots(callable: &LibraryCallable) -> LibraryCallable {
+    let mut callable = callable.clone();
+    if let Some((params, ret)) = crate::jvm::names::parse_method_descriptor(&callable.descriptor) {
+        callable.physical_ret = declared_slot_ty(ret, callable.physical_ret);
+        if params.len() == callable.physical_params.len() {
+            for (descriptor, ty) in params.into_iter().zip(&mut callable.physical_params) {
+                *ty = declared_slot_ty(descriptor, *ty);
+            }
+        }
+    }
+    callable
 }
 
 impl Classpath {
@@ -94,6 +111,7 @@ impl Classpath {
         kind: ExternalCallableKind,
         declaration_owner: Option<SemanticCallableOwner>,
     ) -> crate::fir::ExternalCallableId {
+        let callable = &with_physical_slots(callable);
         let key = ExternalCallableKey {
             owner: callable.owner,
             name: callable.physical_name().to_string(),
@@ -156,7 +174,9 @@ impl Classpath {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         });
         self.records()
             .external_callable_ids
@@ -405,6 +425,20 @@ impl Classpath {
             .get_mut(identity.raw() as usize)
             .expect("a target scheme names an interned external callable")
             .target_scheme = Some(scheme);
+    }
+
+    /// Record that the interned callable `identity` is a dependency's written
+    /// `companion fun/val/var C.name`.
+    pub(crate) fn publish_external_callable_companion_extension(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+    ) {
+        self.records()
+            .external_callables
+            .borrow_mut()
+            .get_mut(identity.raw() as usize)
+            .expect("a companion extension names an interned external callable")
+            .companion_extension = true;
     }
 
     pub(crate) fn publish_external_callable_parameter_identities(

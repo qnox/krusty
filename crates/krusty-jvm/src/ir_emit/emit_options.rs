@@ -44,6 +44,10 @@ pub struct EmitOptions {
     pub jvm_default: JvmDefaultMode,
     /// Emit `Intrinsics.checkNotNullParameter` guards (`-Xno-param-assertions` clears this).
     pub param_assertions: bool,
+    /// Mirror `AnnotationTarget.TYPE` / `AnnotationTarget.TYPE_PARAMETER` into `@java.lang.annotation.Target`
+    /// as `ElementType.TYPE_USE` / `ElementType.TYPE_PARAMETER`. Disabled when compiling without
+    /// JDK 8+ (`java/lang/invoke/LambdaMetafactory` absent) or under `-Xno-new-java-annotation-targets`.
+    pub new_java_annotation_targets: bool,
     /// Independent `-Xlambdas` / `-Xsam-conversions` strategies for this invocation.
     pub lambda_modes: LambdaModes,
     pub inner_class_resolver: Option<InnerClassResolver>,
@@ -143,6 +147,12 @@ impl EmitOptions {
         self.param_assertions = enabled;
         self
     }
+
+    /// `-Xno-new-java-annotation-targets` (or a pre-JDK-8 classpath) passes `false`.
+    pub fn with_new_java_annotation_targets(mut self, enabled: bool) -> Self {
+        self.new_java_annotation_targets = enabled;
+        self
+    }
 }
 
 impl EmitOptions {
@@ -163,6 +173,7 @@ impl Default for EmitOptions {
             emit_class_metadata: true,
             jvm_default: JvmDefaultMode::Enable,
             param_assertions: true,
+            new_java_annotation_targets: true,
             java_parameters: false,
             string_concat: StringConcatMode::default(),
             when_expressions: WhenExpressionMode::default(),

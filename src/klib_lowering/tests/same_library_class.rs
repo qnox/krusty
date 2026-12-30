@@ -46,6 +46,9 @@ fn file_local(kind: KlibIrSymbolKind, slot: u32) -> KlibIrSymbol {
     local_symbol(kind, slot)
 }
 
+/// The serialized flag of a primary constructor.
+const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
+
 fn private(
     mut declaration: crate::metadata::klib_ir::tree::KlibIrDeclarationBase,
 ) -> crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
@@ -179,11 +182,14 @@ fn hidden_class(supertype: T) -> KlibIrDeclarationTree {
     let init_value = const_int(&mut arena, 4);
     let mark_init = const_int(&mut arena, 7);
     let constructor_body = delegation(&mut arena, &symbol);
+    let mut primary = private(base(file_local(
+        KlibIrSymbolKind::Constructor,
+        CONSTRUCTOR_SLOT,
+    )));
+    // The producer flags a primary constructor, which the class declares as `Hidden(value)`.
+    primary.flags |= PRIMARY_CONSTRUCTOR;
     let constructor = arena.push_function(KlibIrFunction {
-        base: private(base(file_local(
-            KlibIrSymbolKind::Constructor,
-            CONSTRUCTOR_SLOT,
-        ))),
+        base: primary,
         name: "<init>".to_owned(),
         constructor: true,
         type_parameters: Vec::new(),
@@ -654,6 +660,47 @@ fn equal_file_local_signatures_stay_distinct_in_either_order() {
 }
 
 #[test]
+fn a_file_private_class_header_is_read_from_the_library_that_serializes_its_signature() {
+    let (_, _, bodies) = two_libraries(&[EMPTY_MAKE], |_, _| None);
+    let any = crate::types::type_name("kotlin/Any");
+    // Two libraries each serialize a class at the same file and slot; each name is its own
+    // library's declaration.
+    for module in ["alpha", "beta"] {
+        assert_eq!(
+            super::super::same_library_class::file_private::declared_supertypes(
+                &bodies,
+                classifier(module)
+            )
+            .expect("the hierarchy authenticates"),
+            Some(vec![any]),
+            "{module}"
+        );
+    }
+    // No library serializes this module's class, nor a class at another slot.
+    assert_eq!(
+        super::super::same_library_class::file_private::declared_supertypes(
+            &bodies,
+            classifier("gamma")
+        )
+        .expect("an unknown library declares nothing"),
+        None
+    );
+    let other_slot = super::super::same_library_class::classifier_name(
+        "alpha",
+        &KlibIrSignature::FileLocal {
+            file: 0,
+            slot: CLASS_SLOT + 1000,
+        },
+    )
+    .expect("a file-local class has a classifier");
+    assert_eq!(
+        super::super::same_library_class::file_private::declared_supertypes(&bodies, other_slot)
+            .expect("an unserialized slot declares nothing"),
+        None
+    );
+}
+
+#[test]
 fn a_declined_library_does_not_keep_another_librarys_class() {
     let (alpha_facts, beta_facts, bodies) = two_libraries(
         &[("bad", &[], T::Any), ("good", &[], T::Any)],
@@ -963,6 +1010,45 @@ fn returned_interface_publishes_the_override_without_calling_it() {
             _ => true,
         }),
         "make constructs Hidden without calling Marker.mark"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+const SUSPEND_INTERFACE: &str = "\
+package fixture
+interface Awaiting {
+    suspend fun await(): String
+}
+private class Hidden(private val value: String) : Awaiting {
+    override suspend fun await(): String = value
+}
+fun make(value: String): Awaiting = Hidden(value)
+";
+
+#[test]
+fn an_override_of_a_suspend_member_is_a_suspend_edge() {
+    let Some((directory, libraries)) = produce_library("suspend-interface", SUSPEND_INTERFACE)
+    else {
+        return;
+    };
+    let await_member = declared_member(&libraries, "Awaiting", "await");
+    let mut unit = DependencyBodyUnit::default();
+    lower_fixture(
+        &mut unit,
+        &libraries,
+        "make",
+        &Default::default(),
+        &libraries,
+    );
+    validated(unit.ir());
+    let edge = override_edge(unit.ir(), await_member.id);
+    assert!(
+        edge.suspend,
+        "the override of a suspend member carries its continuation"
+    );
+    assert!(
+        edge.declared_parameters.is_empty(),
+        "the edge's own parameters leave the continuation out"
     );
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -1382,7 +1468,7 @@ fn lower_fixture(
     let callable = selected.klib_body_callable().unwrap();
     // The checker freezes the selected body graph, the class hierarchy above each class included,
     // before lowering reads it.
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -2165,6 +2251,7 @@ fn official_klib_private_interface_extending_one_that_inherits_members_is_declin
 }
 
 mod hierarchy_publication;
+mod secondary_only_constructors;
 
 const PRIVATE_COMPANION: &str = "\
 package fixture
@@ -2267,6 +2354,57 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
         panic!("the owner's private interface bound");
     };
     assert_eq!(member_formal.bounds, [(*bound, true)]);
+}
+
+#[test]
+fn an_installed_class_records_the_checked_suspend_interface_carrier() {
+    let source = r#"
+        package fixture
+        interface Task {
+            fun size(): Int
+            suspend fun collect()
+        }
+        private class Collector : Task {
+            override fun size(): Int = 1
+            override suspend fun collect() {}
+        }
+        fun task(): Task = Collector()
+    "#;
+    let Some((unit, lowered)) = lower_fixture_function("suspend-interface-carrier", source, "task")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let edges = ir.function_overrides.values().flatten().collect::<Vec<_>>();
+    assert_eq!(edges.len(), 2);
+    for (name, suspend, result) in [("size", false, Ty::Int), ("collect", true, Ty::Unit)] {
+        let edge = edges.iter().find(|edge| edge.name == name).unwrap();
+        assert!(edge.overridden_is_interface);
+        assert_eq!(edge.suspend, suspend);
+        assert!(edge.declared_parameters.is_empty());
+        assert_eq!(edge.declared_result, result);
+        assert!(edge.implementation_parameters.is_empty());
+        assert_eq!(edge.implementation_result, result);
+        let (parameters, physical_result) = crate::backend::class_tables::module_slots::carried(
+            &edge.declared_parameters,
+            edge.declared_result,
+            edge.suspend,
+        );
+        if suspend {
+            let (continuation, completion) = crate::types::continuation_passing(result);
+            assert_eq!(parameters.as_ref(), &[continuation]);
+            assert_eq!(physical_result, completion);
+        } else {
+            assert!(parameters.is_empty());
+            assert_eq!(physical_result, result);
+        }
+        let method = edge
+            .implementation_function
+            .expect("installed implementation");
+        assert_eq!(ir.suspend_funs.contains(&method), suspend);
+    }
 }
 
 #[test]
@@ -2397,7 +2535,7 @@ fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() 
         .iter()
         .map(|realization| realization.klib_body_callable().unwrap())
         .collect();
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         callables.iter().copied(),

@@ -268,7 +268,7 @@ fn driver_classes(java_home: &str, jar: &Path) -> PathBuf {
     {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let dir = Path::new(krusty::toolchain::checkout_root())
         .join(format!("target/kotlin_native_server_{hash:016x}"));
     let class = dir.join("KotlinNativeServer.class");
     if class.is_file() {

@@ -18,6 +18,25 @@ pub(super) fn is_context_parameter_receiver(
 }
 
 impl Checker<'_> {
+    /// Report a missing context argument under kotlinc's `NO_CONTEXT_ARGUMENT`.
+    pub(super) fn no_context_argument(&mut self, span: Span, parameter: impl std::fmt::Display) {
+        let report = crate::diagnostic_wording::no_context_argument(&parameter.to_string());
+        self.diags.report_error(span, report);
+    }
+
+    /// Report every missing context parameter of one callable, each as its own
+    /// `NO_CONTEXT_ARGUMENT` at `span`.
+    pub(super) fn no_context_arguments(
+        &mut self,
+        span: Span,
+        missing: &MissingContextParameters,
+        names: &[String],
+    ) {
+        for parameter in missing.displays(names) {
+            self.no_context_argument(span, parameter);
+        }
+    }
+
     /// Probe one already-ordered implicit receiver for a bare property name. Scope-tower ordering
     /// stays at the caller; this operation only commits the selected declaration and receiver-local
     /// constant/accessor handoff.
@@ -63,11 +82,8 @@ impl Checker<'_> {
                             selection,
                         ));
                     }
-                    Err(PropertyReadAmbiguity::MissingContext) => {
-                        self.diags.error(
-                            self.span(expression),
-                            format!("No context argument for '{name}' found."),
-                        );
+                    Err(PropertyReadAmbiguity::MissingContext(missing, names)) => {
+                        self.no_context_arguments(self.span(expression), &missing, &names);
                         return Some(Ty::Error);
                     }
                     Err(PropertyReadAmbiguity::UnpublishedLocalProperty) => {
@@ -132,5 +148,30 @@ impl Checker<'_> {
             return Some(self.set(expression, ty));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A call that finds no value for a context parameter carries kotlinc's `NO_CONTEXT_ARGUMENT`.
+    #[test]
+    fn a_missing_context_argument_reports_kotlincs_name() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let _ = crate::frontend::analyze_source_standalone(
+            "context(value: Int) fun needsContext() {}\nfun caller() { needsContext() }\n",
+            &mut diagnostics,
+        );
+
+        assert_eq!(
+            diagnostics
+                .diags
+                .iter()
+                .map(|diagnostic| (diagnostic.name, diagnostic.msg.as_str()))
+                .collect::<Vec<_>>(),
+            [(
+                Some(crate::diag::names::NO_CONTEXT_ARGUMENT),
+                "No context argument for 'value: Int' found."
+            )]
+        );
     }
 }

@@ -28,6 +28,7 @@ const GETSTATIC: u8 = 0xb2;
 const INTRINSICS: &str = "kotlin/jvm/internal/Intrinsics";
 
 /// The class an inlined call site got back from regenerating one anonymous object.
+#[derive(Clone)]
 pub struct RegeneratedObject {
     pub name: String,
     pub constructor_desc: String,
@@ -73,6 +74,18 @@ pub trait AnonymousObjects {
         Err(InlineError::Regeneration(RegenerationError::Unsupported(
             "an anonymous singleton",
         )))
+    }
+
+    /// Regenerate the `$WhenMappings` table `class.field` an inlined body reads with
+    /// `getstatic`, one copy for each read (kotlinc's `WhenMappingTransformationInfo`): the name
+    /// of the copy, which holds that table alone. `None` keeps the dependency's own table.
+    fn regenerate_when_mapping(
+        &mut self,
+        class: &str,
+        field: &str,
+    ) -> Result<Option<String>, InlineError> {
+        let _ = (class, field);
+        Ok(None)
     }
 
     /// Whether the callee was compiled with the call site's module (kotlinc's `sameModule`). Its
@@ -159,6 +172,17 @@ pub(super) fn regenerate_objects(
             remapper.remap_insn(insn).map_err(malformed)?;
             continue;
         }
+        if !objects.same_module() {
+            if let Some((owner, field)) = when_mapping_read(node, at, classes) {
+                if let Some(copy) = objects.regenerate_when_mapping(&owner, &field)? {
+                    let Node::Insn(Insn::Field { owner, .. }) = &mut node.nodes[at] else {
+                        unreachable!("a table read is a field instruction")
+                    };
+                    *owner = copy.into();
+                }
+                continue;
+            }
+        }
         let Node::Insn(insn) = &mut node.nodes[at] else {
             continue;
         };
@@ -168,11 +192,12 @@ pub(super) fn regenerate_objects(
             };
             let passed = &constructions.lambdas[&constructor];
             // kotlinc's `shouldRegenerate(sameModule)`: an object that takes none of the call's
-            // lambdas, needs no reification, is not constructed by a regenerated object, and
+            // functional arguments (its lambdas, or a value of an inline suspend parameter), needs no reification, is not constructed by a regenerated object, and
             // captures no object regenerated here is reused.
             if objects.same_module()
                 && !objects.class_regeneration()
                 && passed.is_empty()
+                && constructions.suspend_values[&constructor].is_empty()
                 && !specialize
                 && !captures_regenerated_object(
                     &constructions.descriptors[&constructor],
@@ -207,8 +232,8 @@ pub(super) fn regenerate_objects(
                 reemit_markers.push(at);
             }
             remapper.add_mapping(class, &copy.name);
-            prior_classes.push((class.clone(), copy.name.clone()));
-            *class = copy.name.clone();
+            prior_classes.push((class.to_string(), copy.name.clone()));
+            *class = copy.name.clone().into();
             copies.insert(at, (copy.name, copy.constructor_desc));
         } else if let Some(new) = constructions
             .by_constructor
@@ -219,9 +244,9 @@ pub(super) fn regenerate_objects(
                 unreachable!("a construction ends at an `<init>` call")
             };
             let (name, new_desc) = &copies[new];
-            *owner = name.clone();
+            *owner = name.clone().into();
             if constructions.lambdas[&at].is_empty() {
-                *desc = new_desc.clone();
+                *desc = new_desc.clone().into();
             }
         } else {
             remapper.remap_insn(insn).map_err(malformed)?;
@@ -229,7 +254,7 @@ pub(super) fn regenerate_objects(
     }
     for block in &mut node.try_catch_blocks {
         if let Some(class) = &mut block.catch_type {
-            *class = remapper.map_type(class).map_err(malformed)?;
+            *class = remapper.map_type(class).map_err(malformed)?.into();
         }
     }
     for local in &mut node.local_variables {
@@ -267,7 +292,25 @@ fn anonymous_singleton_owner(
             owner,
             name,
             ..
-        }) if name == "INSTANCE" && classes.is_anonymous_object(owner) => Some(owner.clone()),
+        }) if name == "INSTANCE" && classes.is_anonymous_object(owner) => Some(owner.to_string()),
+        _ => None,
+    }
+}
+
+/// `getstatic owner.field` of a `$WhenMappings` table, as the owner's class file declares the
+/// class: the owner and the table's field name.
+fn when_mapping_read(
+    node: &MethodNode,
+    at: usize,
+    classes: &dyn ClassRoles,
+) -> Option<(String, String)> {
+    match &node.nodes[at] {
+        Node::Insn(Insn::Field {
+            op: GETSTATIC,
+            owner,
+            name,
+            ..
+        }) if classes.is_when_mappings(owner) => Some((owner.to_string(), name.to_string())),
         _ => None,
     }
 }
@@ -380,9 +423,9 @@ fn insert_reification_markers(node: &mut MethodNode, removed: &[usize], sites: &
 fn reification_marker() -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: INTRINSICS.to_string(),
-        name: "needClassReification".to_string(),
-        desc: "()V".to_string(),
+        owner: INTRINSICS.to_string().into(),
+        name: "needClassReification".to_string().into(),
+        desc: "()V".to_string().into(),
         interface: false,
     })
 }
@@ -430,7 +473,7 @@ pub(super) fn complete_constructor_calls(
         let Node::Insn(Insn::Method { desc, .. }) = &mut node.nodes[at] else {
             unreachable!("the position is a constructor call");
         };
-        *desc = constructor.desc;
+        *desc = constructor.desc.into();
         node.nodes.splice(
             at..at,
             constructor.captured_loads.into_iter().map(Node::Insn),
@@ -515,7 +558,7 @@ fn pair_constructions(
                 ..
             }) if name == "<init>" && classes.is_regenerated(owner) => {
                 let arguments = descriptors::argument_types(desc)
-                    .ok_or_else(|| malformed(MalformedType(desc.clone())))?
+                    .ok_or_else(|| malformed(MalformedType(desc.to_string())))?
                     .len();
                 let stack = &frame.stack;
                 let receiver = stack
@@ -546,7 +589,7 @@ fn pair_constructions(
                     }
                 }
                 constructions.by_constructor.insert(at, new);
-                constructions.descriptors.insert(at, desc.clone());
+                constructions.descriptors.insert(at, desc.to_string());
                 constructions.lambdas.insert(at, passed);
                 constructions.suspend_values.insert(at, suspend_values);
             }

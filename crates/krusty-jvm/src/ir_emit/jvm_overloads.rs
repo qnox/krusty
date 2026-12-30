@@ -1026,7 +1026,7 @@ fn emit_secondary_overloads(
         secondary_constructor::written_signature(
             ir,
             env,
-            constructor,
+            (class, constructor),
             Some(kept),
             &owner_prefix.types,
             access,

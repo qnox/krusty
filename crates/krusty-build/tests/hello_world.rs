@@ -62,7 +62,7 @@ fn krusty_binary() -> Option<PathBuf> {
             }
         }
     }
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workspace_root = Path::new(krusty::toolchain::checkout_root());
     ["gate", "debug", "release", "coverage"]
         .iter()
         .map(|profile| workspace_root.join("target").join(profile).join("krusty"))

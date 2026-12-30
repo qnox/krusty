@@ -58,6 +58,11 @@ fn mismatch(detail: &str) -> KlibBodyDeclineReason {
     KlibBodyDeclineReason::SignatureMismatch(detail.to_owned())
 }
 
+/// A scalar, or an unsigned class that travels as one: what a numeric conversion converts from.
+fn is_conversion_operand(ty: Ty) -> bool {
+    ty.is_numeric_or_char() || ty.is_unsigned()
+}
+
 pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
@@ -82,13 +87,14 @@ pub(super) fn authenticate(
         Some(operation @ (CompilerIntrinsic::ArraySize | CompilerIntrinsic::StringLength)) => {
             CommonPrimitive::PropertyRead(operation)
         }
-        // An unsigned class's conversion to its carrier is a value-class operation, not this one.
+        // An unsigned class's conversion to its carrier (`UInt.toInt`) is the same coercion a
+        // checked source call of it lowers to: the class travels as that scalar.
         Some(CompilerIntrinsic::NumericConversion)
             if selected.ret().is_numeric_or_char()
                 && selected
                     .class_contract()
                     .map(super::class_headers::declared_receiver)
-                    .is_some_and(Ty::is_numeric_or_char) =>
+                    .is_some_and(is_conversion_operand) =>
         {
             CommonPrimitive::Conversion
         }
@@ -202,7 +208,7 @@ pub(super) fn authenticate(
                     ) == Some(operand))
         }
         CommonPrimitive::Conversion => {
-            receiver.is_numeric_or_char() && ret.is_numeric_or_char() && ret == selected.ret()
+            is_conversion_operand(receiver) && ret.is_numeric_or_char() && ret == selected.ret()
         }
         CommonPrimitive::StringGet => {
             receiver == Ty::String

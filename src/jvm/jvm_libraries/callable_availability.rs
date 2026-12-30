@@ -3,12 +3,21 @@
 //! Binary-compatibility declarations remain in declaration-facing records, while ordinary lookup
 //! withholds `@Deprecated(HIDDEN)` and declarations newer than the selected Kotlin API version.
 
-use super::{mapped_builtin_member_status, JvmLibraries, MappedBuiltinMemberStatus};
+use super::{
+    classifier_facts, mapped_builtin_member_status, JvmLibraries, MappedBuiltinMemberStatus,
+};
 use crate::language_version::LanguageVersion;
-use crate::types::TypeName;
+use crate::libraries::{CallSig, LibraryMember};
+use crate::types::{Ty, TypeName};
 
 impl JvmLibraries {
     /// Select which `@SinceKotlin` declarations this compilation may call.
+    /// The `-Xjsr305` settings Java declarations are read with.
+    pub fn with_jsr305(mut self, settings: crate::jvm::jsr305::Jsr305Settings) -> Self {
+        self.jsr305 = settings;
+        self
+    }
+
     pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
         self.api_version = api_version;
         self.memos = Default::default();
@@ -163,4 +172,63 @@ impl JvmLibraries {
         }
         hidden
     }
+
+    /// Metadata constructors are semantic callables even when no public `<init>` has their source
+    /// shape. That happens for a value class itself and for an ordinary class whose parameter is a
+    /// value class: JVM storage replaces/hides the primary constructor and only marker overloads
+    /// remain public. Publish every missing declaration here. Its empty opaque emit token says only
+    /// "the provider has no direct physical method for this declaration"; the selected application
+    /// is paired with the matching physical marker below resolution.
+    pub(super) fn publish_metadata_only_constructors(
+        &self,
+        declarations: &[crate::jvm::metadata::MetaConstructor],
+        class_type_parameters: &crate::types::TypeParameters<Vec<Vec<Ty>>>,
+        internal_name: TypeName,
+        constructors: &mut Vec<LibraryMember>,
+    ) {
+        for declaration in declarations {
+            let signature = &declaration.params;
+            let hidden = self.constructor_hidden_at_api(declaration);
+            if signature.types.len() != signature.names.len()
+                || signature.types.contains(&Ty::Error)
+                || constructors.iter().any(|constructor| {
+                    constructor.deprecated_hidden() == hidden
+                        && constructor.params.len() == signature.types.len()
+                        && constructor.call_sig.param_names == signature.names
+                })
+            {
+                continue;
+            }
+            let mut constructor = LibraryMember::new(
+                "<init>".to_string(),
+                signature.types.clone(),
+                Ty::obj_name(internal_name),
+                String::new(),
+            );
+            constructor.owner = Some(internal_name);
+            constructor.generic_sig = classifier_facts::classifier_constructor_generic_sig(
+                class_type_parameters,
+                internal_name,
+                &constructor.params,
+            );
+            constructor.visibility = signature.visibility;
+            constructor.set_deprecated_hidden(hidden);
+            constructor.call_sig = CallSig::metadata_member(
+                constructor.params.len(),
+                signature.names.clone(),
+                signature.defaults.to_vec(),
+                signature.vararg,
+            );
+            constructors.insert(0, constructor);
+        }
+    }
+}
+
+/// Divide a classifier's constructors into those ordinary lookup withholds and those it sees.
+pub(super) fn split_hidden_constructors(
+    constructors: Vec<LibraryMember>,
+) -> (Vec<LibraryMember>, Vec<LibraryMember>) {
+    constructors
+        .into_iter()
+        .partition(LibraryMember::deprecated_hidden)
 }

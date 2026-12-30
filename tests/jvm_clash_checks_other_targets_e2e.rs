@@ -1,5 +1,5 @@
-//! The JVM's signature-clash checks are the JVM backend's: sources whose declarations share a JVM
-//! signature compile without any diagnostic for Kotlin/Native and Kotlin/Wasm, as kotlinc does.
+//! The JVM-only declaration checks (signature clashes, a misplaced `@JvmStatic`) report nothing for
+//! Kotlin/Native and Kotlin/Wasm, as kotlinc does.
 
 use crate::common;
 use krusty::diag::DiagSink;
@@ -12,11 +12,11 @@ const CLASHING: &str = "fun box(): String = \"OK\"\n\
     open class Base {\n    fun take(values: List<String>) {}\n}\n\
     class Derived : Base() {\n    fun take(values: List<Int>) {}\n}\n";
 
-fn wasm_diagnostics(target: krusty_wasm::WasmTarget) -> String {
+fn wasm_diagnostics(source: &str, target: krusty_wasm::WasmTarget) -> String {
     use krusty::compilation_target::CompilationTarget;
     use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
-    let sources = [("clash.kt", CLASHING)];
+    let sources = [("clash.kt", source)];
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(match target {
         krusty_wasm::WasmTarget::Js => CompilationTarget::WasmJs,
         krusty_wasm::WasmTarget::Wasi => CompilationTarget::WasmWasi,
@@ -58,16 +58,41 @@ fn wasm_diagnostics(target: krusty_wasm::WasmTarget) -> String {
 #[test]
 fn jvm_signature_clashes_are_not_reported_for_wasm() {
     for target in krusty_wasm::WasmTarget::ALL {
-        assert_eq!(wasm_diagnostics(target), "", "{}", target.name());
+        assert_eq!(wasm_diagnostics(CLASHING, target), "", "{}", target.name());
+    }
+}
+
+/// `@JvmStatic` on a member of an ordinary class, which only a JVM compilation rejects.
+const MISPLACED_JVM_STATIC: &str = "fun box(): String = \"OK\"\n\
+    class Host {\n    @kotlin.jvm.JvmStatic\n    fun f() {}\n}\n";
+
+#[test]
+fn a_misplaced_jvm_static_is_not_reported_for_wasm() {
+    for target in krusty_wasm::WasmTarget::ALL {
+        assert_eq!(
+            wasm_diagnostics(MISPLACED_JVM_STATIC, target),
+            "",
+            "{}",
+            target.name()
+        );
     }
 }
 
 #[test]
 fn jvm_signature_clashes_are_not_reported_for_native() {
+    assert_native_compiles(CLASHING);
+}
+
+#[test]
+fn a_misplaced_jvm_static_is_not_reported_for_native() {
+    assert_native_compiles(MISPLACED_JVM_STATIC);
+}
+
+fn assert_native_compiles(source: &str) {
     let Some(target) = krusty_native::NativeTarget::host() else {
         return;
     };
-    match common::native_objects(&[("clash.kt", CLASHING)], target, None) {
+    match common::native_objects(&[("clash.kt", source)], target, None) {
         Ok(objects) => assert!(!objects.is_empty()),
         // This build has no Native toolchain: the one environment skip.
         Err(common::native_backend::NativeBox::Unavailable) => {}

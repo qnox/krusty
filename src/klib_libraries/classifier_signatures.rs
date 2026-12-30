@@ -1,5 +1,7 @@
 //! Exact public `IdSignature`s of the classes a KLIB provider publishes, and of their members.
 
+use std::sync::Arc;
+
 use super::compiled_entries::CompiledEntries;
 use crate::fx_hash::{HashMap, HashSet};
 
@@ -10,7 +12,7 @@ use super::declaration_signatures::{
 use crate::fir::ResolvedParameterIdentity;
 use crate::libraries::{
     classifier_shape, constructor_parameter_identities, declared_nested_type_alias, AliasExpansion,
-    ClassTypeParameters, LibraryType, TypeKind,
+    ClassTypeParameters, CompiledConstructorEntry, KlibBodyClassContract, LibraryType, TypeKind,
 };
 use crate::metadata::id_signature::{
     constructor_signature, enum_class_member_signatures, metadata_class_signature,
@@ -50,6 +52,7 @@ pub(super) struct LoadedClassifier {
     /// before a private constructor leaves the published candidates. Empty for any other class.
     pub(super) value_class_components: Box<[String]>,
     pub(super) primary_constructor: Option<KlibPublicIdSignature>,
+    compiled_constructors: Arc<[CompiledConstructorEntry]>,
     pub(super) type_parameters: ClassTypeParameters,
     /// Whether this classifier's KLIB is a friend of the current compilation.
     pub(super) internal_friend: bool,
@@ -58,9 +61,21 @@ pub(super) struct LoadedClassifier {
     /// serialized identity (a delegation to a private primary constructor). They name nothing in
     /// source: only an exact dependency-identity join finds one.
     pub(super) private_constructors: Vec<LoadedConstructor>,
+    /// Whether the class is private, or nested in a private class: no source names it, so it is
+    /// published only for the exact dependency-identity join.
+    pub(super) hidden: bool,
     /// Instance members and member extensions.
     pub(super) functions: Vec<LoadedFunction>,
+    /// The `external` functions private to the class, which its library's own bodies call by their
+    /// serialized identity (a private member the runtime implements). They name nothing in source:
+    /// only an exact dependency-identity join finds one.
+    pub(super) private_externals: Vec<LoadedFunction>,
     pub(super) properties: Vec<LoadedProperty>,
+    /// The instance properties private to the class, whose storage a target may realize itself
+    /// (the stack a `Throwable` carries). Like a private constructor they name nothing in source:
+    /// only an exact dependency-identity join finds one, which is how its library's own bodies
+    /// reach the storage. Which of them a target realizes is that target's exact match.
+    pub(super) private_properties: Vec<LoadedProperty>,
     /// Type aliases declared in this classifier's namespace.
     pub(super) type_aliases: Vec<AliasExpansion>,
     /// `companion { … }` block members, which metadata marks static.
@@ -71,6 +86,35 @@ pub(super) struct LoadedClassifier {
 }
 
 impl LoadedClassifier {
+    pub(super) fn body_contract(
+        &self,
+        classifier: TypeName,
+        module: String,
+    ) -> KlibBodyClassContract {
+        KlibBodyClassContract {
+            module,
+            signature: self.signature.clone(),
+            classifier,
+            parameters: self.type_parameters.klib_body_parameters(),
+            kind: self.shape.kind,
+            modality: self.modality,
+            is_value: self.is_value,
+            is_inner: self.shape.outer_instance.is_some(),
+            is_expect: self.expect,
+            is_external: self.is_external,
+            primary_constructor: self.primary_constructor.clone(),
+            primary_constructor_visibility: self.primary_constructor.as_ref().and_then(|primary| {
+                self.declared_constructors()
+                    .find(|constructor| constructor.signature == *primary)
+                    .map(|constructor| constructor.declaration.visibility)
+            }),
+            compiled_constructors: self.compiled_constructors.clone(),
+            hidden: self.hidden,
+            struct_type: None,
+            struct_layout: None,
+        }
+    }
+
     /// Every constructor the class declares: the published ones, then the private ones. A
     /// position in this order names one constructor for an exact dependency-identity join.
     pub(super) fn declared_constructors(&self) -> impl Iterator<Item = &LoadedConstructor> {
@@ -85,6 +129,10 @@ pub(super) struct ClassOrigin<'a> {
     pub(super) module: Option<&'a str>,
     /// The KLIB is a C-interop library.
     pub(super) native_interop_library: bool,
+    /// The target lays out classes of this library itself, so it may realize the private storage
+    /// their own bodies read. The library then keeps its private instance properties for exact
+    /// dependency joins, and the target selects the ones it realizes.
+    pub(super) target_realizes_private_storage: bool,
     /// The library's serialized functions, which pair a member with its compiled entry.
     pub(super) compiled: &'a CompiledEntries,
 }
@@ -107,6 +155,7 @@ pub(super) fn load_package_classes(
     let ClassOrigin {
         module,
         native_interop_library,
+        target_realizes_private_storage,
         compiled,
     } = origin;
     let prefix = if package.is_empty() {
@@ -136,6 +185,9 @@ pub(super) fn load_package_classes(
             .collect::<Vec<_>>();
         // The classes around each declaration, outermost first, as its signatures name them.
         let mut containers = Vec::with_capacity(chain_keys.len());
+        // A class private to its class, or nested in one, no source names: only its library's own
+        // bodies reach its members, by their exact identity.
+        let mut hidden = false;
         for (key, simple) in chain_keys.iter().zip(&segments) {
             let class = classes.get(key.as_str()).ok_or_else(|| {
                 unsignable(
@@ -144,13 +196,8 @@ pub(super) fn load_package_classes(
                     format!("enclosing class {key} is absent from its fragment"),
                 )
             })?;
-            if class.visibility == Visibility::Private {
-                break;
-            }
+            hidden |= class.visibility == Visibility::Private;
             containers.push((*simple, class.type_params.clone(), class.is_expect));
-        }
-        if containers.len() != chain_keys.len() {
-            continue;
         }
         let chain = containers
             .iter()
@@ -209,12 +256,17 @@ pub(super) fn load_package_classes(
             .then(|| enum_class_member_signatures(inside, class.has_enum_entries))
             .transpose()
             .map_err(|error| unsignable(package, &local, error))?;
+        let compiled_constructors = compiled
+            .pair_constructors(inside, &class.constructors)
+            .map_err(|error| unsignable(package, &format!("{local}.<init>"), error.detail))?;
         let constructor_signatures = class
             .constructors
             .iter()
-            .map(|constructor| {
-                constructor_signature(inside, constructor)
-                    .map_err(|error| unsignable(package, &format!("{local}.<init>"), error))
+            .zip(&compiled_constructors)
+            .map(|(constructor, compiled)| match compiled {
+                Some(compiled) => Ok(compiled.signature.clone()),
+                None => constructor_signature(inside, constructor)
+                    .map_err(|error| unsignable(package, &format!("{local}.<init>"), error)),
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -272,13 +324,20 @@ pub(super) fn load_package_classes(
         }
         let mut functions = Vec::new();
         let mut associated_functions = Vec::new();
-        let public_functions: Vec<_> = std::mem::take(&mut class.functions)
+        let mut private_externals = Vec::new();
+        // A private member is no candidate of its class: only its library's own bodies call
+        // one. An external one has no body to lower, so it is retained for the exact
+        // dependency-identity join that finds its realization.
+        let retained_functions: Vec<_> = std::mem::take(&mut class.functions)
             .into_iter()
-            .filter(|declaration| declaration.visibility != Visibility::Private)
+            .filter(|declaration| {
+                declaration.visibility != Visibility::Private || declaration.is_external
+            })
             .collect();
         let entries =
-            super::declaration_signatures::pair_functions(inside, &public_functions, compiled)?;
-        for (declaration, entry) in public_functions.into_iter().zip(entries) {
+            super::declaration_signatures::pair_functions(inside, &retained_functions, compiled)?;
+        for (declaration, entry) in retained_functions.into_iter().zip(entries) {
+            let private = declaration.visibility == Visibility::Private;
             let path = format!("{local}.{}", declaration.name);
             let mut loaded = load_function(
                 inside,
@@ -293,6 +352,10 @@ pub(super) fn load_package_classes(
             if !declared.insert((module.map(str::to_owned), loaded.signature.clone())) {
                 continue;
             }
+            if private {
+                private_externals.push(loaded);
+                continue;
+            }
             if loaded.declaration.is_static {
                 associated_functions.push(loaded);
             } else {
@@ -301,8 +364,10 @@ pub(super) fn load_package_classes(
         }
         let mut properties = Vec::new();
         let mut associated_properties = Vec::new();
+        let mut private_properties = Vec::new();
         for declaration in std::mem::take(&mut class.properties) {
-            if declaration.visibility == Visibility::Private {
+            let private = declaration.visibility == Visibility::Private;
+            if private && !(target_realizes_private_storage && !declaration.is_static) {
                 continue;
             }
             let path = format!("{local}.{}", declaration.name);
@@ -312,13 +377,16 @@ pub(super) fn load_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                compiled,
             )?;
             loaded.compiler_builtin_owner = compiler_builtin_owner;
             loaded.module = module.map(str::to_owned);
             if !declared.insert((module.map(str::to_owned), loaded.signature.clone())) {
                 continue;
             }
-            if loaded.declaration.is_static {
+            if private {
+                private_properties.push(loaded);
+            } else if loaded.declaration.is_static {
                 associated_properties.push(loaded);
             } else {
                 properties.push(loaded);
@@ -340,18 +408,22 @@ pub(super) fn load_package_classes(
                 native_interop_library,
                 compiler_builtin_owner,
                 shape,
+                hidden,
                 module: module.map(str::to_owned),
                 modality: class.modality,
                 is_value: crate::metadata::semantic::class_is_value(class.metadata_flags),
                 is_external: crate::metadata::semantic::class_is_external(class.metadata_flags),
                 value_class_components,
                 primary_constructor,
+                compiled_constructors: compiled_constructors.into_iter().flatten().collect(),
                 type_parameters,
                 internal_friend,
                 constructors,
                 private_constructors,
                 functions,
+                private_externals,
                 properties,
+                private_properties,
                 type_aliases,
                 associated_functions,
                 associated_properties,

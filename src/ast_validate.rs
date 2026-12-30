@@ -287,7 +287,7 @@ impl File {
                     self,
                     parts.iter().filter_map(|part| match part {
                         TemplatePart::Expr(id) => Some(*id),
-                        TemplatePart::Str(_) => None,
+                        TemplatePart::Str(..) => None,
                     }),
                     &label,
                 )?,
@@ -352,6 +352,7 @@ impl File {
                     cond,
                     then_branch,
                     else_branch,
+                    ..
                 } => {
                     expr(self, *cond, &label)?;
                     expr(self, *then_branch, &label)?;

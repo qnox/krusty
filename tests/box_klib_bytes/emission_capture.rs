@@ -3,7 +3,7 @@ use std::cell::RefCell;
 
 use krusty::backend::{Artifact, CheckedIrFile, DependencyExportSignatures, DependencyMetadata};
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
+use krusty::klib_writer::backend::KlibBackend;
 
 use super::QualifiedArtifacts;
 
@@ -83,7 +83,7 @@ impl DependencyMetadata for MetadataObserver {
     }
     fn record_ir_file(
         &self,
-        file: &CheckedIrFile<'_>,
+        file: &mut CheckedIrFile<'_>,
         state: &mut Self::State,
         _diags: &mut DiagSink,
     ) -> DependencyExportSignatures {

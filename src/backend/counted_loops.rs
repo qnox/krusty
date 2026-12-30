@@ -159,9 +159,9 @@ pub fn realize(
 pub(crate) struct MembershipDependencies {
     /// An unsigned counter's `uintCompare`/`ulongCompare`, `Comparable.compareTo`.
     pub(crate) orderings: Vec<crate::fir::ExternalCallableId>,
-    /// The size an `indices` range of a `Collection`, a `CharSequence` or an unsigned array ends
-    /// before.
-    pub(crate) sizes: Vec<crate::fir::ExternalPropertyId>,
+    /// The members range membership reads: the size an `indices` range of a `Collection`, a
+    /// `CharSequence` or an unsigned array ends before, and a range value's bounds.
+    pub(crate) properties: Vec<crate::fir::ExternalPropertyId>,
     /// The `toUInt()`/`toULong()` a narrower unsigned operand converts with.
     pub(crate) conversions: Vec<crate::fir::ExternalCallableId>,
 }
@@ -214,7 +214,29 @@ pub(crate) fn membership_dependencies(
             ),
             membership_calls::MembershipTest::Indices(membership) => {
                 if let membership_calls::IndicesBound::Member { property, .. } = membership.bound {
-                    dependencies.sizes.push(property.property);
+                    dependencies.properties.push(property.property);
+                }
+            }
+            membership_calls::MembershipTest::Value(membership) => {
+                dependencies.properties.extend([
+                    membership.bounds.first.property,
+                    membership.bounds.last.property,
+                ]);
+                dependencies.orderings.extend(
+                    ir.range_runtime
+                        .unsigned_compare(membership.comparison)
+                        .map(|compare| compare.function),
+                );
+                dependencies.conversions.extend(
+                    unsigned_widening(ir, membership.value, membership.comparison)
+                        .map(|conversion| conversion.function),
+                );
+                for bound in [membership.bounds.first, membership.bounds.last] {
+                    dependencies.conversions.extend(
+                        ir.range_runtime
+                            .unsigned_widening(bound.ty, membership.comparison)
+                            .map(|widening| widening.function),
+                    );
                 }
             }
         }
@@ -240,6 +262,10 @@ fn realize_memberships(
             let first_generated = ir.exprs.len();
             let unsigned_compare = match &call.test {
                 membership_calls::MembershipTest::Scalar(membership) => ir
+                    .range_runtime
+                    .unsigned_compare(membership.comparison)
+                    .cloned(),
+                membership_calls::MembershipTest::Value(membership) => ir
                     .range_runtime
                     .unsigned_compare(membership.comparison)
                     .cloned(),
@@ -270,6 +296,9 @@ fn realize_memberships(
                 membership_calls::MembershipTest::Indices(membership) => {
                     realizer.indices_contains(membership)
                 }
+                membership_calls::MembershipTest::Value(membership) => {
+                    realizer.value_contains(membership)
+                }
                 membership_calls::MembershipTest::Comparable(membership) => realizer
                     .comparable_range_contains(
                         membership,
@@ -282,7 +311,9 @@ fn realize_memberships(
             let inlined_calls = std::mem::take(&mut realizer.inlined_calls);
             let derived_constants = std::mem::take(&mut realizer.derived_constants);
             // The call no longer builds its range; no use of the literal remains.
-            ir.exprs[call.range as usize] = IrExpr::Const(IrConst::Boolean(false));
+            if let Some(literal) = call.literal {
+                ir.exprs[literal as usize] = IrExpr::Const(IrConst::Boolean(false));
+            }
             finish_membership(
                 ir,
                 expression as ExprId,
@@ -675,28 +706,7 @@ impl Realizer<'_> {
 
     /// A call of a member function resolution selected, on `receiver`.
     fn runtime_member_call(&mut self, function: &IrRuntimeFunction, receiver: ExprId) -> ExprId {
-        let call = self.add_checked(
-            IrExpr::Call {
-                callee: Box::new(Callee::External {
-                    delegated_forwarder: None,
-                    target: function.function,
-                    default_provider: None,
-                    params: function.parameters.clone(),
-                    ret: function.result,
-                    substitutions: Vec::new(),
-                    defaults: Vec::new(),
-                    extension_receiver_parameter: None,
-                    operator: None,
-                }),
-                dispatch_receiver: Some(receiver),
-                args: Vec::new(),
-            },
-            function.result,
-        );
-        // The declaration has no parameters of its own: a static realization prepends the receiver.
-        self.ir.call_declared_params.insert(call, Box::new([]));
-        self.ir.call_declared_ret.insert(call, function.result);
-        call
+        member_call(self.ir, function, receiver)
     }
 
     fn short_circuit(&mut self, kind: IrShortCircuitKind, lhs: ExprId, rhs: ExprId) -> ExprId {
@@ -905,4 +915,32 @@ fn keep_written_offsets(ir: &mut IrFile, derived_constants: &[DerivedConstant]) 
             }
         }
     }
+}
+
+/// A call of the member function resolution selected, on `receiver`.
+pub(super) fn member_call(
+    ir: &mut IrFile,
+    function: &IrRuntimeFunction,
+    receiver: ExprId,
+) -> ExprId {
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::External {
+            delegated_forwarder: None,
+            target: function.function,
+            default_provider: None,
+            params: function.parameters.clone(),
+            ret: function.result,
+            substitutions: Vec::new(),
+            defaults: Vec::new(),
+            extension_receiver_parameter: None,
+            operator: None,
+        }),
+        dispatch_receiver: Some(receiver),
+        args: Vec::new(),
+    });
+    ir.set_logical_type(call, function.result);
+    // The declaration has no parameters of its own: a static realization prepends the receiver.
+    ir.call_declared_params.insert(call, Box::new([]));
+    ir.call_declared_ret.insert(call, function.result);
+    call
 }

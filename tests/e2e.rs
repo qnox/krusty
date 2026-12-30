@@ -25,6 +25,8 @@ mod compiler_plugin_fixture;
 mod diagnostic_ledger_support;
 #[path = "common/e2e.rs"]
 mod e2e_support;
+#[path = "common/reference_targets/fixture_klib_native.rs"]
+mod fixture_klib_native_support;
 #[path = "common/inner_class_rows.rs"]
 mod inner_class_rows_support;
 #[path = "common/kotlin_native_multimodule.rs"]
@@ -67,7 +69,8 @@ mod common {
     pub use super::native_klib_consumer_support::{
         klib_tool_output, kotlin_native_cinterop, kotlinc_native_fragment_library,
         kotlinc_native_friend_program_against, kotlinc_native_library,
-        kotlinc_native_program_against, kotlinc_native_program_in_environment, LibraryFragment,
+        kotlinc_native_program_against, kotlinc_native_program_in_environment,
+        kotlinc_native_program_with_options, LibraryFragment,
     };
     pub use super::program_files_support::program_file;
     pub use super::reference_box_support::*;

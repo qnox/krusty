@@ -77,6 +77,29 @@ fn short_circuit_operators_lower_as_the_source_operators_do() {
     );
 }
 
+/// A comma-separated `when` branch (`4, 6 -> ...`) is serialized by older compilers as a `when`
+/// whose origin is `WHEN_COMMA`; it lowers as the `||` of its conditions.
+#[test]
+fn a_comma_list_of_when_conditions_lowers_as_an_or() {
+    let comma = boolean_operator(|body, a, b| {
+        let constant = body.boolean(true);
+        let otherwise = body.otherwise();
+        body.branches(
+            "WHEN_COMMA",
+            vec![(a, constant), (otherwise, b)],
+            T::Boolean,
+        )
+    });
+    assert_eq!(
+        lowered_f(&comma),
+        source_body(
+            "fun f(a: Boolean, b: Boolean): Boolean {\n return a || b\n}\n",
+            "f",
+            2
+        )
+    );
+}
+
 #[test]
 fn a_short_circuit_with_another_constant_declines() {
     let malformed = boolean_operator(|body, a, b| {
@@ -1016,6 +1039,29 @@ fn a_do_while_condition_reads_a_variable_its_body_declares() {
          while (y > 0)\n return x\n}}\n"
     );
     assert_eq!(lowered_loop(&demo), source_body(&source, "f", 1));
+}
+
+#[test]
+fn a_destructuring_declaration_lowers_as_the_declarations_it_opens() {
+    // while (x > 0) { val y = dec(x); x = y }, with the declarations serialized as a composite
+    // of the `DESTRUCTURING_DECLARATION` origin
+    let demo = looping(|body, x| {
+        let read = body.get(x, T::Int);
+        let decremented = body.call("dec", vec![read], T::Int);
+        let (declaration, y) = body.val(T::Int, decremented);
+        let read = body.get(&y, T::Int);
+        let assignment = body.set(x, read);
+        let destructuring = body.destructuring(vec![declaration, assignment]);
+        let block = body.block(vec![KlibIrStatement::Expression(destructuring)], T::Unit);
+        let condition = above(body, x, 0);
+        body.loop_(1, condition, block, false)
+    });
+    assert_eq!(
+        lowered_loop(&demo),
+        "scope {scope {val v1: Int = v0!: Int; while@L0(Gt(v1~: Int, Int(0): Int): Boolean) \
+         { => {val v2: Int = call dec(v1~: Int): Int; v1 = v2!: Int: Unit}: Unit}: Unit; \
+         return@Some(0) v1~: Int: Nothing}: Nothing}"
+    );
 }
 
 #[test]

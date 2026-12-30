@@ -60,6 +60,7 @@ mod semantics;
 mod source_contracts;
 mod stable_function_index;
 mod stable_property_index;
+pub(super) use stable_property_index::StableMemberIndex;
 mod top_level_call;
 mod type_alias_publication;
 mod type_parameter_publication;
@@ -74,6 +75,7 @@ use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
+use super::enum_entries;
 pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
@@ -236,67 +238,6 @@ impl ProductionSignatureSemantics<'_> {
         Ok(signature.ctor_params.get(index).copied())
     }
 
-    /// Stable declaration selected by an enum-entry property's own member scope.
-    ///
-    /// Entry-body properties belong to the anonymous entry subclass rather than the parent enum's
-    /// nominal member table. Compact signature evaluation therefore follows the header ownership
-    /// edge directly and demands the selected declaration, preserving lazy dependencies such as
-    /// `override val value = value3` without retaining the entry AST.
-    fn enclosing_enum_entry_property(
-        &self,
-        scope: crate::fir::SignatureScope,
-        spelling: &str,
-    ) -> Option<crate::fir::DeclarationId> {
-        let entry = self.enclosing_enum_entry(scope)?;
-        self.headers.owned_stubs(entry).find_map(|stub| {
-            (stub.kind == crate::fir::DeclarationKind::Property
-                && stub
-                    .lookup_name
-                    .and_then(|name| self.headers.lookup_names.get(name))
-                    == Some(spelling))
-            .then_some(stub.id)
-        })
-    }
-
-    fn enclosing_enum_entry_callables(
-        &self,
-        scope: crate::fir::SignatureScope,
-        spelling: &str,
-    ) -> Vec<crate::fir::DeclarationId> {
-        let Some(entry) = self.enclosing_enum_entry(scope) else {
-            return Vec::new();
-        };
-        self.headers
-            .stubs
-            .iter()
-            .filter_map(|stub| {
-                let anchor = self.headers.declarations.anchor(stub.id)?;
-                (stub.kind == crate::fir::DeclarationKind::Function
-                    && anchor.owner == Some(entry)
-                    && stub
-                        .lookup_name
-                        .and_then(|name| self.headers.lookup_names.get(name))
-                        == Some(spelling))
-                .then_some(stub.id)
-            })
-            .collect()
-    }
-
-    fn enclosing_enum_entry(
-        &self,
-        scope: crate::fir::SignatureScope,
-    ) -> Option<crate::fir::DeclarationId> {
-        let mut owner = Some(scope.owner);
-        loop {
-            let declaration = owner?;
-            let anchor = self.headers.declarations.anchor(declaration)?;
-            if anchor.kind == crate::fir::DeclarationKind::EnumEntry {
-                return Some(declaration);
-            }
-            owner = anchor.owner;
-        }
-    }
-
     /// Source receiver denoted by an enclosing enum-entry label (`this@X`). The entry itself has no
     /// classifier type in headers; its parent enum is the semantic receiver retained by signatures.
     fn enclosing_enum_entry_receiver(
@@ -304,7 +245,7 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         label: &str,
     ) -> Option<Ty> {
-        let entry = self.enclosing_enum_entry(scope)?;
+        let entry = enum_entries::enclosing_entry(self.headers, scope.owner)?;
         let stub = self.headers.stub(entry)?;
         if stub
             .lookup_name
@@ -553,7 +494,7 @@ impl ProductionSignatureSemantics<'_> {
                     Some(self.record_source_diagnostic(
                         scope.owner,
                         origin,
-                        format!("no context argument for '{name}: {ty}' found."),
+                        crate::diagnostic_wording::no_context_argument(&format!("{name}: {ty}")),
                     ))
                 };
                 let named = self.record_source_diagnostic(
@@ -611,10 +552,10 @@ impl ProductionSignatureSemantics<'_> {
             return Some(self.record_source_diagnostic(
                 scope.owner,
                 origin,
-                format!(
-                    "no context argument for '{name}: {}' found.",
+                crate::diagnostic_wording::no_context_argument(&format!(
+                    "{name}: {}",
                     ty.source_name()
-                ),
+                )),
             ));
         }
         // A unique same-module declaration may be structurally callable yet fail only its
@@ -1379,7 +1320,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         trailing_lambda: bool,
     ) -> Option<crate::libraries::FunctionInfo> {
-        let names = Self::probe_argument_names(arguments);
+        let names = crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -1949,6 +1890,16 @@ impl ProductionSignatureSemantics<'_> {
                             direct_classifier = false;
                             continue;
                         }
+                        // An inner class of an enum entry body captures the entry, whose
+                        // members beyond its own are the enum's.
+                        let captured = self.declaration_semantic_parent(owner);
+                        if let Some(entry) = captured
+                            .filter(|&parent| enum_entries::is_enum_entry(self.headers, parent))
+                        {
+                            owner = entry;
+                            direct_classifier = false;
+                            continue;
+                        }
                         return receivers;
                     };
                     let Some(outer_declaration) = self
@@ -2160,7 +2111,7 @@ pub(crate) struct StreamedSignatureIndex {
 /// differently). A declaration that can never own a `Signature` (a property, a classifier, …)
 /// answers `None` at once. The scan alone was linear in the module and asked once per type
 /// reference resolved, i.e. quadratic in module size.
-fn stable_function_signature<'a>(
+pub(super) fn stable_function_signature<'a>(
     table: &'a SymbolTable,
     headers: &crate::fir::StreamedHeaderModule,
     classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
@@ -3417,6 +3368,19 @@ pub(crate) fn finalized_streamed_signature_index(
     let mut deferred_interface_delegations = Vec::new();
     let open_by_default =
         super::plugin_status::OpenByDefault::collect(headers, table, &classifier_types);
+    let hosted = super::plugin_hosted_status::HostedStatuses::collect(
+        &super::plugin_hosted_status::Declarations {
+            headers,
+            table,
+            classifier_types: &classifier_types,
+            members: &stable_members,
+            index: &index,
+            receivers: &resolved_receivers,
+            suppressed: &suppressed_generated_callables,
+            open_by_default: &open_by_default,
+        },
+        diags,
+    );
     super::plugin_noarg::NoArgConstructors::collect(headers, table, &classifier_types, diags)
         .publish(&mut index);
     index.publish_annotation_conventions(&table.annotation_conventions);
@@ -3425,7 +3389,8 @@ pub(crate) fn finalized_streamed_signature_index(
             .declarations
             .anchor(stub.id)
             .expect("a compact stub must retain its stable anchor");
-        let mut flags = open_by_default.status(headers, stub.id, stub.kind, stub.flags);
+        let flags = open_by_default.status(headers, stub.id, stub.kind, stub.flags);
+        let mut flags = hosted.status(stub.id, stub.kind, flags);
         use crate::fir::DeclarationFlags as F;
         if stub.kind == DeclarationKind::Classifier
             && (flags.has(F::VALUE_KEYWORD) || flags.has(F::VALUE))
@@ -3462,19 +3427,7 @@ pub(crate) fn finalized_streamed_signature_index(
         if let Some(provenance) = headers.local_class_name_provenance.get(&stub.id) {
             index.publish_local_class_name_provenance(stub.id, provenance.clone());
         }
-        let annotations = match stub.kind {
-            DeclarationKind::Function => {
-                stable_function_signature(table, headers, &classifier_types, stub.id)
-                    .map(|(signature, _)| signature.annotations.as_slice())
-            }
-            DeclarationKind::Property => stable_members.property_annotations(stub.id),
-            DeclarationKind::Constructor => stable_members.constructor_annotations(stub.id),
-            DeclarationKind::Classifier => classifier_types
-                .get(&stub.id)
-                .and_then(|name| table.class_with_declaration(*name, stub.id))
-                .map(|class| class.annotations.as_slice()),
-            _ => None,
-        };
+        let annotations = stable_members.declared(table, headers, &classifier_types, stub);
         if let Some(annotations) = annotations {
             index.publish_declaration_annotations(stub.id, annotations.iter().copied());
             // The class arguments of those annotations, resolved with them. Grouped by annotation

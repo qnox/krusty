@@ -44,9 +44,9 @@ mod tests {
     fn marker(name: &str) -> Node {
         Node::Insn(Insn::Method {
             op: 0xb8,
-            owner: INLINE_MARKER_CLASS.to_string(),
-            name: name.to_string(),
-            desc: "(I)V".to_string(),
+            owner: INLINE_MARKER_CLASS.to_string().into(),
+            name: name.to_string().into(),
+            desc: "(I)V".to_string().into(),
             interface: false,
         })
     }

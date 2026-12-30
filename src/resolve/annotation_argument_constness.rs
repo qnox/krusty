@@ -416,7 +416,7 @@ impl<'a> Checker<'a> {
             }
             Expr::Unary { .. } => Some((expression, NonConstantArgument::NotConst)),
             Expr::Template(parts) => parts.iter().find_map(|part| match part {
-                TemplatePart::Str(_) => None,
+                TemplatePart::Str(..) => None,
                 TemplatePart::Expr(expression) => {
                     self.non_constant_argument_for(*expression, ConstantUse::EmbeddedExpression)
                 }

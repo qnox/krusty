@@ -360,9 +360,8 @@ fn function_local_variable(
 ) -> Option<String> {
     if let Some((owner, parameter)) = identity.constructor_receiver() {
         return Some(
-            super::capture_names::constructor_receiver(ir, owner, parameter)
-                .expect("a captured constructor receiver keeps its exact original prefix")
-                .field,
+            super::capture_names::lifted_constructor_receiver(ir, function, owner, parameter)
+                .expect("a captured constructor receiver keeps its exact original prefix"),
         );
     }
     if let IrParameterRole::CapturedReceiver { ordinal } = identity.role {
@@ -922,7 +921,8 @@ pub(super) fn resolved_local_variable(
     function_name: &str,
 ) -> Option<String> {
     match identity {
-        krusty::fir::ResolvedParameterIdentity::Source(name) => Some(name.to_string()),
+        krusty::fir::ResolvedParameterIdentity::Source(name)
+        | krusty::fir::ResolvedParameterIdentity::ProducerValue(name) => Some(name.to_string()),
         krusty::fir::ResolvedParameterIdentity::Unnamed { .. } => None,
         krusty::fir::ResolvedParameterIdentity::InterfaceDelegationValue { ordinal } => {
             Some(format!("p{ordinal}"))
@@ -1174,7 +1174,9 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         use krusty::kotlin_version::{KotlinVersion, ReferenceProfile};
@@ -1295,7 +1297,9 @@ mod tests {
             form: krusty::ir::IrLambdaForm::Literal,
             explicit_suspend: false,
             restricted_receiver: false,
+            result_spelling: Default::default(),
             class_provenance: None,
+            deep_copy: false,
         };
 
         ir.lambda_origins.insert(function, origin(None));
@@ -1628,7 +1632,9 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             }),
             sam: Some(Box::new(IrSamTarget {
                 classifier: type_name("demo/ExtSam"),

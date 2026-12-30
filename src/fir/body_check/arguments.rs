@@ -553,6 +553,7 @@ impl BodyFirChecker<'_> {
     fn selected_argument_conversion(
         &mut self,
         argument: ExprId,
+        value: crate::fir::FirExprId,
         cause: OriginId,
     ) -> Result<Option<FirConversion>, BodyCheckFailure> {
         let Some(selected) = self.info.resolved_sam_conversions.get(&argument).cloned() else {
@@ -560,12 +561,15 @@ impl BodyFirChecker<'_> {
         };
         let span = self.file.expr_span(argument);
         let nullable = self.info.semantic_ty(argument).is_nullable();
-        let conversion = self.published_sam_conversion(
+        let mut conversion = self.published_sam_conversion(
             span,
             &selected.signature,
             nullable,
             selected.source_suspend,
         )?;
+        if let Some(operand) = selected.operand {
+            self.publish_sam_operand(&mut conversion, argument, value, operand)?;
+        }
         let conversion = self.body.add_sam_conversion(conversion);
         Ok(Some(FirConversion {
             origin: cause,
@@ -599,16 +603,24 @@ impl BodyFirChecker<'_> {
         target: ResolvedTy,
         cause: OriginId,
     ) -> Result<Option<FirConversion>, BodyCheckFailure> {
-        if let Some(narrowing) = self.info.platform_narrowings.get(&expression).copied() {
-            if narrowing == PlatformNarrowing::Declaration
+        if let Some(site) = self.info.platform_narrowings.get(&expression).copied() {
+            if site.position == PlatformNarrowing::Declaration
                 && is_value_boundary(self.file.expr(expression))
                 && !merges_into_any(self.file.expr(expression), target.get())
             {
                 self.guard_platform_conditional(expression, value, target)?;
             } else {
-                return Ok(Some(
-                    self.platform_producer_conversion(expression, value, cause, target),
-                ));
+                // kotlinc checks a value that is already a subtype of the declared type as its
+                // own non-null type, except an array: the check hands its array on as the
+                // declared array type.
+                let checked_as = if site.widens_to_expected && !target.get().is_reference_array() {
+                    ResolvedTy::new(actual.get().non_null()).unwrap_or(target)
+                } else {
+                    target
+                };
+                return Ok(Some(self.platform_producer_conversion(
+                    expression, value, cause, checked_as,
+                )));
             }
         }
         if self
@@ -642,7 +654,7 @@ impl BodyFirChecker<'_> {
                 kind: FirConversionKind::NumericClassConversion { to: target },
             }));
         }
-        if let Some(conversion) = self.selected_argument_conversion(expression, cause)? {
+        if let Some(conversion) = self.selected_argument_conversion(expression, value, cause)? {
             return Ok(Some(conversion));
         }
         if let Some((from, to, keeps_null)) = self
@@ -1308,6 +1320,16 @@ impl BodyFirChecker<'_> {
         };
         match self.file.expr(source) {
             Expr::Call { callee, .. } => match self.file.expr(*callee) {
+                // A function value invoked through its operator names `invoke`, not the
+                // property or local that holds it.
+                Expr::Name(_) | Expr::Member { .. }
+                    if matches!(
+                        self.info.expr_lowers.get(&source),
+                        Some(crate::resolve::ExprLowering::Invoke { .. })
+                    ) =>
+                {
+                    Some(described("invoke(...)".into()))
+                }
                 Expr::Name(name) | Expr::Member { name, .. } => {
                     Some(described(format!("{name}(...)").into()))
                 }
@@ -1384,6 +1406,81 @@ impl BodyFirChecker<'_> {
         Some(format!("{name}(...)").into())
     }
 
+    /// Whether a coerced value boundary with expected type `target` requires narrowing an erased
+    /// `Nothing`-typed `!!` (`NotNullAssertion`), matching `kotlinc`'s `Fir2IrImplicitCastInserter`:
+    /// nullable targets, supertypes of `kotlin.Any` (needing no narrowing), `Unit`, and `Nothing`
+    /// leave the assertion unnarrowed so it diverges cleanly.
+    fn needs_bottom_not_null_narrowing(&self, target: Ty) -> bool {
+        let semantic = target.canonical_semantic();
+        if target.upper_bound_admits_null() || semantic == Ty::Unit || semantic == Ty::Nothing {
+            return false;
+        }
+        let any = Ty::obj_name(crate::types::wk::any());
+        !self.is_declared_upcast(any, target)
+    }
+
+    /// Whether `value` is a `Nothing`-typed `NotNullAssertion` (or ends in one through an `Elvis`
+    /// RHS chain, or at a lambda root block when `allow_block` holds).
+    fn has_bottom_not_null_assertion(
+        &self,
+        value: crate::fir::FirExprId,
+        allow_block: bool,
+    ) -> bool {
+        let Some(expr) = self.body.expr(value) else {
+            return false;
+        };
+        match expr.kind {
+            FirExprKind::TypeOperation {
+                operation: FirTypeOperation::NotNullAssertion,
+                ..
+            } => expr.ty.get() == Ty::Nothing,
+            FirExprKind::Elvis { rhs, .. } => self.has_bottom_not_null_assertion(rhs, false),
+            FirExprKind::Block {
+                result: Some(trailing),
+                ..
+            } if allow_block => self.has_bottom_not_null_assertion(trailing, false),
+            _ => false,
+        }
+    }
+
+    /// Boundary conversion for a coerced value position (return, explicit local/property/default,
+    /// condition, assignment, or delegate), including narrowing a trailing `Nothing`-typed `!!`.
+    pub(super) fn selected_coerced_value_conversion(
+        &mut self,
+        expression: ExprId,
+        value: crate::fir::FirExprId,
+        target: ResolvedTy,
+        cause: OriginId,
+    ) -> Result<Option<FirConversion>, BodyCheckFailure> {
+        self.selected_boundary_conversion(expression, value, target, cause, true, false)
+    }
+
+    pub(super) fn selected_boundary_conversion(
+        &mut self,
+        expression: ExprId,
+        value: crate::fir::FirExprId,
+        target: ResolvedTy,
+        cause: OriginId,
+        coerced: bool,
+        allow_block: bool,
+    ) -> Result<Option<FirConversion>, BodyCheckFailure> {
+        if let Some(conversion) =
+            self.selected_value_conversion(expression, value, target, cause)?
+        {
+            return Ok(Some(conversion));
+        }
+        if coerced
+            && self.needs_bottom_not_null_narrowing(target.get())
+            && self.has_bottom_not_null_assertion(value, allow_block)
+        {
+            return Ok(Some(FirConversion {
+                origin: cause,
+                kind: FirConversionKind::BottomNotNullAssertion { to: target },
+            }));
+        }
+        Ok(None)
+    }
+
     /// Materialize one frontend-committed value boundary. The target and any representation-changing
     /// conversion were already selected by resolution; this only embeds that checked decision in FIR.
     pub(super) fn value_at_selected_boundary(
@@ -1391,19 +1488,82 @@ impl BodyFirChecker<'_> {
         expression: ExprId,
         target: ResolvedTy,
     ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
-        let origin = self.expression_origin(expression)?;
         let value = self.expression(expression)?;
-        let actual = self
-            .body
-            .expr(value)
-            .map(|expression| expression.ty)
-            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::UnsupportedCallShape))?;
-        let conversion =
-            self.selected_value_conversion_from(expression, value, actual, target, origin)?;
-        let Some(conversion) = conversion else {
+        let origin = self.expression_origin(expression)?;
+        let Some(conversion) = self.selected_value_conversion(expression, value, target, origin)?
+        else {
             return Ok(value);
         };
         Ok(self.body.add_implicit_conversion(value, target, conversion))
+    }
+
+    /// Materialize a declaration body's root value, narrowing trailing `Nothing`-typed assertions
+    /// only when the declaration wrote an explicit type.
+    pub(super) fn root_value_at_boundary(
+        &mut self,
+        expression: ExprId,
+        target: ResolvedTy,
+        explicit_target: bool,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        if explicit_target {
+            self.value_at_coerced_boundary(expression, target)
+        } else {
+            self.value_at_selected_boundary(expression, target)
+        }
+    }
+
+    /// Materialize one coerced value boundary (return, explicit local/property/default, condition,
+    /// or interface delegate) preserving checked `Nothing` assertions via an explicit conversion.
+    pub(super) fn value_at_coerced_boundary(
+        &mut self,
+        expression: ExprId,
+        target: ResolvedTy,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        self.coerced_boundary_value(expression, target, false)
+    }
+
+    /// Materialize a lambda result boundary preserving trailing `Nothing`-typed `!!` conversions.
+    pub(super) fn lambda_result_at_coerced_boundary(
+        &mut self,
+        expression: ExprId,
+        target: ResolvedTy,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        self.coerced_boundary_value(expression, target, true)
+    }
+
+    fn coerced_boundary_value(
+        &mut self,
+        expression: ExprId,
+        target: ResolvedTy,
+        allow_block: bool,
+    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
+        let value = self.expression(expression)?;
+        let origin = self.expression_origin(expression)?;
+        let Some(conversion) = self.selected_boundary_conversion(
+            expression,
+            value,
+            target,
+            origin,
+            true,
+            allow_block,
+        )?
+        else {
+            return Ok(value);
+        };
+        Ok(self.body.add_implicit_conversion(value, target, conversion))
+    }
+
+    /// Check an assigned value against `target` and return both the checked FIR expression and any
+    /// selected boundary conversion.
+    pub(super) fn checked_assigned_value(
+        &mut self,
+        value: ExprId,
+        target: ResolvedTy,
+        cause: OriginId,
+    ) -> Result<(crate::fir::FirExprId, Option<FirConversion>), BodyCheckFailure> {
+        let checked = self.expression(value)?;
+        let conversion = self.selected_coerced_value_conversion(value, checked, target, cause)?;
+        Ok((checked, conversion))
     }
 
     /// The value a block yields, including a fun-interface conversion recorded on a trailing lambda.
@@ -1460,10 +1620,10 @@ impl BodyFirChecker<'_> {
         let conversion = if OMIT_RECORDED_SAM_PUBLICATION.with(|flag| flag.get()) {
             None
         } else {
-            self.selected_argument_conversion(producer, origin)?
+            self.selected_argument_conversion(producer, value, origin)?
         };
         #[cfg(not(test))]
-        let conversion = self.selected_argument_conversion(producer, origin)?;
+        let conversion = self.selected_argument_conversion(producer, value, origin)?;
         let Some(conversion) = conversion else {
             return Err(self.failure(span, BodyCheckFailureKind::UnpublishedRecordedSamConversion));
         };
@@ -1837,6 +1997,7 @@ impl BodyFirChecker<'_> {
         let Some(ExprLowering::SamConstructor {
             sam,
             source_suspend,
+            operand: converted,
             ..
         }) = self.info.expr_lowers.get(&expression).cloned()
         else {
@@ -1846,9 +2007,12 @@ impl BodyFirChecker<'_> {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         };
         let cause = self.expression_origin(expression)?;
-        let conversion = self.published_sam_conversion(span, &sam, false, source_suspend)?;
-        let conversion = self.body.add_sam_conversion(conversion);
+        let mut conversion = self.published_sam_conversion(span, &sam, false, source_suspend)?;
         let value = self.expression(*operand)?;
+        if let Some((argument, converted)) = converted {
+            self.publish_sam_operand(&mut conversion, argument, value, converted)?;
+        }
+        let conversion = self.body.add_sam_conversion(conversion);
         Ok(FirExprKind::ImplicitConversion {
             value,
             conversion: FirConversion {
@@ -1856,6 +2020,39 @@ impl BodyFirChecker<'_> {
                 kind: FirConversionKind::Sam(conversion),
             },
         })
+    }
+
+    /// Publish the function-value conversion `value`, checked from `argument`, takes before the
+    /// interface of `conversion` wraps it, and name the class it compiles to.
+    fn publish_sam_operand(
+        &mut self,
+        conversion: &mut FirSamConversion,
+        argument: ExprId,
+        value: crate::fir::FirExprId,
+        operand: crate::resolve::SamOperandConversion,
+    ) -> Result<(), BodyCheckFailure> {
+        let span = self.file.expr_span(argument);
+        let info = self.info;
+        let name = info
+            .generated_class_names
+            .conversions
+            .get(&argument)
+            .ok_or_else(|| {
+                self.failure(span, BodyCheckFailureKind::UnnamedFunctionValueConversion)
+            })?;
+        self.record_class_name_provenance(&name.provenance, value);
+        let resolved = |ty| {
+            ResolvedTy::new(ty)
+                .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
+        };
+        conversion.source_suspend = conversion.suspend;
+        conversion.operand = Some(crate::fir::FirSamOperandConversion {
+            from: resolved(operand.from)?,
+            to: resolved(operand.to)?,
+            ordinal: name.ordinal,
+            keeps_null: operand.keeps_null,
+        });
+        Ok(())
     }
 
     /// The checked FIR for a conversion to the functional interface `sam` selected, naming the
@@ -1937,6 +2134,7 @@ impl BodyFirChecker<'_> {
             has_receiver: sam.has_receiver,
             suspend: sam.suspend,
             source_suspend,
+            operand: None,
             requires_object_dispatch: sam.requires_object_dispatch,
             intersection_argument: sam.intersection_argument,
             overridden_results: resolved_all(&sam.overridden_results)?,

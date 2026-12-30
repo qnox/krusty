@@ -168,6 +168,8 @@ impl super::IrExpr {
             klib_operand_coercion: false,
             same_erased_upper_bound: false,
             upcast: false,
+            flow_proven: false,
+            leaves_number_read: false,
             narrowed_operand: None,
             parameter_names: None,
             klib: super::IrKlibChecks::default(),
@@ -196,10 +198,30 @@ impl super::IrExpr {
         self
     }
 
-    /// This coercion recording that its operand type is already a subtype of its target.
+    /// This coercion, or written cast, recording that its operand type (a cast's class, nullability
+    /// aside) is already a subtype of its target.
     pub fn with_upcast(mut self, is_upcast: bool) -> Self {
         if let Self::TypeOp { upcast, .. } = &mut self {
             *upcast = is_upcast;
+        }
+        self
+    }
+
+    /// This cast recording that the type flow proved it: see [`IrExpr::TypeOp::flow_proven`].
+    pub fn with_flow_proven(mut self, proven: bool) -> Self {
+        if let Self::TypeOp { flow_proven, .. } = &mut self {
+            *flow_proven = proven;
+        }
+        self
+    }
+
+    /// This declaration-result coercion recording that no `Number` read applies to its value.
+    pub fn with_leaves_number_read(mut self, leaves: bool) -> Self {
+        if let Self::TypeOp {
+            leaves_number_read, ..
+        } = &mut self
+        {
+            *leaves_number_read = leaves;
         }
         self
     }

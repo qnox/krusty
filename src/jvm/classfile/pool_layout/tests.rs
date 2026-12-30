@@ -887,3 +887,96 @@ fn an_orphaned_entry_in_a_trailing_class_attribute_settles_before_attribute_name
     assert!(position("T.kt") < position("Code"), "{entries:?}");
     assert!(position("T.kt") < position("SourceFile"), "{entries:?}");
 }
+
+#[test]
+fn a_trailing_metadata_orphan_precedes_the_source_file_value() {
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    writer.set_source_file(Some("T.kt".to_string()));
+    let before = writer.cp.slot_count();
+    writer.cp.utf8("LOrphan;");
+    add_static(&mut writer, "f", "()V", |code, _| code.ret_void());
+    let after = writer.cp.slot_count();
+    writer.set_kotlin_metadata(
+        2,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 5, 0],
+            pre_release: false,
+        },
+        48,
+        &["d1".to_string()],
+        &["LOrphan;".to_string(), "f".to_string()],
+    );
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the trailing @Metadata orphan moves before SourceFile's value");
+    let entries = pool(&laid_out);
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert!(position("LOrphan;") < position("T.kt"), "{entries:?}");
+    assert!(position("T.kt") < position("SourceFile"), "{entries:?}");
+}
+
+#[test]
+fn a_trailing_metadata_orphan_precedes_inner_classes_which_precedes_source_file() {
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    writer.set_source_file(Some("T.kt".to_string()));
+    let before = writer.cp.slot_count();
+    writer.cp.utf8("LOrphanMeta;");
+    writer.seed_class("T$Nested");
+    add_static(&mut writer, "f", "()V", |code, _| code.ret_void());
+    let after = writer.cp.slot_count();
+    writer.add_inner_class(crate::jvm::classfile::InnerClassSpec {
+        inner: "T$Nested".to_string(),
+        outer: Some("T".to_string()),
+        name: Some("Nested".to_string()),
+        access: ACC_PUBLIC | ACC_STATIC,
+    });
+    writer.set_kotlin_metadata(
+        2,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 5, 0],
+            pre_release: false,
+        },
+        48,
+        &["d1".to_string()],
+        &["LOrphanMeta;".to_string(), "f".to_string()],
+    );
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the orphans settle in @Metadata -> InnerClasses -> SourceFile order");
+    let entries = pool(&laid_out);
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert!(
+        position("LOrphanMeta;") < position("Class T$Nested"),
+        "{entries:?}"
+    );
+    assert!(
+        position("Class T$Nested") < position("Nested"),
+        "{entries:?}"
+    );
+    assert!(position("Nested") < position("T.kt"), "{entries:?}");
+    assert!(position("T.kt") < position("SourceFile"), "{entries:?}");
+}

@@ -63,7 +63,8 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         // A discarded `Unit` is no code at all, so it marks no line either.
-        if !matches!(node, IrExpr::UnitInstance) {
+        // An `if` dispatching through a type switch marks its line on the switch instead.
+        if !matches!(node, IrExpr::UnitInstance) && self.if_type_switch_line(expression).is_none() {
             if crate::line_numbers::marks_line_at_start(self.ir, expression) {
                 self.mark_expression_start(expression, code);
             } else if crate::line_numbers::marks_line_before_operands(
@@ -96,7 +97,9 @@ impl Emitter<'_> {
         } = node
         {
             let baseline = code.stack_height();
+            let started_live = code.can_fall_through();
             self.emit_value(*producer, code);
+            self.mark_dead_bottom_completion(*producer, started_live, code);
             bottom_values::finish(
                 self.cw,
                 code,
@@ -121,8 +124,21 @@ impl Emitter<'_> {
                 // `nop`, even though the value itself is not materialized.
                 IrExpr::UnitInstance => {
                     if self.has_retained_mapped_inline_unit_line(expression) {
-                        self.mark_expression_start(expression, code);
-                        code.nop();
+                        let owned = self.transformer_owns_method();
+                        // A state machine's closing line goes on the jump its inlined frame
+                        // returns by, ahead of the `nop` the return owes it.
+                        let on_jump = owned
+                            && self
+                                .expression_start_line(expression, code)
+                                .is_some_and(|line| code.mark_line_on_trailing_jump(line));
+                        if !on_jump {
+                            self.mark_expression_start(expression, code);
+                        }
+                        if owned {
+                            self.owe_closing_nop(code);
+                        } else {
+                            code.nop();
+                        }
                     }
                     return;
                 }

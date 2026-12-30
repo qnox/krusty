@@ -11,7 +11,9 @@ use crate::types::{Ty, TyKind, TypeName};
 /// Whether an implicit receiver of type `ty` has a member scope the tower consults before its
 /// extensions: a classifier (`String` included), a type variable through its bounds, or a function
 /// type, whose members are its function classifier's (`invoke(a)` inside `fun ((A) -> R).f()`).
+/// A platform type `T!` has the members of `T`, so its receiver is consulted on its own rung.
 pub(super) fn receiver_has_member_scope(ty: Ty) -> bool {
+    let ty = ty.platform_lower_bound();
     ty == Ty::String
         || matches!(
             ty.kind(),

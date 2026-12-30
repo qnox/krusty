@@ -33,6 +33,13 @@ pub(super) struct Body {
     /// Labels the code generator placed that nothing names: unused labels go before the rules
     /// match, but the first sweep sees them.
     unnamed_labels: HashSet<LabelId>,
+    /// Labels right after a return an inlined body left without its `nop`.
+    inlined_return_ends: HashSet<LabelId>,
+    /// `nop`s the first sweep leaves alone: the ones a splice put into a body that kotlinc folds
+    /// before it exists.
+    spliced_nops: HashSet<NodeId>,
+    /// See [`MethodNode::flow_ended_labels`].
+    flow_ended: HashSet<LabelId>,
 }
 
 impl Body {
@@ -91,7 +98,29 @@ impl Body {
             protected_ends,
             handlers,
             unnamed_labels: method.unnamed_labels.iter().copied().collect(),
+            inlined_return_ends: method.inlined_return_ends.iter().copied().collect(),
+            spliced_nops: HashSet::default(),
+            flow_ended: method.flow_ended_labels.iter().copied().collect(),
         }
+    }
+
+    /// Leave every `nop` now in the body to the caller's own sweep.
+    pub(super) fn keep_present_nops(&mut self) {
+        self.spliced_nops = self
+            .list
+            .ids()
+            .into_iter()
+            .filter(|&id| matches!(self.list.node(id), Node::Insn(Insn::Op(0x00))))
+            .collect();
+    }
+
+    pub(super) fn is_spliced_nop(&self, id: NodeId) -> bool {
+        self.spliced_nops.contains(&id)
+    }
+
+    /// Whether `label` stands in the body.
+    pub(super) fn places(&self, label: LabelId) -> bool {
+        self.label_nodes.contains_key(&label)
     }
 
     pub(super) fn insn(&self, id: NodeId) -> &Insn {
@@ -232,6 +261,11 @@ impl Body {
             .any(|label| self.marks.contains(label))
     }
 
+    /// Whether a dead `goto` stood in front of `label`.
+    pub(super) fn flow_ended_before(&self, label: LabelId) -> bool {
+        self.flow_ended.contains(&label)
+    }
+
     /// Whether a protected range starts in front of instruction `id`.
     pub(super) fn protected_start(&self, id: NodeId) -> bool {
         self.labels_before(id)
@@ -247,6 +281,14 @@ impl Body {
             .iter()
             .chain(&self.protected_ends)
             .any(|bound| self.origins[bound] == origin)
+    }
+
+    /// Whether the return in front of instruction `id` came out of an inlined body, so no `nop`
+    /// of the code generator's stands between them.
+    pub(super) fn follows_inlined_return(&self, id: NodeId) -> bool {
+        self.labels_before(id)
+            .iter()
+            .any(|label| self.inlined_return_ends.contains(label))
     }
 
     /// Whether a protected range starts, ends or is handled in front of instruction `id`.

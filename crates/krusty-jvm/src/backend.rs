@@ -25,6 +25,8 @@ pub enum SkipReason {
     Bridges,
     /// JVM default-argument operands could not be realized from a checked semantic call.
     DefaultCalls,
+    /// A declaration-owned delegate closure had no realization as a lambda class.
+    LambdaClasses,
     /// A plugin-generated checked `super` call could not be given a JVM invocation shape.
     SuperCalls,
     /// A runtime declaration a plugin's generated code calls has no frozen JVM realization.
@@ -96,6 +98,7 @@ pub(crate) struct BackendPassFacts {
     /// The lifted names of callables declared within realized lambda classes.
     lambda_class_scoped_names: crate::lifted_names::LambdaClassScopedNames,
     lambda_methods: crate::lambda_classes::LambdaMethods,
+    lambda_realization: Option<crate::lambda_classes::LambdaRealization>,
     /// Checked property operations realized before representation passes. Companion hoisting
     /// reads it to attach a private accessor to the operation that moves into `<clinit>`.
     property_realizations: crate::property_realizations::PropertyRealizations,
@@ -199,6 +202,19 @@ pub(crate) fn run_backend_passes(
         crate::module_calls::facade_for(source, facades)
             .expect("a local classifier's declaring source has a file stem")
     });
+    if let Some(realization) = facts.lambda_realization.take() {
+        realization
+            .after_copies(
+                ir,
+                crate::lambda_classes::LambdaTarget {
+                    classifiers,
+                    facade: target.facade,
+                    modes: target.lambda_modes,
+                },
+                &mut facts.lambda_methods,
+            )
+            .map_err(|()| SkipReason::LambdaClasses)?;
+    }
     crate::lambda_classes::realize_synthesized_lambdas(
         ir,
         lowered_expressions,
@@ -266,6 +282,7 @@ fn run_backend_passes_after_plugins(
     // from the declarations' complete bounds, before any of them runs.
     crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
     crate::type_parameter_carriers::realize(ir);
+    crate::intersection_carriers::realize(ir, classifiers);
     let module_value_classes = classifiers.module().source_value_classes();
     let module_readable_value_classes = classifiers.module().metadata_readable_value_classes();
     // Plugins produce backend-neutral checked IR. Realize any semantic super dispatch they add at
@@ -279,6 +296,7 @@ fn run_backend_passes_after_plugins(
         facts.jvm_default,
     )
     .map_err(|_| SkipReason::SuperCalls)?;
+    crate::annotation_constructions::add_serial_info_implementations(ir, facade);
     crate::annotation_constructions::lower_annotation_constructions(ir, facade);
     crate::platform_visible_constructors::realize(ir);
     // A property's own annotations become a synthetic marker method — a JVM realization of a Kotlin
@@ -328,6 +346,7 @@ fn run_backend_passes_after_plugins(
     // Common IR retains source type-parameter identities and complete intersections. Select the JVM
     // class-bound erasure here, once, before any descriptor-sensitive backend pass runs.
     crate::reified_operations::realize(ir, &facts.lambda_methods);
+    crate::anonymous_spread_parameters::erase_forwarded_spreads(ir);
     // A null check over an erased call result reads the call's own slot, ahead of the coercion
     // that narrows it; erasure and call-result boundaries below rewrite that coercion.
     crate::result_null_checks::check_before_result_coercion(ir);
@@ -446,6 +465,7 @@ fn run_backend_passes_after_plugins(
     ) {
         return Err(SkipReason::ValueClasses);
     }
+    crate::safe_cast_checks::realize(ir);
     crate::companion::finalize_hoisted_static_field_names(
         ir,
         &facts.property_reference_realizations.delegated_arrays,
@@ -524,7 +544,6 @@ fn run_backend_passes_after_plugins(
     // Source lambda names are inputs to lifting. Fix them before reparenting so the lifted-name
     // pass can retain the final caller-qualified path and ordinal.
     crate::debug_local_names::realize_source_lambda_implementation_names(ir);
-    crate::debug_local_names::realize_version_wrapper_frame_names(ir);
     crate::ir_emit::jvm_overloads::read_singleton_receivers_directly(ir);
     crate::ir_emit::mark_must_inline_lambdas(ir).map_err(|missing| {
         krusty::trace_compiler!(
@@ -642,6 +661,9 @@ pub struct JvmBackend {
     /// Whether to emit that guard on a platform value that reaches an extension receiver
     /// (`-Xno-receiver-assertions` clears this).
     receiver_assertions: bool,
+    /// Mirror `TYPE` / `TYPE_PARAMETER` targets into `@java.lang.annotation.Target` when JDK 8+
+    /// is available (`-Xno-new-java-annotation-targets` clears this).
+    new_java_annotation_targets: bool,
     /// An explicit `@kotlin.Metadata` and `.kotlin_module` version. Otherwise the checked source
     /// language sets the version.
     metadata_version: Option<[i32; 3]>,
@@ -669,6 +691,7 @@ impl JvmBackend {
             param_assertions: true,
             call_assertions: true,
             receiver_assertions: true,
+            new_java_annotation_targets: true,
             metadata_version: None,
             annotations_in_metadata: true,
             pre_release_metadata: false,
@@ -724,6 +747,13 @@ impl JvmBackend {
     /// extension call's receiver.
     pub fn with_receiver_assertions(mut self, enabled: bool) -> JvmBackend {
         self.receiver_assertions = enabled;
+        self
+    }
+
+    /// `-Xno-new-java-annotation-targets` passes `false`: omit `ElementType.TYPE_USE` and
+    /// `ElementType.TYPE_PARAMETER` from synthesized `@java.lang.annotation.Target` mirrors.
+    pub fn with_new_java_annotation_targets(mut self, enabled: bool) -> JvmBackend {
+        self.new_java_annotation_targets = enabled;
         self
     }
 
@@ -801,6 +831,7 @@ pub fn shipping_emit_options(
     // path branch. Accept both separators because Kotlin testdata names are logical source paths and
     // are not guaranteed to use the host platform's separator.
     let source_stem = stem.rsplit(['/', '\\']).next().unwrap_or(stem);
+    let new_java_annotation_targets = cp.class_exists("java/lang/invoke/LambdaMetafactory");
     crate::ir_emit::EmitOptions {
         class_major,
         enable_preview: false,
@@ -830,6 +861,7 @@ pub fn shipping_emit_options(
         // `-Xno-param-assertions` is applied by the caller (`with_param_assertions`); the shipping
         // default emits the guards, as kotlinc does.
         param_assertions: true,
+        new_java_annotation_targets,
         inner_class_resolver: Some(classpath_inner_class_resolver(cp)),
         value_classes: std::rc::Rc::default(),
         // The emitted file's reference profile replaces it (`emit_all_with_class_meta_impl`).
@@ -1145,11 +1177,7 @@ impl JvmBackend {
             return Vec::new();
         }
         if multifile_facade.is_some() {
-            crate::multifile_facades::suffix_private_part_members(
-                &mut ir,
-                &facade_name,
-                &mut pass_facts.continuation_metadata,
-            );
+            crate::multifile_facades::suffix_private_part_members(&mut ir, &facade_name);
         }
         if !pass_facts.default_call_operands.synchronize(&ir) {
             diags.error(
@@ -1256,6 +1284,7 @@ impl JvmBackend {
         if let Some(omitted) = omitted_null_assertions {
             crate::implicit_null_assertions::omit(&mut ir, omitted);
         }
+        crate::barrier_argument_checks::omit(&mut ir, &dependency_callables);
         // Suspend lowering can move a catch onto a fresh `try`. Rebuild the marker plan from the
         // declaration parameters so emission names the handler that is actually written.
         crate::reified_operations::record_catch_markers(&mut ir, &pass_facts.lambda_methods);
@@ -1270,21 +1299,43 @@ impl JvmBackend {
             module_name,
             self.class_major,
             self.cp.clone(),
-        )
-        .with_enable_preview(self.enable_preview)
-        .with_jvm_default(self.jvm_default)
-        .with_lambda_modes(self.lambda_modes)
-        .with_string_concat(self.string_concat)
-        .with_when_expressions(self.when_expressions)
-        .with_inline_scopes_numbers(self.inline_scopes_numbers)
-        .with_param_assertions(self.param_assertions)
-        .with_metadata_version(Some(self.metadata_stamp(state).version))
-        .with_annotations_in_metadata(self.annotations_in_metadata)
-        .with_pre_release_metadata(self.pre_release_metadata)
-        .with_java_parameters(self.java_parameters);
+        );
+        let new_java_annotation_targets =
+            emit_opts.new_java_annotation_targets && self.new_java_annotation_targets;
+        emit_opts = emit_opts
+            .with_enable_preview(self.enable_preview)
+            .with_jvm_default(self.jvm_default)
+            .with_lambda_modes(self.lambda_modes)
+            .with_string_concat(self.string_concat)
+            .with_when_expressions(self.when_expressions)
+            .with_inline_scopes_numbers(self.inline_scopes_numbers)
+            .with_param_assertions(self.param_assertions)
+            .with_new_java_annotation_targets(new_java_annotation_targets)
+            .with_metadata_version(Some(self.metadata_stamp(state).version))
+            .with_annotations_in_metadata(self.annotations_in_metadata)
+            .with_pre_release_metadata(self.pre_release_metadata)
+            .with_java_parameters(self.java_parameters);
         emit_opts.inner_class_resolver = Some(inner_class_resolver);
         emit_opts.multifile_facade = multifile_facade.clone();
         emit_opts.plugins = std::rc::Rc::new(native_plugins.host(module_name));
+        let Ok(access_plan) = crate::ir_emit::AccessPlan::compute(
+            &ir,
+            &facade_name,
+            emit_opts.jvm_default,
+            &crate::ir_emit::AccessPlanFacts {
+                signature_symbols,
+                property_realizations: &pass_facts.property_realizations,
+                property_reference_realizations: &pass_facts.property_reference_realizations,
+                local_delegate_access: &pass_facts.local_delegate_access,
+                generated_members: &pass_facts.generated_members,
+            },
+        ) else {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "member access bridges are missing a checked backend classifier fact".to_string(),
+            );
+            return outputs;
+        };
         let run = crate::ir_emit::EmitRun::default();
         let emit_metadata = crate::ir_emit::EmitMetadata {
             facade: metadata.as_ref(),
@@ -1314,6 +1365,7 @@ impl JvmBackend {
                 sam_wrapper_realizations: &pass_facts.sam_wrapper_realizations,
                 local_delegate_access: &pass_facts.local_delegate_access,
                 generated_members: &pass_facts.generated_members,
+                access_plan: &access_plan,
             },
             &emit_opts,
             &run,
@@ -1415,6 +1467,13 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
             );
             return;
         }
+        SkipReason::LambdaClasses => {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "internal error: invalid declaration-owned delegate closure realization"
+                    .to_string(),
+            );
+        }
         SkipReason::SuperCalls => {
             diags.error(
                 krusty::diag::Span::new(0, 0),
@@ -1494,6 +1553,7 @@ fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
         SkipReason::Suspend => "suspend-function",
         SkipReason::Bridges => "bridge-method",
         SkipReason::DefaultCalls
+        | SkipReason::LambdaClasses
         | SkipReason::SuperCalls
         | SkipReason::PluginRuntimeCalls(_)
         | SkipReason::CallArguments(_)
@@ -1592,25 +1652,23 @@ impl Backend for JvmBackend {
             file.classifiers.module().source_value_classes(),
             current_source,
         );
-        let delegate_closures = crate::local_delegate_closures::Requirements::collect(&file.ir);
-        let mut lambda_methods = match crate::lambda_classes::realize(
-            &mut file.ir,
-            &file.classifiers,
-            &facade,
-            &delegate_closures,
-            current_source,
-            self.lambda_modes,
-            fun_interface_delegates,
-        ) {
-            Ok(methods) => methods,
-            Err(()) => {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    "internal error: invalid declaration-owned delegate closure realization",
-                );
-                return Vec::new();
-            }
-        };
+        let (lambda_realization, mut lambda_methods) =
+            match crate::lambda_classes::LambdaRealization::before_copies(
+                &mut file.ir,
+                crate::lambda_classes::LambdaTarget {
+                    classifiers: &file.classifiers,
+                    facade: &facade,
+                    modes: self.lambda_modes,
+                },
+                current_source,
+                fun_interface_delegates,
+            ) {
+                Ok(realized) => realized,
+                Err(()) => {
+                    report_backend_pass_failure(SkipReason::LambdaClasses, diags);
+                    return Vec::new();
+                }
+            };
         let local_delegate_access = match crate::local_delegate_accessors::realize(
             &mut file.ir,
             current_source,
@@ -1655,6 +1713,7 @@ impl Backend for JvmBackend {
         // A checked annotation constructor names the semantic annotation declaration. The JVM
         // realizes it as a generated concrete implementation before ordinary dependency
         // constructors are assigned physical descriptors/default stubs.
+        crate::annotation_constructions::add_serial_info_implementations(&mut file.ir, &facade);
         crate::annotation_constructions::lower_annotation_constructions(&mut file.ir, &facade);
         let mut default_call_operands =
             crate::default_call_operands::DefaultCallOperands::default();
@@ -1692,6 +1751,16 @@ impl Backend for JvmBackend {
             &file.callables,
             &mut default_call_operands,
         ) {
+            if matches!(
+                error,
+                crate::external_calls::ExternalRealizationError::KotlincCannotLower
+            ) {
+                diags.error(
+                    krusty::diag::Span::new(0, 0),
+                    crate::external_calls::KOTLINC_COMPANION_EXTENSION_FAILURE.to_string(),
+                );
+                return Vec::new();
+            }
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: missing JVM dependency realization for {error}"),
@@ -1709,6 +1778,7 @@ impl Backend for JvmBackend {
                 local_delegate_access,
                 property_reference_delegates,
                 lambda_methods,
+                lambda_realization: Some(lambda_realization),
                 jvm_default: self.jvm_default,
                 ..BackendPassFacts::default()
             },
@@ -2485,13 +2555,7 @@ mod tests {
             ),
             (
                 "complete_enabled(",
-                &[
-                    "src/plugins/mod.rs",
-                    // A KLIB target has no JVM pass pipeline: its common preparation realizes the
-                    // plugins at the handoff.
-                    "src/compiler/backend_handoff.rs",
-                    "crates/krusty-jvm/src/backend.rs",
-                ],
+                &["src/plugins/mod.rs", "crates/krusty-jvm/src/backend.rs"],
             ),
             (
                 "derive_bridges(",

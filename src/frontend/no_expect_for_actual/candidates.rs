@@ -138,7 +138,7 @@ pub(super) fn actual_listing(
     Ok(rendered)
 }
 
-fn mismatch_reason(mismatch: ShapeMismatch) -> Result<&'static str, &'static str> {
+pub(super) fn mismatch_reason(mismatch: ShapeMismatch) -> Result<&'static str, &'static str> {
     match mismatch {
         ShapeMismatch::ParameterTypes => Ok("parameter types are different"),
         ShapeMismatch::UpperBounds => Ok("the upper bounds of type parameters are different"),

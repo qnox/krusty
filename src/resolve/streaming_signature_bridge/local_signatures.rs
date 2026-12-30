@@ -157,16 +157,25 @@ pub(crate) fn publish_checked_local_signatures(
 }
 
 pub(crate) fn publish_checked_inline_local_signatures(
-    file: &File,
-    source: crate::fir::SourceFileId,
+    source_unit: super::super::SourceFileUnit<'_>,
     table: &SymbolTable,
     info: &super::super::TypeInfo,
     index: &mut crate::fir::ResolvedModuleIndex,
     inline_owners: &[crate::fir::DeclarationId],
+    enclosing_classifiers: &[crate::fir::DeclarationId],
     active: Option<&crate::fir::ActiveSourceDeclarations>,
 ) -> Result<(), Vec<crate::fir::DeclarationId>> {
+    let source = crate::fir::SourceFileId::from_raw(source_unit.file_index);
+    let exact =
+        crate::resolve::checked_declaration_references::collect_inline_enclosing_exact_declarations(
+            source_unit.file,
+            index,
+            info,
+            inline_owners,
+            enclosing_classifiers,
+        );
     publish_checked_local_signatures_selected(
-        file,
+        source_unit.file,
         source,
         Some(table),
         table.libraries.as_ref(),
@@ -175,7 +184,7 @@ pub(crate) fn publish_checked_inline_local_signatures(
         Some(inline_owners),
         active,
         None,
-        None,
+        (!exact.is_empty()).then_some(exact.as_slice()),
     )
 }
 
@@ -447,23 +456,9 @@ fn publish_checked_local_signatures_selected(
         info: &TypeInfo,
         index: &crate::fir::ResolvedModuleIndex,
         declaration: DeclarationId,
-        transient: DeclId,
         class: &ClassDecl,
     ) -> Option<Vec<super::super::interface_delegation::InterfaceDelegationInput>> {
-        let anonymous_construction =
-            file.anonymous_object_classes
-                .iter()
-                .find_map(|(construction, candidate)| {
-                    (*candidate == transient).then_some(*construction)
-                });
-        let anonymous_capture_count = anonymous_construction
-            .and_then(|construction| {
-                info.anonymous_object_captures_by_construction
-                    .get(&construction)
-            })
-            .map_or(0, Vec::len);
         let checked_supertypes = info.checked_local_supertypes.get(&declaration);
-        let mut synthetic_delegate_count = 0usize;
         class
             .interface_delegations
             .iter()
@@ -498,15 +493,6 @@ fn publish_checked_local_signatures_selected(
                                 ordinal,
                             )
                         }
-                    }
-                    None if anonymous_construction.is_some() => {
-                        let parameter = anonymous_capture_count
-                            .checked_add(synthetic_delegate_count)
-                            .and_then(|parameter| u32::try_from(parameter).ok())?;
-                        synthetic_delegate_count += 1;
-                        crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(
-                            parameter,
-                        )
                     }
                     None => crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
                 };
@@ -953,7 +939,7 @@ fn publish_checked_local_signatures_selected(
                 continue;
             }
             let Some(interface_delegations) =
-                local_interface_delegations(file, info, index, declaration, transient, class_decl)
+                local_interface_delegations(file, info, index, declaration, class_decl)
             else {
                 failed.push(declaration);
                 continue;
@@ -1034,7 +1020,7 @@ fn publish_checked_local_signatures_selected(
             continue;
         }
         let Some(interface_delegations) =
-            local_interface_delegations(file, info, index, declaration, transient, class_decl)
+            local_interface_delegations(file, info, index, declaration, class_decl)
         else {
             failed.push(declaration);
             continue;
@@ -2338,7 +2324,7 @@ fn publish_checked_local_signatures_selected(
             index,
             platform,
             source.raw(),
-            &local_classifiers,
+            &completed_local_classifiers,
         );
         if let Err(declaration) =
             crate::resolve::operator_override_relations::publish_checked_locals(

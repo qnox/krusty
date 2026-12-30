@@ -146,7 +146,7 @@ impl BodyLowering<'_> {
                     self.collect_condition_proofs(first.condition, true, mutable, proofs);
                     self.collect_condition_proofs(first.result, true, mutable, proofs);
                 }
-                ("OROR", [first, second], false) => {
+                ("OROR" | "WHEN_COMMA", [first, second], false) => {
                     self.collect_condition_proofs(first.condition, false, mutable, proofs);
                     self.collect_condition_proofs(second.result, false, mutable, proofs);
                 }
@@ -174,7 +174,7 @@ impl BodyLowering<'_> {
         if let Some(getter @ NullProvenRead::Getter { .. }) =
             NullProvenRead::from_read(self.arena, read)
         {
-            return Some(getter);
+            return self.stable_getter_proof(getter);
         }
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
@@ -187,6 +187,20 @@ impl BodyLowering<'_> {
         self.stable_value_proof(symbol, mutable)
     }
 
+    /// `getter`'s proof, when nothing can change what the read answers: its receiver is a stable
+    /// value and its accessor is the default getter of an immutable final property the library
+    /// being lowered declares. kotlinc serializes the smart cast of no other property as the bare
+    /// getter call.
+    fn stable_getter_proof(&self, getter: NullProvenRead) -> Option<NullProvenRead> {
+        let NullProvenRead::Getter { accessor, receiver } = &getter else {
+            return None;
+        };
+        self.stable_value_proof(receiver, false)?;
+        self.linker
+            .reads_stable_property(&accessor.signature)
+            .then_some(getter)
+    }
+
     /// The proofs a closure or local function body inherits from the code enclosing it: those of
     /// stable values, a parameter or an immutable local, whose smart cast no assignment can end,
     /// so it holds in a nested declaration as it does where the test was made. Every other proof
@@ -195,32 +209,52 @@ impl BodyLowering<'_> {
         self.null_proven
             .iter()
             .filter_map(|proof| match proof {
-                NullProvenRead::Value(symbol) | NullProvenRead::SafeCallReceiver(symbol) => {
-                    self.stable_value_proof(symbol, false)
-                }
+                NullProvenRead::Value(symbol) | NullProvenRead::SafeCallReceiver(symbol) => self
+                    .stable_value_proof(symbol, false)
+                    .or_else(|| self.unassigned_after_capture(symbol)),
                 _ => None,
             })
             .collect()
     }
 
+    /// The proof of a `var` for a closure created here, when no assignment of it can follow the
+    /// closure: no nested declaration assigns it, every assignment of this frame is already
+    /// lowered, and no loop encloses the closure to run one again. kotlinc keeps a smart cast of
+    /// such a `var` inside the closure.
+    fn unassigned_after_capture(
+        &self,
+        symbol: &crate::metadata::klib_ir::KlibIrSymbol,
+    ) -> Option<NullProvenRead> {
+        let all_stored = self.frame_stores.get(symbol).is_none_or(|stores| {
+            stores
+                .iter()
+                .all(|store| self.lowered_stores.contains(store))
+        });
+        (self.loops.is_empty() && all_stored)
+            .then(|| self.stable_value_proof(symbol, true))
+            .flatten()
+    }
+
     /// The proof for the value `symbol`, when it is stable (a parameter or an immutable local) or,
-    /// with `mutable`, a `var` no nested declaration captures.
+    /// with `mutable`, a `var` no nested declaration assigns. A closure that only reads such a
+    /// `var` leaves its narrowing where the test was made, as kotlinc keeps it; one that assigns
+    /// it may run between the test and the read, so kotlinc keeps no narrowing.
     pub(super) fn stable_value_proof(
         &self,
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         mutable: bool,
     ) -> Option<NullProvenRead> {
-        if self.cell_element(symbol).is_some() {
-            return None;
-        }
         let local = self.locals.get(symbol);
+        let unwritten_var = mutable
+            && self.frame_values_recorded
+            && local.is_some_and(|local| local.mutable && local.ty.is_nullable())
+            && !self.nested_writes.contains(symbol);
+        if self.cell_element(symbol).is_some() {
+            return unwritten_var.then(|| NullProvenRead::Value(symbol.clone()));
+        }
         let stable = self.header.value(symbol).is_some()
             || local
                 .is_some_and(|local| local.stability() == crate::ir::IrBindingStability::Stable);
-        let unwritten_var = mutable
-            && self.frame_values_recorded
-            && local.is_some_and(|local| local.mutable && local.ty.is_nullable() && !local.shared)
-            && !self.nested_reads.contains(symbol);
         (stable || unwritten_var).then(|| NullProvenRead::Value(symbol.clone()))
     }
 
@@ -257,7 +291,11 @@ impl BodyLowering<'_> {
             .ty
             .and_then(|ty| self.semantic(ty).ok())
             .is_some_and(|ty| !ty.is_nullable() && !Self::is_type_parameter(ty));
-        if !local.ty.is_nullable() || !stored_non_null {
+        // A read a null test already proved non-null stores a non-null value, as kotlinc types the
+        // local the smart cast initializes.
+        let stored_proven = NullProvenRead::from_read(self.arena, stored)
+            .is_some_and(|proof| self.null_proven.contains(&proof));
+        if !local.ty.is_nullable() || !(stored_non_null || stored_proven) {
             return Vec::new();
         }
         self.stable_value_proof(symbol, true).into_iter().collect()
@@ -271,7 +309,7 @@ impl BodyLowering<'_> {
     ) -> bool {
         self.arena
             .lexical_frame_value_uses(statements)
-            .1
+            .writes
             .contains(symbol)
     }
 
@@ -357,15 +395,24 @@ impl BodyLowering<'_> {
         let KlibIrSignature::Public(callee) = &access.symbol.signature else {
             return Vec::new();
         };
-        let Ok(positions) = self.linker.non_null_after_return(callee) else {
-            return Vec::new();
-        };
         let arguments = super::calls::arguments(access);
-        positions
-            .into_iter()
-            .filter_map(|position| arguments.get(position).copied().flatten())
-            .filter_map(|read| self.tested_value_proof(read, false))
-            .collect()
+        let operand = |position: usize| arguments.get(position).copied().flatten();
+        let mut proofs = Vec::new();
+        if let Ok(positions) = self.linker.non_null_after_return(callee) {
+            proofs.extend(
+                positions
+                    .into_iter()
+                    .filter_map(operand)
+                    .filter_map(|read| self.tested_value_proof(read, false)),
+            );
+        }
+        // `returns() implies value`: once the call returns, its condition operand held.
+        if let Ok(positions) = self.linker.true_after_return(callee) {
+            for condition in positions.into_iter().filter_map(operand) {
+                proofs.extend(self.condition_proofs(condition, true));
+            }
+        }
+        proofs
     }
 
     /// The reads that `statement` proves non-null for the rest of its block: the conditions of the

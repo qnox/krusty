@@ -148,7 +148,8 @@ fn compile_server(jar: &Path) -> Result<PathBuf, String> {
     {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/asm_text_{hash:016x}"));
+    let dir =
+        Path::new(krusty::toolchain::checkout_root()).join(format!("target/asm_text_{hash:016x}"));
     if dir.join("AsmText.class").is_file() {
         return Ok(dir);
     }

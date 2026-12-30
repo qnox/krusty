@@ -30,6 +30,7 @@ public interface Parcelable {
 
 const PARCEL: &str = r#"package android.os;
 
+import android.annotation.Nullable;
 import java.util.ArrayList;
 
 public final class Parcel {
@@ -42,8 +43,8 @@ public final class Parcel {
 
     private Object next() { return values.get(position++); }
 
-    public void writeString(String value) { values.add(value); }
-    public String readString() { return (String) next(); }
+    public void writeString(@Nullable String value) { values.add(value); }
+    public @Nullable String readString() { return (String) next(); }
     public void writeByte(byte value) { values.add(value); }
     public byte readByte() { return (Byte) next(); }
     public void writeInt(int value) { values.add(value); }
@@ -54,25 +55,31 @@ public final class Parcel {
     public float readFloat() { return (Float) next(); }
     public void writeDouble(double value) { values.add(value); }
     public double readDouble() { return (Double) next(); }
-    public void writeIntArray(int[] value) { values.add(value == null ? null : value.clone()); }
-    public int[] createIntArray() { return (int[]) next(); }
-    public void writeByteArray(byte[] value) { values.add(value == null ? null : value.clone()); }
-    public byte[] createByteArray() { return (byte[]) next(); }
-    public void writeLongArray(long[] value) { values.add(value == null ? null : value.clone()); }
-    public long[] createLongArray() { return (long[]) next(); }
-    public void writeFloatArray(float[] value) { values.add(value == null ? null : value.clone()); }
-    public float[] createFloatArray() { return (float[]) next(); }
-    public void writeDoubleArray(double[] value) { values.add(value == null ? null : value.clone()); }
-    public double[] createDoubleArray() { return (double[]) next(); }
-    public void writeBooleanArray(boolean[] value) { values.add(value == null ? null : value.clone()); }
-    public boolean[] createBooleanArray() { return (boolean[]) next(); }
-    public void writeCharArray(char[] value) { values.add(value == null ? null : value.clone()); }
-    public char[] createCharArray() { return (char[]) next(); }
-    public void writeParcelable(Parcelable value, int flags) { values.add(value); }
-    public <T extends Parcelable> T readParcelable(ClassLoader loader) { return (T) next(); }
-    public void writeSerializable(java.io.Serializable value) { values.add(value); }
-    public java.io.Serializable readSerializable() { return (java.io.Serializable) next(); }
+    public void writeIntArray(@Nullable int[] value) { values.add(value == null ? null : value.clone()); }
+    public @Nullable int[] createIntArray() { return (int[]) next(); }
+    public void writeByteArray(@Nullable byte[] value) { values.add(value == null ? null : value.clone()); }
+    public @Nullable byte[] createByteArray() { return (byte[]) next(); }
+    public void writeLongArray(@Nullable long[] value) { values.add(value == null ? null : value.clone()); }
+    public @Nullable long[] createLongArray() { return (long[]) next(); }
+    public void writeFloatArray(@Nullable float[] value) { values.add(value == null ? null : value.clone()); }
+    public @Nullable float[] createFloatArray() { return (float[]) next(); }
+    public void writeDoubleArray(@Nullable double[] value) { values.add(value == null ? null : value.clone()); }
+    public @Nullable double[] createDoubleArray() { return (double[]) next(); }
+    public void writeBooleanArray(@Nullable boolean[] value) { values.add(value == null ? null : value.clone()); }
+    public @Nullable boolean[] createBooleanArray() { return (boolean[]) next(); }
+    public void writeCharArray(@Nullable char[] value) { values.add(value == null ? null : value.clone()); }
+    public @Nullable char[] createCharArray() { return (char[]) next(); }
+    public void writeParcelable(@Nullable Parcelable value, int flags) { values.add(value); }
+    public @Nullable <T extends Parcelable> T readParcelable(@Nullable ClassLoader loader) { return (T) next(); }
+    public void writeSerializable(@Nullable java.io.Serializable value) { values.add(value); }
+    public @Nullable java.io.Serializable readSerializable() { return (java.io.Serializable) next(); }
 }
+"#;
+
+/// `android.jar`'s nullability annotation, which its `Parcel` states on every member that accepts
+/// or returns `null`.
+const ANDROID_NULLABLE: &str = r#"package android.annotation;
+public @interface Nullable {}
 "#;
 
 /// The `android.os` stubs, compiled once per test, and the Parcelize runtime's annotations.
@@ -85,6 +92,7 @@ fn android_classpath_with(extra: &[(&str, &str)]) -> Vec<PathBuf> {
     let mut sources = vec![
         ("Parcelable.java".to_string(), PARCELABLE.to_string()),
         ("Parcel.java".to_string(), PARCEL.to_string()),
+        ("Nullable.java".to_string(), ANDROID_NULLABLE.to_string()),
     ];
     sources.extend(
         extra

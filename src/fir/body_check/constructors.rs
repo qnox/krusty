@@ -33,6 +33,8 @@ struct ForwardedConstructorArguments<'a> {
     /// Arguments evaluated at the construction site. The constructor must not resolve names
     /// inside those source expressions.
     forwarded: &'a [ExprId],
+    /// The vararg slot whose array the construction site already built.
+    packed: Option<usize>,
 }
 
 struct ExternalConstructorRequest<'a> {
@@ -70,7 +72,9 @@ fn annotation_default_value(default: crate::libraries::DefaultValue) -> FirAnnot
             classifier,
             name: name.into_boxed_str(),
         },
-        DefaultValue::KClass(classifier) => FirAnnotationDefaultValue::KClass(classifier),
+        DefaultValue::KClass(classifier) => FirAnnotationDefaultValue::KClass(
+            crate::libraries::function_classifiers::class_literal_classifier(classifier),
+        ),
         DefaultValue::Array {
             array_type,
             elements,
@@ -736,6 +740,7 @@ impl BodyFirChecker<'_> {
                 omitted,
                 vararg,
                 forwarded: &[],
+                packed: None,
             },
         )
     }
@@ -754,81 +759,86 @@ impl BodyFirChecker<'_> {
             omitted,
             vararg,
             forwarded,
+            packed,
         } = sources;
         if arguments.len() != argument_slots.len() {
             return Err(self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape));
         }
         let cause = self.origins.source(self.source, span);
         let mut saw_vararg = false;
+        let mut saw_packed = false;
         let mut checked_arguments = arguments
             .iter()
             .zip(argument_slots)
-            .map(|(argument, parameter)| {
-                let parameter_ty = parameters.get(parameter).copied().ok_or_else(|| {
-                    self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
-                })?;
-                let parameter_slot = parameter;
-                let parameter = u32::try_from(parameter).map_err(|_| {
-                    self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
-                })?;
-                // A vararg is packed in this constructor. The construction site skips that slot,
-                // so treating it as a forward would leave an unbound parameter record.
-                let forwarded = forwarded.contains(argument) && vararg != Some(parameter_slot);
-                let value = if forwarded {
-                    self.forwarded_super_argument(*argument, parameter_ty, parameter)?
-                } else {
-                    self.expression(*argument)?
-                };
-                if Some(parameter as usize) != vararg {
-                    let target = self.resolved_type(span, parameter_ty)?;
-                    return Ok(FirCallArgument::Expression {
-                        parameter,
-                        value,
-                        conversion: if forwarded {
-                            None
-                        } else {
-                            self.selected_value_conversion(*argument, value, target, cause)?
-                        },
-                    });
+            .filter_map(|(argument, parameter)| {
+                if packed == Some(parameter) {
+                    return (!std::mem::replace(&mut saw_packed, true))
+                        .then(|| self.forwarded_super_array(span, parameters, parameter, cause));
                 }
-                saw_vararg = true;
-                if self
-                    .info
-                    .resolved_whole_array_vararg_args
-                    .contains(argument)
-                {
-                    let target = self.resolved_type(span, parameter_ty)?;
-                    return Ok(FirCallArgument::Vararg {
+                Some((|| {
+                    let parameter_ty = parameters.get(parameter).copied().ok_or_else(|| {
+                        self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
+                    })?;
+                    let parameter = u32::try_from(parameter).map_err(|_| {
+                        self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
+                    })?;
+                    let forwarded = forwarded.contains(argument);
+                    let value = if forwarded {
+                        self.forwarded_super_argument(*argument, parameter_ty, parameter)?
+                    } else {
+                        self.expression(*argument)?
+                    };
+                    if Some(parameter as usize) != vararg {
+                        let target = self.resolved_type(span, parameter_ty)?;
+                        return Ok(FirCallArgument::Expression {
+                            parameter,
+                            value,
+                            conversion: if forwarded {
+                                None
+                            } else {
+                                self.selected_value_conversion(*argument, value, target, cause)?
+                            },
+                        });
+                    }
+                    saw_vararg = true;
+                    if self
+                        .info
+                        .resolved_whole_array_vararg_args
+                        .contains(argument)
+                    {
+                        let target = self.resolved_type(span, parameter_ty)?;
+                        return Ok(FirCallArgument::Vararg {
+                            parameter,
+                            origin: cause,
+                            elements: vec![FirVarargElement {
+                                value,
+                                spread: true,
+                                conversion: self
+                                    .selected_value_conversion(*argument, value, target, cause)?,
+                            }]
+                            .into_boxed_slice(),
+                        });
+                    }
+                    let expected = if self.file.is_spread_arg(*argument) {
+                        parameter_ty
+                    } else {
+                        parameter_ty.array_read_elem().ok_or_else(|| {
+                            self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
+                        })?
+                    };
+                    let target = self.resolved_type(span, expected)?;
+                    Ok(FirCallArgument::Vararg {
                         parameter,
                         origin: cause,
                         elements: vec![FirVarargElement {
                             value,
-                            spread: true,
+                            spread: self.file.is_spread_arg(*argument),
                             conversion: self
                                 .selected_value_conversion(*argument, value, target, cause)?,
                         }]
                         .into_boxed_slice(),
-                    });
-                }
-                let expected = if self.file.is_spread_arg(*argument) {
-                    parameter_ty
-                } else {
-                    parameter_ty.array_read_elem().ok_or_else(|| {
-                        self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
-                    })?
-                };
-                let target = self.resolved_type(span, expected)?;
-                Ok(FirCallArgument::Vararg {
-                    parameter,
-                    origin: cause,
-                    elements: vec![FirVarargElement {
-                        value,
-                        spread: self.file.is_spread_arg(*argument),
-                        conversion: self
-                            .selected_value_conversion(*argument, value, target, cause)?,
-                    }]
-                    .into_boxed_slice(),
-                })
+                    })
+                })())
             })
             .collect::<Result<Vec<_>, BodyCheckFailure>>()?;
         // Keep synthesized omissions in parameter order. Source arguments remain in source order,
@@ -839,7 +849,12 @@ impl BodyFirChecker<'_> {
             let parameter_id = u32::try_from(parameter).map_err(|_| {
                 self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
             })?;
-            if vararg == Some(parameter) && !saw_vararg && !omitted.contains(&parameter) {
+            if packed == Some(parameter) {
+                if !saw_packed {
+                    checked_arguments
+                        .push(self.forwarded_super_array(span, parameters, parameter, cause)?);
+                }
+            } else if vararg == Some(parameter) && !saw_vararg && !omitted.contains(&parameter) {
                 checked_arguments.push(FirCallArgument::Vararg {
                     parameter: parameter_id,
                     origin: self
@@ -857,6 +872,34 @@ impl BodyFirChecker<'_> {
             }
         }
         Ok(checked_arguments.into_boxed_slice())
+    }
+
+    /// The vararg parameter an anonymous object's construction site packed and forwards whole.
+    fn forwarded_super_array(
+        &mut self,
+        span: Span,
+        parameters: &[Ty],
+        parameter: usize,
+        cause: OriginId,
+    ) -> Result<FirCallArgument, BodyCheckFailure> {
+        let unsupported = BodyCheckFailureKind::UnsupportedCallShape;
+        let slot =
+            u32::try_from(parameter).map_err(|_| self.failure(Some(span), unsupported.clone()))?;
+        let ty = parameters
+            .get(parameter)
+            .copied()
+            .ok_or_else(|| self.failure(Some(span), unsupported))?;
+        let ty = self.resolved_type(span, ty)?;
+        let value = self.body.add_expr(FirExpr {
+            origin: cause,
+            ty,
+            kind: FirExprKind::ForwardedSuperArgument { slot },
+        });
+        Ok(FirCallArgument::Expression {
+            parameter: slot,
+            value,
+            conversion: None,
+        })
     }
 
     /// A forwarded super argument contributes no names to this constructor. The node names the
@@ -1188,6 +1231,11 @@ fn add_constructor_delegation(
         } else {
             Vec::new()
         };
+        let packed = transient.filter(|_| anonymous).and_then(|transient| {
+            matches!(checker.file.decl(transient), Decl::Class(_))
+                .then(|| resolved.packed_vararg())
+                .flatten()
+        });
         let arguments = checker.checked_constructor_arguments_forwarding(
             span,
             ForwardedConstructorArguments {
@@ -1197,6 +1245,7 @@ fn add_constructor_delegation(
                 omitted: resolved.omitted.clone(),
                 vararg: resolved.vararg,
                 forwarded: &forwarded,
+                packed,
             },
         )?;
         let arguments = checker.constructor_arguments_with_context_at(
@@ -1602,13 +1651,16 @@ pub(super) fn check_and_dispatch_constructor_body(
                 });
             match resolved.source {
                 crate::fir::ResolvedInterfaceDelegateSource::ConstructorParameter(_)
-                | crate::fir::ResolvedInterfaceDelegateSource::ConstructorProperty(_)
-                | crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(_) => {
-                }
+                | crate::fir::ResolvedInterfaceDelegateSource::ConstructorProperty(_) => {}
                 crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer => {
-                    let value = checker
-                        .value_at_selected_boundary(delegation.value, resolved.interface)
-                        .map_err(CheckedBodyDriverFailure::Check)?;
+                    // The delegate is evaluated by this constructor, where a captured value
+                    // is its parameter.
+                    let previous_capture_access =
+                        std::mem::replace(&mut checker.constructor_prefix_capture_access, true);
+                    let value =
+                        checker.value_at_coerced_boundary(delegation.value, resolved.interface);
+                    checker.constructor_prefix_capture_access = previous_capture_access;
+                    let value = value.map_err(CheckedBodyDriverFailure::Check)?;
                     let origin = checker
                         .expression_origin(delegation.value)
                         .map_err(CheckedBodyDriverFailure::Check)?;

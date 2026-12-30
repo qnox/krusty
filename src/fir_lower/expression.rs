@@ -1,29 +1,43 @@
 use crate::fir::{
     FirBinaryOperation, FirConstant, FirConversion, FirConversionKind, FirExprId, FirExprKind,
-    FirJumpKind, FirReceiver, FirTypeOperation, FirUnaryOperation, ResolvedTy,
+    FirJumpKind, FirReceiver, FirUnaryOperation, ResolvedTy,
 };
 use crate::ir::{Callee, ExprId, IrBinOp, IrCatch, IrConst, IrExpr, IrIntrinsic, IrTypeOp};
 use crate::types::Ty;
 
-use super::{BodyLowering, CheckedWhen, FirLoweringFailure, LoweringState};
+use super::{BodyLowering, CheckedWhen, ElvisChainLink, FirLoweringFailure, LoweringState};
 
 /// The unoptimized lowering dispatcher reserves frames of the same order as the checker's. Check
 /// before the first frame and then every 64 nested frames: that keeps the largest unchecked run
 /// well below one grown segment without paying `stacker`'s probe for every ordinary node.
 const EXPRESSION_STACK_CHECK_INTERVAL: u32 = 64;
 
+#[derive(Clone, Copy)]
+pub(super) enum BottomAssertionCoercion {
+    Boundary(Ty),
+    Direct(Ty),
+}
+
+impl BottomAssertionCoercion {
+    pub(super) fn target(self) -> Ty {
+        match self {
+            Self::Boundary(target) | Self::Direct(target) => target,
+        }
+    }
+}
+
 impl BodyLowering<'_> {
-    /// Lower one expression, growing the stack when this recursion is about to outrun the current
-    /// segment.
-    ///
-    /// The checker bounds semantic nesting, but the bound is only survivable if the stack lasts
-    /// long enough to reach it, and lowering recurses over the same nesting with frames of its own.
-    /// The lowerer this pass replaced entered on a grown segment and re-checked per level for
-    /// exactly this reason; without it a deeply nested call chain exhausts a small embedder stack
-    /// and dies on the guard page instead of degrading.
     pub(super) fn expression(
         &mut self,
         expression_id: FirExprId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        self.lower_expression(expression_id, None)
+    }
+
+    pub(super) fn lower_expression(
+        &mut self,
+        expression_id: FirExprId,
+        bottom_assertion: Option<BottomAssertionCoercion>,
     ) -> Result<ExprId, FirLoweringFailure> {
         self.expression_depth = self
             .expression_depth
@@ -34,15 +48,21 @@ impl BodyLowering<'_> {
                 .expression_depth
                 .is_multiple_of(EXPRESSION_STACK_CHECK_INTERVAL);
         let result = if check_stack {
-            crate::wide_stack::on_wide_stack(|| self.expression_inner(expression_id))
+            crate::wide_stack::on_wide_stack(|| {
+                self.expression_inner(expression_id, bottom_assertion)
+            })
         } else {
-            self.expression_inner(expression_id)
+            self.expression_inner(expression_id, bottom_assertion)
         };
         self.expression_depth -= 1;
         result
     }
 
-    fn expression_inner(&mut self, expression_id: FirExprId) -> Result<ExprId, FirLoweringFailure> {
+    fn expression_inner(
+        &mut self,
+        expression_id: FirExprId,
+        bottom_assertion: Option<BottomAssertionCoercion>,
+    ) -> Result<ExprId, FirLoweringFailure> {
         match self.expression_state(expression_id) {
             Some(LoweringState::Lowered(expression)) => return Ok(expression),
             Some(LoweringState::Computing) => {
@@ -399,7 +419,14 @@ impl BodyLowering<'_> {
                         } => Some(physical_result.get()),
                     }
                 };
-                self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
+                let result = self.declaration_result(
+                    lowered,
+                    declared_result,
+                    expression.ty.get(),
+                    source_line,
+                );
+                self.record_intersection_read(result, call, expression.ty.get());
+                result
             }
             FirExprKind::ConstructorCall(call) => {
                 self.checked_constructor_call(call, expression.ty.get())?
@@ -568,6 +595,7 @@ impl BodyLowering<'_> {
                     substitutions,
                     adaptation: adaptation.as_deref(),
                     reference_ty: function_type.get(),
+                    origin,
                 },
                 super::checked::CheckedPropertyReceivers {
                     dispatch_receiver: *dispatch_receiver,
@@ -577,73 +605,23 @@ impl BodyLowering<'_> {
                 *reflective,
             )?,
             FirExprKind::TypeOperation {
-                operation: FirTypeOperation::NotNullAssertion,
+                operation: crate::fir::FirTypeOperation::NotNullAssertion,
                 operand,
                 target,
-            } => self.not_null_assertion_expression(*operand, target.get(), origin)?,
+            } => {
+                // A `!!` that is itself a bottom-typed expression adopts the non-null expected
+                // type its enclosing coercion carries.
+                let effective_target = bottom_assertion
+                    .map(BottomAssertionCoercion::target)
+                    .filter(|_| expression.ty.get() == Ty::Nothing)
+                    .unwrap_or(target.get());
+                self.not_null_assertion_expression(*operand, effective_target, origin)?
+            }
             FirExprKind::TypeOperation {
                 operation,
                 operand,
                 target,
-            } => {
-                let operand_id = *operand;
-                let operand_ty = self
-                    .body
-                    .expr(operand_id)
-                    .ok_or(FirLoweringFailure::MissingExpression(operand_id))?
-                    .ty
-                    .get();
-                let operand = self.expression(operand_id)?;
-                let operand = if operand_ty == Ty::Unit
-                    && !matches!(operation, FirTypeOperation::SafeCast(_))
-                {
-                    self.unit_value_after_effect(operand, true, origin)
-                } else {
-                    operand
-                };
-                match operation {
-                    FirTypeOperation::NotNullAssertion => {
-                        unreachable!("handled before lowering the operand")
-                    }
-                    FirTypeOperation::SafeCast(plan) => {
-                        self.safe_cast_expression(operand_id, target.get(), plan)?
-                    }
-                    FirTypeOperation::Is(plan) => self.type_test(
-                        false,
-                        operand,
-                        operand_ty,
-                        target.get(),
-                        plan.same_erased_upper_bound,
-                    ),
-                    FirTypeOperation::NotIs(plan) => self.type_test(
-                        true,
-                        operand,
-                        operand_ty,
-                        target.get(),
-                        plan.same_erased_upper_bound,
-                    ),
-                    FirTypeOperation::Cast(plan) => {
-                        let cast = self.ir.add_expr(
-                            IrExpr::type_op(
-                                lower_type_operation(*operation, target.get()),
-                                operand,
-                                target.get(),
-                            )
-                            .with_erased(plan.erased)
-                            .with_same_erased_upper_bound(plan.same_erased_upper_bound)
-                            .with_narrowed_operand(plan.narrowed_operand)
-                            .with_parameter_names(
-                                plan.parameter_names
-                                    .and_then(|id| self.body.cast_parameter_names(id))
-                                    .cloned()
-                                    .map(Box::new),
-                            ),
-                        );
-                        self.ir.written_casts.insert(cast);
-                        cast
-                    }
-                }
-            }
+            } => self.type_operation_expression(expression, *operation, *operand, target.get())?,
             FirExprKind::ImplicitConversion { value, conversion } => {
                 self.expression_with_conversion(*value, Some(*conversion))?
             }
@@ -1063,93 +1041,130 @@ impl BodyLowering<'_> {
             }
             FirExprKind::Elvis { lhs, rhs } => {
                 // Set only while this elvis is the next link of an enclosing chain.
-                let chain_start = self.elvis_chain_start.take();
+                let chain_link = self.elvis_chain_start.take();
+                let chain_start = chain_link.map(|link| link.start);
+                let lhs_expression = *lhs;
                 let first_link_node = self.ir.exprs.len();
                 let lhs_value = self.expression(*lhs)?;
-                let temporary = self.allocate_temporary();
-                let variable = self.ir.add_expr(IrExpr::Variable {
-                    index: temporary,
-                    ty: self
-                        .body
-                        .expr(*lhs)
-                        .ok_or(FirLoweringFailure::MissingExpression(*lhs))?
-                        .ty
-                        .get(),
-                    init: Some(lhs_value),
-                    named: false,
-                });
-                // fir2ir declares the temporary where the elvis starts: for a later link of a
-                // chain, where the chain starts. Its store marks that line, after a multi-line left
-                // side has marked its own.
-                let start = chain_start
-                    .unwrap_or_else(|| self.body.expression_debug_lines(expression_id).start);
-                if start != 0 {
-                    self.ir.elvis_temporaries.insert(variable, start);
-                    self.ir.set_start_line_if_absent(variable, start);
-                    self.ir.set_source_line(variable, start);
-                }
-                let condition_lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
-                let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-                let condition =
-                    self.ir
-                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_lhs, null));
-                let next_link = match self.body.expr(*rhs).map(|rhs| &rhs.kind) {
-                    Some(FirExprKind::Elvis { lhs: next, .. }) => Some(*next),
-                    _ => None,
-                };
-                let chained = next_link.is_some();
-                if chained && start != 0 {
-                    self.elvis_chain_start = Some(start);
-                }
-                let rhs = self.expression(*rhs);
-                self.elvis_chain_start = None;
-                let rhs = rhs?;
-                let rhs = self.coerce_result(rhs, expression.ty.get());
-                let lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
-                let lhs = self.coerce_result(lhs, expression.ty.get());
-                let result = self.ir.add_expr(IrExpr::When {
-                    branches: vec![(Some(condition), rhs), (None, lhs)],
-                    origin: crate::ir::IrWhenOrigin::Synthesized,
-                });
-                self.ir.set_logical_type(result, expression.ty.get());
-                // The fold's right-side condition marks the elvis's line. Where the right side is
-                // the chain's next link, kotlinc's chain marks that link's operand line there
-                // instead, and the last link marks the line the chain started on.
-                let line = match (next_link, chain_start) {
-                    (Some(next), _) => self.body.expression_debug_lines(next).start,
-                    (None, Some(chain_start)) => chain_start,
-                    (None, None) => self.body.expression_debug_lines(expression_id).source,
-                };
-                self.ir.whens.elvises.insert(result, line);
-                if let Some(chain_start) = chain_start {
-                    // fir2ir builds a chain left-nested, `(a ?: b) ?: c`, so every link after the
-                    // first is an elvis starting where the chain starts; folding the chain leaves
-                    // that link's temporary and null test at that position, in the chain's block.
-                    self.ir.whens.elvis_chain_links.insert(result);
-                    let position = crate::ir::IrNodePosition {
-                        start_line: Some(chain_start),
-                        source_line: Some(chain_start),
-                        end_line: Some(self.body.expression_debug_lines(expression_id).end)
-                            .filter(|&end| end != 0),
-                        ..crate::ir::IrNodePosition::default()
-                    };
-                    self.ir
-                        .settle_positions(first_link_node..self.ir.exprs.len(), position);
-                }
-                // An elvis over a safe call is one more guard of that call's chain: its left
-                // value's null check joins the chain's, and every `null` reaches the right side.
-                let over_safe_call = matches!(
+                let lhs_is_safe_call = matches!(
                     self.ir.expr(lhs_value),
                     IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
                 );
-                if over_safe_call {
-                    self.ir.null_guards.insert(result);
-                    self.ir.elvis_safe_call_guards.insert(result);
+                let inlined = chain_link.is_some_and(|link| link.follows_safe_call_head)
+                    && lhs_is_safe_call
+                    && self.safe_call_selects_non_null_reference(lhs_expression);
+                if inlined {
+                    self.safe_call_inlined_into_chain(
+                        (lhs_value, *rhs),
+                        chain_link.map_or(0, |link| link.start),
+                        expression.ty.get(),
+                        bottom_assertion,
+                    )?
+                } else {
+                    let temporary = self.allocate_temporary();
+                    let variable = self.ir.add_expr(IrExpr::Variable {
+                        index: temporary,
+                        ty: self
+                            .body
+                            .expr(*lhs)
+                            .ok_or(FirLoweringFailure::MissingExpression(*lhs))?
+                            .ty
+                            .get(),
+                        init: Some(lhs_value),
+                        named: false,
+                    });
+                    // fir2ir declares the temporary where the elvis starts: for a later link of a
+                    // chain, where the chain starts. Its store marks that line, after a multi-line left
+                    // side has marked its own.
+                    let start = chain_start
+                        .unwrap_or_else(|| self.body.expression_debug_lines(expression_id).start);
+                    if start != 0 {
+                        self.ir.elvis_temporaries.insert(variable, start);
+                        self.ir.set_start_line_if_absent(variable, start);
+                        self.ir.set_source_line(variable, start);
+                    }
+                    let condition_lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
+                    let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
+                    let condition = self.ir.add_expr(IrExpr::primitive_bin_op(
+                        IrBinOp::Eq,
+                        condition_lhs,
+                        null,
+                    ));
+                    let next_link = match self.body.expr(*rhs).map(|rhs| &rhs.kind) {
+                        Some(FirExprKind::Elvis { lhs: next, .. }) => Some(*next),
+                        _ => None,
+                    };
+                    let chained = next_link.is_some();
+                    if chained && start != 0 {
+                        self.elvis_chain_start = Some(ElvisChainLink {
+                            start,
+                            follows_safe_call_head: chain_link.is_none() && lhs_is_safe_call,
+                        });
+                    }
+                    let elvis_ty = bottom_assertion
+                        .filter(|_| expression.ty.get() == Ty::Nothing)
+                        .map(BottomAssertionCoercion::target)
+                        .unwrap_or_else(|| expression.ty.get());
+                    let rhs = self.lower_expression(
+                        *rhs,
+                        bottom_assertion.map(|c| BottomAssertionCoercion::Direct(c.target())),
+                    );
+                    self.elvis_chain_start = None;
+                    let rhs = rhs?;
+                    let rhs = self.coerce_result(rhs, elvis_ty);
+                    let lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
+                    let lhs = self.coerce_result(lhs, elvis_ty);
+                    let result = self.ir.add_expr(IrExpr::When {
+                        branches: vec![(Some(condition), rhs), (None, lhs)],
+                        origin: crate::ir::IrWhenOrigin::Synthesized,
+                    });
+                    self.ir.set_logical_type(result, elvis_ty);
+                    // The fold's right-side condition marks the elvis's line. Where the right side is
+                    // the chain's next link, kotlinc's chain marks that link's operand line there
+                    // instead, and the last link marks the line the chain started on.
+                    let line = match (next_link, chain_start) {
+                        (Some(next), _) => self.body.expression_debug_lines(next).start,
+                        (None, Some(chain_start)) => chain_start,
+                        (None, None) => self.body.expression_debug_lines(expression_id).source,
+                    };
+                    self.ir.whens.elvises.insert(result, line);
+                    if let Some(chain_start) = chain_start {
+                        // fir2ir builds a chain left-nested, `(a ?: b) ?: c`, so every link after the
+                        // first is an elvis starting where the chain starts; folding the chain leaves
+                        // that link's temporary and null test at that position, in the chain's block.
+                        self.ir.whens.elvis_chain_links.insert(result);
+                        let position = crate::ir::IrNodePosition {
+                            start_line: Some(chain_start),
+                            source_line: Some(chain_start),
+                            end_line: Some(self.body.expression_debug_lines(expression_id).end)
+                                .filter(|&end| end != 0),
+                            ..crate::ir::IrNodePosition::default()
+                        };
+                        self.ir
+                            .settle_positions(first_link_node..self.ir.exprs.len(), position);
+                    }
+                    // An elvis over a safe call is one more guard of that call's chain: its left
+                    // value's null check joins the chain's, and every `null` reaches the right side.
+                    // In a chain only the head and the safe call right after a safe-call head do
+                    // (`a?.f() ?: b?.g() ?: c`, when `g` returns a value that is not nullable); a later
+                    // link's left operand is a value the folded chain tests.
+                    let over_safe_call = lhs_is_safe_call
+                        && match chain_link {
+                            None => true,
+                            Some(link) => {
+                                link.follows_safe_call_head
+                                    && self.safe_call_selects_non_null(lhs_expression)
+                            }
+                        };
+                    if over_safe_call {
+                        self.ir.null_guards.insert(result);
+                        self.ir.elvis_safe_call_guards.insert(result);
+                    }
+                    self.ir.add_expr(IrExpr::Block {
+                        stmts: vec![variable],
+                        value: Some(result),
+                    })
                 }
-                self.ir.add_expr(IrExpr::Block {
-                    stmts: vec![variable],
-                    value: Some(result),
-                })
             }
             FirExprKind::Throw(value) => {
                 let operand = self.expression(*value)?;
@@ -1178,30 +1193,8 @@ impl BodyLowering<'_> {
                     }),
                 }
             }
-            FirExprKind::Conditional {
-                condition,
-                then_branch,
-                then_conversion,
-                else_branch,
-                else_conversion,
-                deeply_exhaustive,
-            } => {
-                let condition = self.expression(*condition)?;
-                self.ir.mark_early_inline_result_adaptation(condition);
-                let then_branch =
-                    self.expression_with_conversion(*then_branch, *then_conversion)?;
-                let else_branch =
-                    self.expression_with_conversion(*else_branch, *else_conversion)?;
-                let conditional = self.ir.add_expr(IrExpr::When {
-                    branches: vec![(Some(condition), then_branch), (None, else_branch)],
-                    origin: crate::ir::IrWhenOrigin::If,
-                });
-                // The checker decided whether fir2ir types this `if` by its checked result; a
-                // `Unit` one is a statement, whatever its branches' values.
-                if expression.ty.get() == Ty::Unit || !*deeply_exhaustive {
-                    self.ir.whens.exhaustive.insert(conditional, Ty::Unit);
-                }
-                conditional
+            FirExprKind::Conditional { .. } => {
+                self.conditional_expression(expression_id, expression.ty.get())?
             }
             FirExprKind::Try {
                 body,
@@ -1260,8 +1253,14 @@ impl BodyLowering<'_> {
                 lines: self.body.expression_debug_lines(expression_id),
             })?,
             FirExprKind::Block { statements, result } => {
+                let trailing_coercion = match bottom_assertion {
+                    Some(BottomAssertionCoercion::Boundary(target)) => {
+                        Some(BottomAssertionCoercion::Direct(target))
+                    }
+                    _ => None,
+                };
                 let (block, unwrapped) =
-                    self.block_expression(expression_id, statements, *result)?;
+                    self.block_expression(expression_id, statements, *result, trailing_coercion)?;
                 if unwrapped {
                     self.set_expression_state(expression_id, LoweringState::Lowered(block));
                     return Ok(block);
@@ -1485,9 +1484,13 @@ impl BodyLowering<'_> {
                 lambda
             }
         };
-        self.ir.set_logical_type(lowered, expression.ty.get());
-        let lowered = crate::ir::complete_bottom_value(self.ir, lowered, expression.ty.get());
-        self.ir.set_logical_type(lowered, expression.ty.get());
+        let effective_ty = bottom_assertion
+            .filter(|_| expression.ty.get() == Ty::Nothing)
+            .map(BottomAssertionCoercion::target)
+            .unwrap_or_else(|| expression.ty.get());
+        self.ir.set_logical_type(lowered, effective_ty);
+        let lowered = crate::ir::complete_bottom_value(self.ir, lowered, effective_ty);
+        self.ir.set_logical_type(lowered, effective_ty);
         // A lambda's own provenance went to its node above; the references in its body carry
         // theirs.
         if !matches!(expression.kind, FirExprKind::Lambda { .. }) {
@@ -1662,70 +1665,6 @@ impl BodyLowering<'_> {
         })
     }
 
-    /// Preserve the checked semantic conversion from a declaration's result to its call-site
-    /// substitution. Whether that conversion crosses a physical ABI boundary is target-owned; the
-    /// JVM records its answer after generic erasure.
-    pub(super) fn declaration_result(
-        &mut self,
-        call: ExprId,
-        declared: Option<Ty>,
-        result: Ty,
-        source_line: u32,
-    ) -> ExprId {
-        if declared.is_none_or(|declared| declared == result) {
-            return call;
-        }
-        // A Unit consumer can discard the result coercion and still needs the selected result
-        // of a suspension point. Keep that checked fact on the producer alongside its declared
-        // result, which still determines how the call crosses the coroutine ABI.
-        if result == Ty::Unit {
-            let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
-            if self.ir.suspend_calls.contains_key(&producer) {
-                self.ir.set_logical_type(producer, result);
-            }
-        }
-        // The conversion remains the same checked source operation. Keep its position on the
-        // original producer and on the selected call inside an operand-evaluation block.
-        if source_line != 0 {
-            self.ir.set_source_line_if_absent(call, source_line);
-            if let Some(&selected) = self.operand_bound_calls.get(&call) {
-                self.ir.set_source_line_if_absent(selected, source_line);
-            }
-        }
-        self.record_declared_property_read(call, declared);
-        let coercion = self
-            .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result));
-        self.ir.declaration_result_coercions.insert(coercion);
-        coercion
-    }
-
-    /// A property read has no call to carry the declaration's result type, so the read carries
-    /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
-    /// which the storage type a target gives the read cannot say.
-    fn record_declared_property_read(&mut self, mut read: ExprId, declared: Option<Ty>) {
-        let Some(declared) = declared else { return };
-        while let IrExpr::Block {
-            value: Some(value), ..
-        } = self.ir.expr(read)
-        {
-            read = *value;
-        }
-        let is_read = match self.ir.expr(read) {
-            IrExpr::GetField { .. } | IrExpr::PropertyRead { .. } => true,
-            IrExpr::Checked(operation) => {
-                matches!(
-                    **operation,
-                    crate::ir::IrCheckedOperation::PropertyRead { .. }
-                )
-            }
-            _ => false,
-        };
-        if is_read {
-            self.ir.call_declared_ret.insert(read, declared);
-        }
-    }
-
     pub(super) fn expression_with_conversion(
         &mut self,
         expression: FirExprId,
@@ -1738,6 +1677,11 @@ impl BodyLowering<'_> {
         let source_type = checked.ty.get();
         let origin = checked.origin;
         let value = expression;
+        if let Some(FirConversionKind::BottomNotNullAssertion { to }) =
+            conversion.map(|conversion| conversion.kind)
+        {
+            return self.lower_expression(value, Some(BottomAssertionCoercion::Boundary(to.get())));
+        }
         if let Some(FirConversionKind::Sam(sam)) = conversion.map(|conversion| conversion.kind) {
             let recorded = self.body.sam_conversion(sam);
             let direct_unit_method = recorded.is_some_and(|conversion| {
@@ -1850,6 +1794,32 @@ impl BodyLowering<'_> {
                 })?;
             return Ok((converted.value, Some(converted.reference)));
         }
+        // A SAM conversion of a converted function value wraps the converted value, whose class
+        // the checker named on the original one.
+        let operand = match conversion.kind {
+            FirConversionKind::Sam(sam) => self
+                .body
+                .sam_conversion(sam)
+                .and_then(|conversion| conversion.operand),
+            _ => None,
+        };
+        let (expression, generated_class) = match operand {
+            Some(operand) => {
+                let converted = self
+                    .function_value_conversion(
+                        operand.from,
+                        operand.to,
+                        operand.ordinal,
+                        operand.keeps_null,
+                        expression,
+                    )
+                    .ok_or(FirLoweringFailure::UnsupportedConversion {
+                        origin: conversion_origin,
+                    })?;
+                (converted.value, Some(converted.reference))
+            }
+            None => (expression, None),
+        };
         let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
@@ -1871,11 +1841,23 @@ impl BodyLowering<'_> {
                 // already produce a value, which widens like any other reference.
                 self.unit_value_after_effect(expression, false, conversion_origin)
             }
-            FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                expression,
-                to.get(),
-            )),
+            FirConversionKind::NullabilityWidening { to } => {
+                // The reference widened to `P?` keeps a `null` that a read as `P` would reject, so
+                // the declaration-result coercion beneath it is no `Number` read.
+                if self.ir.declaration_result_coercions.contains(&expression) {
+                    if let IrExpr::TypeOp {
+                        leaves_number_read, ..
+                    } = &mut self.ir.exprs[expression as usize]
+                    {
+                        *leaves_number_read = true;
+                    }
+                }
+                self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    expression,
+                    to.get(),
+                ))
+            }
             // The bound a member was selected through names the call's dispatch class; the value
             // itself is not converted.
             FirConversionKind::BoundView { .. } => expression,
@@ -1896,7 +1878,8 @@ impl BodyLowering<'_> {
                     to.get(),
                 )
                 .with_same_erased_upper_bound(same_erased_upper_bound)
-                .with_upcast(upcast),
+                .with_upcast(upcast)
+                .with_flow_proven(true),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
@@ -1959,6 +1942,10 @@ impl BodyLowering<'_> {
                             to.get(),
                         ))
                     } else {
+                        // What the check leaves is the value's non-null face, whatever flexible
+                        // type the consumer commits it to.
+                        self.ir
+                            .set_logical_type_if_absent(asserted, source_type.non_null());
                         asserted
                     }
                 }
@@ -2069,12 +2056,17 @@ impl BodyLowering<'_> {
                 }
             }
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
+            FirConversionKind::BottomNotNullAssertion { .. } => {
+                return Err(FirLoweringFailure::UnsupportedConversion {
+                    origin: conversion_origin,
+                });
+            }
             FirConversionKind::CoerceToUnit => {
                 let positioned = source_type.canonical_semantic() != crate::types::Ty::Unit;
                 self.unit_value_after_effect(expression, positioned, conversion_origin)
             }
         };
-        Ok((converted, None))
+        Ok((converted, generated_class))
     }
 
     /// kotlinc's implicit not-null cast over a value it cannot name keeps the value in a temporary,
@@ -2136,6 +2128,8 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_and(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let false_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        // As in fir2ir, the constant that decides the result is written where that operand is.
+        self.ir.copy_position(rhs, false_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), rhs), (None, false_value)],
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -2149,6 +2143,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_or(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let true_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        self.ir.copy_position(lhs, true_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), true_value), (None, rhs)],
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -2178,7 +2173,7 @@ impl BodyLowering<'_> {
         positioned: bool,
         cause: crate::fir::OriginId,
     ) -> ExprId {
-        let unit = self.ir.add_expr(IrExpr::UnitInstance);
+        let (unit, block) = self.ir.unit_after_effect(effect);
         self.ir.fir_origins.insert(
             unit,
             crate::ir::IrNodeOrigin::Synthetic {
@@ -2193,10 +2188,6 @@ impl BodyLowering<'_> {
                 crate::ir::IrNodePosition::default(),
             );
         }
-        let block = self.ir.add_expr(IrExpr::Block {
-            stmts: vec![effect],
-            value: Some(unit),
-        });
         if !positioned {
             let inner_when = match self.ir.expr(effect) {
                 IrExpr::When { .. } => Some(effect),
@@ -2233,7 +2224,7 @@ impl BodyLowering<'_> {
         Ok(values)
     }
 
-    fn coerce_result(&mut self, expression: ExprId, target: crate::types::Ty) -> ExprId {
+    pub(super) fn coerce_result(&mut self, expression: ExprId, target: crate::types::Ty) -> ExprId {
         if target == crate::types::Ty::Unit {
             let unit = self.ir.add_expr(IrExpr::UnitInstance);
             return self.ir.add_expr(IrExpr::Block {
@@ -2362,11 +2353,16 @@ impl BodyLowering<'_> {
                 .set_start_line_if_absent(selector_read, receiver_line);
             self.ir.set_source_line(selector_read, receiver_line);
         }
+        let selector_receiver_type = receiver_type.non_null().canonical_semantic();
         let selector_read = self.ir.add_expr(IrExpr::type_op(
             IrTypeOp::ImplicitCoercion,
             selector_read,
-            receiver_type.non_null().canonical_semantic(),
+            selector_receiver_type,
         ));
+        // The selector's receiver is the non-null read of the temporary; a reordered selector call
+        // spills it at this type.
+        self.ir
+            .set_logical_type(selector_read, selector_receiver_type);
         self.set_expression_state(receiver.value, LoweringState::Lowered(selector_read));
         // The selector reads the temporary, not the receiver expression: a constant receiver does
         // not make the selected operation intrinsic-const.
@@ -2544,7 +2540,7 @@ impl BodyLowering<'_> {
                 if !valid_owner || field >= self.class_constructor_capture_count {
                     return Err(FirLoweringFailure::InvalidConstructorCapture { owner, field });
                 }
-                let read = self.ir.add_expr(IrExpr::GetValue(field + 1));
+                let read = self.constructor_capture_read(field + 1);
                 let parameter = self.class_capture_crossinline_parameter(owner, field)?;
                 self.record_crossinline_read(read, parameter);
                 return Ok(read);
@@ -2558,9 +2554,19 @@ impl BodyLowering<'_> {
                 enclosing_depth,
                 source,
             })?;
-        let read = self.ir.add_expr(IrExpr::GetValue(capture.slot));
+        let read = self.constructor_capture_read(capture.slot);
         self.record_crossinline_read(read, capture.crossinline_parameter);
         Ok(read)
+    }
+
+    /// A read of the constructor capture held in `slot`. A constructor never reassigns what it
+    /// captured (a captured `var` that changes is held in a cell), so the read is stable.
+    fn constructor_capture_read(&mut self, slot: u32) -> ExprId {
+        let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        self.ir
+            .binding_read_stability
+            .insert(read, crate::ir::IrBindingStability::Stable);
+        read
     }
 
     /// This body's captured copy of the class field `field` of `owner`, held in the capture table
@@ -2934,18 +2940,6 @@ fn lower_binary_operation(operation: FirBinaryOperation) -> IrBinOp {
         FirBinaryOperation::ShiftLeft => IrBinOp::Shl,
         FirBinaryOperation::ShiftRight => IrBinOp::Shr,
         FirBinaryOperation::UnsignedShiftRight => IrBinOp::Ushr,
-    }
-}
-
-fn lower_type_operation(operation: FirTypeOperation, target: crate::types::Ty) -> IrTypeOp {
-    match operation {
-        FirTypeOperation::Is(_) => IrTypeOp::InstanceOf,
-        FirTypeOperation::NotIs(_) => IrTypeOp::NotInstanceOf,
-        FirTypeOperation::Cast(_) => IrTypeOp::cast_to(target),
-        FirTypeOperation::SafeCast(_) => {
-            unreachable!("safe casts expand to checked control flow before common IR")
-        }
-        FirTypeOperation::NotNullAssertion => unreachable!("lowered as NotNullAssert"),
     }
 }
 

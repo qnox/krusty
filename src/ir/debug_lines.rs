@@ -20,6 +20,9 @@ pub struct IrExternalFrameLine {
     /// A line of the same body its table opens again where this declaration stores its value
     /// (kotlinc restated it there after an inlined call), copied as the inliner copies it.
     pub store_line: Option<u32>,
+    /// The line is written again even when it is the one already marked, as the body's own
+    /// table restates it there and the inliner copies every entry.
+    pub restate: bool,
 }
 
 /// Where the `return` a `Unit` body is completed with takes its source line.
@@ -112,6 +115,11 @@ impl IrFile {
         self.generated_lines
             .fallthrough_returns
             .insert(returned, line);
+    }
+
+    /// Forget `returned`'s closing-brace line: a return a plugin builds without offsets.
+    pub(crate) fn clear_fallthrough_return_line(&mut self, returned: ExprId) {
+        self.generated_lines.fallthrough_returns.remove(&returned);
     }
 
     pub fn fallthrough_return_line(&self, returned: ExprId) -> Option<u32> {

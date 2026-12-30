@@ -25,6 +25,7 @@ use super::super::ReferenceDeclaration;
 use super::functions::ReferenceIdentity;
 use super::type_checks::ErasureOwner;
 use super::*;
+use crate::intrinsics::reflection_types;
 use krusty::fir::FirPropertyReferenceTarget;
 use krusty::ir::TypeCheckRole;
 
@@ -631,8 +632,9 @@ impl<'a> FileLowering<'a> {
         // not expose a callable `get()` for a local declaration. Keep the exact common reflection
         // supertypes so casts and generic convention parameters recognize the object without
         // inventing an accessor surface it does not have.
-        let interfaces = ["kt_type_kcallable", "kt_type_kproperty"]
+        let interfaces = reflection_types::CALLABLE_REFERENCE_MARKERS
             .into_iter()
+            .chain(["kt_type_kproperty"])
             .map(|symbol| self.import_data(symbol))
             .collect::<Result<Vec<_>, _>>()?;
         self.define_type_descriptor(
@@ -693,7 +695,10 @@ impl<'a> FileLowering<'a> {
             let record = self.ir.referenced_module_properties.get(property)?;
             let abi = self.imported_property(property).ok()?;
             let owner = abi.receiver().and_then(Ty::obj_internal);
-            let extension = record.extension_receiver.is_some();
+            // The accessors take an extension receiver only when the module ABI declares one: a
+            // companion-block property is written as an extension of its class, whose accessors
+            // take no receiver at all.
+            let extension = abi.takes_extension_receiver(record.context_parameters.len());
             let receivers = usize::from(owner.is_some()) + usize::from(extension);
             if contexts != record.context_parameters.len()
                 || arity + usize::from(bound.is_some()) != receivers
@@ -911,16 +916,16 @@ impl<'a> FileLowering<'a> {
         };
         // What an `is` against a reflection type asks about: this object's own type is one of a
         // kind, so the markers are what it shares with the type written at the check.
-        let mut markers =
-            super::super::super::intrinsics::property_reference_markers(site.mutable, arity);
+        let mut markers = reflection_types::property_reference_markers(site.mutable, arity);
         let function_marker = arity.try_into().ok().and_then(|arity| {
             super::classifier_shapes::function_check_descriptor(TypeCheckRole::FunctionOfArity(
                 arity,
             ))
         });
         if let Some(function) = function_marker {
-            // Its getter is also the invoke slot of the corresponding Kotlin function type.
-            markers.push(function);
+            // Its getter is also the invoke slot of the corresponding Kotlin function type, whose
+            // own base is the `Function` root.
+            markers.extend([function, "kt_type_function"]);
         }
         let markers = markers
             .into_iter()
