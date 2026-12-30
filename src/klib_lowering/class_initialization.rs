@@ -619,50 +619,72 @@ fn superclass_delegation(
             constructor.instantiate(&type_arguments, applied(owner), |argument, bound| {
                 callees.constructor_bound(&header.types, argument, bound)
             })?;
-        if callees.target_represents(owner) {
-            // The target lays the superclass out itself and builds it from the delegation's
-            // arguments, as it does for a source class extending it. Its defaults are the
-            // target's, so a delegation leaving one out keeps the boundary.
-            if arguments.iter().any(Option::is_none) {
-                return Ok(None);
-            }
-            (
-                Some(SuperclassCall {
-                    constructor: constructor_identity,
-                    arguments,
-                    temporaries: temporaries.to_vec(),
-                    owner,
-                    params: applied_params,
-                    materialized: false,
-                }),
-                applied(owner),
-            )
+        let admitted = if callees.target_represents(owner) {
+            None
         } else {
-            let Some(superclass) = callees.admitted_superclass(&constructor_identity, || {
+            let admitted = callees.admitted_superclass(&constructor_identity, || {
+                // A class with a primary constructor is initialized by that one alone, whichever
+                // of its constructors a subclass delegates to: a secondary one reaches it through
+                // its own delegation.
+                let initializing = match selected[0]
+                    .class_contract()
+                    .and_then(|class| class.primary_constructor_dependency())
+                    .filter(|primary| *primary != selected[0].identity().clone())
+                {
+                    Some(primary) => match callees.get(&primary) {
+                        Some(super::callee_facts::KlibCalleeFact::Selected(primary)) => primary[0],
+                        _ => return Ok(None),
+                    },
+                    None => selected[0],
+                };
                 Ok(
-                    plan(selected[0], bodies, callees)?.map(|plan| AdmittedSuperclass {
+                    plan(initializing, bodies, callees)?.map(|plan| AdmittedSuperclass {
                         classifier: plan.header.contract.classifier,
                         is_final: plan.header.contract.modality == KotlinModality::Final,
                     }),
                 )
-            })?
-            else {
+            })?;
+            if admitted.is_none() && !callees.unadmitted_superclass_is_target_boundary() {
                 return Ok(None);
-            };
-            if superclass.is_final {
-                return Err(mismatch("a class extends a final class"));
             }
-            (
-                Some(SuperclassCall {
-                    constructor: constructor_identity,
-                    arguments,
-                    temporaries: temporaries.to_vec(),
-                    owner: superclass.classifier,
-                    params: applied_params,
-                    materialized: true,
-                }),
-                applied(superclass.classifier),
-            )
+            admitted
+        };
+        match admitted {
+            // The target lays the superclass out itself and builds it from the delegation's
+            // arguments, as it does for a source class extending it. Its defaults are the
+            // target's, so a delegation leaving one out keeps the boundary.
+            None => {
+                if arguments.iter().any(Option::is_none) {
+                    return Ok(None);
+                }
+                (
+                    Some(SuperclassCall {
+                        constructor: constructor_identity,
+                        arguments,
+                        temporaries: temporaries.to_vec(),
+                        owner,
+                        params: applied_params,
+                        materialized: false,
+                    }),
+                    applied(owner),
+                )
+            }
+            Some(superclass) => {
+                if superclass.is_final {
+                    return Err(mismatch("a class extends a final class"));
+                }
+                (
+                    Some(SuperclassCall {
+                        constructor: constructor_identity,
+                        arguments,
+                        temporaries: temporaries.to_vec(),
+                        owner: superclass.classifier,
+                        params: applied_params,
+                        materialized: true,
+                    }),
+                    applied(superclass.classifier),
+                )
+            }
         }
     };
     Ok(Some(SuperclassDelegation {
@@ -774,13 +796,7 @@ fn own_delegation_from<'a, 'b>(
         (None, KlibDeclarationSignature::Public(own)) => own,
         (None, _) => return Ok(None),
     };
-    if primary.as_ref() == Some(selected.identity())
-        || header
-            .function
-            .regular_parameters
-            .iter()
-            .any(|parameter| parameter.vararg_element_type.is_some())
-    {
+    if primary.as_ref() == Some(selected.identity()) {
         return Ok(None);
     }
     let Some(ConstructorDelegation {
@@ -1450,6 +1466,16 @@ pub(crate) fn declaring_class_constructors(
     identity: &KlibDependencyCallable,
 ) -> Vec<KlibDependencyCallable> {
     bodies.declaring_class_constructors(identity)
+}
+
+/// The members with a body of the class that declares the member `identity`, a class private to
+/// its file: that class is lowered whole, so a closure that reaches one of its members reaches
+/// the others' callees too.
+pub(crate) fn declaring_class_members(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Vec<KlibDependencyCallable> {
+    bodies.declaring_class_members(identity)
 }
 
 /// The superclass constructor the primary constructor `identity` serializes a delegation to,
