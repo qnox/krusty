@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use krusty::backend::Backend as _;
 use krusty::diag::DiagSink;
@@ -73,9 +74,34 @@ impl Drop for Scratch {
     }
 }
 
-pub(super) fn fixture() -> PathBuf {
-    Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/direct_call.klib")
+/// Kotlin/Native's own interop library of `tests/fixtures/native_cinterop/<name>.def`, made once
+/// per process by the provisioned distribution's `cinterop` (recorded under the shared reference
+/// archive) and left unpacked in the scratch root. `None` without a Kotlin/Native distribution.
+fn interop_library(name: &str, cell: &'static OnceLock<Option<PathBuf>>) -> Option<PathBuf> {
+    cell.get_or_init(|| {
+        crate::reference_recording_support::kotlin_native_root()?;
+        let include = shared_fixtures();
+        let out = common::scratch_dir()?.join(name);
+        Some(common::kotlin_native_cinterop(
+            &include.join(format!("{name}.def")),
+            &include,
+            &["-compiler-option", &format!("-I{}", include.display())],
+            &out,
+        ))
+    })
+    .clone()
+}
+
+/// `direct_call.def`: one scalar function and one pointer function taking a `CValuesRef`.
+pub(super) fn fixture() -> Option<PathBuf> {
+    static LIBRARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+    interop_library("direct_call", &LIBRARY)
+}
+
+/// `struct_fields.def`: a C struct with scalar, floating-point and self-pointer members.
+pub(super) fn struct_fields() -> Option<PathBuf> {
+    static LIBRARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+    interop_library("struct_fields", &LIBRARY)
 }
 
 fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
@@ -85,7 +111,7 @@ fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
     Some(
         krusty_native::NativeKlibInputs::open(
             &[
-                krusty::klib_libraries::KlibLibraryInput::dependency(fixture()),
+                krusty::klib_libraries::KlibLibraryInput::dependency(fixture()?),
                 krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
                     stdlib,
                     krusty::klib_libraries::KlibStdlibSemantics::Native,
@@ -598,12 +624,12 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             .iter()
             .map(|library| library.soname())
             .collect::<Vec<_>>(),
-        [SHARED_LIBRARY, "libc.so.6"]
+        [SHARED_LIBRARY, "libc.so.6", "libpthread.so.0", "libdl.so.2"]
     );
     assert_eq!(
         imports
             .iter()
-            .filter(|library| library.soname() != "libc.so.6")
+            .filter(|library| library.soname() == SHARED_LIBRARY)
             .map(|library| {
                 let exports = library.exports().into_iter().map(|(name, _)| name);
                 (library.soname(), exports.collect::<Vec<_>>())
@@ -894,17 +920,11 @@ fn a_spread_into_the_variable_arguments_of_a_c_function_declines_exactly() {
 }
 
 /// Whether `krusty cinterop` can read `target`'s headers: its pinned sysroot is installed or can
-/// be downloaded. Without it the test is skipped, unless `KRUSTY_REQUIRE_KOTLIN_NATIVE` demands it.
+/// be downloaded. A failed download fails the test with the reason; nothing is skipped.
 fn native_sysroot_installed(target: NativeTarget) -> bool {
     match krusty_native::cinterop::target_sysroot(target) {
         Ok(_) => true,
-        Err(error) => {
-            assert!(
-                std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
-                "the pinned Native sysroot is required: {error}"
-            );
-            false
-        }
+        Err(error) => panic!("the pinned Native sysroot is required: {error}"),
     }
 }
 

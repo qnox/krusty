@@ -1,6 +1,8 @@
 import kotlin.reflect.KFunction1
+import kotlin.reflect.KSuspendFunction1
 
 fun shout(s: String): String = s + "!"
+suspend fun later(s: String) {}
 fun whisper(t: String): String = t.lowercase()
 
 fun <T> same(value: T): T = value
@@ -17,6 +19,9 @@ fun viaNestedLambda() = run1 { run1 { ::shout } }
 fun viaCall() = run1 { viaRef(::shout) }
 // Candidates that all carry a name keep the first one; a declared type drops it.
 fun viaTwoLambdas() = pick({ ::shout }, { ::whisper })
+// The class of a suspend lambda records the same names in its own metadata.
+fun <A, B> viaSuspend(supplier: suspend () -> KSuspendFunction1<A, B>): Int = 1
+fun inSuspendLambda() = viaSuspend { ::later }
 fun viaDeclaredResult() = run1<KFunction1<String, String>> { ::shout }
 
 fun box(): String {
@@ -25,6 +30,7 @@ fun box(): String {
     viaSame()
     viaParenthesized()
     viaTwoLambdas()
+    if (inSuspendLambda() != 1) return "suspend"
     val results = listOf(viaRun()("a"), viaNestedLambda()("d"), viaCall()("e"), viaDeclaredResult()("g"))
     return if (results.all { it.endsWith("!") }) "OK" else results.toString()
 }

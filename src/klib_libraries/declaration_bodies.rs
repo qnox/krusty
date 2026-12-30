@@ -27,13 +27,22 @@ use crate::types::{type_name_child, TypeName};
 pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 mod body_facts;
+mod callee_reach;
 mod direct_member_slots;
+mod expansion_copies;
+mod file_local_members;
 mod inheritance;
 mod js_external_members;
+mod local_class_inventory;
+mod signature_conversion;
 mod signature_links;
 mod stable_property_getter;
 mod stock_only;
+
+pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
+use signature_conversion::declaration_signature;
+use signature_conversion::ir_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
 
@@ -206,13 +215,6 @@ impl KlibBodyLibrary {
     }
 }
 
-/// Exact origin of a serialized body call in the producer's dependency graph.
-pub(crate) enum KlibCalleeOrigin {
-    Exact(KlibDependencyCallable),
-    Missing,
-    Ambiguous,
-}
-
 /// Two library inputs claim one module identity, or duplicate one declaration inside it.
 ///
 /// The signature is boxed so a conflict stays a small `Result` error. The signature is only
@@ -279,6 +281,8 @@ pub(crate) struct EmittedBody {
     /// The calls of the body that name type arguments, for the classes and type parameters they
     /// bind: what the body makes a callee's type parameters.
     pub(crate) typed_calls: Vec<EmittedTypedCall>,
+    /// The declarations the member functions of the local classes the body materializes override.
+    pub(crate) local_class_overridden: Vec<KlibIrSymbol>,
 }
 
 /// A call of an emitted body that names type arguments.
@@ -327,6 +331,7 @@ struct EmittedBodyInventory<'a> {
     superclass_delegations: Vec<&'a KlibIrSymbol>,
     inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
     inherited_class_bodies: Vec<KlibDependencyCallable>,
+    local_class_overridden: Vec<&'a KlibIrSymbol>,
 }
 
 impl KlibDeclarationBodies {
@@ -1066,7 +1071,7 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            let (arena, function) = trees.file_private_function(&signature)?;
+            let (arena, function) = trees.file_local_declared_function(&signature)?;
             return Some((trees, arena, function));
         }
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
@@ -1396,6 +1401,25 @@ impl KlibDeclarationBodies {
                 .module_inherited_file_private_function(&identity.module, &signature)
                 .is_some()
             || self.is_private_member(identity)
+    }
+
+    /// Whether `identity` is a function the library serializes, as opposed to a constructor.
+    pub(crate) fn is_serialized_function(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity)
+            .is_some_and(|(_, function)| !function.constructor)
+    }
+
+    /// Whether the unit lowers `identity` itself, with its class, instead of reading the
+    /// provider's declaration for it. Only a serialized function the provider publishes (storage a
+    /// target lays out itself, or an external its runtime implements) is read as that declaration;
+    /// a constructor is always the unit's, so every walk of the library's bodies reaches the
+    /// class's members with it.
+    pub(crate) fn is_lowered_by_the_unit(
+        &self,
+        identity: &KlibDependencyCallable,
+        provider_publishes: bool,
+    ) -> bool {
+        !provider_publishes || !self.is_serialized_function(identity)
     }
 
     /// Whether `identity` is a member its class declares `private`. A class publishes no private
@@ -1793,12 +1817,7 @@ impl KlibDeclarationBodies {
         arena
             .call_symbols_in_body(function)
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callee(&identity.module, &declaration))
             .collect()
     }
 
@@ -1832,8 +1851,7 @@ impl KlibDeclarationBodies {
         let mut supertypes = self
             .libraries
             .iter()
-            .flat_map(|library| library.local_classes())
-            .flat_map(|(arena, class)| public_supertypes(arena, class))
+            .flat_map(|library| library.local_class_supertypes())
             .collect::<Vec<_>>();
         // Stable across processes: ordered by the serialized identity, not by interning order.
         supertypes.sort_by(|left, right| {
@@ -1992,6 +2010,11 @@ impl KlibDeclarationBodies {
             super_callables,
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
+            local_class_overridden: inventory
+                .local_class_overridden
+                .into_iter()
+                .cloned()
+                .collect(),
         })
     }
 
@@ -2205,95 +2228,6 @@ impl KlibDeclarationBodies {
         EmittedRootsReach { callables, objects }
     }
 
-    /// The inventory of `seeds` with every local class they construct, or local object whose
-    /// value they read, materialized with every member and its superclass delegation, in the
-    /// arena that serializes that class.
-    fn inventory_with_local_classes<'a>(
-        &'a self,
-        module: &str,
-        trees: &'a KlibIrModuleTrees,
-        seeds: LocalClassSeeds<'a>,
-        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
-    ) -> EmittedBodyInventory<'a> {
-        let LocalClassSeeds {
-            mut symbols,
-            mut objects,
-            mut sams,
-            mut entries,
-            mut supers,
-        } = seeds;
-        let mut classifiers = Vec::new();
-        // Its object value is the unit's own, so it leaves the read objects.
-        let mut classes = crate::fx_hash::HashSet::default();
-        let mut read_objects = Vec::new();
-        let mut inherited_defaults = Vec::new();
-        let mut inherited_class_bodies = Vec::new();
-        let mut superclass_delegations = Vec::new();
-        let (mut next_symbol, mut next_object) = (0, 0);
-        loop {
-            let local = if let Some(symbol) = symbols.get(next_symbol).copied() {
-                next_symbol += 1;
-                constructed_local_class(trees, symbol)
-            } else if let Some(symbol) = objects.get(next_object).copied() {
-                next_object += 1;
-                let local = read_local_object(trees, symbol);
-                if local.is_none() {
-                    read_objects.push(symbol);
-                }
-                local
-            } else {
-                break;
-            };
-            let Some((class_arena, class)) = local else {
-                continue;
-            };
-            if classes.insert(&class.base.symbol) {
-                classifiers.extend(
-                    public_supertypes(class_arena, class).filter_map(|signature| {
-                        class_identity(&KlibIrSignature::Public(signature.clone()))
-                    }),
-                );
-                // A class whose supertypes do not resolve declines where it is materialized.
-                if let Ok(inherited) = self.inherited_implementations(module, class_arena, class) {
-                    for (body, implemented) in inherited {
-                        if self.is_interface_default(&body) {
-                            inherited_defaults.push((body, implemented));
-                        } else if self.is_class_member(&body) {
-                            // A member a superclass declares is emitted with the class that
-                            // inherits it, though no walked body calls it, as the interface
-                            // declarations it implements dispatch to it.
-                            inherited_class_bodies.push(body);
-                        }
-                    }
-                }
-                let mut roots = class_arena.class_materialization_roots(class);
-                let delegations = class_arena.class_superclass_delegations(class);
-                delegations.iter().for_each(|delegation| {
-                    if let Some((_, access)) = class_arena.delegation(*delegation) {
-                        superclass_delegations.push(&access.symbol);
-                    }
-                });
-                roots.extend(delegations);
-                symbols.extend(class_arena.emitted_callable_symbols_from(roots.clone(), forms));
-                objects.extend(class_arena.emitted_object_symbols_from(roots.clone(), forms));
-                sams.extend(class_arena.emitted_sam_classifiers_from(roots.clone(), forms));
-                entries.extend(class_arena.emitted_enum_entry_symbols_from(roots.clone(), forms));
-                supers.extend(class_arena.emitted_super_call_symbols_from(roots, forms));
-            }
-        }
-        EmittedBodyInventory {
-            callables: symbols,
-            objects: read_objects,
-            enum_entries: entries,
-            public_hierarchy_roots: classifiers,
-            sam_declarations: sams,
-            super_callables: supers,
-            superclass_delegations,
-            inherited_defaults,
-            inherited_class_bodies,
-        }
-    }
-
     /// Declaration facts of the class whose exact reached constructor is `identity`. Field and
     /// anonymous initializers live beside that constructor, not in its function body. Reuse the
     /// same structural initializer walker as local-class preparation; this inventory freezes facts
@@ -2488,17 +2422,10 @@ fn public_supertypes<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
 ) -> impl Iterator<Item = &'a KlibPublicIdSignature> {
-    class.supertypes.iter().filter_map(|&supertype| {
-        let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
-            return None;
-        };
-        match &classifier.signature {
-            KlibIrSignature::Public(signature) if classifier.kind == KlibIrSymbolKind::Class => {
-                Some(signature)
-            }
-            _ => None,
-        }
-    })
+    class
+        .supertypes
+        .iter()
+        .filter_map(|&supertype| arena.public_class(supertype))
 }
 
 fn class_identity(signature: &KlibIrSignature) -> Option<TypeName> {
@@ -2556,18 +2483,6 @@ fn declaration_owner(signature: &KlibIrSignature) -> Option<TypeName> {
     Some(identity)
 }
 
-pub(super) fn ir_signature(declaration: &KlibDeclarationSignature) -> KlibIrSignature {
-    match declaration {
-        KlibDeclarationSignature::Public(signature) => KlibIrSignature::Public(signature.clone()),
-        KlibDeclarationSignature::Accessor(signature) => {
-            KlibIrSignature::Accessor(signature.clone())
-        }
-        &KlibDeclarationSignature::FileLocal { file, slot } => {
-            KlibIrSignature::FileLocal { file, slot }
-        }
-    }
-}
-
 /// The library-private class whose constructor `symbol` names, resolved in `trees`, the decoded trees
 /// whose signature tables numbered the symbol, with the arena that serializes the class and its
 /// constructor.
@@ -2602,21 +2517,6 @@ fn read_local_object<'a>(
         crate::metadata::semantic::class_kind(class.base.flags)
             == crate::libraries::TypeKind::Object
     })
-}
-
-fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationSignature> {
-    match signature {
-        KlibIrSignature::Public(signature) => {
-            Some(KlibDeclarationSignature::Public(signature.clone()))
-        }
-        KlibIrSignature::Accessor(signature) => {
-            Some(KlibDeclarationSignature::Accessor(signature.clone()))
-        }
-        &KlibIrSignature::FileLocal { file, slot } => {
-            Some(KlibDeclarationSignature::FileLocal { file, slot })
-        }
-        KlibIrSignature::TypeParameter { .. } => None,
-    }
 }
 
 #[cfg(test)]

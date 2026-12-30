@@ -16,7 +16,7 @@ use super::{type_name, AnnotationValue, ResolvedAnnotation};
 use crate::language_version::LanguageVersion;
 
 /// kotlinc's `DeprecationLevelValue`, ordered from the mildest to the most severe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DeprecationLevel {
     Warning,
     Error,
@@ -24,7 +24,7 @@ pub enum DeprecationLevel {
 }
 
 /// What a deprecated declaration tells its users.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct Deprecation {
     pub level: DeprecationLevel,
     pub message: Option<String>,
@@ -56,7 +56,7 @@ impl ResolvedAnnotation {
 
 /// `@kotlin.DeprecatedSinceKotlin`: the API versions from which a deprecation is a warning, an
 /// error, and hidden.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeprecatedSinceKotlin {
     pub warning_since: Option<LanguageVersion>,
     pub error_since: Option<LanguageVersion>,
@@ -105,7 +105,7 @@ impl DeprecatedSinceKotlin {
 
 /// The deprecation a dependency declaration states, before the compilation's API version selects
 /// its level.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub enum DeclaredDeprecation {
     /// `@kotlin.Deprecated`, with the `@kotlin.DeprecatedSinceKotlin` that replaces its level.
     Kotlin {

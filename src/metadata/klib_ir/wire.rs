@@ -4,6 +4,8 @@
 //! table or the declaration index; entries are protobuf messages read field by field. This module
 //! owns that container format so declaration and body decoding read only message semantics.
 
+use std::sync::Arc;
+
 use crate::fx_hash::HashMap;
 
 use crate::klib::KlibArchive;
@@ -42,13 +44,13 @@ pub(super) fn current_operation(legacy: u64) -> Option<u64> {
 }
 
 pub(super) struct DeclarationTreeTables {
-    pub(super) files: Vec<Vec<u8>>,
-    pub(super) strings: Vec<Vec<u8>>,
-    pub(super) signatures: Vec<Vec<u8>>,
-    pub(super) declarations: Vec<Vec<u8>>,
-    pub(super) bodies: Vec<Vec<u8>>,
-    pub(super) types: Vec<Vec<u8>>,
-    pub(super) file_entries: Option<Vec<Vec<u8>>>,
+    pub(super) files: PerFileTable,
+    pub(super) strings: PerFileTable,
+    pub(super) signatures: PerFileTable,
+    pub(super) declarations: PerFileTable,
+    pub(super) bodies: PerFileTable,
+    pub(super) types: PerFileTable,
+    pub(super) file_entries: Option<PerFileTable>,
 }
 
 /// Read and count-check every parallel table used by one declaration-tree component.
@@ -105,7 +107,7 @@ pub(super) fn read_declaration_tree_tables(
             0,
             format!(
                 "per-file table counts disagree: files={expected}, tables={counts:?}, file entries={:?}",
-                tables.file_entries.as_ref().map(Vec::len)
+                tables.file_entries.as_ref().map(PerFileTable::len)
             ),
         ));
     }
@@ -366,8 +368,16 @@ pub(super) fn packed_values(
     entry: &str,
     context: &str,
 ) -> Result<Vec<u64>, KlibIrDecodeError> {
-    let mut values = Vec::new();
-    for field in fields.into_iter().filter(|field| field.number == number) {
+    let repeated = || fields.into_iter().filter(|field| field.number == number);
+    // One value per unpacked field, and per byte that ends a varint of a packed one.
+    let count = repeated()
+        .map(|field| match field.value {
+            WireValue::Bytes(packed) => packed.iter().filter(|byte| **byte < 0x80).count(),
+            _ => 1,
+        })
+        .sum();
+    let mut values = Vec::with_capacity(count);
+    for field in repeated() {
         match field.value {
             WireValue::Varint(value) => values.push(value),
             WireValue::Bytes(packed) => {
@@ -440,17 +450,64 @@ fn take<'a>(
     Ok(value)
 }
 
+/// One table of an IR component: the bytes the archive holds for it, and where each serialized
+/// file's blob lies in them.
+pub(super) struct PerFileTable {
+    bytes: Arc<[u8]>,
+    files: Vec<(usize, usize)>,
+}
+
+impl PerFileTable {
+    pub(super) fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The blob of the file at `index`, for an owner that outlives this table.
+    pub(super) fn blob(&self, index: usize) -> Blob {
+        let (start, end) = self.files[index];
+        Blob {
+            bytes: Arc::clone(&self.bytes),
+            start,
+            end,
+        }
+    }
+}
+
+impl std::ops::Index<usize> for PerFileTable {
+    type Output = [u8];
+
+    fn index(&self, index: usize) -> &[u8] {
+        let (start, end) = self.files[index];
+        &self.bytes[start..end]
+    }
+}
+
+/// One file's blob of a [`PerFileTable`], sharing the table's bytes.
+pub(super) struct Blob {
+    bytes: Arc<[u8]>,
+    start: usize,
+    end: usize,
+}
+
+impl std::ops::Deref for Blob {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes[self.start..self.end]
+    }
+}
+
 pub(super) fn read_per_file_table(
     archive: &KlibArchive,
     name: &str,
-) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
+) -> Result<PerFileTable, KlibIrDecodeError> {
     read_per_file_table_at(archive, IR_PREFIX, name)
 }
 
 pub(super) fn read_inlinable_per_file_table(
     archive: &KlibArchive,
     name: &str,
-) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
+) -> Result<PerFileTable, KlibIrDecodeError> {
     read_per_file_table_at(archive, INLINABLE_IR_PREFIX, name)
 }
 
@@ -458,7 +515,7 @@ fn read_per_file_table_at(
     archive: &KlibArchive,
     prefix: &str,
     name: &str,
-) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
+) -> Result<PerFileTable, KlibIrDecodeError> {
     let entry = format!("{prefix}{name}");
     if !archive
         .entries()
@@ -467,12 +524,11 @@ fn read_per_file_table_at(
     {
         return Err(KlibIrDecodeError::Missing { entry });
     }
-    let bytes = archive.read(&entry)?;
-    per_file(&bytes, name)
+    per_file(archive.read_shared(&entry)?, name)
 }
 
-fn per_file(bytes: &[u8], entry: &str) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
-    let count = usize::try_from(u32_at(bytes, 0, entry, "per-file count")?).expect("u32 fits");
+fn per_file(bytes: Arc<[u8]>, entry: &str) -> Result<PerFileTable, KlibIrDecodeError> {
+    let count = usize::try_from(u32_at(&bytes, 0, entry, "per-file count")?).expect("u32 fits");
     let header = 4usize
         .checked_add(count.checked_mul(4).ok_or_else(|| {
             KlibIrDecodeError::malformed(entry, 0, "per-file size table overflows")
@@ -486,25 +542,25 @@ fn per_file(bytes: &[u8], entry: &str) -> Result<Vec<Vec<u8>>, KlibIrDecodeError
         ));
     }
     let mut offset = header;
-    let mut output = Vec::with_capacity(count);
+    let mut files = Vec::with_capacity(count);
     for index in 0..count {
         let size =
-            usize::try_from(u32_at(bytes, 4 + index * 4, entry, "file size")?).expect("u32 fits");
+            usize::try_from(u32_at(&bytes, 4 + index * 4, entry, "file size")?).expect("u32 fits");
         let end = offset.checked_add(size).ok_or_else(|| {
             KlibIrDecodeError::malformed(entry, offset, format!("file {index} size overflows"))
         })?;
-        output.push(
-            bytes
-                .get(offset..end)
-                .ok_or_else(|| {
-                    KlibIrDecodeError::malformed(entry, offset, format!("truncated file {index}"))
-                })?
-                .to_vec(),
-        );
+        if end > bytes.len() {
+            return Err(KlibIrDecodeError::malformed(
+                entry,
+                offset,
+                format!("truncated file {index}"),
+            ));
+        }
+        files.push((offset, end));
         offset = end;
     }
-    require_end(bytes, offset, entry)?;
-    Ok(output)
+    require_end(&bytes, offset, entry)?;
+    Ok(PerFileTable { bytes, files })
 }
 
 pub(super) fn entries<'a>(

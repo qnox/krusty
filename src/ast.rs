@@ -246,6 +246,9 @@ pub enum Expr {
         cond: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
+        /// The then-branch is absent in the source (`if (c) else x`, `if (c);`) and
+        /// `then_branch` is an empty block standing for it.
+        then_is_missing: bool,
         /// kotlinc's syntactic `usedAsExpression`, from the position alone.
         used_as_expression: bool,
     },
@@ -790,6 +793,9 @@ pub struct FunDecl {
     /// a `$default` stub's entry pc to this line, which differs from [`Self::decl_line`] exactly when
     /// an expression body starts on a later line than the signature. Filled by the same post-pass.
     pub sig_line: u32,
+    /// The 1-based source line each declared parameter stands on, in `params` order. Filled by the
+    /// same parser post-pass as `sig_line`.
+    pub param_lines: Vec<u32>,
     /// The lines the body ENDS on. Filled by the same parser post-pass as `decl_line`.
     pub body_lines: FunBodyLines,
     /// Bit-packed `is_inline`/`is_final`/`is_open`/`is_override`/`is_abstract`/`is_suspend`/`is_tailrec`/
@@ -962,6 +968,8 @@ pub struct PropParam {
     /// Source span of the parameter name (zero when synthesized, e.g. an inner class's captured
     /// outer). Filled by the parser; the post-pass derives `decl_line` from it.
     pub span: Span,
+    /// Where `val` or `var` starts, or the declaration without one.
+    pub binding_start: u32,
     /// The whole parameter declaration: its modifiers and annotations through its type or default.
     /// A diagnostic about the declaration as a whole starts here, which is where kotlinc puts it.
     pub declaration_span: Span,
