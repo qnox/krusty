@@ -605,6 +605,9 @@ impl BackendModuleFacts {
                 .classifiers
                 .get(classifier)
                 .is_some_and(|fact| fact.source && !fact.is_interface()),
+            super::instance_links::InstanceEntry::GeneratedStatic { owner, .. } => {
+                self.classifiers.get(owner).is_some_and(|fact| fact.source)
+            }
             super::instance_links::InstanceEntry::DependencySupport(_) => false,
         }
     }

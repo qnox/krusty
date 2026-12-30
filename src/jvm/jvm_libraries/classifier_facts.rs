@@ -391,6 +391,7 @@ fn published_chain(libraries: &JvmLibraries, classifier: TypeName) -> Option<Pub
                 .collect(),
             elements,
             superclass,
+            deserialization_constructor: None,
         },
         wire,
     })

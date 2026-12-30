@@ -74,6 +74,7 @@ fn realized_call_result(ir: &IrFile, call: ExprId) -> Option<Ty> {
     match &**callee {
         Callee::Intrinsic { ret, .. }
         | Callee::CrossFile { ret, .. }
+        | Callee::GeneratedStatic { ret, .. }
         | Callee::Module { ret, .. }
         | Callee::ModuleWithDefaults { ret, .. }
         | Callee::External { ret, .. }

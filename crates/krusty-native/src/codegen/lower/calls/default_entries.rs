@@ -127,14 +127,41 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Result<Option<Value>, Unsupported> {
         let instance =
             krusty::backend::instance_links::InstanceEntry::DependencySupport(entry.clone());
-        let Some(symbol) = self.file.dependency_instances.get(&instance) else {
+        self.linked_entry_call(&instance, params, ret, args)
+    }
+
+    /// A call of a static a plugin generated on a class another file declares, linked through
+    /// [`InstanceEntry::GeneratedStatic`].
+    pub(super) fn generated_static_call(
+        &mut self,
+        owner: TypeName,
+        name: &str,
+        params: &[Ty],
+        ret: Ty,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let instance = krusty::backend::instance_links::InstanceEntry::GeneratedStatic {
+            owner,
+            name: name.to_string(),
+        };
+        self.linked_entry_call(&instance, params, ret, args)
+    }
+
+    fn linked_entry_call(
+        &mut self,
+        instance: &krusty::backend::instance_links::InstanceEntry,
+        params: &[Ty],
+        ret: Ty,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(symbol) = self.file.dependency_instances.get(instance) else {
             return Err(declined!(
-                "a dependency support call whose entry its unit does not expose"
+                "a call of an entry its declaring unit does not expose"
             ));
         };
         if args.len() != params.len() {
             return Err(declined!(
-                "a dependency support call with {} of {} operands (`{symbol}`)",
+                "a linked entry call with {} of {} operands (`{symbol}`)",
                 args.len(),
                 params.len()
             ));

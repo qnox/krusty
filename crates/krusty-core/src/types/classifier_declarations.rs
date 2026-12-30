@@ -106,6 +106,9 @@ pub struct SerializableClassElements {
     pub elements: Box<[SerializableElement]>,
     /// The superclass as the class declares it, type arguments included; `None` for `Any`.
     pub superclass: Option<Ty>,
+    /// The ordinal, among the class's constructors, of the deserialization constructor a subclass
+    /// delegates to. `None` from a provider that names that constructor by its parameters alone.
+    pub deserialization_constructor: Option<u32>,
 }
 
 /// One serial element of a [`SerializableClassElements`].

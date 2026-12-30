@@ -2546,6 +2546,9 @@ pub struct IrFile {
     /// directly after `write$Self`, and those cache members after it. They carry no source order or source-callable generic signature; this identity set
     /// lets the JVM boundary realize both facts without treating every synthetic method alike.
     pub serialization_cache_methods: crate::fx_hash::HashSet<u32>,
+    /// The statics a compiler plugin generated on this file's classes that another file may call
+    /// (`Callee::GeneratedStatic`), each with the class that declares it.
+    pub generated_statics: Vec<(TypeName, FunId)>,
 
     /// Extension-call `ExprId` → the extension's DECLARED (un-erased) receiver source type, forwarded
     /// verbatim from the checked callable's `source_receiver`. Common lowering records it with no

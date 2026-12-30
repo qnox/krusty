@@ -44,6 +44,7 @@ mod js_externals;
 pub(super) mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
+mod linked_entry_calls;
 mod local_delegates;
 mod objects;
 mod scalar_instructions;
@@ -1896,17 +1897,20 @@ impl<'a> Body<'a> {
                 dispatch_receiver: None,
                 args,
             } if let Callee::DependencySupportEntry { entry, params, .. } = &**call_callee => {
-                let function = self
-                    .calls
-                    .instance(
-                        &krusty::backend::instance_links::InstanceEntry::DependencySupport(
-                            entry.clone(),
-                        ),
-                    )
-                    .ok_or_else(|| {
-                        "a dependency support call whose entry was not linked".to_string()
-                    })?;
-                self.direct_call(function, params, &args)?;
+                self.dependency_support_entry_call(entry, params, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::GeneratedStatic {
+                owner,
+                name,
+                params,
+                ..
+            } = &**call_callee =>
+            {
+                self.generated_static_call(*owner, name, params, &args)?;
             }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {
@@ -2939,6 +2943,7 @@ fn callee_kind(callee: &Callee) -> String {
         Callee::CrossFile { .. } | Callee::Module { .. } => {
             "a function of another file".to_string()
         }
+        Callee::GeneratedStatic { .. } => "a generated static of a dependency class".to_string(),
         Callee::ModuleWithDefaults {
             target,
             default_provider,

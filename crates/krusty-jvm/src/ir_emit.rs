@@ -5271,6 +5271,7 @@ impl<'a> Emitter<'a> {
                     match &**callee {
                         Callee::CrossFile { ret, .. }
                         | Callee::Module { ret, .. }
+                        | Callee::GeneratedStatic { ret, .. }
                         | Callee::Super { ret, .. }
                         | Callee::External { ret, .. }
                         | Callee::Intrinsic { ret, .. } => call_ret_ty(ret),

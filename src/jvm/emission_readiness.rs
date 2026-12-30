@@ -47,6 +47,9 @@ pub fn first_residual(ir: &IrFile) -> Option<String> {
             },
             Callee::CrossFile { params, ret, .. } => (!(params.iter().all(ty_ok) && ty_ok(ret)))
                 .then_some("a cross-file call with an unrealized type"),
+            Callee::GeneratedStatic { params, ret, .. } => (!(params.iter().all(ty_ok)
+                && ty_ok(ret)))
+            .then_some("a generated static call with an unrealized type"),
             // The JVM realizes defaults through its `$default` methods and never runs the shared
             // default-argument lowering that builds a module default entry.
             Callee::Module { .. } => Some("an unrealized module call"),

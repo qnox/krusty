@@ -304,11 +304,16 @@ pub struct FrontendDeclaredClass<'a> {
     pub is_value: bool,
     /// The checked applications of the class's annotations, with their folded named arguments.
     pub applied_annotations: &'a [crate::types::ResolvedAnnotation],
+    /// The identities the class's own type parameters have in its property and superclass types,
+    /// in declaration order.
+    pub type_parameters: &'a [Box<str>],
     /// The superclass as the class declares it, type arguments included; `None` for `Any`.
     pub superclass: Option<Ty>,
     /// The class's own properties in declaration order: primary-constructor properties first, then
     /// the properties declared in its body.
     pub properties: &'a [FrontendDeclaredProperty],
+    /// How many secondary constructors the class declares.
+    pub secondary_constructors: u32,
 }
 
 /// One property of a [`FrontendDeclaredClass`].

@@ -32,8 +32,10 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
             kind: class.kind,
             is_value: class.is_value,
             applied_annotations: index.declaration_applied_annotations(declaration),
+            type_parameters: &class.type_parameters,
             superclass: class.superclass,
             properties: &class.properties,
+            secondary_constructors: class.secondary_constructors,
         };
         if let Some(record) = host.declared_serializable_elements(&class) {
             records.push((declaration, record));
@@ -47,8 +49,10 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
 struct DeclaredClass {
     kind: crate::libraries::TypeKind,
     is_value: bool,
+    type_parameters: Vec<Box<str>>,
     superclass: Option<crate::types::Ty>,
     properties: Vec<FrontendDeclaredProperty>,
+    secondary_constructors: u32,
 }
 
 fn declared_class(
@@ -79,6 +83,14 @@ fn declared_class(
             anchor.kind == DeclarationKind::Constructor && anchor.sibling == 0
         })
     });
+    let secondary_constructors = owned
+        .iter()
+        .filter(|&&child| {
+            index.declaration_anchor(child).is_some_and(|anchor| {
+                anchor.kind == DeclarationKind::Constructor && anchor.sibling > 0
+            })
+        })
+        .count();
     let primary_defaults = primary
         .and_then(|constructor| {
             let callable = index.callable_for_declaration(constructor)?.id;
@@ -126,11 +138,19 @@ fn declared_class(
             name,
         });
     }
+    let type_parameters = index
+        .own_type_parameter_types(declaration)?
+        .iter()
+        .map(|parameter| parameter.ty_param_name().map(Box::from))
+        .collect::<Option<_>>()?;
     Some(DeclaredClass {
+        type_parameters,
         kind,
         is_value: flags.has(DeclarationFlags::VALUE) || flags.has(DeclarationFlags::VALUE_KEYWORD),
         superclass,
         properties,
+        secondary_constructors: u32::try_from(secondary_constructors)
+            .expect("a class's constructors fit a packed ordinal"),
     })
 }
 

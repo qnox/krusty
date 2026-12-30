@@ -268,6 +268,11 @@ impl CraneliftBackend {
             &mut file.dependency_exports,
         );
         krusty::backend::construction_entries::realize(&mut file.ir, &mut file.dependency_exports);
+        krusty::backend::instance_links::publish_generated_statics(
+            &file.ir,
+            file.classifiers.module(),
+            &mut file.dependency_exports,
+        );
         if let Err(error) =
             krusty::backend::property_entries::realize(&mut file.ir, &mut file.dependency_exports)
         {
@@ -1103,6 +1108,12 @@ impl Backend for CraneliftBackend {
                         "an enum constant (`{}.{}`)",
                         constant.classifier.render().replace('/', "."),
                         constant.name
+                    )
+                }
+                krusty::backend::instance_links::InstanceEntry::GeneratedStatic { owner, name } => {
+                    format!(
+                        "a generated static (`{}.{name}`)",
+                        owner.render().replace('/', ".")
                     )
                 }
                 krusty::backend::instance_links::InstanceEntry::DependencySupport(_) => {

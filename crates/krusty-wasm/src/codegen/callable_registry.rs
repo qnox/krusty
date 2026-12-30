@@ -136,6 +136,10 @@ impl CallableRegistry {
                 "a constructor's default-argument entry without its declaring file's entry"
                     .to_owned(),
             ),
+            Some(InstanceEntry::GeneratedStatic { owner, name }) => Err(format!(
+                "a generated static (`{}.{name}`) without its declaring file's entry",
+                owner.render().replace('/', ".")
+            )),
             Some(InstanceEntry::TypeTest(classifier)) => Err(format!(
                 "a type test against a class (`{}`) without its declaring file's entry",
                 classifier.render().replace('/', ".")

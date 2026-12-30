@@ -52,6 +52,12 @@ pub enum InstanceEntry {
     /// declares: only the declaring file knows the class's object layout, so it answers with a
     /// function of one reference that returns the test's result.
     TypeTest(TypeName),
+    /// A static a compiler plugin generated on a class another file of the module declares
+    /// (`Callee::GeneratedStatic`): the entry is the static itself.
+    GeneratedStatic {
+        owner: TypeName,
+        name: String,
+    },
     /// A compiler-generated entry published by another dependency support unit (file initializer or
     /// static field reader/writer).
     DependencySupport(crate::ir::DependencySupportEntry),
@@ -67,6 +73,7 @@ impl InstanceEntry {
             | Self::Constructor { .. }
             | Self::ConstructorDefaults { .. }
             | Self::TypeTest(_)
+            | Self::GeneratedStatic { .. }
             | Self::DependencySupport(_) => None,
         }
     }
@@ -131,6 +138,12 @@ pub fn link_reads<V: Clone>(
                     }
                     continue;
                 }
+                crate::ir::Callee::GeneratedStatic { owner, name, .. } => {
+                    InstanceEntry::GeneratedStatic {
+                        owner: *owner,
+                        name: name.clone(),
+                    }
+                }
                 _ => continue,
             },
             node => match super::enums::StaticMember::of(node) {
@@ -145,6 +158,8 @@ pub fn link_reads<V: Clone>(
             InstanceEntry::EnumConstant(constant) => {
                 ir.class_id_by_name(constant.classifier).is_some()
             }
+            // The plugin calls a static of a class of this file directly.
+            InstanceEntry::GeneratedStatic { .. } => false,
             InstanceEntry::Constructor { .. }
             | InstanceEntry::ConstructorDefaults { .. }
             | InstanceEntry::TypeTest(_)
@@ -159,6 +174,24 @@ pub fn link_reads<V: Clone>(
         }
     }
     reads
+}
+
+/// Record each generated static of `ir` that another file of `module` may call as the entry of
+/// that static, which [`link_entries`] then exports.
+pub fn publish_generated_statics(
+    ir: &IrFile,
+    module: &BackendModuleFacts,
+    exports: &mut DependencyExportSignatures,
+) {
+    for &(owner, function) in &ir.generated_statics {
+        let instance = InstanceEntry::GeneratedStatic {
+            owner,
+            name: ir.functions[function as usize].name.clone(),
+        };
+        if module.declares_instance(&instance) {
+            exports.record_instance_entry(instance, function);
+        }
+    }
 }
 
 /// The link of each constructor of another file's class that `ir` builds an instance through,

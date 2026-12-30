@@ -459,11 +459,16 @@ pub(super) fn complete_deserialization_constructor(
                         "kotlinx/serialization/internal/SerializationConstructorMarker",
                     )))
                     .collect();
-                (
-                    parent,
-                    target_params,
+                // A dependency's constructor is named by its parameters; a sibling file's is
+                // also found by its place among that class's constructors.
+                let target = elements.external_parent_constructor().map_or(
                     crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
-                )
+                    |ordinal| crate::ir::IrConstructorTarget {
+                        ordinal,
+                        access: crate::ir::IrConstructorAccess::Unrestricted,
+                    },
+                );
+                (parent, target_params, target)
             }
         };
         // `this` is slot 0; masks occupy 1..=mask_count; element arguments follow them, then the

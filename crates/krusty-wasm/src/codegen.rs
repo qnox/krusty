@@ -210,6 +210,11 @@ impl WasmBackend {
             &mut file.dependency_exports,
         );
         krusty::backend::construction_entries::realize(&mut file.ir, &mut file.dependency_exports);
+        krusty::backend::instance_links::publish_generated_statics(
+            &file.ir,
+            file.classifiers.module(),
+            &mut file.dependency_exports,
+        );
         if let Err(error) =
             krusty::backend::property_entries::realize(&mut file.ir, &mut file.dependency_exports)
         {

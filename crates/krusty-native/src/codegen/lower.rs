@@ -2912,6 +2912,7 @@ fn callee_kind(callee: &Callee) -> &'static str {
         Callee::DependencySupportEntry { .. } => "dependency-support",
         Callee::External { .. } => "dependency",
         Callee::Static { .. } => "static",
+        Callee::GeneratedStatic { .. } => "generated-static",
         Callee::Virtual { .. } => "virtual",
         Callee::Super { .. } => "super",
         Callee::ValueClassAdapter { .. } => "value-class adapter",
