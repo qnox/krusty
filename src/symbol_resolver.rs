@@ -51,6 +51,7 @@ mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
 pub(crate) mod member_specialization;
 mod overload_selection;
+pub(crate) use overload_selection::low_priority_in_overload_resolution;
 pub(super) use overload_selection::parameter_at_least_as_specific;
 pub(crate) mod postponed_lambda_selection;
 mod property_candidates;

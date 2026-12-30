@@ -1948,7 +1948,7 @@ fn best_by_args_with_ties<'a>(
     .map(|index| cands[index].0)
 }
 
-pub(super) fn low_priority_in_overload_resolution(candidate: &FunctionInfo) -> bool {
+pub(crate) fn low_priority_in_overload_resolution(candidate: &FunctionInfo) -> bool {
     candidate
         .callable
         .annotations

@@ -406,6 +406,17 @@ fn inline_kind(shape: &MemberExtensionFunctionShape) -> InlineKind {
     )
 }
 
+/// `@LowPriorityInOverloadResolution` member extensions compete only when no other one applies,
+/// whichever dispatch receiver declares it.
+pub(super) fn drop_outranked_low_priority(candidates: &mut Vec<MemberExtensionFunctionCandidate>) {
+    let low_priority = |candidate: &MemberExtensionFunctionCandidate| {
+        crate::symbol_resolver::low_priority_in_overload_resolution(&candidate.diagnostic_candidate)
+    };
+    if candidates.iter().any(|candidate| !low_priority(candidate)) {
+        candidates.retain(|candidate| !low_priority(candidate));
+    }
+}
+
 pub(super) fn candidate(
     shape: &MemberExtensionFunctionShape,
     instantiated: InstantiatedMemberExtension,
