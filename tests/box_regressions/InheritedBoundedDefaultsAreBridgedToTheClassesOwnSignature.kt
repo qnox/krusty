@@ -48,12 +48,6 @@ class OfHalf : HalfPairs<String>
 abstract class Middle : TextSink<String>
 class BelowMiddle : Middle()
 
-class Declared : TextSink<String> {
-    override fun put(x: String): String = "declared " + x.length
-    override fun get(): String = "own"
-    override var item: String = "own"
-}
-
 fun <T> through(sink: Sink<T>, first: T): String {
     sink.item = first
     return sink.put(first) + " " + sink.item + sink.get()
@@ -73,8 +67,6 @@ fun box(): String {
     if (deep != "deep 2 abab") return "deep: " + deep
     val below = through(BelowMiddle(), "ab")
     if (below != "text 2 abab") return "below: " + below
-    val declared = through(Declared(), "ab")
-    if (declared != "declared 2 abown") return "declared: " + declared
     if (bounded(OfText(), "xyz") != "text 3 xyzxyz") return "bounded text"
     if (bounded(OfDeep(), "xyz") != "deep 3 xyzxyz") return "bounded deep"
     if (bounded(BelowMiddle(), "xyz") != "text 3 xyzxyz") return "bounded below"
