@@ -444,6 +444,39 @@ pub(super) fn nodes_in_splices(body: &EditableMethod) -> Vec<bool> {
     inside
 }
 
+/// For each node of `body` inside a structurally spliced inline body, the end of the highest local
+/// slot that body (the innermost one around the node, nested bodies included) accesses; zero outside
+/// any splice. kotlinc saves a stack inside a body above every local the body already holds.
+pub(super) fn splice_local_ends(body: &EditableMethod) -> Vec<u16> {
+    let method = body.snapshot();
+    let positions = Positions::new(&method);
+    let mut ends = vec![0u16; method.nodes.len()];
+    let mut ranges: Vec<Range<usize>> = method
+        .inline_local_ranges
+        .iter()
+        .map(|range| positions.nodes(range.start, range.end))
+        .collect();
+    // Outer ranges first, so the innermost range around a node writes last.
+    ranges.sort_by_key(|nodes| std::cmp::Reverse(nodes.len()));
+    for nodes in ranges {
+        let end = nodes
+            .clone()
+            .filter_map(|index| match &method.nodes[index] {
+                Node::Insn(Insn::Var { op, slot }) => {
+                    let wide = matches!(*op, 0x16 | 0x17 | 0x37 | 0x38);
+                    Some(*slot + if wide { 2 } else { 1 })
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        for index in nodes {
+            ends[index] = end;
+        }
+    }
+    ends
+}
+
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
 /// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
 /// inserted to save a live operand stack.
@@ -470,18 +503,35 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
                 _ => None,
             })
             .collect();
-        let restores_before = inside.iter().any(|&index| {
-            matches!(&method.nodes[index], Node::Insn(insn)
-                if saved_access_slot(insn).is_some_and(|slot| before.contains(&slot)))
-        });
-        if restores_before {
-            // The result FixStack stores around that restore belongs to the caller as well: it
-            // is numbered after the saved stack, not among the body's locals.
-            layout
-                .pinned
-                .insert(range.start, inside.into_iter().collect());
-        } else {
+        // One bracket's saved nodes stand together: the result store, the restore of the saved
+        // words and the result load. A bracket opened before this splice and closed inside it
+        // belongs to the caller: its words and its result are numbered after the saved stack,
+        // not among the body's locals. A bracket this splice's own enclosing body opened
+        // inside it numbers its locals in the body's first-meet order like any other local.
+        let mut caller_owned: BTreeSet<usize> = BTreeSet::new();
+        let mut run: Vec<usize> = Vec::new();
+        let flush = |run: &mut Vec<usize>, owned: &mut BTreeSet<usize>| {
+            let restores_before = run.iter().any(|&index| {
+                matches!(&method.nodes[index], Node::Insn(insn)
+                    if saved_access_slot(insn).is_some_and(|slot| before.contains(&slot)))
+            });
+            if restores_before {
+                owned.extend(run.iter().copied());
+            }
+            run.clear();
+        };
+        for index in nodes.clone() {
+            match &method.nodes[index] {
+                Node::Insn(_) if saved.contains(&ids[index]) => run.push(index),
+                Node::Insn(_) => flush(&mut run, &mut caller_owned),
+                Node::Label(_) | Node::Line { .. } => {}
+            }
+        }
+        flush(&mut run, &mut caller_owned);
+        if caller_owned.is_empty() {
             layout.saved_inside.insert(range.start);
+        } else {
+            layout.pinned.insert(range.start, caller_owned);
         }
     }
     // A splice around saved slots is laid out once here. Every other splice stays

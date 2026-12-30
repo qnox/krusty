@@ -2066,7 +2066,7 @@ pub struct CodeBuilder {
     /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
     /// of the temporaries pass sees them, before it removes the unused labels.
     unnamed_labels: Vec<usize>,
-    /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
+    /// Whether each open `beforeInlineCall` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
 }
