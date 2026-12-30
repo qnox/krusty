@@ -8,6 +8,7 @@
 //! parameter takes from one is not declared with a type parameter there.
 
 use super::{ExprId, IrExpr, IrFile, IrTypeOp};
+use crate::kotlin_version::Quirk;
 
 impl IrFile {
     /// Whether the operand `operand` of an implicit read is declared with a type parameter, as
@@ -38,5 +39,13 @@ impl IrFile {
             .copied()
             .or_else(|| self.logical_type(operand))
             .is_some_and(|ty| ty.non_null().is_ty_param())
+    }
+
+    /// Whether the implicit read of `operand` narrows it without a class check: the compilation
+    /// reproduces [`Quirk::ErasedLibraryReadIsUnchecked`] and the operand is not declared with a
+    /// type parameter.
+    pub fn read_narrows_unchecked(&self, operand: ExprId) -> bool {
+        self.reference.has(Quirk::ErasedLibraryReadIsUnchecked)
+            && !self.operand_is_declared_type_parameter(operand)
     }
 }

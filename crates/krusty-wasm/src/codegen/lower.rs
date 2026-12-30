@@ -1253,7 +1253,7 @@ impl<'a> Body<'a> {
     }
 
     /// Convert the value of `operand`, already on the stack, as the read that consumes it.
-    /// While [`krusty::kotlin_version::Quirk::ErasedLibraryReadIsUnchecked`] is reproduced, an operand that is not declared
+    /// While `Quirk::ErasedLibraryReadIsUnchecked` is reproduced, an operand that is not declared
     /// with a type parameter narrows without a check, as kotlinc-wasm reads it.
     fn coerce_emitted_read(
         &mut self,
@@ -1261,11 +1261,7 @@ impl<'a> Body<'a> {
         source: Ty,
         target: Ty,
     ) -> Result<(), Unsupported> {
-        let unchecked = self
-            .ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::ErasedLibraryReadIsUnchecked)
-            && !self.ir.operand_is_declared_type_parameter(operand);
+        let unchecked = self.ir.read_narrows_unchecked(operand);
         let outer = std::mem::replace(&mut self.narrows_unchecked, unchecked);
         let converted = self.coerce_emitted_value(source, target);
         self.narrows_unchecked = outer;
