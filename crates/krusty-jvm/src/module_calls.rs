@@ -1084,13 +1084,24 @@ pub(super) fn realize_super_calls(
                         ));
                     }
                 };
-                if decl_line != 0 {
+                // An accessor to a suspend member suspends with it: it takes the caller's
+                // continuation, hands it to the member and returns what the member returns. A
+                // `Unit` member's answer is forwarded too (the suspension marker must pass
+                // through), so the accessor's own result is `Any?` there.
+                let suspension = ir.suspend_calls.get(&(raw as ExprId)).map(|&result| {
+                    if result == krusty::types::Ty::Unit {
+                        krusty::types::Ty::nullable(krusty::types::Ty::obj("kotlin/Any"))
+                    } else {
+                        result
+                    }
+                });
+                if decl_line != 0 && suspension.is_none() {
                     ir.mark_dispatch_line(invocation, decl_line);
                 }
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
-                let body = if ret == krusty::types::Ty::Unit {
+                let body = if ret == krusty::types::Ty::Unit && suspension.is_none() {
                     let returned = ir.add_expr(IrExpr::Return(None));
                     ir.add_expr(IrExpr::Block {
                         stmts: vec![invocation, returned],
@@ -1098,6 +1109,10 @@ pub(super) fn realize_super_calls(
                     })
                 } else {
                     let returned = ir.add_expr(IrExpr::Return(Some(invocation)));
+                    // kotlinc's suspend accessor starts its line with the accessor itself.
+                    if decl_line != 0 && suspension.is_some() {
+                        ir.set_statement_line(returned, decl_line);
+                    }
                     ir.add_expr(IrExpr::Block {
                         stmts: vec![returned],
                         value: None,
@@ -1110,7 +1125,7 @@ pub(super) fn realize_super_calls(
                     // Temporary JVM name until the recorded invocation has its final mapped name.
                     name: format!("access$pending${}", ir.functions.len()),
                     params: bridge_params,
-                    ret,
+                    ret: suspension.unwrap_or(ret),
                     body: Some(body),
                     is_static: true,
                     dispatch_receiver: None,
@@ -1118,6 +1133,10 @@ pub(super) fn realize_super_calls(
                 });
                 ir.classes[class].methods.push(function);
                 ir.synthetic_methods.insert(function);
+                if let Some(result) = suspension {
+                    ir.suspend_funs.push(function);
+                    ir.suspend_calls.insert(invocation, result);
+                }
                 ir.publish_generated_debug_member(
                     dispatch_owner,
                     krusty::ir::IrGeneratedFunctionPublication {

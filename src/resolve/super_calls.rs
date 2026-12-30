@@ -542,36 +542,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Refuse a `super` call to a `suspend` member that dispatches on an ENCLOSING instance
-    /// (`super@Outer.f()` from a nested body), at its source position.
-    ///
-    /// Such a call crosses a physical class boundary through a nonvirtual bridge on the outer
-    /// class, and that bridge is not a suspend function: it would neither pass a continuation nor
-    /// name the member's CPS descriptor, so it would not link. A super call on the current
-    /// instance is an ordinary suspension point and is not refused. The project's rule for a
-    /// construct it does not model is to decline the source.
-    ///
-    /// The refusal belongs HERE, where the target and its receiver were selected and its suspend
-    /// shape is in hand; every spelling and every origin passes through this one selection.
-    ///
-    /// Returns whether the call was refused, so the caller stops rather than recording a target.
-    pub(super) fn reject_suspend_super_call(
-        &mut self,
-        suspend: bool,
-        receiver: &ImplicitReceiverSelection,
-        span: Span,
-        name: &str,
-    ) -> bool {
-        if !suspend || receiver.current {
-            return false;
-        }
-        self.diags.error(
-            span,
-            format!("krusty: a super call to the suspend member '{name}' is not supported yet."),
-        );
-        true
-    }
-
     /// A selected `super` member the subclass may call. Protected members of the supertype stay
     /// reachable: the dispatch receiver is the supertype, so the protected-receiver constraint does
     /// not apply. A private member of that supertype is not.
