@@ -31,6 +31,13 @@ impl IrFile {
             .has_on(Quirk::WasmAtomicArrayAnswersItsSize, platform)
     }
 
+    /// Whether serialization's `write$Self` compares an array element with its default by
+    /// reference ([`Quirk::SerializationComparesArrayDefaultsByReference`]).
+    pub fn reproduces_array_default_compared_by_reference(&self) -> bool {
+        self.reference
+            .has(Quirk::SerializationComparesArrayDefaultsByReference)
+    }
+
     /// Whether a lambda literal's run initializes its file, as Kotlin/Wasm does
     /// ([`Quirk::WasmLambdaRunInitializesItsFile`]).
     pub fn reproduces_wasm_lambda_run_file_initialization(&self) -> bool {

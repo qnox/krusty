@@ -8,8 +8,10 @@ import kotlinx.serialization.encoding.AbstractEncoder
 import kotlinx.serialization.modules.EmptySerializersModule
 import kotlinx.serialization.modules.SerializersModule
 
-// An array element with a default is omitted when its contents equal the default's, and the
-// unsigned arrays have runtime serializers like the signed ones.
+// An array element with a default is written when it differs from the default, and the unsigned
+// arrays have runtime serializers like the signed ones. Whether an array EQUAL to its default is
+// omitted depends on the release (`SerializationComparesArrayDefaultsByReference`), so
+// `tests/serialization_array_default_content_e2e.rs` checks that.
 @Serializable
 class Bytes(val a: ByteArray = byteArrayOf(1, 2))
 
@@ -47,16 +49,12 @@ private fun <T> written(serializer: SerializationStrategy<T>, value: T): Int {
 @OptIn(ExperimentalUnsignedTypes::class)
 fun box(): String {
     val written = listOf(
-        written(Bytes.serializer(), Bytes()),
         written(Bytes.serializer(), Bytes(byteArrayOf(5))),
-        written(Strings.serializer(), Strings(arrayOf("x"))),
         written(Strings.serializer(), Strings(arrayOf("z"))),
-        written(Nested.serializer(), Nested(arrayOf(intArrayOf(1)))),
         written(Nested.serializer(), Nested(arrayOf(intArrayOf(2)))),
         written(Absent.serializer(), Absent()),
         written(Absent.serializer(), Absent(arrayOf("a"))),
-        written(Unsigned.serializer(), Unsigned()),
         written(Unsigned.serializer(), Unsigned(uintArrayOf(5u))),
     ).joinToString("")
-    return if (written == "0101010101") "OK" else written
+    return if (written == "111011") "OK" else written
 }
