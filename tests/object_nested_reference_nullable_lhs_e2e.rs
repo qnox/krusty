@@ -17,7 +17,9 @@ fun test() {
 ";
     common::assert_errors_match_kotlinc(
         &[("Main.kt", source)],
-        &["-XXLanguage:+ProhibitCallableReferencesToStaticsWithTypeArgumentsOrNullMarkInLhs"
-            .to_string()],
+        &[
+            "-XXLanguage:+ProhibitCallableReferencesToStaticsWithTypeArgumentsOrNullMarkInLhs"
+                .to_string(),
+        ],
     );
 }
