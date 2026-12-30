@@ -603,7 +603,6 @@ compiler/testData/diagnostics/tests/checkers/invalidLhsOfClassLiteral.kt
 compiler/testData/diagnostics/tests/checkers/notImplementedEqualsWithContextParameters.kt
 compiler/testData/diagnostics/tests/checkers/notUselessCast_1.kt
 compiler/testData/diagnostics/tests/checkers/notUselessCast_3.kt
-compiler/testData/diagnostics/tests/checkers/recursiveDependencyBetweenReturnTypeAndSupertype.kt
 compiler/testData/diagnostics/tests/checkers/redundantNullCheckOnAsCast.kt
 compiler/testData/diagnostics/tests/checkers/uselessCast.kt
 compiler/testData/diagnostics/tests/checkers/uselessCastLeadsToRecursiveProblem.kt
@@ -3903,7 +3902,6 @@ compiler/testData/diagnostics/tests/override/dnnOverridesFlexibleOff.kt
 compiler/testData/diagnostics/tests/override/intersectionOfAbstractAndOpen.kt
 compiler/testData/diagnostics/tests/override/kt12358.kt
 compiler/testData/diagnostics/tests/override/kt12467.kt
-compiler/testData/diagnostics/tests/override/kt1862.kt
 compiler/testData/diagnostics/tests/override/kt2052.kt
 compiler/testData/diagnostics/tests/override/kt4763.kt
 compiler/testData/diagnostics/tests/override/kt4763property.kt
@@ -4956,7 +4954,6 @@ compiler/testData/diagnostics/tests/throwableSubclass.kt
 compiler/testData/diagnostics/tests/tooLargeFunctionNThroughACallableReference.kt
 compiler/testData/diagnostics/tests/topLevelDestructuring.kt
 compiler/testData/diagnostics/tests/topLevelDestructuring2.kt
-compiler/testData/diagnostics/tests/traitWithRequired/traitRequiresAny.kt
 compiler/testData/diagnostics/tests/traitWithRequired/traitSupertypeList.kt
 compiler/testData/diagnostics/tests/typeAliasWithTypeArguments.kt
 compiler/testData/diagnostics/tests/typeArgumentNotWithinBoundsExplicitCast.kt
