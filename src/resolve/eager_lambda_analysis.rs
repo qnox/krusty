@@ -587,7 +587,9 @@ impl Checker<'_> {
     }
 
     /// Run `check` over `lambda` as a probe and read its results. The probe's diagnostics are
-    /// dropped.
+    /// dropped, and so is what it constrains an enclosing call's postponed variables to: the
+    /// expectation it checks against may still name the probed callee's own type parameters,
+    /// which are not types those variables can be bounded by.
     fn probe_lambda_results(
         &mut self,
         lambda: ExprId,
@@ -595,7 +597,9 @@ impl Checker<'_> {
     ) -> LambdaResults {
         let checkpoint = self.diags.diags.len();
         self.lambda_returns.collect_returns(lambda);
+        let constraints = self.postponed_call_constraints.clone();
         check(self);
+        self.postponed_call_constraints = constraints;
         let mut returns = self.lambda_returns.take_collected_returns();
         self.diags.diags.truncate(checkpoint);
         // A labelled `return` without a value, in expression position, returns `Unit`.
