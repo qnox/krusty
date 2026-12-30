@@ -114,6 +114,17 @@ impl Emitter<'_> {
     /// where kotlinc places it, instead of once after the join: `expression` itself, or the value
     /// of the blocks that scope its temporaries (an elvis's checked receiver).
     pub(super) fn conditional_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        self.conditional_distributing(expression, target, false)
+    }
+
+    /// [`Self::conditional_distributing_to`]; `of_elvis_arm` says `expression` is an arm of an
+    /// elvis that distributes, whose own arms then convert even where one never returns.
+    fn conditional_distributing(
+        &self,
+        expression: u32,
+        target: Ty,
+        of_elvis_arm: bool,
+    ) -> Option<u32> {
         let mut conditional = expression;
         while let IrExpr::Block {
             value: Some(value), ..
@@ -130,10 +141,13 @@ impl Emitter<'_> {
         }
         // An elvis whose fallback never returns (`v ?: throw …`) has the left operand's type, so
         // its consumer converts the value once after the join.
-        if let IrExpr::When {
-            branches,
-            origin: krusty::ir::IrWhenOrigin::Synthesized,
-        } = self.ir.expr(conditional)
+        if let (
+            false,
+            IrExpr::When {
+                branches,
+                origin: krusty::ir::IrWhenOrigin::Synthesized,
+            },
+        ) = (of_elvis_arm, self.ir.expr(conditional))
         {
             if branches.iter().any(|(_, body)| self.diverges(*body)) {
                 return None;
@@ -171,8 +185,19 @@ impl Emitter<'_> {
         expected: Ty,
         code: &mut CodeBuilder,
     ) -> bool {
+        self.emit_value_distributing_from(expression, expected, false, code)
+    }
+
+    fn emit_value_distributing_from(
+        &mut self,
+        expression: u32,
+        expected: Ty,
+        of_elvis_arm: bool,
+        code: &mut CodeBuilder,
+    ) -> bool {
         let target = ir_ty_to_jvm(&expected);
-        let Some(conditional) = self.conditional_distributing_to(expression, target) else {
+        let Some(conditional) = self.conditional_distributing(expression, target, of_elvis_arm)
+        else {
             self.emit_value(expression, code);
             return false;
         };
@@ -911,13 +936,13 @@ impl Emitter<'_> {
             // the branch's own join.
             if let Some(target) = branch_cast.filter(|_| of_elvis) {
                 if self
-                    .conditional_distributing_to(body, ir_ty_to_jvm(&target))
+                    .conditional_distributing(body, ir_ty_to_jvm(&target), true)
                     .is_some_and(|conditional| {
                         self.ir.whens.elvises.contains_key(&conditional)
                             || self.ir.elvis_safe_call_guards.contains(&conditional)
                     })
                 {
-                    let distributed = self.emit_value_distributing(body, target, code);
+                    let distributed = self.emit_value_distributing_from(body, target, true, code);
                     let diverges = self.diverges(body);
                     if !distributed && !diverges {
                         implicit_reference_coercion::emit(
