@@ -44,7 +44,6 @@ constants/kt9532.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
-coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
@@ -71,7 +70,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
