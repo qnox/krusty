@@ -247,6 +247,10 @@ impl Checker<'_> {
                 TypeEnhancement::NONE
             };
         }
+        if let Some(super::ExprLowering::ExtensionPropertyGet { access }) = self.expr_lowers.get(&e)
+        {
+            return self.extension_property_enhancement(e, &access.property.getter);
+        }
         let Some(call) = self.resolved_calls.get(&e) else {
             // A Java getter read as a property produces the getter's result, marked where the
             // declaration is enhanced not-null, as for the call it stands for. A result over the
@@ -274,6 +278,35 @@ impl Checker<'_> {
             .then(|| self.resolved_call_arg_slots.get(&e))
             .flatten();
         self.call_result_enhancement(call, receiver, arguments)
+    }
+
+    /// The marks of the value the extension property read `e` produces through `getter`: the
+    /// property's own type parameters take theirs from the receiver.
+    fn extension_property_enhancement(
+        &self,
+        e: ExprId,
+        getter: &crate::libraries::LibraryCallable,
+    ) -> TypeEnhancement {
+        let marks = getter.enhanced_result.marks.clone();
+        let Some(signature) = getter.generic_sig.as_deref() else {
+            return marks;
+        };
+        let (Some(declared), Some((receiver, receiver_marks))) =
+            (signature.receiver, self.receiver_marks(e))
+        else {
+            return marks;
+        };
+        // A safe read takes its receiver only where that is not `null`.
+        let receiver_marks = match self.file.expr(e) {
+            Expr::SafeCall { .. } => receiver_marks.proven_present(),
+            _ => receiver_marks,
+        };
+        let bindings = self.operand_parameter_marks(
+            &signature.formals,
+            Some((declared, receiver, receiver_marks)),
+            &[],
+        );
+        marks.substitute(signature.ret, &|name| bindings.get(name).cloned())
     }
 
     /// The marks of `array[...]`: those of the selected `get` on `array`, or of the element where
