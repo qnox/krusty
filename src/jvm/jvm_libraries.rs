@@ -68,6 +68,7 @@ mod top_level_defaults;
 use provider_normalization::normalize_tail;
 mod signature_parser;
 mod source_module_headers;
+mod supertype_templates;
 use signature_parser::parse_formals;
 mod return_types;
 use return_types::{java_collection_return_lower_bound, metadata_declared_nonnull_return};
@@ -1946,47 +1947,12 @@ impl JvmLibraries {
                 .filter(|supertype| supertype.is_fun())
                 .collect::<Vec<_>>();
             let callable_signature = callable_signatures.first().copied();
-            let self_arguments = type_params
-                .iter()
-                .map(|formal| Ty::ty_param(formal, Ty::obj("kotlin/Any")))
-                .collect::<Vec<_>>();
-            let supertype_templates = supertypes
-                .iter_ids()
-                .map(|semantic| {
-                    if let Some(template) = declared_supertype_templates
-                        .iter()
-                        .map(|template| {
-                            crate::libraries::function_classifiers::supertype_classifier(*template)
-                        })
-                        .find(|template| {
-                            template.obj_internal().is_some_and(|declared| {
-                                declared == semantic
-                                    || super::jvm_class_map::type_names_map_to_same_jvm_internal(
-                                        declared, semantic,
-                                    )
-                            })
-                        })
-                    {
-                        return Ty::obj_args_name(semantic, template.type_args());
-                    }
-                    if super::jvm_class_map::type_names_map_to_same_jvm_internal(
-                        internal_name,
-                        semantic,
-                    ) {
-                        return Ty::obj_args_name(semantic, &self_arguments);
-                    }
-                    Ty::obj_name(semantic)
-                })
-                // A Java class that names a generic supertype without arguments inherits its
-                // members through the raw view, as for any other raw occurrence.
-                .map(|template| {
-                    if ci.meta.is_present() {
-                        template
-                    } else {
-                        self.java_raw_occurrences(template)
-                    }
-                })
-                .collect();
+            let supertype_templates = self.supertype_templates(
+                &ci,
+                (internal_name, &type_params),
+                &supertypes,
+                &declared_supertype_templates,
+            );
             // An enum entry is a `static` field of the enum's OWN type (`descriptor == L<internal>;`).
             const ACC_STATIC: u16 = 0x0008;
             let enum_entries: Vec<String> = if ci.access & crate::jvm::classreader::ACC_ENUM != 0 {
