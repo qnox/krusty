@@ -31245,7 +31245,7 @@ impl<'a> Checker<'a> {
                                 }
                             };
                         let mut absent = !props.iter().any(inference_property);
-                        if checker.register_deferred_explicit_body_property(
+                        if checker.register_deferred_body_property(
                             property_scope,
                             current_owner,
                             property,
@@ -31283,8 +31283,8 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                         let expression = property.init.or(match property.getter.as_ref() {
-                            Some(FunBody::Expr(getter)) => Some(*getter),
-                            Some(FunBody::Block(_) | FunBody::None) | None => None,
+                            Some(FunBody::Expr(getter)) if property.receiver.is_none() => Some(*getter),
+                            _ => None,
                         });
                         let initializer_scope = property_scope.child(ScopeKind::Block);
                         if property.init.is_some() {

@@ -3,6 +3,7 @@
 //! These declarations are not yet present in the immutable module provider. The overlay still
 //! consumes the same provider-normalized accessor availability as ordinary member selection.
 
+use super::lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
 use super::*;
 
 #[cfg(test)]
@@ -70,11 +71,57 @@ struct RecordedLocalProperty {
 }
 
 impl Checker<'_> {
+    /// The type of a member extension property that states none: its expression getter's, typed
+    /// where the accessor runs, with the extension receiver and context parameters in scope.
+    fn infer_member_extension_getter(
+        &mut self,
+        header_scope: &CheckerScope<'_>,
+        property: &PropDecl,
+        (receiver_ref, receiver): (&TypeRef, Ty),
+        context_types: &[Ty],
+    ) -> Ty {
+        let Some(FunBody::Expr(getter)) = property.getter else {
+            return Ty::Error;
+        };
+        let context_receivers = property
+            .context_params
+            .iter()
+            .zip(context_types)
+            .map(|(parameter, &ty)| lexical_context_receiver(self.file, parameter, ty))
+            .collect::<Vec<_>>();
+        let accessor_scope = header_scope.declaration_function_child_with_context(
+            Some(receiver),
+            Some(lexical_receiver_declaration(self.file, receiver_ref)),
+            &context_receivers,
+        );
+        for context in &context_receivers {
+            if let Some(name) = context.name() {
+                self.declare(&accessor_scope, name, context.ty, false);
+                self.record_context_declaration(&accessor_scope, name, context);
+            }
+        }
+        let dispatch_extension_receiver = self.this_extension_receiver;
+        self.this_labels.push((
+            property.name.clone(),
+            receiver,
+            false,
+            Some(ReceiverDeclarationRole::Extension(receiver_ref.span)),
+        ));
+        self.extension_receiver_labels
+            .push((self.this_labels.len() - 1, receiver_ref.span));
+        self.this_extension_receiver = Some(receiver_ref.span);
+        let inferred = self.expr(&accessor_scope, getter);
+        self.extension_receiver_labels.pop();
+        self.this_labels.pop();
+        self.this_extension_receiver = dispatch_extension_receiver;
+        self.inferred_declaration_value_ty(getter, inferred)
+    }
+
     /// Install one deferred explicit body-property header before nested classifiers and sibling
     /// methods are checked. The active overlay is the same normalized candidate boundary used by
     /// ordinary selection; no declaration is published to the immutable module index here.
     /// Returns whether an ordinary (non-extension) property was added to `properties`.
-    pub(super) fn register_deferred_explicit_body_property(
+    pub(super) fn register_deferred_body_property(
         &mut self,
         scope: &CheckerScope<'_>,
         owner: Option<TypeName>,
@@ -90,7 +137,7 @@ impl Checker<'_> {
         if !self.has_deferred_local_header(stable_declaration) {
             return false;
         }
-        let (Some(owner), Some(declared)) = (owner, property.declared_ty()) else {
+        let Some(owner) = owner else {
             return false;
         };
         if let Some(receiver_ref) = property.receiver.as_ref() {
@@ -114,7 +161,6 @@ impl Checker<'_> {
                 property.reified_type_params.contains(name)
             });
             let receiver = self.check_declaration_type(&header_scope, receiver_ref);
-            let result = self.check_declaration_type(&header_scope, declared);
             let context_params = property
                 .context_params
                 .iter()
@@ -125,6 +171,15 @@ impl Checker<'_> {
                     )
                 })
                 .collect::<Vec<_>>();
+            let result = match property.declared_ty() {
+                Some(declared) => self.check_declaration_type(&header_scope, declared),
+                None => self.infer_member_extension_getter(
+                    &header_scope,
+                    property,
+                    (receiver_ref, receiver),
+                    &context_params,
+                ),
+            };
             let type_params = property
                 .type_params
                 .iter()
@@ -204,6 +259,9 @@ impl Checker<'_> {
             );
             return false;
         }
+        let Some(declared) = property.declared_ty() else {
+            return false;
+        };
         // Generic property candidates require their own argument-selection shape. They never
         // enter the receiver-less overlay until that normalized shape exists.
         if !property.type_params.is_empty() {
