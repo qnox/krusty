@@ -65,6 +65,77 @@ fn an_init_block_with_an_unresolved_call_is_left_out() {
     );
 }
 
+#[test]
+fn a_property_with_a_block_getter_and_setter_compiles_in_header_mode() {
+    assert_eq!(
+        errors_of(
+            "class C {\n    var p: Int = 1\n        get() { return field }\n        set(v) { field = v }\n}\n",
+            true
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_typed_block_function_with_parameters_compiles_in_header_mode() {
+    assert_eq!(
+        errors_of("fun h(s: String): Int { missing() }\n", true),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_secondary_constructor_block_with_an_unresolved_call_is_left_out() {
+    assert_eq!(
+        errors_of("class K { constructor() { missing() } }\n", true),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_enum_entry_method_block_with_an_unresolved_call_is_left_out() {
+    assert_eq!(
+        errors_of(
+            "enum class E { A { override fun f() { missing() } }; abstract fun f() }\n",
+            true
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn typed_expression_functions_and_getters_are_left_out() {
+    assert_eq!(
+        errors_of(
+            "fun f(): Int = missing()\nval g: Int get() = missing()\n",
+            true
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn typed_property_initializers_are_left_out() {
+    assert_eq!(
+        errors_of(
+            "val x: Int = missing()\nval y: Int = missing2()\nclass P { val a: Int = missing(); val b: Int = missing2() }\n",
+            true
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn default_argument_expressions_are_left_out() {
+    assert_eq!(
+        errors_of(
+            "class D(val a: Int = missing()) {\n    constructor(x: String, y: Int = missing()) : this(y) { missing() }\n    fun q(b: Int = zip()) { }\n}\n",
+            true
+        ),
+        Vec::<String>::new()
+    );
+}
+
 /// The JVM backend's check over declarations still runs: two functions share one signature and
 /// each is reported.
 #[test]

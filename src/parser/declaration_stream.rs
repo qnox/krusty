@@ -54,9 +54,6 @@ impl DeclarationPrelude {
 fn finish_unit(file: &mut File, source: &str, features: &LangFeatures, diags: &mut DiagSink) {
     apply_file_features(file, features);
     hoist_local_classes(file);
-    if features.has(crate::features::HEADER_MODE) {
-        super::header_mode::leave_bodies_out(file);
-    }
     fixup_parenless_base_classes(file);
     super::debug_lines::attach(file, source);
     if !diags.has_errors() {
