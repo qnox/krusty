@@ -322,6 +322,8 @@ impl Emitter<'_> {
     ) {
         let default = code.new_label();
         let branch_labels: Vec<Label> = plan.bodies.iter().map(|_| code.new_label()).collect();
+        let type_switch_index = matches!(plan.dispatch, Dispatch::Type(_))
+            .then(|| self.frame.enter_temp(TempRole::TypeSwitchIndex, Ty::Int));
         for &label in branch_labels.iter().chain(std::iter::once(&default)) {
             self.record_label_assignment_state(label, code);
         }
@@ -384,6 +386,9 @@ impl Emitter<'_> {
                     }
                 }
             },
+        }
+        if let Some(index) = type_switch_index {
+            self.frame.leave_temp(index);
         }
         if emission.terminal_target.is_none() {
             self.bind(emission.end, code);
