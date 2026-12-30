@@ -2515,7 +2515,6 @@ compiler/testData/diagnostics/tests/inference/kt63577.kt
 compiler/testData/diagnostics/tests/inference/kt68570.kt
 compiler/testData/diagnostics/tests/inference/kt79864.kt
 compiler/testData/diagnostics/tests/inference/lambdaInValInitializerWithAnonymousFunctions.kt
-compiler/testData/diagnostics/tests/inference/lambdasReturnsShareCSFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/lambdasWithExplicitParametersViaReceivers.kt
 compiler/testData/diagnostics/tests/inference/lambdasWithExplicitParametersViaReceiversFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/lambdasWithExplicitParametersViaReceiversFeatureEnabled.kt
