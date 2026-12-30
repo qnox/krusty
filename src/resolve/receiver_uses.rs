@@ -35,12 +35,16 @@ impl ReceiverUseSites {
         let (Decl::Class(class), Some(selected)) = (file.decl(declaration), selected) else {
             return Self::default();
         };
+        // A packed vararg's elements and spreads are forwarded like any other argument.
         let roots = class
             .base_args
             .iter()
-            .zip(&selected.argument_slots)
-            .filter_map(|(argument, slot)| {
-                (selected.vararg != Some(*slot) && recorded.contains(argument)).then_some(*argument)
+            .enumerate()
+            .filter_map(|(index, argument)| {
+                let forwarded = selected.argument_slots.get(index).is_some_and(|slot| {
+                    selected.vararg != Some(*slot) || selected.packs_argument(index)
+                });
+                (forwarded && recorded.contains(argument)).then_some(*argument)
             })
             .collect::<Vec<_>>();
         Self::construction_arguments(file, &roots)

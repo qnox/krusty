@@ -3,6 +3,7 @@
 # its phase and progress lines, a failing run replays everything but the passing-test lines, and a
 # run past its deadline reports the timeout and returns 124.
 set -euo pipefail
+unset KRUSTY_TEST_REPORTS
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 fixture=$(mktemp -d)
@@ -123,6 +124,105 @@ probe:   3.0 a::three
 probe:   0.5 a::one"
 [ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/timed.err")" = "$expected" ] \
     || fail "timed run printed:"$'\n'"$(cat "$fixture/timed.err")"
+
+# With KRUSTY_TEST_REPORTS the binary writes JSON events: the log still reads as libtest's text, and
+# cargo2junit gets a stream it can finish, whether or not the run did. The stand-in converter keeps
+# what it was given.
+mkdir -p "$fixture/bin" "$fixture/reports"
+cat >"$fixture/bin/cargo2junit" <<'EOF'
+#!/usr/bin/env bash
+echo "suite $TEST_SUITE_NAME_PREFIX"
+cat
+exit 1
+EOF
+cat >"$fixture/json" <<'EOF'
+#!/usr/bin/env bash
+[ "${RUSTC_BOOTSTRAP:-}" = 1 ] && [ "$*" = "--test-threads=2 -Z unstable-options --report-time --format json" ] || exit 3
+echo '{ "type": "suite", "event": "started", "test_count": 3 }'
+echo '{ "type": "test", "event": "started", "name": "a::one" }'
+echo "a note that bypassed the capture"
+echo '{ "type": "test", "name": "a::one", "event": "ok", "exec_time": 0.5 }'
+echo '{ "type": "test", "event": "started", "name": "a::two" }'
+echo '{ "type": "test", "name": "a::two", "event": "failed", "exec_time": 1.25, "stdout": "expected 1, got 2\n  row: \u003ca\u003e\n" }'
+echo '{ "type": "test", "event": "started", "name": "a::three" }'
+EOF
+cp "$fixture/json" "$fixture/json-slow"
+echo 'sleep 30' >>"$fixture/json-slow"
+cat >>"$fixture/json" <<'EOF'
+echo '{ "type": "test", "name": "a::three", "event": "ignored" }'
+echo '{ "type": "suite", "event": "failed", "passed": 1, "failed": 1, "ignored": 1, "measured": 0, "filtered_out": 7, "exec_time": 1.756 }'
+exit 101
+EOF
+chmod +x "$fixture/bin/cargo2junit" "$fixture/json" "$fixture/json-slow"
+
+PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json 101 10 "$fixture/json"
+expected="probe: phase start json
+probe: json 3/3 tests
+probe: phase json 0s
+probe: $fixture/json exited with status 101
+
+running 3 tests
+a note that bypassed the capture
+test a::two ... FAILED <1.25s>
+test a::three ... ignored
+
+failures:
+
+---- a::two stdout ----
+expected 1, got 2
+  row: <a>
+
+failures:
+    a::two
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 7 filtered out; finished in 1.76s"
+[ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/json.err")" = "$expected" ] \
+    || fail "JSON run printed:"$'\n'"$(cat "$fixture/json.err")"
+[ "$(head -n 1 "$fixture/reports/json.xml")" = "suite json" ] || fail "the report's suite is not named after its phase"
+[ "$(tail -n +2 "$fixture/reports/json.xml" | jq -rs 'map("\(.type) \(.event) \(.name // "")") | join("\n")')" = "suite started 
+test started a::one
+test ok a::one
+test started a::two
+test failed a::two
+test started a::three
+test ignored a::three
+suite failed " ] || fail "a finished run's events changed:"$'\n'"$(cat "$fixture/reports/json.xml")"
+
+PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json-slow 124 2 "$fixture/json-slow"
+[ "$(tail -n +2 "$fixture/reports/json-slow.xml" | tail -n 2 | jq -rsc '.[] | [.event, .name, .stdout, .passed, .failed]')" = '["failed","a::three","still running when the run timed out after 2s\n",null,null]
+["failed",null,null,1,2]' ] || fail "a timed-out run's report is not complete:"$'\n'"$(cat "$fixture/reports/json-slow.xml")"
+grep -q -x 'test a::three was still running' "$fixture/json-slow.err" \
+    || fail "a timed-out run does not name its running test:"$'\n'"$(cat "$fixture/json-slow.err")"
+grep -q -x 'probe: TIMEOUT after 2s' "$fixture/json-slow.err" \
+    || fail "a timed-out JSON run did not report its timeout"
+
+# A second phase of the same name keeps the first one's report.
+cp "$fixture/reports/json.xml" "$fixture/first.xml"
+PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json 101 10 "$fixture/json"
+cmp "$fixture/first.xml" "$fixture/reports/json.xml" && cmp "$fixture/first.xml" "$fixture/reports/json-2.xml" \
+    || fail "a second phase of one name did not get a report of its own"
+
+# A converter that dies leaves no part of a report behind, and the missing report is named.
+cp "$fixture/bin/cargo2junit" "$fixture/cargo2junit"
+for death in 'exit 101' 'echo part; exit 101' 'exit 1'; do
+    printf '#!/usr/bin/env bash\ncat >/dev/null\n%s\n' "$death" >"$fixture/bin/cargo2junit"
+    PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json-dead 101 10 "$fixture/json"
+    [ -z "$(find "$fixture/reports" -name 'json-dead*')" ] || fail "a converter that dies ($death) left a file"
+    grep -q -x 'probe: no JUnit report of json-dead: cargo2junit failed' "$fixture/json-dead.err" \
+        || fail "a converter that dies ($death) is not named:"$'\n'"$(cat "$fixture/json-dead.err")"
+done
+mv "$fixture/cargo2junit" "$fixture/bin/cargo2junit"
+
+# Without the converter the run and its log are the same, and the missing report is named.
+rm "$fixture/reports/json.xml"
+mkdir "$fixture/tools"
+for tool in awk bash cat env grep jq mktemp mkdir mv perl rm sed sleep date dirname readlink sort head tail tr; do
+    ln -s "$(command -v "$tool")" "$fixture/tools/$tool"
+done
+PATH="$fixture/tools" KRUSTY_TEST_REPORTS="$fixture/reports" run json-bare 101 10 "$fixture/json"
+grep -q -x 'probe: no JUnit report of json-bare: cargo2junit is not installed' "$fixture/json-bare.err" \
+    || fail "a missing converter is not named:"$'\n'"$(cat "$fixture/json-bare.err")"
+grep -q -x '    a::two' "$fixture/json-bare.err" || fail "a run without a converter lost its log"
 
 # The resident-memory figure comes from the process running the named executable, and is empty for
 # an executable nothing runs. A host without procfs has no executables to read, so it reports none.

@@ -1,10 +1,10 @@
 //! Exact serialized member references normalized before dependency template lowering.
 
-use super::{KlibCalleeOrigin, KlibLibraries};
+use super::{declaration_bodies::declaration_signature, KlibCalleeOrigin, KlibLibraries};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{package_function_signature, MetadataClass, MetadataContainer};
-use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{tree::KlibIrArena, KlibIrSignature, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
 use std::sync::RwLock;
@@ -44,6 +44,11 @@ pub struct KlibReferenceBindings {
     /// slot is filled outside it, so threads binding different references run side by side while
     /// two binding the same one wait for the first.
     bound: RwLock<HashMap<String, HashMap<KlibDeclarationSignature, std::sync::Arc<Slot>>>>,
+    /// The trees of each module whose references are all bound, by the address of their arena.
+    /// `libraries` keeps every decoded tree alive, so an address names one tree for as long as
+    /// these bindings do. A body graph reaches many declarations of one tree, in every
+    /// compilation; this is what walks and looks up the tree's references only once.
+    bound_trees: RwLock<HashMap<String, HashSet<usize>>>,
 }
 
 type Slot = std::sync::OnceLock<KlibReferenceOrigin>;
@@ -54,15 +59,54 @@ impl KlibReferenceBindings {
         Self {
             libraries: Some(opened),
             bound: RwLock::default(),
+            bound_trees: RwLock::default(),
         }
     }
 
+    /// Bind the exact callable references of `arena`, a tree a body of `module` is read from:
+    /// every call, construction and callable reference of its declaration and of what is nested
+    /// in it. No inherited alias enters the declaration index or the narrower intrinsic-support
+    /// call graph.
+    pub(super) fn bind_tree(&self, module: &str, arena: &KlibIrArena) {
+        let tree = std::ptr::from_ref(arena) as usize;
+        if self
+            .bound_trees
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(module)
+            .is_some_and(|trees| trees.contains(&tree))
+        {
+            return;
+        }
+        self.bind(
+            module,
+            arena
+                .callable_symbols_of_every_function()
+                .filter_map(|symbol| declaration_signature(&symbol.signature)),
+        );
+        // Recorded only now that every slot is filled: a thread that skips the tree looks its
+        // references up right away.
+        self.bound_trees
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(module.to_owned())
+            .or_default()
+            .insert(tree);
+    }
+
+    /// How many trees have had their references bound.
+    #[cfg(test)]
+    pub(super) fn bound_tree_count(&self) -> usize {
+        self.bound_trees
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(HashSet::len)
+            .sum()
+    }
+
     /// Bind the `references` that the bodies of `module` name, unless they are bound already.
-    pub fn bind(
-        &self,
-        module: &str,
-        references: impl IntoIterator<Item = KlibDeclarationSignature>,
-    ) {
+    fn bind(&self, module: &str, references: impl IntoIterator<Item = KlibDeclarationSignature>) {
         let Some(libraries) = &self.libraries else {
             return;
         };
