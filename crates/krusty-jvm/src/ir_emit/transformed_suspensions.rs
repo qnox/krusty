@@ -434,13 +434,10 @@ impl Emitter<'_> {
     fn emit_spilled_platform_check(
         &mut self,
         operand: ExprId,
-        check: &krusty::ir::NullCheck,
+        message: &str,
         line: u32,
         code: &mut CodeBuilder,
     ) {
-        let krusty::ir::NullCheck::Named { message, .. } = check else {
-            unreachable!("only a named platform check follows a suspension result");
-        };
         let ty = self.value_ty(operand);
         let temp = self
             .frame
@@ -474,12 +471,21 @@ impl Emitter<'_> {
         match self.ir.expr(e) {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
+                // As any intrinsic call, a source `!!` marks where it starts before its operand.
+                if matches!(check, krusty::ir::NullCheck::Source) {
+                    self.mark_expression_start(e, code);
+                }
                 let marks_before = code.line_marks().len();
                 self.emit_erased_suspension(operand, code);
-                if let Some(line) = self.line_before_checked_suspension(operand, marks_before, code)
-                {
-                    self.emit_spilled_platform_check(operand, &check, line, code);
-                    return;
+                // Only kotlinc's own named check keeps a temporary over the suspension result;
+                // a source `!!` checks a duplicate of the value, on whatever line it stands.
+                if let krusty::ir::NullCheck::Named { message, .. } = &check {
+                    if let Some(line) =
+                        self.line_before_checked_suspension(operand, marks_before, code)
+                    {
+                        self.emit_spilled_platform_check(operand, message, line, code);
+                        return;
+                    }
                 }
                 self.emit_null_assertion_check(e, operand, &check, code);
                 return;
