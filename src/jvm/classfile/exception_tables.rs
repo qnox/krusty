@@ -29,6 +29,32 @@ impl CodeBuilder {
             .collect()
     }
 
+    /// Number of exception-table entries recorded so far.
+    pub fn exception_count(&self) -> usize {
+        self.exceptions.len()
+    }
+
+    /// Sort the exception-table slice added since `from` by `(handler, start, end)` byte offset,
+    /// matching kotlinc's `InternalFinallyBlockInliner.processInlineFunFinallyBlocks` for an
+    /// inlined call whose body has a `finally` handler.
+    pub fn sort_exceptions_from(&mut self, from: usize) {
+        let end = self.exceptions.len();
+        if from < end {
+            let id = self.id;
+            let labels = &self.labels;
+            let label_pc = |label: Label| {
+                assert_eq!(
+                    label.builder, id,
+                    "a label can only be bound by its owning bytecode builder"
+                );
+                labels[label.index as usize]
+            };
+            self.exceptions[from..end].sort_by_key(|&(start, end, handler, _)| {
+                (label_pc(handler), label_pc(start), label_pc(end))
+            });
+        }
+    }
+
     /// Resolve the exception table to byte offsets after all labels are bound. Degenerate ranges
     /// protect nothing and are illegal in a class file, so they are omitted.
     pub fn resolved_exceptions(&self) -> Vec<(u16, u16, u16, u16)> {

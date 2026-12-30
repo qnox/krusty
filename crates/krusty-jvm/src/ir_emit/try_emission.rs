@@ -480,6 +480,7 @@ impl Emitter<'_> {
         } else {
             self.diverges(body)
         };
+        let exceptions_before = code.exception_count();
         self.protected_regions.push(ProtectedRegion {
             finalizer: finally,
             first_body_frame: self.next_inline_frame_identity,
@@ -490,7 +491,7 @@ impl Emitter<'_> {
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     self.inlined_finalizer_lines.insert(finalizer, line);
                 }
             }
@@ -847,6 +848,11 @@ impl Emitter<'_> {
             for (rs, re) in fin_ranges {
                 code.add_exception(rs, re, fin_handler, 0);
             }
+        }
+        if finally.is_some()
+            && (inline_cleanup_result || self.ir.inline_copy_provenance(expression).is_some())
+        {
+            code.sort_exceptions_from(exceptions_before);
         }
 
         if after_reachable {

@@ -2,6 +2,8 @@
 // TARGET_BACKEND: JVM_IR
 // PLATFORM-SPECIFIC: the exception table order is JVM bytecode.
 
+import java.io.*
+
 var log = ""
 
 fun note(s: String) {
@@ -30,6 +32,23 @@ fun returnsAfterAnInlineCall(x: String): String {
     }
 }
 
+fun letWithTryFinally(x: String): String =
+    x.let { try { it.trim() } finally { runCatching { note("l") } } }
+
+fun f1(r: BufferedReader): String =
+    r.use { try { r.readLine() ?: return "" } finally { runCatching { r.close() } } }
+
+fun f2(r: BufferedReader): String =
+    r.use { try { r.readLine() } finally { runCatching { r.close() } } }
+
+fun f3(r: BufferedReader): String {
+    r.use { try { return r.readLine() } finally { try { r.close() } catch (e: Exception) { println("k") } } }
+}
+
+fun f4(r: BufferedReader) {
+    r.use { try { println(r) } catch (e: IOException) { println("z") } finally { runCatching { r.close() } } }
+}
+
 fun box(): String {
     try {
         finishesWithANothingCall("a")
@@ -38,5 +57,11 @@ fun box(): String {
     }
     if (returnsAfterAnInlineCall("") != "none") return "none"
     if (returnsAfterAnInlineCall("b") != "b") return "value"
-    return if (log == "fgg") "OK" else "fail $log"
+    if (letWithTryFinally(" x ") != "x") return "let"
+    if (f1(BufferedReader(StringReader(""))) != "") return "f1empty"
+    if (f1(BufferedReader(StringReader("a"))) != "a") return "f1a"
+    if (f2(BufferedReader(StringReader("b"))) != "b") return "f2"
+    if (f3(BufferedReader(StringReader("c"))) != "c") return "f3"
+    f4(BufferedReader(StringReader("d")))
+    return if (log == "fggl") "OK" else "fail $log"
 }
