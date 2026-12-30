@@ -33,9 +33,9 @@ fn var(op: u8, slot: u16) -> Insn {
 fn call(op: u8, owner: &str, name: &str, desc: &str) -> Insn {
     Insn::Method {
         op,
-        owner: owner.to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: op == INVOKEINTERFACE,
     }
 }
@@ -43,7 +43,7 @@ fn call(op: u8, owner: &str, name: &str, desc: &str) -> Insn {
 fn checkcast(class: &str) -> Insn {
     Insn::Type {
         op: CHECKCAST,
-        class: class.to_string(),
+        class: class.to_string().into(),
     }
 }
 

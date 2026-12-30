@@ -358,3 +358,10 @@ impl InternalName for &String {
 pub fn same(a: TypeName, b: TypeName) -> bool {
     a == b
 }
+
+/// By its rendered name, the one spelling every process agrees on; an interner id is not one.
+impl crate::canonical::Canonical for TypeName {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.render().encode(out);
+    }
+}

@@ -7,6 +7,8 @@ use krusty::types::TypeName;
 
 /// The declaration a `super` call names: its class, its member, and how the frontend selected it.
 pub(super) struct SuperTarget<'c> {
+    /// The call expression, whose recorded source declaration frames a suspend member.
+    pub(super) site: u32,
     pub(super) owner: TypeName,
     pub(super) name: &'c str,
     pub(super) kind: krusty::ir::IrSuperCallKind,
@@ -78,6 +80,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         let classifier = self.file.classifiers.classifier(owner)?;
         let identity = classifier.klib_identity.as_ref()?;
+        // A class this unit declares dispatches through its own table; only a class published by
+        // another unit enters the published one.
+        if self.file.ir.class_id_by_name(owner).is_some_and(|class| {
+            self.file.ir.classes[class as usize].ownership
+                != krusty::ir::ClassOwnership::EarlierUnit
+        }) {
+            return None;
+        }
         if fact
             .klib_body_class_contract
             .as_ref()
@@ -86,17 +96,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // A final class has no consumer-side override. Keep its existing direct realization.
             return None;
         }
-        let Some(record) = self.file.laid_out.get(owner) else {
+        let planned = match self.file.laid_out.planned_slots(identity) {
+            Ok(Some(planned)) => planned,
             // Runtime/Kotlin library classes also carry exact KLIB identities, but no Native
             // source-object layout. They retain their existing runtime or direct realization.
-            return None;
+            Ok(None) => return None,
+            Err(reason) => return Some(Err(Unsupported::from(reason))),
         };
-        if record.class_identity.as_ref() != Some(identity) {
-            return Some(Err(declined!(
-                "a published class layout of `{}` with a different identity",
-                owner.render()
-            )));
-        }
         let callee = match callee {
             Ok(callee) => callee,
             Err(reason) => return Some(Err(Unsupported::from(reason))),
@@ -140,19 +146,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // the layout its producer published numbers the member, and the declaration states the
             // frame the slot is called with.
             None => {
-                let layout = match self.file.laid_out.published_layout(identity) {
-                    Ok(Some(layout)) => layout,
-                    Ok(None) => {
-                        return Some(Err(declined!(
-                            "a published dispatch table for `{}`",
-                            owner.render()
-                        )))
-                    }
-                    Err(reason) => return Some(Err(Unsupported::from(reason))),
-                };
                 let Some(&slot) = fact
                     .member_slot_identity()
-                    .and_then(|member| layout.slots.declarations.get(&member))
+                    .and_then(|member| planned.declarations.get(&member))
                 else {
                     return Some(Err(declined!(
                         "the selected overridable member slot of `{}`",
@@ -235,6 +231,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let runtime = self.runtime_member_entry(owner, Ty::obj_name(owner), signature);
             let produced = match runtime {
                 Some((symbol, carried, answer)) if carried.len() == arguments.len() + 1 => {
+                    let record = self.file.laid_out.get(owner).ok_or_else(|| {
+                        declined!(
+                            "the descriptor of `{}`, whose object is not laid out yet",
+                            owner.render()
+                        )
+                    })?;
                     let descriptor = self.file.import_data(&record.descriptor)?;
                     let operands: Vec<(Value, Option<Ty>)> = arguments
                         .iter()
@@ -295,7 +297,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
-        if let Some(class) = self.file.ir.class_id_by_name(owner) {
+        // Every member of a value class is final: a call on its static type reaches the member
+        // itself, and its receiver may be a runtime view, which carries no table of this class to
+        // dispatch through.
+        let class = self.file.ir.class_id_by_name(owner);
+        if class.is_some_and(|class| self.file.ir.classes[class as usize].is_value) {
+            return self.direct_method_call(function, receiver, args);
+        }
+        if let Some(class) = class {
             if let Some(realized) =
                 self.class_or_runtime_member(class, class, function, receiver, args)
             {
@@ -305,7 +314,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.file.model.is_direct(function) {
             return self.direct_method_call(function, receiver, args);
         }
-        let Some(class) = self.file.ir.class_id_by_name(owner) else {
+        let Some(class) = class else {
             // No class of this file realizes the owner, so no table numbers the member: it is an
             // interface default the unit emitted for the `super` calls that name it, which run it
             // without dispatch.
@@ -318,16 +327,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         // A member the class's table does not dispatch is a direct call, as in a call through the
-        // class itself. So is every member of a value class, which is final: a call on its static
-        // type reaches the member itself, and its receiver may be a runtime view, which carries no
-        // table of this class to dispatch through.
+        // class itself.
         if self.file.model.is_direct(function)
-            || self.file.ir.classes[class as usize].is_value
             || !self.file.ir.classes[class as usize]
                 .methods
                 .contains(&function)
         {
             return self.direct_method_call(function, receiver, args);
+        }
+        if self.file.ir.is_final_class_member(class, function) {
+            return self.final_class_member_call(function, receiver, args);
         }
         let key = super::super::super::classes::function_key(self.file.ir, class, function);
         let Some(through) = self.file.dispatch_of(class, &key) else {
@@ -348,7 +357,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, through, &params, ret, &arguments)
+        self.dispatch_in_class(class, object, through, &params, ret, &arguments)
     }
 
     /// A call through the receiver's vtable: `receiver.type.vtable[slot](receiver, args…)`.
@@ -579,7 +588,56 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
+    }
+
+    /// [`Self::dispatch_through`] for a receiver whose static class is `class`: a class that cannot
+    /// be extended holds in its own table the function every such receiver reaches, so that is
+    /// called without reading the table.
+    pub(super) fn dispatch_in_class(
+        &mut self,
+        class: ClassId,
+        receiver: Value,
+        through: model::Dispatch,
+        params: &[Ty],
+        ret: Ty,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        if let Some(direct) = self.exact_class_member(class, through) {
+            return self.call_exact_member(receiver, direct, arguments);
+        }
+        self.dispatch_through(receiver, through, params, ret, arguments)
+    }
+
+    /// The function a class-table slot holds when the receiver's class is exactly `class`: the
+    /// class has no subclasses, so the slot of its own table is the one every receiver reads.
+    fn exact_class_member(&self, class: ClassId, through: model::Dispatch) -> Option<FuncId> {
+        let model::Dispatch::Class(slot) = through else {
+            return None;
+        };
+        if !self.file.ir.class_admits_no_subclass(class) {
+            return None;
+        }
+        self.file
+            .class_vtables
+            .get(&class)?
+            .get(slot as usize)
+            .copied()
+    }
+
+    /// A call of `function`, which the receiver's class table holds, made without reading the table.
+    fn call_exact_member(
+        &mut self,
+        receiver: Value,
+        function: FuncId,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        self.null_check(receiver)?;
+        let func_ref = self.func_ref(function);
+        let mut all_arguments = vec![receiver];
+        all_arguments.extend_from_slice(arguments);
+        let call = self.emit_call(func_ref, &all_arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A virtual call of a member property's default accessor, which has no function of its own: it
@@ -624,7 +682,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
     }
 
     /// `super.p` and `super.p = v` — the named class's own realization of a PROPERTY.
@@ -751,6 +809,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let SuperTarget {
+            site,
             owner,
             name,
             kind,
@@ -793,6 +852,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let Some(class) = self.file.ir.class_id_by_name(implementer) else {
             return self.laid_out_direct_call(
                 SuperTarget {
+                    site,
                     owner: implementer,
                     name,
                     kind,
@@ -806,10 +866,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         match kind {
             krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
-                return self.direct_property(class, property, false, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Getter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, false, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::PropertySetter(property) => {
-                return self.direct_property(class, property, true, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Setter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, true, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::Function => {}
         }
@@ -828,11 +902,59 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 ))
             }
         };
-        let Some(&fid) = method else {
+        let Some(&selected) = method else {
             return Err(declined!("a `super` call to an unknown method (`{name}`)"));
         };
+        // A class the call names may implement the selected interface member by delegation: the
+        // call enters the method that class runs for it, not the interface's own body.
+        let fid = self.inherited_function(owner, selected).unwrap_or(selected);
+        self.enter_method(fid, receiver, args)
+    }
+
+    /// The method class `owner` runs for `function`, an interface's member it does not declare.
+    fn inherited_function(&self, owner: TypeName, function: FunId) -> Option<FunId> {
+        let ir = self.file.ir;
+        let declaring = ir.class_id_by_name(ir.functions[function as usize].dispatch_receiver?)?;
+        let class = krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)?;
+        let key = model::function_key(ir, declaring, function);
+        self.file.model.method(class, &key)
+    }
+
+    /// The method `owner` runs for an accessor of an interface's `property`, if it has one.
+    fn inherited_accessor(
+        &self,
+        owner: TypeName,
+        property: krusty::fir::PropertyId,
+        role: model::AccessorRole,
+    ) -> Result<Option<FunId>, Unsupported> {
+        let CheckedProperty::Member(declaring, _) = self.checked_property(&property)? else {
+            return Ok(None);
+        };
+        let ir = self.file.ir;
+        let Some(class) =
+            krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)
+        else {
+            return Ok(None);
+        };
+        let key = role.key(krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            property,
+        ));
+        Ok(self.file.model.method(class, &key))
+    }
+
+    /// A direct call of method `fid` of this file on `receiver`.
+    fn enter_method(
+        &mut self,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let ir = self.file.ir;
         let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!("a `super` call to the abstract method `{name}`"));
+            return Err(declined!(
+                "a `super` call to the abstract method `{}`",
+                ir.functions[fid as usize].name
+            ));
         };
         let params = super::super::super::captures::carried_parameters(ir, fid);
         let Some(object) = self.receiver(receiver)? else {
@@ -945,6 +1067,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let SuperTarget {
+            site,
             owner,
             name,
             kind,
@@ -972,6 +1095,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }) {
                 return self.interface_default_super_call(
                     SuperTarget {
+                        site,
                         owner,
                         name,
                         kind,
@@ -1018,12 +1142,44 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     })?;
                 let selected_parameters = selected_parameters.ok_or_else(outside)?;
                 let selected_result = selected_result.ok_or_else(outside)?;
+                // A suspend member's selected frame already carries its continuation, which no
+                // declaration instantiates; the source application is recorded beside the call.
+                let (source_parameters, source_result, suspend) = match self
+                    .file
+                    .ir
+                    .suspend_call_declarations
+                    .get(&site)
+                {
+                    Some(krusty::ir::Callee::Super { params, ret, .. }) => {
+                        let logical = self
+                            .file
+                            .ir
+                            .suspend_calls
+                            .get(&site)
+                            .copied()
+                            .ok_or_else(outside)?;
+                        let (physical, completed) =
+                            krusty::backend::class_tables::module_slots::carried(
+                                params, *ret, true,
+                            );
+                        if logical != *ret
+                            || physical.as_ref() != selected_parameters
+                            || completed != selected_result
+                        {
+                            return Err(declined!(
+                                    "a `super` call to `{name}` whose continuation frame disagrees with its source call"
+                                ));
+                        }
+                        (params.as_slice(), *ret, true)
+                    }
+                    _ => (selected_parameters, selected_result, false),
+                };
                 let checked = krusty::ir::Callee::External {
                     delegated_forwarder: None,
                     target,
                     default_provider: None,
-                    params: selected_parameters.to_vec(),
-                    ret: selected_result,
+                    params: source_parameters.to_vec(),
+                    ret: source_result,
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
@@ -1035,8 +1191,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let instantiated =
                     krusty::backend::instantiate_dependency_signature(fact, &checked)
                         .map_err(Unsupported::from)?;
-                if instantiated.parameters.as_ref() != selected_parameters
-                    || instantiated.result != selected_result
+                if instantiated.parameters.as_ref() != source_parameters
+                    || instantiated.result != source_result
                 {
                     return Err(declined!(
                         "a `super` call to `{name}` whose checked class application disagrees with its declaration"
@@ -1046,9 +1202,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .declared_params
                     .as_deref()
                     .unwrap_or(fact.params.as_slice());
-                let parameters = parameters.to_vec();
-                let physical_parameters = fact.physical_params.clone();
-                let physical_result = fact.physical_ret;
+                let carried = krusty::backend::class_tables::module_slots::carried;
+                let (parameters, _) = carried(parameters, source_result, suspend);
+                let parameters = parameters.into_vec();
+                let (physical_parameters, physical_result) =
+                    carried(&fact.physical_params, fact.physical_ret, suspend);
                 if parameters.len() != selected_parameters.len()
                     || physical_parameters.len() != parameters.len()
                 {

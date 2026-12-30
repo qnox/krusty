@@ -12,8 +12,8 @@
 //! before converting to its declared result.
 
 use crate::fir::{
-    convert_intrinsic_numeric, evaluate_const_numeric, wrap_integral_constant, FirBinaryOperation,
-    FirConstant,
+    convert_intrinsic_numeric, evaluate_const_numeric, evaluate_const_numeric_unary,
+    wrap_integral_constant, FirBinaryOperation, FirConstant,
 };
 use crate::types::{ConstNumericOperation, ConstUnaryNumeric, Ty};
 
@@ -27,20 +27,21 @@ pub(super) fn evaluate(
     arguments: &[EvaluatedConstant],
     result: Ty,
 ) -> Option<EvaluatedConstant> {
-    let [other] = arguments else {
-        return None;
-    };
     let result_ty = if operation == ConstNumericOperation::CompareTo {
         Ty::Int
     } else {
         result
     };
-    let value = evaluate_const_numeric(
-        operation,
-        (&receiver.value, receiver.ty),
-        (&other.value, other.ty),
-        result_ty,
-    )?;
+    let value = match arguments {
+        [] => evaluate_const_numeric_unary(operation, (&receiver.value, receiver.ty), result_ty)?,
+        [other] => evaluate_const_numeric(
+            operation,
+            (&receiver.value, receiver.ty),
+            (&other.value, other.ty),
+            result_ty,
+        )?,
+        _ => return None,
+    };
     Some(EvaluatedConstant {
         value,
         ty: result_ty,

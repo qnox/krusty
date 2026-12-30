@@ -46,6 +46,7 @@ pub(super) enum PendingInitialization<'a> {
     OwnDelegation {
         secondary: usize,
         arguments: Vec<Option<crate::metadata::klib_ir::tree::KlibIrExprId>>,
+        prefix: &'a [crate::metadata::klib_ir::tree::KlibIrStatement],
     },
     /// The arguments of each constant of a materialized enum class, in declaration order, which
     /// lower to the constants' own rather than to the function's body.
@@ -159,53 +160,45 @@ pub(super) fn lower_pending_body<'a>(
             })
     } else if let Some(local) = &body.local_body {
         use super::super::same_library_class::LocalBody;
+        let constructor = match local {
+            LocalBody::Initialize(plan) => Some((plan.class, None)),
+            LocalBody::Secondary(secondary) => {
+                Some((secondary.fields.class, Some(secondary.index)))
+            }
+            LocalBody::Member(_) => None,
+        };
         match local {
-            LocalBody::Initialize(plan) => lowering.initialize_local(plan).and_then(|lowered| {
-                // The constructor of a class private to its library file is lowered with the
-                // class, so its default-argument entry reads the defaults beside the class as a
-                // materialized class's does.
-                publish_constructor_defaults(
+            LocalBody::Initialize(plan) => lowering.initialize_local(plan),
+            LocalBody::Member(member) => {
+                lowering.reading_local_fields(member).body(body.statements)
+            }
+            LocalBody::Secondary(secondary) => {
+                lowering.delegate_within_local_class(secondary, body.statements)
+            }
+        }
+        .and_then(|lowered| {
+            match constructor {
+                Some(constructor) => publish_constructor_defaults(
                     body.arena,
                     function,
                     &body.header,
                     builtins,
                     ir,
                     linker,
-                    (plan.class, None),
-                )
-                .map(|()| lowered)
-            }),
-            LocalBody::Delegation(secondary) => lowering
-                .reading_local_fields(&secondary.member)
-                .delegate_local(secondary, body.statements)
-                .and_then(|lowered| {
-                    publish_constructor_defaults(
-                        body.arena,
-                        function,
-                        &body.header,
-                        builtins,
-                        ir,
-                        linker,
-                        (secondary.member.class, Some(secondary.secondary)),
-                    )
-                    .map(|()| lowered)
-                }),
-            LocalBody::Member(member) => lowering
-                .reading_local_fields(member)
-                .body(body.statements)
-                .and_then(|lowered| {
-                    publish_parameter_defaults(
-                        body.arena,
-                        function,
-                        &body.header,
-                        builtins,
-                        ir,
-                        linker,
-                        local.member_fields().map(DefaultMemberFields::Local),
-                    )
-                    .map(|()| lowered)
-                }),
-        }
+                    constructor,
+                ),
+                None => publish_parameter_defaults(
+                    body.arena,
+                    function,
+                    &body.header,
+                    builtins,
+                    ir,
+                    linker,
+                    local.member_fields().map(DefaultMemberFields::Local),
+                ),
+            }
+            .map(|()| lowered)
+        })
     } else {
         match (&body.initialization, &body.value_member) {
             (Some((class, PendingInitialization::Class(plan))), _) => {
@@ -228,11 +221,19 @@ pub(super) fn lower_pending_body<'a>(
                     PendingInitialization::OwnDelegation {
                         secondary,
                         arguments,
+                        prefix,
                     },
                 )),
                 Some(member),
             ) => lowering
-                .delegate_within_class(*class, *secondary, member, arguments, body.statements)
+                .delegate_within_class(
+                    *class,
+                    *secondary,
+                    member,
+                    arguments,
+                    prefix,
+                    body.statements,
+                )
                 .and_then(|lowered| {
                     publish_constructor_defaults(
                         body.arena,

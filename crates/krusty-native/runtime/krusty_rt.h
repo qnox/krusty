@@ -169,6 +169,12 @@ _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(sizeof(KType) == 192, "KType changed size");
 
+/* Marks a declaration whose function never leaves an exception pending: it does not call `kt_throw`
+ * and nothing it calls does. Generated code skips the pending-exception check after a call to it.
+ * The compiler reads this marker from this header, and a test checks the definitions, so remove
+ * the marker from a function that starts to throw. The macro expands to nothing. */
+#define KT_NEVER_THROWS
+
 /* The walk member `field` of `type`, or of the nearest superclass that has one. A class of the
    program inherits the walk thunks of the class it extends, which dispatch VIRTUALLY on a slot
    every subclass table shares (see `KType::walk_iterator`), so a subclass of a library class is
@@ -219,7 +225,7 @@ void kt_runtime_init(void *stack_bottom);
 
 /* Allocate `size` zeroed bytes (at least the header) for an object of `type`, collecting first if
    enough has been allocated since the last collection. Never returns NULL: exhaustion exits. */
-void *kt_gc_allocate(const KType *type, uint32_t size);
+KT_NEVER_THROWS void *kt_gc_allocate(const KType *type, uint32_t size);
 
 /* Run a collection now. Automatic collections happen inside kt_gc_allocate. */
 void kt_gc_collect(void);
@@ -565,7 +571,7 @@ kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback);
    map, a set or a view of a map -- rather than an object of a class of the program, whichever unit laid that
    class out. A call through a collection interface asks this first: the runtime's entry point
    answers for what the runtime made, and the interface's own dispatch for everything else. */
-kt_boolean kt_is_runtime_collection(KRef value);
+KT_NEVER_THROWS kt_boolean kt_is_runtime_collection(KRef value);
 kt_boolean kt_is_unsigned_array(KRef value);
 kt_boolean kt_collection_is_empty(KRef collection);
 kt_boolean kt_collection_contains_all(KRef self, KRef elements);
@@ -579,6 +585,8 @@ void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
 KRef kt_list_get(KRef list, kt_int index);
+kt_int kt_list_get_int(KRef list, kt_int index);
+kt_int kt_iterator_next_int(KRef iterator);
 KRef kt_list_sub_list(KRef list, kt_int from, kt_int to);
 /* `first()` / `last()`; both raise `NoSuchElementException` on an empty list, as Kotlin does. */
 KRef kt_list_first(KRef list);
@@ -603,11 +611,15 @@ KRef kt_mutable_list_with_capacity(kt_int capacity);
 KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
+KRef kt_mutable_list_single(KRef value);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
+kt_boolean kt_mutable_list_add_int(KRef self, kt_int value);
+kt_boolean kt_mutable_collection_add_int(KRef self, kt_int value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
+void kt_mutable_list_trim_to_size(KRef self);
 /* Answers the element that was there, as Kotlin's `set` does. */
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value);
 KRef kt_mutable_list_remove_at(KRef self, kt_int index);
@@ -629,11 +641,16 @@ KRef kt_list_iterator_previous(KRef iterator);
 kt_int kt_list_iterator_next_index(KRef iterator);
 kt_int kt_list_iterator_previous_index(KRef iterator);
 void kt_list_iterator_set(KRef iterator, KRef element);
+void kt_iterator_remove(KRef iterator);
+kt_boolean kt_is_map_iterator(KRef value);
+void kt_map_iterator_remove(KRef iterator);
+void kt_list_iterator_add(KRef iterator, KRef element);
 
 /* Iteration through a receiver the generator could only type by the INTERFACE, where either of the
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`
    answers a reference because an interface-typed receiver has its element type erased. */
 KRef kt_iterable_iterator(KRef iterable);
+KRef kt_iterable_iterator_in_frame(void *frame, KRef iterable);
 kt_boolean kt_iterator_has_next(KRef iterator);
 KRef kt_iterator_next(KRef iterator);
 
@@ -846,7 +863,7 @@ kt_boolean kt_equals_of_receiver(KRef a, KRef b);
 kt_int kt_hash_code(KRef value);
 
 /* `obj is type`: false for null, else true when `type` is on the object's superclass chain. */
-kt_boolean kt_is_instance(KRef object, const KType *type);
+KT_NEVER_THROWS kt_boolean kt_is_instance(KRef object, const KType *type);
 /* `obj as type?` — null passes; `obj as type` — null fails; `obj as? type` — the object or null.
    A failed cast raises `ClassCastException` naming both classes, and `null as T` for a non-null
    `T` raises `NullPointerException` naming the target, both with kotlinc's wording; each returns
@@ -947,6 +964,10 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
                              kt_int size);
 
+/* Kotlin/Native's `Kotlin_String_replace`: `self` with every UTF-16 unit equal to `old_char`
+   replaced by `new_char`; a string holding none comes back as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -966,6 +987,12 @@ enum {
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
     /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
+    /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
+    KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
+    /* `Quirk::ArrayListAddAllAsksItsArgumentsSize`. */
+    KT_LIBRARY_ADD_ALL_ASKS_ITS_ARGUMENTS_SIZE = 32,
+    /* `Quirk::NativeListKeepsBoxedInts`: a list keeps the box it was given, never raw numbers. */
+    KT_LIBRARY_LISTS_KEEP_BOXED_INTS = 64,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1075,6 +1102,10 @@ KRef kt_string_builder_delete_at(KRef self, kt_int index);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
+
+/* `sb[index] = value`: the UTF-16 unit at `index` replaced; an index outside `0 until length`
+   raises with the builder unchanged. */
+void kt_string_builder_set(KRef self, kt_int index, kt_char value);
 KRef kt_string_builder_reverse(KRef self);
 
 /* Whether a value is one, for the entry points that serve both shapes. */
@@ -1150,6 +1181,12 @@ KRef kt_map_remove(KRef self, KRef key);
 void kt_map_clear(KRef self);
 kt_boolean kt_map_contains_key(KRef self, KRef key);
 kt_boolean kt_map_contains_value(KRef self, KRef value);
+/* `get` and `containsKey` at a site whose key is a number not yet boxed: the answer the generic
+   entry gives for that number's box, without making one where the map can be asked without. */
+KRef kt_map_get_long(KRef self, kt_long key);
+KRef kt_map_get_int(KRef self, kt_int key);
+kt_boolean kt_map_contains_key_long(KRef self, kt_long key);
+kt_boolean kt_map_contains_key_int(KRef self, kt_int key);
 /* The views, the same object on every call. */
 KRef kt_map_keys(KRef self);
 KRef kt_map_values(KRef self);
@@ -1158,6 +1195,9 @@ KRef kt_map_entries(KRef self);
 /* A set's members, which a map's views answer too: `keys` by key, `entries` by entry and `values`
    by value. A view has no `add`. */
 kt_boolean kt_set_contains(KRef self, KRef value);
+/* `contains` at a site whose element is a number not yet boxed; see `kt_map_get_long`. */
+kt_boolean kt_set_contains_long(KRef self, kt_long value);
+kt_boolean kt_set_contains_int(KRef self, kt_int value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
 kt_boolean kt_set_remove_all(KRef self, KRef elements);
@@ -1200,6 +1240,23 @@ extern const KType kt_type_read_after_eof_exception;
 
 /* Allocate one. `message` may be NULL, which is Kotlin's `null` message. */
 KRef kt_throwable_new(const KType *type, KRef message);
+
+/* Stack traces. `kt_throwable_capture_stack` stores the stack of the caller's caller on a
+   throwable whose message and cause are written, as Kotlin/Native's `Throwable` does when it is
+   constructed. `kt_stack_capture(skip)` is the `NativePtrArray` of the return addresses of the
+   frames above its own, `skip` of them dropped. `kt_throwable_stack_frames` is the throwable's
+   `stackTraceStrings`. The `Kotlin_*` entries are the ones the standard library's `@GCUnsafeCall`
+   declarations name: `Throwable.getCurrentStackTrace`, `getStackTraceStrings` and the three
+   `NativePtrArray` members. */
+void kt_throwable_capture_stack(KRef self);
+KRef kt_throwable_stack_frames(KRef self);
+KRef kt_stack_capture(kt_int skip);
+KRef Kotlin_getCurrentStackTrace(void);
+KRef Kotlin_getStackTraceStrings(KRef trace);
+void *Kotlin_NativePtrArray_get(KRef array, kt_int index);
+void Kotlin_NativePtrArray_set(KRef array, kt_int index, void *address);
+kt_int Kotlin_NativePtrArray_getArrayLength(KRef array);
+extern const KType kt_type_native_ptr_array;
 
 /* `Throwable(message, cause)` and `Throwable(cause)`. The second fills the message from the cause,
    as Kotlin does, so the two one-argument constructors are not one function with a flag. */
@@ -1336,6 +1393,8 @@ KRef kt_ktype_parameter_name(KRef self);
 KRef kt_ktype_parameter_upper_bounds(KRef self);
 kt_boolean kt_ktype_parameter_is_reified(KRef self);
 KRef kt_ktype_classifier(KRef self);
+KRef kt_ktype_argument_variances(KRef self);
+KRef kt_ktype_argument_types(KRef self);
 kt_boolean kt_ktype_is_marked_nullable(KRef self);
 
 /* `Double.toString`/`Float.toString`: the shortest decimal that reads back as exactly this value,
@@ -1415,10 +1474,10 @@ kt_int  kt_rem_int(kt_int a, kt_int b);
 kt_long kt_div_long(kt_long a, kt_long b);
 kt_long kt_rem_long(kt_long a, kt_long b);
 /* Generated-code variants require a nonzero divisor. */
-kt_int  kt_div_int_nonzero(kt_int a, kt_int b);
-kt_int  kt_rem_int_nonzero(kt_int a, kt_int b);
-kt_long kt_div_long_nonzero(kt_long a, kt_long b);
-kt_long kt_rem_long_nonzero(kt_long a, kt_long b);
+KT_NEVER_THROWS kt_int  kt_div_int_nonzero(kt_int a, kt_int b);
+KT_NEVER_THROWS kt_int  kt_rem_int_nonzero(kt_int a, kt_int b);
+KT_NEVER_THROWS kt_long kt_div_long_nonzero(kt_long a, kt_long b);
+KT_NEVER_THROWS kt_long kt_rem_long_nonzero(kt_long a, kt_long b);
 /* The unsigned pair. Only division by zero is undefined for unsigned operands — there is no
    `MIN_VALUE / -1` to wrap — so these are the signed helpers minus that case. */
 kt_int  kt_div_uint(kt_int a, kt_int b);
@@ -1449,6 +1508,8 @@ kt_double kt_abs_double(kt_double value);
    does not link: `krusty_math_*.c` carries them under the entry names the standard library binds
    them to with `@GCUnsafeCall`. Each takes and answers its own width. */
 kt_double Kotlin_math_exp(kt_double x);
+kt_double Kotlin_math_ln(kt_double x);
+kt_float Kotlin_math_lnf(kt_float x);
 kt_float Kotlin_math_expf(kt_float x);
 kt_double Kotlin_math_Double_pow(kt_double x, kt_double y);
 kt_float Kotlin_math_Float_pow(kt_float x, kt_float y);
@@ -1458,6 +1519,8 @@ kt_double Kotlin_math_floor(kt_double x);
 kt_double Kotlin_math_ceil(kt_double x);
 kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
+kt_double Kotlin_math_round(kt_double x);
+kt_float Kotlin_math_roundf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
@@ -1470,12 +1533,12 @@ kt_int Kotlin_Long_countTrailingZeroBits(kt_long value);
 /* `compareTo` on scalars. Separate functions rather than an emitted `a < b ? -1 : ...` so neither
    operand is evaluated twice, and so the floating-point cases can implement Kotlin's TOTAL order
    (NaN above everything, -0.0 below 0.0) rather than C's comparison operators. */
-kt_int kt_compare_byte(kt_byte a, kt_byte b);
-kt_int kt_compare_short(kt_short a, kt_short b);
-kt_int kt_compare_int(kt_int a, kt_int b);
-kt_int kt_compare_long(kt_long a, kt_long b);
-kt_int kt_compare_char(kt_char a, kt_char b);
-kt_int kt_compare_boolean(kt_boolean a, kt_boolean b);
+KT_NEVER_THROWS kt_int kt_compare_byte(kt_byte a, kt_byte b);
+KT_NEVER_THROWS kt_int kt_compare_short(kt_short a, kt_short b);
+KT_NEVER_THROWS kt_int kt_compare_int(kt_int a, kt_int b);
+KT_NEVER_THROWS kt_int kt_compare_long(kt_long a, kt_long b);
+KT_NEVER_THROWS kt_int kt_compare_char(kt_char a, kt_char b);
+KT_NEVER_THROWS kt_int kt_compare_boolean(kt_boolean a, kt_boolean b);
 /* `a % b` on floating point — IEEE's remainder truncated toward zero, which is what Kotlin's `%`
    means and what no instruction on some targets provides. Defined in `krusty_fp.c`. */
 kt_float  kt_rem_float(kt_float a, kt_float b);
@@ -1500,11 +1563,12 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    (Kotlin's TOTAL order for the floating ones), a string by UTF-16 unit, the unsigned integers read
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
-kt_boolean kt_has_builtin_order(KRef object);
+KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
+kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */
-KRef kt_unit(void);
+KT_NEVER_THROWS KRef kt_unit(void);
 
 /* kotlin.io. The scalar overloads exist because Kotlin's do: `println(1)` selects `println(Int)`,
    and routing it through the `Any?` overload would box for no reason. */
@@ -1523,6 +1587,8 @@ void kt_print_uint(kt_int value);
 void kt_print_ulong(kt_long value);
 
 void kt_println_any(KRef value);
+/* `kotlin.io.printlnToStdErr`, the entry the standard library's `@GCUnsafeCall` names. */
+void Kotlin_io_Console_printlnToStdErr(KRef message);
 void kt_println_byte(kt_byte value);
 void kt_println_short(kt_short value);
 void kt_println_int(kt_int value);

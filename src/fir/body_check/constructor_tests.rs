@@ -660,7 +660,7 @@ fn reparsed_cross_file_constructor_retains_nullable_top_type_argument() {
         |_, _| {},
         &mut diagnostics,
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(census.failures.is_empty(), "{:?}", census.failures);

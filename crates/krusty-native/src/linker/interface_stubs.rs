@@ -203,6 +203,9 @@ impl InterfaceStubs {
                 .zip(&reads_a_table)
                 .filter(|(_, reads)| **reads)
                 .map(|(stub, _)| stub.records.as_slice()),
+            stubs
+                .iter()
+                .flat_map(|stub| stub.records.iter().map(|(ty, _)| ty)),
         )?;
         for (stub, index) in stubs
             .iter_mut()
@@ -628,14 +631,19 @@ mod tests {
         let stub = object.undefined("kt_itf_m_0");
         object.reloc(text, 1, stub, -4, R_X86_64_PLT32);
         let functions = [object.local("f", text, 8), object.local("g", text, 16)];
-        let mut marks = [0xa_u8; 24];
-        marks[8..16].fill(0xb);
-        marks[16..].fill(0xc);
+        // Each type is a whole descriptor, as every type of a real program is: the link writes its
+        // `itable` field, so the field must lie in the image. Its first eight bytes tell it apart.
+        const TYPE: u64 = 168;
+        let mut marks = vec![0_u8; 3 * TYPE as usize];
+        for (index, mark) in [0xa_u8, 0xb, 0xc].into_iter().enumerate() {
+            let start = index * TYPE as usize;
+            marks[start..start + 8].fill(mark);
+        }
         let data = object.section(".rodata", SectionKind::ReadOnlyData, &marks, 8);
         let types = [
             object.local("type_a", data, 0),
-            object.local("type_b", data, 8),
-            object.local("type_c", data, 16),
+            object.local("type_b", data, TYPE),
+            object.local("type_c", data, 2 * TYPE),
         ];
         let mut contents = vec![0; records.len() * RECORD_SIZE as usize];
         for (record, &(number, _, _)) in contents
@@ -727,8 +735,10 @@ mod tests {
 
     #[test]
     fn the_records_are_not_loaded() {
-        let with = linked(Arch::X86_64, &[&program(&[(0, 0), (1, 0), (2, 1)])]);
-        let without = linked(Arch::X86_64, &[&program(&[(0, 0)])]);
+        // The same three types, one program naming them with one more record: each type gets its
+        // table either way, so only the records themselves could change the image's size.
+        let with = linked(Arch::X86_64, &[&program(&[(0, 0), (1, 0), (2, 1), (0, 0)])]);
+        let without = linked(Arch::X86_64, &[&program(&[(0, 0), (1, 0), (2, 1)])]);
         let text = |image: &[u8]| Image(image).program_headers()[0].p_filesz;
         assert_eq!(text(&with), text(&without));
     }

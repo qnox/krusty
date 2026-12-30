@@ -53,9 +53,9 @@ fn astore(slot: u16) -> I {
 fn call(name: &str) -> I {
     I::Insn(Insn::Method {
         op: 0xb6,
-        owner: "fixture/Owner".to_string(),
-        name: name.to_string(),
-        desc: "()Ljava/lang/Object;".to_string(),
+        owner: "fixture/Owner".to_string().into(),
+        name: name.to_string().into(),
+        desc: "()Ljava/lang/Object;".to_string().into(),
         interface: false,
     })
 }
@@ -64,9 +64,9 @@ fn call(name: &str) -> I {
 fn field(desc: &str) -> I {
     I::Insn(Insn::Field {
         op: 0xb2,
-        owner: "fixture/Owner".to_string(),
-        name: "f".to_string(),
-        desc: desc.to_string(),
+        owner: "fixture/Owner".to_string().into(),
+        name: "f".to_string().into(),
+        desc: desc.to_string().into(),
     })
 }
 
@@ -77,9 +77,9 @@ fn string() -> I {
 fn intrinsic(name: &str, desc: &str) -> I {
     I::Insn(Insn::Method {
         op: 0xb8,
-        owner: "kotlin/jvm/internal/Intrinsics".to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: "kotlin/jvm/internal/Intrinsics".to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     })
 }
@@ -94,7 +94,7 @@ fn expression_check() -> I {
 fn cast() -> I {
     I::Insn(Insn::Type {
         op: 0xc0,
-        class: "java/lang/String".to_string(),
+        class: "java/lang/String".to_string().into(),
     })
 }
 
@@ -589,9 +589,9 @@ fn a_non_null_cast_check_keeps_its_value_on_the_stack_before_the_checkcast() {
 fn expression_null_check_identity_includes_its_descriptor() {
     let check = |owner: &str, desc: &str| Insn::Method {
         op: 0xb8,
-        owner: owner.to_string(),
-        name: "checkNotNullExpressionValue".to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: "checkNotNullExpressionValue".to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     };
     assert!(is_expression_null_check(&check(
@@ -1211,9 +1211,9 @@ fn a_label_standing_after_the_null_target_lands_after_its_pop() {
             },
             Insn::Method {
                 op: 0xb6,
-                owner: "fixture/Owner".to_string(),
-                name: "touch".to_string(),
-                desc: "()Ljava/lang/Object;".to_string(),
+                owner: "fixture/Owner".to_string().into(),
+                name: "touch".to_string().into(),
+                desc: "()Ljava/lang/Object;".to_string().into(),
                 interface: false,
             },
             Insn::Jump {
@@ -1337,6 +1337,79 @@ fn a_line_at_a_label_adjacent_to_the_null_target_describes_its_pop() {
             Node::Insn(Insn::Op(NOP)),
         ]
     );
+}
+
+/// Folding a spliced body as a standalone copy may allocate labels (the null-check fold keeps a
+/// line's label of its own); the method the folded body returns to counts them too.
+#[test]
+fn a_spliced_body_folded_on_its_own_returns_with_its_labels_counted() {
+    let mut code = Code::new(&[
+        aload(0),
+        astore(1),
+        aload(1),
+        jump(IFNULL, 7),
+        aload(1),
+        call("touch"),
+        jump(GOTO, 8),
+        op(NOP),
+        op(RETURN),
+    ]);
+    let marked = code.labels[7];
+    let null_target = code.method.new_label();
+    let at = code.position(marked);
+    code.method.nodes.splice(
+        at + 1..at + 1,
+        [
+            Node::Label(null_target),
+            Node::Line {
+                line: 3,
+                start: marked,
+            },
+        ],
+    );
+    for node in &mut code.method.nodes {
+        if let Node::Insn(Insn::Jump { op: IFNULL, target }) = node {
+            *target = null_target;
+        }
+    }
+    code.method.local_variables.push(LocalVariable {
+        name: "value".into(),
+        desc: "I".into(),
+        start: null_target,
+        end: code.labels[8],
+        slot: 2,
+    });
+    let mut probe = code.method.clone();
+    super::eliminate_spliced_body(&mut probe, &(0..1));
+    assert!(
+        probe.label_count() > code.method.label_count(),
+        "folding the body allocates a label of its own"
+    );
+    code.method
+        .inline_local_ranges
+        .push(crate::jvm::method_node::InlineLocalRange {
+            start: code.labels[0],
+            end: code.labels[8],
+            first_local: 1,
+        });
+
+    crate::jvm::bytecode_passes::spliced_locals::sort_scoped_locals_before_optimization(
+        &mut code.method,
+    );
+
+    let counted = code.method.label_count();
+    for node in &code.method.nodes {
+        match node {
+            Node::Label(label) | Node::Line { start: label, .. } => {
+                assert!(
+                    label.index() < counted,
+                    "label {} of {counted}",
+                    label.index()
+                );
+            }
+            Node::Insn(_) => {}
+        }
+    }
 }
 
 /// kotlinc's closing loop marker stands between the loop's exit label and the line number of the

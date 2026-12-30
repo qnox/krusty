@@ -10,19 +10,24 @@
 # master or of a parent pull request bring code their own runs already checked, so they select
 # nothing here.
 #
+# What would fail a run late is checked first (scripts/smoke-preflight.sh): a shallow clone is
+# completed, and a missing tool or JDK stops the run before any build. The reference toolchain and
+# the JDKs the tests use are provisioned before the build, and a failed download stops the run.
+#
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
 #      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
 #      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
-#      the pinned IntelliJ patch, the site's reading of the quirk table, and, when the change
+#      the pinned IntelliJ patch, the site's build and tests, and, when the change
 #      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
-#      processes over the whole workspace exhaust a 16 GB machine). Cargo's job count is bounded by
-#      the memory the machine has free when each of these cargo runs starts (see cargo_jobs below),
-#      so a sandbox whose memory several builds share is not OOM-killed; an idle 16 GB, 4-CPU host
-#      still runs 4 jobs. Each of these cargo runs (the test binaries, the CLI, clippy) also holds a
+#      processes over the whole workspace exhaust a 16 GB machine). Inside a cargo run, a compile
+#      starts only when its measured peak fits beside the ones running, within the memory the
+#      machine had free when that run started (scripts/rustc-memory-admission.sh), so a sandbox
+#      whose memory several builds share is not OOM-killed. Each of these cargo runs (the test
+#      binaries, the CLI, clippy) also holds a
 #      machine-wide advisory lock (scripts/build-lock.sh, `flock` on ${XDG_RUNTIME_DIR:-/tmp}/
 #      krusty-build.lock, dropped by the kernel when its holder dies), so the builds of concurrent smoke
 #      runs take turns and print `smoke: waiting for another build ...` instead of being OOM-killed
@@ -72,7 +77,12 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 cd "$repo_root"
 source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
+source scripts/smoke-preflight.sh
 source scripts/build-lock.sh
+source scripts/rustc-memory-budget.sh
+
+# A shallow clone fails history checks deep into a run, so it is completed before anything else.
+require_full_history
 
 base="${1:-origin/master}"
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || {
@@ -170,29 +180,14 @@ if [ -n "${KRUSTY_SMOKE_PRINT_JVM_SCOPE:-}" ]; then
   exit 0
 fi
 
-# How many rustc processes cargo may run at once: one per CPU, but no more than the memory free
-# right now holds. The footprint is measured: building every test binary this script builds
-# (`cargo test --no-run --profile gate --lib -p krusty -p krusty-native -p krusty-wasm -p
-# krusty-jvm`) on a 4-CPU host peaked at 8.4 GiB of rustc resident memory in total with 4 jobs, so
-# 2048 MiB a job; the reservation covers the lint jobs that run beside the build (rustfmt peaked at
-# 0.7 GiB) and the host. The lib tests, by comparison, are one 1.3 GiB process. The free memory
-# (MemAvailable), not the total, is what counts: in a sandbox the agents' builds and test runs
-# share one memory limit, and the total says nothing about what another build left. An explicit
-# CARGO_BUILD_JOBS is the caller's choice and is kept. Asked again before each heavy cargo run.
-cargo_jobs_per_job_mib=2048
-cargo_jobs_reserved_mib=2048
-user_cargo_jobs="${CARGO_BUILD_JOBS:-}"
-cargo_jobs() {
-  [ -z "$user_cargo_jobs" ] || return 0
-  CARGO_BUILD_JOBS="$(bash scripts/memory-workers.sh --available "$cargo_jobs_per_job_mib" "$cargo_jobs_reserved_mib")"
-  export CARGO_BUILD_JOBS
-}
-# The job count alone, for the scenario test: no checks, no build.
-if [ "${KRUSTY_SMOKE_PRINT_CARGO_JOBS:-}" = 1 ]; then
-  cargo_jobs
-  printf '%s\n' "${CARGO_BUILD_JOBS:-}"
+# The budget alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_RUSTC_MEMORY:-}" = 1 ]; then
+  budget_rustc_memory
+  printf '%s\n' "$KRUSTY_RUSTC_MEMORY_MIB"
   exit 0
 fi
+
+require_smoke_tools "$lanes"
 
 step "attribution and outcome lists ($fork..HEAD)"
 bash scripts/check-attribution.sh "$fork..HEAD"
@@ -241,10 +236,10 @@ lint_job "rustfmt" just fmt-check
 lint_job "legacy baseline" just legacy-baseline-check
 lint_job "workflow pins" scripts/check-workflow-pins.sh
 lint_job "cache writers" scripts/check-cache-writers.sh
-lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh
+lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh origin/master
 lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
-# The site's compatibility page reads the quirk table; CI rejects an entry the page cannot read.
-lint_job "the site reads the quirk table" scripts/check-quirk-table.sh
+# The site is built from files outside site/; CI rejects a change the page cannot follow.
+lint_job "the site builds and its tests pass" scripts/check-site.sh
 # The scripts' own tests, which `just lint` depends on. A merge that changes none of them runs the
 # very scripts and recipes master's own run already checked.
 if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then
@@ -268,12 +263,17 @@ finish_lint() {
   [ "$failed_lint" = 0 ] || { echo "smoke: lint checks failed" >&2; exit 1; }
 }
 
+# Exported here as well as inside the locked builds below, which run in subshells: whatever builds
+# later (an e2e test, the packaging script) then shares the same target and the same admission.
+budget_rustc_memory
 # The lanes and the target lib tests read the exact reference toolchain of the version under test.
 v="${KRUSTY_LANGUAGE_VERSION:-$(just max-version)}"
 export KRUSTY_LANGUAGE_VERSION="$v"
-export KRUSTY_KOTLINC="${KRUSTY_KOTLINC:-$(just kotlinc "$v")}"
-export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
-export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+require_provisioned KRUSTY_KOTLINC just kotlinc "$v"
+require_provisioned KRUSTY_KOTLIN_BOX_DIR just box-corpus "$v"
+require_provisioned KRUSTY_KOTLIN_NATIVE just kotlin-native "$v"
+provision_smoke_jdks
+just platform-libraries "$v" >/dev/null
 export KRUSTY_DEPS_CACHE="${KRUSTY_DEPS_CACHE:-$PWD/target/cache/krusty-deps}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}"
 # A local checkout has no published recorded-byte archive, so the reference compiler compiles a
@@ -294,10 +294,9 @@ for package in "${libs[@]}"; do build+=(-p "$package"); done
 [ -z "$lanes" ] || build+=(--test conformance)
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
-cargo_jobs
 artifacts="$(mktemp)"
 build_test_binaries() {
-  cargo_jobs
+  budget_rustc_memory
   cargo test --no-run --profile gate "${build[@]}" --message-format=json \
     | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
     | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
@@ -317,7 +316,7 @@ binary() { # <target name> <target kind>
 # already fresh and only the CLI's own crates compile and link. A run that builds no test target
 # (no lane, no e2e module) has no feature set to share, and the build is then its own.
 build_cli_binary() {
-  cargo_jobs
+  budget_rustc_memory
   cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
 }
 build_cli() {
@@ -335,7 +334,7 @@ finish_lint
 # its rustc is gone, not beside it.
 step "clippy baseline on the merge with origin/master (after the build, never beside it)"
 clippy_baseline_check() {
-  cargo_jobs
+  budget_rustc_memory
   (cd "$merge_dir" && just clippy-baseline-check)
 }
 with_build_lock clippy_baseline_check
@@ -418,11 +417,11 @@ esac
 cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
 # Every job is itself multi-threaded and several share one machine, so half the cores run at once
 # and the deadlines are CI's, not the plain gate's two minutes.
-# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, so the
-# parallel jobs are also bounded by what the host (or its container limit) holds, and never below
+# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, budgeted at
+# the 5632 MiB CI reserves for one (two jobs together peaked at 9.4 GiB), so the parallel jobs are also bounded by what the host (or its container limit) holds, and never below
 # one: a small host runs the jobs one after another, not into the kernel's OOM kill.
 cpu_jobs=$(( cores / 2 > 2 ? cores / 2 : 2 ))
-memory_jobs="$(bash scripts/memory-workers.sh 6144 2048)"
+memory_jobs="$(bash scripts/memory-workers.sh 5632 2048)"
 jobs_max="${KRUSTY_SMOKE_JOBS:-$(( memory_jobs < cpu_jobs ? memory_jobs : cpu_jobs ))}"
 # Each test process budgets its persistent server JVMs as if it owned the host (the host's memory
 # less the larger of 3.5 GiB and two fifths of it), so parallel jobs share that budget between them.
@@ -438,14 +437,6 @@ export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_
 # regression first runs the target's reference compiler as its oracle (5 to 8 seconds a case), and
 # the 2,384 wasm cases took over an hour on a 4-CPU host, so that run has a deadline of its own.
 regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
-
-# The JDKs the CLI corpus names (8, 11, 17, 21) and the box runner's 25, downloaded into
-# target/cache/jdks when no installed home provides them (scripts/provision-jdks.sh).
-# The helper's status is checked before any export, so a failed download leaves nothing half set.
-jdk_homes="$(scripts/provision-jdks.sh 8 11 17 21 25)" || exit 1
-while IFS='=' read -r name home; do
-  export "$name=$home"
-done <<<"$jdk_homes"
 
 export KRUSTY_BOX_CASE_TIMEOUT_MS="${KRUSTY_BOX_CASE_TIMEOUT_MS:-8000}"
 export KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE=1
@@ -554,7 +545,7 @@ run_versions() {
     kotlinc_of[$v]="$kc"
     box_of[$v]="$bc"
     case " $lanes " in
-      *" native "*) kn="$(just kotlin-native "$v")" || exit 1; native_of[$v]="$kn" ;;
+      *" native "*) kn="$(just kotlin-native "$v")" || exit 1; native_of[$v]="$kn"; just platform-libraries "$v" >/dev/null || exit 1 ;;
     esac
   done
   for v in "$@"; do

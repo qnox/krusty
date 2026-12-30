@@ -11,6 +11,39 @@ use crate::symbol_source::SymbolNamespace;
 use crate::types::{type_name, ArrayFactoryKind, SemanticCallRole, Ty};
 
 #[test]
+fn a_struct_a_manifest_forward_declares_is_a_class_and_no_other_struct_is() {
+    use super::super::external_identities::ExternalIdentities;
+    use super::super::inventory::PackageInventory;
+
+    let mut inventory = PackageInventory::from_packages(Vec::new()).expect("empty KLIB inventory");
+    inventory
+        .attach_forward_declarations(["cnames.structs.__dirstream", "objcnames.classes.NSObject"]);
+    let identities = ExternalIdentities::default();
+    let package = SymbolNamespace::Package(type_name("cnames/structs"));
+    let declared = declared_symbols(&inventory, &identities, package, "__dirstream");
+    let class = declared
+        .classifier
+        .expect("the forward-declared struct class");
+    assert_eq!(
+        class.supertypes.iter_ids().collect::<Vec<_>>(),
+        [type_name("kotlinx/cinterop/COpaque")]
+    );
+    assert!(
+        declared_symbols(&inventory, &identities, package, "undeclared")
+            .classifier
+            .is_none()
+    );
+    assert!(declared_symbols(
+        &inventory,
+        &identities,
+        SymbolNamespace::Package(type_name("objcnames/classes")),
+        "NSObject"
+    )
+    .classifier
+    .is_none());
+}
+
+#[test]
 fn language_function_invocations_have_opaque_classifier_owned_identities() {
     use super::super::external_identities::ExternalIdentities;
     use super::super::inventory::PackageInventory;
@@ -246,6 +279,28 @@ fn an_int_array_of_is_the_primitive_array_factory() {
             ArrayFactoryKind::PrimitiveVararg(Ty::Int)
         ))]
     );
+}
+
+/// The Native standard library's `compareValues` is the one declaration whose call may order two
+/// scalars by value.
+#[test]
+fn native_stdlib_compare_values_is_the_scalar_order_declaration() {
+    let Some(libraries) = native_stdlib() else {
+        return;
+    };
+    let symbols = declared_symbols(
+        &libraries.inventory,
+        &libraries.per.identities,
+        SymbolNamespace::Package(type_name("kotlin/comparisons")),
+        "compareValues",
+    );
+    let intrinsics: Vec<_> = symbols
+        .callables
+        .functions()
+        .iter()
+        .map(|function| function.callable.compiler_intrinsic)
+        .collect();
+    assert_eq!(intrinsics, [Some(CompilerIntrinsic::CompareValues)]);
 }
 
 #[test]

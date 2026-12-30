@@ -172,6 +172,8 @@ pub(super) struct OperatorCall<'a, 'scope> {
     pub(super) scope: &'a CheckerScope<'scope>,
     pub(super) site: ExprId,
     pub(super) receiver: Ty,
+    /// The expression whose value is the receiver; `None` when no expression is.
+    pub(super) operand: Option<ExprId>,
     pub(super) name: &'a str,
     pub(super) arg_tys: &'a [Ty],
     pub(super) arg_exprs: &'a [ExprId],
@@ -400,6 +402,10 @@ impl<'a> Checker<'a> {
                 scope,
                 site: expression,
                 receiver,
+                operand: match self.file.expr(expression) {
+                    Expr::Binary { lhs: left, .. } | Expr::RangeTo { lo: left, .. } => Some(*left),
+                    _ => None,
+                },
                 name,
                 arg_tys: &[operand.ty],
                 arg_exprs: &[operand.expression],
@@ -438,6 +444,104 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The bound of a type-parameter receiver whose members answer the operator `name`, recorded
+    /// for the receiver expression as a member call records it. Extensions apply to the receiver
+    /// itself, so only an applicable member of a bound changes the view; a nullable receiver has no
+    /// member to offer.
+    fn operator_member_view(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: Option<ExprId>,
+        receiver: Ty,
+        name: &str,
+        args: &[crate::symbol_resolver::CallArgKind],
+    ) -> Ty {
+        let Some(operand) = operand else {
+            return receiver;
+        };
+        if self
+            .semantic_tparam_extra_bounds(scope, receiver)
+            .is_empty()
+            || crate::assignable::can_be_null(self, receiver)
+        {
+            return receiver;
+        }
+        let Some(bound) = self.type_parameter_member_receiver(scope, receiver, name) else {
+            return receiver;
+        };
+        let (mut members, properties) = self.stable_receiver_callables(bound, name).into_parts();
+        members.overloads.retain(|candidate| {
+            candidate.kind == crate::libraries::FnKind::Member
+                && candidate.context_count == 0
+                && (candidate.flags.operator || candidate.flags.infix)
+                && self.member_candidate_accessible(candidate, Some(bound))
+        });
+        let members = crate::libraries::Callables::from_parts(members, properties);
+        use crate::symbol_resolver::CandidateSelection;
+        let resolver = self.resolver();
+        let applicable = match name {
+            "get" => !matches!(
+                resolver.select_receiver_indexed_get_function_with_params(
+                    bound,
+                    args,
+                    &[],
+                    &members,
+                    None,
+                ),
+                CandidateSelection::None
+            ),
+            "set" => !matches!(
+                resolver.select_receiver_indexed_set_function_with_params(
+                    bound,
+                    name,
+                    args,
+                    &[],
+                    &members,
+                ),
+                CandidateSelection::None
+            ),
+            _ => !matches!(
+                resolver.select_receiver_function_with_params_tracking(
+                    bound,
+                    name,
+                    crate::symbol_resolver::FamilyArguments::Shared(args),
+                    &[],
+                    &members,
+                    None,
+                ),
+                CandidateSelection::None
+            ),
+        };
+        drop(resolver);
+        if !applicable {
+            return receiver;
+        }
+        self.selected_bound_receivers.insert(operand, bound);
+        bound
+    }
+
+    /// The operands of `array[indices]`: the receiver type its `get` is selected on (the already
+    /// selected one of a safe access, else the array's), then the index types and argument kinds.
+    pub(super) fn indexed_operands(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        array: ExprId,
+        selected: Option<Ty>,
+        indices: &[ExprId],
+    ) -> (Ty, Vec<Ty>, Vec<crate::symbol_resolver::CallArgKind>) {
+        let at = selected.unwrap_or_else(|| self.expr(scope, array));
+        let index_tys = indices
+            .iter()
+            .map(|&index| self.expr(scope, index))
+            .collect();
+        if at == Ty::Error {
+            return (at, index_tys, Vec::new());
+        }
+        let kinds = self.checked_call_arg_kinds(scope, indices);
+        let at = self.operator_member_view(scope, Some(array), at, "get", &kinds);
+        (at, index_tys, kinds)
+    }
+
     /// Shared operator selection with an optional checked semantic view of the arguments. Range
     /// membership uses this only to authorize a direct comparison through a type parameter's
     /// declared primitive bound; the ordinary call path always derives kinds from source values.
@@ -450,12 +554,17 @@ impl<'a> Checker<'a> {
             scope,
             site,
             receiver,
+            operand,
             name,
             arg_tys,
             arg_exprs,
             span,
             expected_result,
         } = call;
+        let arg_kinds =
+            checked_argument_kinds.unwrap_or_else(|| self.call_arg_kinds(scope, arg_exprs));
+        // A type parameter's operator may be declared by a later bound, as a named member may.
+        let receiver = self.operator_member_view(scope, operand, receiver, name, &arg_kinds);
         // A value typed by a capture selects its operators through the bound the capture reads.
         let receiver = match receiver.kind() {
             TyKind::Captured(_, bounds) => bounds.upper,
@@ -469,9 +578,6 @@ impl<'a> Checker<'a> {
             |operator: bool, infix: bool| operator || (accepts_range_infix && infix);
         if name == "set" {
             self.indexed_operator_ambiguous = false;
-            let arg_kinds = checked_argument_kinds
-                .clone()
-                .unwrap_or_else(|| self.call_arg_kinds(scope, arg_exprs));
             let (mut functions, properties) =
                 self.stable_receiver_callables(receiver, name).into_parts();
             let resolver = self.resolver();
@@ -588,6 +694,7 @@ impl<'a> Checker<'a> {
             ) {
                 return None;
             }
+            self.note_java_nullable_indexed(site, &selected, &params, vararg, arg_exprs, true);
             let target = if selected.kind == crate::libraries::FnKind::Member {
                 let mut member = selected.member_with_return(ret);
                 member.params = params;
@@ -629,8 +736,6 @@ impl<'a> Checker<'a> {
                 type_arguments: Self::solved_operator_type_arguments(&selected, &bindings),
             });
         }
-        let arg_kinds =
-            checked_argument_kinds.unwrap_or_else(|| self.call_arg_kinds(scope, arg_exprs));
         crate::trace_compiler!(
             "resolve",
             "operator extension inventory name={name} receiver={receiver:?} candidates={:?}",
@@ -709,6 +814,11 @@ impl<'a> Checker<'a> {
                     );
                     let ret = selected.signature.ret;
                     let generic = self.local_operator_generic_facts(&selected);
+                    self.record_local_function_receiver_uses_at(
+                        scope,
+                        super::capture_field_order::CaptureReadSite::Expr(site),
+                        selected.statement,
+                    );
                     let type_arguments =
                         super::local_call_applicability::bound_local_type_arguments(
                             &selected.signature,
@@ -831,7 +941,19 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        self.expect_call_args(scope, &params, false, arg_exprs, arg_tys);
+        self.expect_call_args_declared(
+            scope,
+            &params,
+            &semantic.params[context_count..],
+            arg_exprs,
+            arg_tys,
+        );
+        self.note_java_nullable_operands(
+            site,
+            &selected,
+            arg_exprs,
+            params.iter().copied().enumerate(),
+        );
         let target = if selected.kind == crate::libraries::FnKind::Member {
             selected_member_call(receiver, &selected, params, ret)
         } else {
@@ -962,6 +1084,7 @@ impl<'a> Checker<'a> {
                 scope,
                 site: e,
                 receiver: st,
+                operand: Some(start),
                 name: convention.name,
                 arg_tys: &[et],
                 arg_exprs: &[end],
@@ -1008,6 +1131,7 @@ impl<'a> Checker<'a> {
                 scope,
                 site: expression,
                 receiver: range_ty,
+                operand: None,
                 name: "contains",
                 arg_tys: &[value_ty],
                 arg_exprs: &[value],
@@ -1099,7 +1223,6 @@ pub(super) fn is_builtin_operator_method(name: &str) -> bool {
             | "shr"
             | "ushr"
             | "compareTo"
-            | "rangeTo"
     )
 }
 
@@ -1128,6 +1251,31 @@ pub(super) fn builtin_inc_dec_result(operand: Ty) -> Option<Ty> {
 }
 
 impl Checker<'_> {
+    /// The value arguments of a selected non-vararg call whose `applied` parameter types are known
+    /// beside the `declared` ones, before the call's type variables are bound. A platform argument
+    /// is committed to non-null only when the declared type excludes null, so the applied type
+    /// alone (`T` bound to `BigDecimal!`) cannot decide it.
+    fn expect_call_args_declared(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        applied: &[Ty],
+        declared: &[Ty],
+        args: &[ExprId],
+        arg_tys: &[Ty],
+    ) {
+        for (i, (&expected, &actual)) in applied.iter().zip(arg_tys).enumerate() {
+            let declared = declared.get(i).copied().unwrap_or(expected);
+            self.expect_call_arg_labeled(
+                scope,
+                ParameterTypeExpectation::new(expected, declared),
+                args[i],
+                actual,
+                false,
+                None,
+            );
+        }
+    }
+
     fn selected_zero_arg_operator_from_callables(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -1362,6 +1510,15 @@ impl Checker<'_> {
         span: Span,
         operator_span: Option<Span>,
     ) -> Result<Option<ResolvedOperatorCall>, ()> {
+        let recv = match site {
+            Some(IncDecSite::Expression(site)) => match self.file.expr(site) {
+                Expr::Unary { operand, .. } => {
+                    self.operator_member_view(scope, Some(*operand), recv, name, &[])
+                }
+                _ => recv,
+            },
+            _ => recv,
+        };
         // Collect the semantic family once. Member and extension overload selection are distinct
         // precedence rungs around member extensions, but neither may repeat hierarchy/import walks.
         let callables = self.stable_receiver_callables(recv, name);
@@ -1402,6 +1559,21 @@ impl Checker<'_> {
                     return Err(());
                 }
                 let generic = self.local_operator_generic_facts(&selected);
+                if let Some(site) = site {
+                    let read_site = match site {
+                        IncDecSite::Expression(expression) => {
+                            super::capture_field_order::CaptureReadSite::Expr(expression)
+                        }
+                        IncDecSite::Statement(statement) => {
+                            super::capture_field_order::CaptureReadSite::Stmt(statement)
+                        }
+                    };
+                    self.record_local_function_receiver_uses_at(
+                        scope,
+                        read_site,
+                        selected.statement,
+                    );
+                }
                 let type_arguments = super::local_call_applicability::bound_local_type_arguments(
                     &selected.signature,
                     &selected.bindings,

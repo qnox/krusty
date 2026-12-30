@@ -6,7 +6,7 @@
 //! asks a backend to reconstruct provider semantics.
 
 use super::{ty_mentions_param, Checker, Signature, TypeInfo};
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId};
 use crate::fir::DeclarationId;
 use crate::fx_hash::HashMap;
 use crate::spelling::Spelled;
@@ -95,6 +95,35 @@ impl FlexibleValue {
             argument.parameter_name = spelled.parameter_name.clone();
         }
         fact
+    }
+
+    /// Only the parameter names of this fact, at the positions that carry them.
+    fn only_parameter_names(&self) -> Self {
+        let shape = match &self.shape {
+            FlexibleShape::None => FlexibleShape::None,
+            FlexibleShape::Obj(owner, arguments) => FlexibleShape::Obj(
+                *owner,
+                arguments.iter().map(Self::only_parameter_names).collect(),
+            ),
+            FlexibleShape::Fun {
+                context_count,
+                has_receiver,
+                params,
+                ret,
+            } => FlexibleShape::Fun {
+                context_count: *context_count,
+                has_receiver: *has_receiver,
+                params: params.iter().map(Self::only_parameter_names).collect(),
+                ret: Box::new(ret.only_parameter_names()),
+            },
+        };
+        FlexibleValue {
+            parameter_name: self.parameter_name.clone(),
+            source: self.source,
+            publication: None,
+            upper: None,
+            shape,
+        }
     }
 
     fn without_head(mut self) -> Self {
@@ -806,6 +835,45 @@ impl Checker<'_> {
         fact: &FlexibleValue,
         constraints: &mut HashMap<String, Vec<FlexibleValue>>,
     ) {
+        // A function-typed parameter binds its variables from the components of the value's
+        // function type: a lambda's result is a type argument like any other.
+        if let (
+            TyKind::Fun(declared_signature),
+            TyKind::Fun(actual_signature),
+            FlexibleShape::Fun { params, ret, .. },
+        ) = (
+            declared.non_null().kind(),
+            actual.non_null().kind(),
+            &fact.shape,
+        ) {
+            if declared_signature.params.len() == actual_signature.params.len()
+                && declared_signature.params.len() == params.len()
+            {
+                for ((declared, actual), fact) in declared_signature
+                    .params
+                    .iter()
+                    .copied()
+                    .zip(actual_signature.params.iter().copied())
+                    .zip(params)
+                {
+                    self.constrain_flexible_parameters(
+                        formals,
+                        declared,
+                        actual,
+                        fact,
+                        constraints,
+                    );
+                }
+                self.constrain_flexible_parameters(
+                    formals,
+                    declared_signature.ret,
+                    actual_signature.ret,
+                    ret,
+                    constraints,
+                );
+                return;
+            }
+        }
         super::selected_result_publication::constrain_parameters(
             formals,
             declared,
@@ -1181,6 +1249,7 @@ impl Checker<'_> {
         self.stage_selected_abbreviation(expression, &selected);
         let fact = self.selected_call_flexible_publication(expression, &selected);
         self.stage_flexible_value(expression, fact);
+        self.record_property_use_warning(expression, &selected);
     }
 
     pub(super) fn record_flexible_member_extension_property(
@@ -1303,6 +1372,59 @@ impl Checker<'_> {
         )
     }
 
+    /// A lambda's type takes its result's parameter names, as its result is a type argument of the
+    /// function type (`idt { ::shout }` keeps the reference's names).
+    fn lambda_parameter_names(&self, lambda: ExprId, body: ExprId) -> FlexibleValue {
+        let tail = super::conditional_branch::branch_value_expression(self.file, body);
+        let result = self.flexible_value(tail).only_parameter_names();
+        let lambda_type = self.expr_types[lambda.0 as usize];
+        // A suspend function type has no rigid shape of its own: the lambda's fact keeps only the
+        // result names its class metadata records.
+        let mut fact = match lambda_type.non_null().kind() {
+            TyKind::Fun(signature) if signature.suspend => FlexibleValue {
+                parameter_name: None,
+                source: Some(lambda_type),
+                publication: None,
+                upper: None,
+                shape: FlexibleShape::Fun {
+                    context_count: signature.context_count,
+                    has_receiver: signature.has_receiver,
+                    params: signature
+                        .params
+                        .iter()
+                        .copied()
+                        .map(FlexibleValue::rigid_shape)
+                        .collect(),
+                    ret: Box::new(FlexibleValue::rigid_shape(signature.ret)),
+                },
+            },
+            _ => FlexibleValue::rigid_shape(lambda_type),
+        };
+        match &mut fact.shape {
+            FlexibleShape::Fun { ret, .. } if !result.is_none() => {
+                **ret = result;
+                fact
+            }
+            _ => FlexibleValue::default(),
+        }
+    }
+
+    /// Check a lambda against its shape. A lambda passed to a call is not finalized as an
+    /// expression, so its value facts are frozen here, and a closed re-check replaces a probe's.
+    pub(super) fn check_lambda_shape_freezing_value_facts(
+        &mut self,
+        scope: &super::CheckerScope<'_>,
+        e: ExprId,
+        shape: super::LambdaShape<'_>,
+        label: Option<&str>,
+        mode: super::LambdaCheckMode,
+    ) -> Ty {
+        let checked =
+            self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode);
+        self.record_flexible_value(e);
+        checked
+    }
+
     /// Freeze the publication provenance of one expression immediately after checking it. This
     /// consumes only checked identities and decisions staged by the expression-owning checker:
     /// selected calls/constructors, local reads, and already-joined value-flow facts. It never
@@ -1317,6 +1439,8 @@ impl Checker<'_> {
             self.selected_call_flexible_publication(expression, call)
         } else if self.resolved_constructors.contains_key(&expression) {
             self.constructor_flexible_publication(expression)
+        } else if let Expr::Lambda { body, .. } = self.file.expr(expression) {
+            self.lambda_parameter_names(expression, *body)
         } else {
             FlexibleValue::default()
         };
@@ -1329,6 +1453,17 @@ impl Checker<'_> {
         let mut names = Spelled::default();
         self.record_reference_parameter_spelling(expression, reference_type, &mut names);
         fact = fact.with_parameter_names(reference_type, &names);
+        if matches!(self.file.expr(expression), Expr::Lambda { .. }) {
+            let mut spelling = Spelled::default();
+            if let (FlexibleShape::Fun { ret, .. }, TyKind::Fun(signature)) =
+                (&fact.shape, reference_type.non_null().kind())
+            {
+                ret.apply(signature.ret, &mut spelling);
+            }
+            if let Some(facts) = self.lambda_body_facts.get_mut(&expression) {
+                facts.result_spelling = spelling;
+            }
+        }
         if fact.is_none() {
             self.flexible_values.expressions.remove(&expression);
         } else {

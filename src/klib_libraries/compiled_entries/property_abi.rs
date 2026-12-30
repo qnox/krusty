@@ -1,6 +1,8 @@
 //! The physical value type a compiler plugin gave to a serialized Kotlin property.
 
-use super::{compiled_callback_type, has_callback_type_annotations, CompiledEntries};
+use super::{
+    compiled_callback_type, has_callback_type_annotations, CompiledEntries, DeclaredFormals,
+};
 use crate::libraries::KlibCompiledFunctionParameters;
 use crate::metadata::id_signature::{
     compiled_property_setter_signature, KlibAccessorIdSignature, MetadataContainer,
@@ -38,8 +40,12 @@ impl CompiledEntries {
         let Some((arena, function)) = library.trees.function(&getter_signature) else {
             return Ok(None);
         };
-        let Some(value_type) = compiled_callback_type(&declaration.ty, arena, function.return_type)
-        else {
+        let Some(value_type) = compiled_callback_type(
+            &declaration.ty,
+            arena,
+            function.return_type,
+            &DeclaredFormals::of_class_member(container),
+        ) else {
             return Ok(None);
         };
         let (property_arena, property) = library

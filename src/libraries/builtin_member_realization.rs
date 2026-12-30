@@ -584,15 +584,15 @@ pub(crate) fn string_sub_sequence_intrinsic(
     .then_some(CompilerIntrinsic::StringSubSequence)
 }
 
-/// The binary bit combinations shared by constant evaluation and runtime realization.
+/// Binary unsigned bit combinations.
 #[derive(Clone, Copy)]
-pub(crate) enum UnsignedBitwiseCombination {
+enum UnsignedBitwiseCombination {
     And,
     Or,
     Xor,
 }
 
-pub(crate) fn unsigned_bitwise_combination(
+fn unsigned_bitwise_combination(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<UnsignedBitwiseCombination> {
     let element = unsigned_bitwise_element(facts)?;

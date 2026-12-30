@@ -38,17 +38,25 @@ class OverrideStrMap(private val backing: Map<String, String>) : Map<String, Str
     override fun isEmpty(): Boolean = backing.isEmpty()
 }
 
+class DirectDMap(private val backing: Map<Key, String>) : Map<Key, String> by backing
+
+open class GenericDMap<K, V>(private val backing: Map<K, V>) : Map<K, V> by backing
+
 // MODULE: main(lib)
 // FILE: Main.kt
 fun callLibrary(
     km: OverrideKeyMap,
     vm: OverrideValMap,
     sm: OverrideStrMap,
+    dm: DirectDMap,
+    gm: GenericDMap<Key, String>,
 ): String {
     if (km[Key(1)] != "O" || km[Key(9)] != null) return "fail km"
     if (!km.containsKey(Key(1)) || km.containsKey(Key(9))) return "fail km.containsKey"
     if (vm["k"] != Val("V") || vm["missing"] != null) return "fail vm"
     if ((sm["k"] ?: "") != "K" || !sm.containsKey("k") || sm.containsKey("missing")) return "fail sm"
+    if (dm[Key(1)] != "O" || dm[Key(9)] != null) return "fail dm"
+    if (gm[Key(1)] != "O" || gm[Key(9)] != null) return "fail gm"
     return "OK"
 }
 
@@ -56,4 +64,6 @@ fun box(): String = callLibrary(
     OverrideKeyMap(mapOf(Key(1) to "O")),
     OverrideValMap(mapOf("k" to Val("V"))),
     OverrideStrMap(mapOf("k" to "K")),
+    DirectDMap(mapOf(Key(1) to "O")),
+    GenericDMap(mapOf(Key(1) to "O")),
 )
