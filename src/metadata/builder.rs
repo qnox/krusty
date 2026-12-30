@@ -13,9 +13,9 @@ use crate::metadata::local_properties::{
     local_property_pb, LocalPropertyMeta, LOCAL_VARIABLE_FIELD,
 };
 use crate::metadata::type_encoder::{
-    encode_declared_type, encode_metadata_type_parameter, encode_type, encode_type_parameter,
-    semantic_named_type_parameters, MetadataTypeLookups, MetadataTypeParameter, StringTable,
-    TypeParameterRef, TypeParameters,
+    bounds_admit_null, encode_declared_type, encode_metadata_type_parameter, encode_type,
+    encode_type_parameter, ty_contains_definitely_non_null, MetadataTypeLookups,
+    MetadataTypeParameter, StringTable, TypeParameterRef, TypeParameters,
 };
 use crate::metadata::{property_flags, protobuf::Pb};
 use crate::types::Ty;
@@ -610,9 +610,20 @@ fn function_pb(
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
-    let tps = semantic_named_type_parameters(
-        f.type_params.iter().map(|(name, _)| name.as_str()),
-        semantic_names.into_iter(),
+    let mut tps = TypeParameters::new();
+    tps.extend_named_with_nullability(
+        f.type_params
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .zip(semantic_names.iter().copied())
+            .enumerate()
+            .map(|(index, (name, semantic))| {
+                (
+                    name,
+                    semantic,
+                    bounds_admit_null(f.type_param_bounds.get(index).map_or(&[], Vec::as_slice)),
+                )
+            }),
     );
     let ret = type_pb_declared(st, f.ret, &f.spellings.ret, &tps);
     st.put_type(&mut p, 3, 7, &ret); // Function.return_type(_id) = 3 / 7
@@ -773,7 +784,16 @@ fn function_pb(
     if needs_inline_parameter_null_check(flags, f.has_function_typed_parameter, param_assertions) {
         p.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
     }
-    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&f.spellings));
+    requirements.write_definitely_non_null(
+        &mut p,
+        needs_definitely_non_null_type(&f.spellings)
+            || ty_contains_definitely_non_null(f.ret, &tps)
+            || f.receiver
+                .is_some_and(|receiver| ty_contains_definitely_non_null(receiver, &tps))
+            || f.params
+                .iter()
+                .any(|param| ty_contains_definitely_non_null(param.1, &tps)),
+    );
     // The declared contract (Function.contract = 32) — `returns(…) implies …` / `callsInPlace`
     // effects a separate compilation applies at call sites.
     if let Some(contract) = &f.contract {
@@ -951,8 +971,8 @@ pub(crate) fn type_alias_pb(
     let mut tps = TypeParameters::new();
     for formal in &alias.formals {
         let reference = TypeParameterRef::Named(formal.source_name.clone());
-        tps.insert(formal.source_name.clone(), reference.clone());
-        tps.insert(formal.semantic_name.clone(), reference);
+        tps.insert_with_nullability(formal.source_name.clone(), reference.clone(), true);
+        tps.insert_with_nullability(formal.semantic_name.clone(), reference, true);
     }
     for (index, formal) in alias.formals.iter().enumerate() {
         p.repeated_message(
@@ -1061,9 +1081,20 @@ fn property_pb(
         m.type_params.len(),
         "metadata property type parameters require semantic identities"
     );
-    let tps = semantic_named_type_parameters(
-        m.type_params.iter().map(String::as_str),
-        m.semantic_type_params.iter().map(String::as_str),
+    let mut tps = TypeParameters::new();
+    tps.extend_named_with_nullability(
+        m.type_params
+            .iter()
+            .map(String::as_str)
+            .zip(m.semantic_type_params.iter().map(String::as_str))
+            .enumerate()
+            .map(|(index, (name, semantic))| {
+                (
+                    name,
+                    semantic,
+                    bounds_admit_null(m.type_param_bounds.get(index).map_or(&[], Vec::as_slice)),
+                )
+            }),
     );
     let words = AccessorWords::of(m);
     // The setter is a declaration of its own: the property's type parameters are not its own, so
@@ -1075,9 +1106,11 @@ fn property_pb(
         .zip(&m.semantic_type_params)
         .enumerate()
     {
+        let admits_null =
+            bounds_admit_null(m.type_param_bounds.get(index).map_or(&[], Vec::as_slice));
         let id = TypeParameterRef::Id(index as u64);
-        setter_tps.insert(name.clone(), id.clone());
-        setter_tps.insert(semantic.clone(), id);
+        setter_tps.insert_with_nullability(name.clone(), id.clone(), admits_null);
+        setter_tps.insert_with_nullability(semantic.clone(), id, admits_null);
     }
     // kotlinc records the setter's value parameter exactly when the setter is not the default one,
     // and serializes it before the property's own name, so its strings come first in `d2`. An
@@ -1222,7 +1255,13 @@ fn property_pb(
     if let Some(setter_flags) = words.setter {
         p.field_varint(8, setter_flags); // Property.setter_flags = 8
     }
-    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&m.spellings));
+    requirements.write_definitely_non_null(
+        &mut p,
+        needs_definitely_non_null_type(&m.spellings)
+            || ty_contains_definitely_non_null(m.ty, &tps)
+            || m.receiver
+                .is_some_and(|receiver| ty_contains_definitely_non_null(receiver, &tps)),
+    );
     if !st.is_klib() {
         jvm_property_signature(st, &mut p, m);
     }
@@ -1464,7 +1503,6 @@ pub fn build_package_with_intersection_approximation(
         lookups.classifier_applications,
     );
     st.declaration_names = lookups.declaration_names;
-    st.declared_nullable_parameters = lookups.declared_nullable_parameters;
     let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package = Pb::new();

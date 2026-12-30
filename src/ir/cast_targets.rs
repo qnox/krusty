@@ -394,11 +394,10 @@ impl IrFile {
         source.to_string()
     }
 
-    /// Whether every declaration of a type parameter named `identity` bounds it by a type that
-    /// admits null (the implicit `Any?` included). A name that two declarations share with
-    /// different bounds is not decided by either, so it answers false.
-    pub fn declared_type_parameter_admits_null(&self, identity: &str) -> bool {
-        let mut declared = self
+    /// Whether the declaration that owns the type parameter `identity` bounds it by a type that
+    /// admits null (the implicit `Any?` included).
+    fn declared_type_parameter_admits_null(&self, identity: &str) -> bool {
+        let declared = self
             .signatures
             .values()
             .flat_map(|signature| signature.type_params.iter())
@@ -406,16 +405,14 @@ impl IrFile {
                 self.class_signatures()
                     .flat_map(|(_, signature)| signature.type_params.iter()),
             )
-            .filter(|parameter| parameter.semantic_name == identity)
-            .peekable();
-        declared.peek().is_some()
-            && declared.all(|parameter| {
-                parameter.bounds.is_empty()
-                    || parameter
-                        .bounds
-                        .iter()
-                        .all(|(bound, _)| bound.upper_bound_admits_null())
-            })
+            .find(|parameter| parameter.semantic_name == identity);
+        declared.is_some_and(|parameter| {
+            parameter.bounds.is_empty()
+                || parameter
+                    .bounds
+                    .iter()
+                    .all(|(bound, _)| bound.upper_bound_admits_null())
+        })
     }
 }
 

@@ -98,15 +98,9 @@ pub struct StringTable<'a> {
     /// alias's semantic identity is a `/` child; its metadata class id joins the owner's segments
     /// with `$`, which only the declaration name can say.
     pub(crate) declaration_names: Option<DeclarationNameLookup<'a>>,
-    /// Whether the declaration owning a type parameter bounds it by a type that admits `null`.
-    /// An occurrence whose own bound excludes `null` is then the definitely-non-null `T & Any`,
-    /// which the checker keeps compact; `Type.flags` records it.
-    pub(crate) declared_nullable_parameters: Option<DeclaredNullableParameterLookup<'a>>,
 }
 
 /// Own name evidence for a classifier or type alias already bound in this compilation.
-pub type DeclaredNullableParameterLookup<'a> = &'a dyn Fn(&str) -> bool;
-
 pub type DeclarationNameLookup<'a> =
     &'a dyn Fn(
         crate::libraries::ClassifierDeclarationKey,
@@ -175,7 +169,6 @@ fn direct_classifier_application(_: TypeName) -> Result<ClassifierApplication, T
 #[derive(Clone)]
 pub struct MetadataTypeLookups<'a> {
     pub declaration_names: Option<DeclarationNameLookup<'a>>,
-    pub declared_nullable_parameters: Option<DeclaredNullableParameterLookup<'a>>,
     pub intersection_approximation: Option<&'a dyn Fn(Ty) -> Option<Ty>>,
     pub classifier_applications: ClassifierApplications<'a>,
     pub local_classifiers: crate::fx_hash::HashSet<TypeName>,
@@ -187,7 +180,6 @@ impl Default for MetadataTypeLookups<'_> {
     fn default() -> Self {
         Self {
             declaration_names: None,
-            declared_nullable_parameters: None,
             intersection_approximation: None,
             // Standalone metadata-builder tests declare no inner classifiers. Production emitters
             // replace this with their frozen checked classifier view.
@@ -214,7 +206,6 @@ impl Default for StringTable<'_> {
             classifier_applications: &direct_classifier_application,
             klib: None,
             declaration_names: None,
-            declared_nullable_parameters: None,
         }
     }
 }
@@ -809,6 +800,7 @@ impl fmt::Display for TypeEncodeError {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TypeParameters {
     references: HashMap<String, TypeParameterRef>,
+    admits_null: HashMap<String, bool>,
     captured: Rc<CapturedScope>,
 }
 
@@ -873,6 +865,7 @@ impl TypeParameters {
                 .into_iter()
                 .map(|name| (name, TypeParameterRef::CapturedOnUse))
                 .collect(),
+            admits_null: HashMap::default(),
             captured: Rc::new(CapturedScope {
                 parent: None,
                 first_index: own_count as u64,
@@ -887,6 +880,7 @@ impl TypeParameters {
         let first_own = self.captured.size();
         let child = Self {
             references: self.references.clone(),
+            admits_null: self.admits_null.clone(),
             captured: Rc::new(CapturedScope {
                 parent: Some(Rc::clone(&self.captured)),
                 first_index: first_own + own_count as u64,
@@ -897,7 +891,33 @@ impl TypeParameters {
     }
 
     pub(crate) fn insert(&mut self, name: String, reference: TypeParameterRef) {
+        self.admits_null.remove(&name);
         self.references.insert(name, reference);
+    }
+
+    pub(crate) fn insert_with_nullability(
+        &mut self,
+        name: String,
+        reference: TypeParameterRef,
+        admits_null: bool,
+    ) {
+        self.admits_null.insert(name.clone(), admits_null);
+        self.references.insert(name, reference);
+    }
+
+    pub(crate) fn extend_named_with_nullability<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
+    ) {
+        for (source, semantic, admits_null) in entries {
+            let reference = TypeParameterRef::Named(source.to_owned());
+            self.insert_with_nullability(source.to_owned(), reference.clone(), admits_null);
+            self.insert_with_nullability(semantic.to_owned(), reference, admits_null);
+        }
+    }
+
+    pub(crate) fn admits_null(&self, name: &str) -> bool {
+        self.admits_null.get(name).copied().unwrap_or(false)
     }
 
     fn get(&self, name: &str) -> Option<&TypeParameterRef> {
@@ -907,7 +927,9 @@ impl TypeParameters {
 
 impl Extend<(String, TypeParameterRef)> for TypeParameters {
     fn extend<I: IntoIterator<Item = (String, TypeParameterRef)>>(&mut self, iter: I) {
-        self.references.extend(iter);
+        for (name, reference) in iter {
+            self.insert(name, reference);
+        }
     }
 }
 
@@ -939,20 +961,49 @@ pub struct MetadataTypeParameter {
     pub upper_bound_spellings: Vec<Spelled>,
 }
 
-pub(crate) fn semantic_named_type_parameters<'a>(
-    names: impl Iterator<Item = &'a str>,
-    semantic_names: impl Iterator<Item = &'a str>,
-) -> TypeParameters {
-    names
-        .zip(semantic_names)
-        .flat_map(|(name, semantic)| {
-            let reference = TypeParameterRef::Named(name.to_owned());
-            [
-                (name.to_owned(), reference.clone()),
-                (semantic.to_owned(), reference),
-            ]
-        })
-        .collect()
+pub(crate) fn bounds_admit_null(bounds: &[Ty]) -> bool {
+    bounds.is_empty() || bounds.iter().all(|bound| bound.upper_bound_admits_null())
+}
+
+pub(crate) fn ir_bounds_admit_null(bounds: &[(Ty, bool)]) -> bool {
+    bounds.is_empty()
+        || bounds
+            .iter()
+            .all(|(bound, _)| bound.upper_bound_admits_null())
+}
+
+/// Whether `ty` encodes a definitely-non-null type-parameter occurrence whose compact `TyParam`
+/// representation tightens a declaration parameter that admits `null`.
+pub(crate) fn ty_contains_definitely_non_null(ty: Ty, type_parameters: &TypeParameters) -> bool {
+    match ty.kind() {
+        TyKind::DefinitelyNotNull(_) => true,
+        TyKind::Nullable(inner) => {
+            !matches!(inner.kind(), TyKind::TyParam(..))
+                && ty_contains_definitely_non_null(inner, type_parameters)
+        }
+        TyKind::PlatformNullable(inner)
+        | TyKind::MutabilityFlexible(inner)
+        | TyKind::InProjection(inner)
+        | TyKind::OutProjection(inner)
+        | TyKind::StarProjection(inner)
+        | TyKind::RawProjection(inner) => ty_contains_definitely_non_null(inner, type_parameters),
+        TyKind::TyParam(name, bound) => {
+            !bound.upper_bound_admits_null() && type_parameters.admits_null(name.as_str())
+        }
+        TyKind::Obj(_, args) => args
+            .iter()
+            .any(|arg| ty_contains_definitely_non_null(*arg, type_parameters)),
+        TyKind::Fun(sig) => {
+            sig.params
+                .iter()
+                .any(|param| ty_contains_definitely_non_null(*param, type_parameters))
+                || ty_contains_definitely_non_null(sig.ret, type_parameters)
+        }
+        TyKind::Intersection(parts) => parts
+            .iter()
+            .any(|part| ty_contains_definitely_non_null(*part, type_parameters)),
+        _ => false,
+    }
 }
 
 /// Encode a type whose source spelling cannot name a `typealias` — a synthesized member's
@@ -1208,9 +1259,7 @@ fn encode_type_with_parameter(
             }
             let compact_definitely_non_null = !nullable
                 && !bound.upper_bound_admits_null()
-                && strings
-                    .declared_nullable_parameters
-                    .is_some_and(|declared_nullable| declared_nullable(name.as_str()));
+                && type_parameters.admits_null(name.as_str());
             if spelled.definitely_non_null || compact_definitely_non_null {
                 message.field_varint(1, 2); // Type.flags: DEFINITELY_NOT_NULL_TYPE
             }

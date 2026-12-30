@@ -289,7 +289,6 @@ impl KlibBackend {
                         classifier_applications: &classifier_application,
                         primary_ctor_annotations: None,
                         declaration_names: Some(&declaration_names),
-                        declared_nullable_parameters: None,
                     },
                     secondary,
                     nested,

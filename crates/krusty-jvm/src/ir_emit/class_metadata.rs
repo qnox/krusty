@@ -176,7 +176,6 @@ pub(super) fn build_class_metadata_with_facts(
     let classifier_application =
         |classifier| signature_formatter.classifier_application(classifier);
     let declaration_names = |key| signature_symbols.classifier_declaration_name(key);
-    let declared_nullable_parameters = |name: &str| ir.declared_type_parameter_admits_null(name);
     // The JVM lists the primary constructor's annotations in its classfile order: the runtime-
     // visible ones first.
     let primary_ctor_annotations = krusty::metadata::MetadataAnnotations::with_records(
@@ -210,7 +209,6 @@ pub(super) fn build_class_metadata_with_facts(
             classifier_applications: &classifier_application,
             primary_ctor_annotations: Some(&primary_ctor_annotations),
             declaration_names: Some(&declaration_names),
-            declared_nullable_parameters: Some(&declared_nullable_parameters),
         },
         &secondary_ctors,
         &nested,

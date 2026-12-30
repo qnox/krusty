@@ -46,9 +46,18 @@ pub(crate) fn local_property_pb(
     // enclosing class parameter. Keep unrelated enclosing parameters available for bounds.
     let mut property_type_parameters = type_parameters.clone();
     for parameter in &property.type_parameters {
+        let admits_null = parameter.upper_bound.upper_bound_admits_null();
         let reference = TypeParameterRef::Named(parameter.source_name.clone());
-        property_type_parameters.insert(parameter.source_name.clone(), reference.clone());
-        property_type_parameters.insert(parameter.semantic_name.clone(), reference);
+        property_type_parameters.insert_with_nullability(
+            parameter.source_name.clone(),
+            reference.clone(),
+            admits_null,
+        );
+        property_type_parameters.insert_with_nullability(
+            parameter.semantic_name.clone(),
+            reference,
+            admits_null,
+        );
     }
     record.field_varint(2, st.local(&property.name) as u64);
     let ty = encode_type(st, property.ty, &property_type_parameters)

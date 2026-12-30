@@ -5,9 +5,9 @@ use super::carrier::{AnnotationSite, ClassCarrier, ConstructorSlot};
 use super::declarations::*;
 use crate::metadata::builder::ContractTypeTable;
 use crate::metadata::type_encoder::{
-    encode_indexed_type_parameter, encode_metadata_type_parameter, encode_type,
-    semantic_named_type_parameters, MetadataTypeParameter, StringTable, TypeParameterRef,
-    TypeParameters,
+    bounds_admit_null, encode_indexed_type_parameter, encode_metadata_type_parameter, encode_type,
+    ir_bounds_admit_null, ty_contains_definitely_non_null, MetadataTypeParameter, StringTable,
+    TypeParameterRef, TypeParameters,
 };
 use crate::metadata::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
@@ -395,7 +395,6 @@ pub(crate) fn class_message<'a>(
     if tail.declaration_names.is_some() {
         st.declaration_names = tail.declaration_names;
     }
-    st.declared_nullable_parameters = tail.declared_nullable_parameters;
     // A KLIB class keeps its types in its own `TypeTable`, referenced by id.
     st.open_type_table();
 
@@ -432,20 +431,31 @@ pub(crate) fn class_message<'a>(
         .zip(tail.type_param_bounds)
         .enumerate()
     {
+        let admits_null = ir_bounds_admit_null(&parameter.bounds);
         let id = TypeParameterRef::Id((captured_count + index) as u64);
-        class_type_parameters.insert(source.clone(), id.clone());
-        class_type_parameters.insert(parameter.semantic_name.clone(), id);
+        class_type_parameters.insert_with_nullability(source.clone(), id.clone(), admits_null);
+        class_type_parameters.insert_with_nullability(
+            parameter.semantic_name.clone(),
+            id,
+            admits_null,
+        );
     }
     // The class header (its type parameters' bounds and its supertypes) belongs to the class
     // itself, so like any declaration being written it names its own parameters
     // (`Type.type_parameter_name`); its members address them by table id.
     let mut class_header_type_parameters = class_type_parameters.clone();
-    class_header_type_parameters.extend(semantic_named_type_parameters(
-        tail.type_params.iter().map(String::as_str),
-        tail.type_param_bounds
+    class_header_type_parameters.extend_named_with_nullability(
+        tail.type_params
             .iter()
-            .map(|parameter| parameter.semantic_name.as_str()),
-    ));
+            .zip(tail.type_param_bounds)
+            .map(|(source, parameter)| {
+                (
+                    source.as_str(),
+                    parameter.semantic_name.as_str(),
+                    ir_bounds_admit_null(&parameter.bounds),
+                )
+            }),
+    );
     let tparam_msgs: Vec<Pb> = tail
         .type_param_bounds
         .iter()
@@ -595,13 +605,14 @@ pub(crate) fn class_message<'a>(
         // (`Type.type_parameter_name`) and addresses an enclosing class's by table id.
         let (mut property_type_parameters, first_own) =
             class_type_parameters.member(p.type_params.len());
-        property_type_parameters.extend(semantic_named_type_parameters(
-            p.type_params
-                .iter()
-                .map(|parameter| parameter.name.as_str()),
-            p.type_params
-                .iter()
-                .map(|parameter| parameter.semantic_name.as_str()),
+        property_type_parameters.extend_named_with_nullability(p.type_params.iter().map(
+            |parameter| {
+                (
+                    parameter.name.as_str(),
+                    parameter.semantic_name.as_str(),
+                    ir_bounds_admit_null(&parameter.bounds),
+                )
+            },
         ));
         let return_type = |st: &mut StringTable<'_>, type_parameters: &TypeParameters| {
             type_pb_tp(
@@ -616,9 +627,18 @@ pub(crate) fn class_message<'a>(
         // so its value parameter addresses them by table id.
         let (mut setter_type_parameters, _) = property_type_parameters.member(0);
         for (index, parameter) in p.type_params.iter().enumerate() {
+            let admits_null = ir_bounds_admit_null(&parameter.bounds);
             let id = TypeParameterRef::Id(first_own + index as u64);
-            setter_type_parameters.insert(parameter.name.clone(), id.clone());
-            setter_type_parameters.insert(parameter.semantic_name.clone(), id);
+            setter_type_parameters.insert_with_nullability(
+                parameter.name.clone(),
+                id.clone(),
+                admits_null,
+            );
+            setter_type_parameters.insert_with_nullability(
+                parameter.semantic_name.clone(),
+                id,
+                admits_null,
+            );
         }
         // kotlinc records the setter's value parameter exactly when the setter word is not the
         // default one (`Flags.IS_NOT_DEFAULT`), and serializes it before the property's own name,
@@ -805,8 +825,14 @@ pub(crate) fn class_message<'a>(
                 prop.repeated_message(field, annotation);
             }
         }
-        requirements
-            .write_definitely_non_null(&mut prop, needs_definitely_non_null_type(&p.spellings));
+        requirements.write_definitely_non_null(
+            &mut prop,
+            needs_definitely_non_null_type(&p.spellings)
+                || ty_contains_definitely_non_null(p.ty, &property_type_parameters)
+                || p.receiver.is_some_and(|receiver| {
+                    ty_contains_definitely_non_null(receiver, &property_type_parameters)
+                }),
+        );
         prop.append(&extensions);
         let trailer = carrier.property_trailer(st, index);
         prop.append(&trailer);
@@ -829,10 +855,22 @@ pub(crate) fn class_message<'a>(
             "metadata member type parameters require semantic identities"
         );
         // Own type parameters are named, an enclosing class's addressed by id; see `build_prop`.
-        function_type_parameters.extend(semantic_named_type_parameters(
-            m.type_params.iter().map(|(name, _)| name.as_str()),
-            m.semantic_type_params.iter().map(String::as_str),
-        ));
+        function_type_parameters.extend_named_with_nullability(
+            m.type_params
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .zip(m.semantic_type_params.iter().map(String::as_str))
+                .enumerate()
+                .map(|(index, (name, semantic))| {
+                    (
+                        name,
+                        semantic,
+                        bounds_admit_null(
+                            m.type_param_bounds.get(index).map_or(&[], Vec::as_slice),
+                        ),
+                    )
+                }),
+        );
         // kotlinc interns the return type before the type parameters, as at the top level.
         let ret = crate::metadata::type_encoder::encode_declared_type(
             st,
@@ -1068,8 +1106,17 @@ pub(crate) fn class_message<'a>(
         ) {
             func.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
         }
-        requirements
-            .write_definitely_non_null(&mut func, needs_definitely_non_null_type(&m.spellings));
+        requirements.write_definitely_non_null(
+            &mut func,
+            needs_definitely_non_null_type(&m.spellings)
+                || ty_contains_definitely_non_null(m.ret, &function_type_parameters)
+                || m.receiver.is_some_and(|receiver| {
+                    ty_contains_definitely_non_null(receiver, &function_type_parameters)
+                })
+                || m.params.iter().any(|param| {
+                    ty_contains_definitely_non_null(param.1, &function_type_parameters)
+                }),
+        );
         if let Some(contract) = &contract {
             func.field_message(32, contract); // Function.contract = 32
         }
