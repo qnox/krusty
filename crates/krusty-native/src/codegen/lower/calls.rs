@@ -332,6 +332,14 @@ impl BodyLowering<'_, '_, '_> {
             {
                 self.dependency_support_entry_call(entry, params, *ret, args)
             }
+            Callee::GeneratedStatic {
+                owner,
+                name,
+                params,
+                ret,
+            } if dispatch_receiver.is_none() => {
+                self.generated_static_call(*owner, name, params, *ret, args)
+            }
             // A static method owned by a class is, to this generator, a function with a symbol —
             // the owner is a JVM placement fact, and there is no flat facade here for it to be
             // placed differently from. A local function declared inside a member is the shape that

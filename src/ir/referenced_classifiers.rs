@@ -167,7 +167,8 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
                 callee: call_callee,
                 ..
             } if let Callee::CrossFile { params, ret, .. }
-            | Callee::ModuleWithDefaults { params, ret, .. } = &**call_callee =>
+            | Callee::ModuleWithDefaults { params, ret, .. }
+            | Callee::GeneratedStatic { params, ret, .. } = &**call_callee =>
             {
                 params
                     .iter()

@@ -182,6 +182,17 @@ pub enum Callee {
         /// dispatches on a class that delegates the interface declaring the member.
         delegated_forwarder: Option<Box<IrDelegatedForwarder>>,
     },
+    /// A static that a compiler plugin generated on a class this file does not declare: another
+    /// file of the module or a dependency declares it. It has no source declaration, so the class
+    /// and the name identify it, and `params` and `ret` are its whole signature. The JVM invokes
+    /// it on `owner`; Native and Wasm link it to the entry the declaring file publishes (see
+    /// `crate::backend::instance_links`).
+    GeneratedStatic {
+        owner: TypeName,
+        name: String,
+        params: Vec<Ty>,
+        ret: Ty,
+    },
     /// A resolved classpath static method — `invokestatic owner.name:descriptor`. Used for stdlib
     /// extension/top-level functions resolved from the classpath (`StringsKt.repeat`, `RangesKt.until`),
     /// carrying the exact JVM descriptor so no name is hardcoded in the backend.

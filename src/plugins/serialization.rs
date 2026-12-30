@@ -208,6 +208,15 @@ impl SerializationPlugin {
             elements,
             type_parameter_serializers,
         } = class;
+        let declaration = &ir.classes[class_id as usize];
+        if generated_members::write_self_is_public(declaration) {
+            // A subclass another file declares calls it (`Callee::GeneratedStatic`).
+            let owner = declaration.fq_name_id();
+            let write_self = ir
+                .generated_function(owner, roles::SerializationFunction::WriteSelf)
+                .expect("a plain serializable class declares its write$Self");
+            ir.generated_statics.push((owner, write_self));
+        }
         SerializeBody {
             serialize,
             serialized_class: class_id,

@@ -790,6 +790,15 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                 format!("{}({})", name, emit_args(ir, args, inst))
             }
             // A cross-file top-level function — by name (JS has a flat function namespace).
+            Callee::GeneratedStatic { owner, name, .. } => {
+                let owner = owner.render();
+                format!(
+                    "{}.{}({})",
+                    class_simple(&owner),
+                    name,
+                    emit_args(ir, args, inst)
+                )
+            }
             Callee::CrossFile { name, .. } => {
                 format!("{}({})", name, emit_args(ir, args, inst))
             }

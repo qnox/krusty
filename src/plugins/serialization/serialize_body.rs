@@ -7,7 +7,6 @@ use super::{
     declared_serializer_of, encode_element_method, is_nullable, property_is_contextual,
 };
 use crate::ir::{Callee, ClassId, ExprId, IrConst, IrExpr, IrFile};
-use crate::libraries::InlineKind;
 use crate::plugins::PluginContext;
 use crate::types::Ty;
 
@@ -47,13 +46,8 @@ fn overridable_getter_reference(ctx: &PluginContext, property: &str, ty: &Ty) ->
 
 /// The parameters of a serializable class's `write$Self`: the instance, the composite encoder and
 /// descriptor it writes through, and a serializer for each type parameter.
-fn declare_write_self(
-    ir: &mut IrFile,
-    call: ExprId,
-    class: crate::types::TypeName,
-    type_serializers: usize,
-) {
-    let parameters = [
+fn write_self_parameters(class: crate::types::TypeName, type_serializers: usize) -> Vec<Ty> {
+    [
         Ty::obj_name(class),
         class_ty("kotlinx/serialization/encoding/CompositeEncoder"),
         class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
@@ -63,8 +57,16 @@ fn declare_write_self(
         class_ty("kotlinx/serialization/KSerializer"),
         type_serializers,
     ))
-    .collect::<Vec<_>>();
-    declare_runtime_call(ir, call, &parameters);
+    .collect()
+}
+
+fn declare_write_self(
+    ir: &mut IrFile,
+    call: ExprId,
+    class: crate::types::TypeName,
+    type_serializers: usize,
+) {
+    declare_runtime_call(ir, call, &write_self_parameters(class, type_serializers));
 }
 
 fn encode_serializable_element(
@@ -283,19 +285,12 @@ impl SerializeBody<'_> {
                     owner: inherited.owner,
                     function,
                 },
-                None => {
-                    let owner = inherited.owner.render();
-                    let type_serializers = "Lkotlinx/serialization/KSerializer;"
-                        .repeat(inherited.type_arguments.len());
-                    Callee::Static {
-                        owner: inherited.owner,
-                        name: "write$Self".to_string(),
-                        descriptor: format!(
-                            "(L{owner};Lkotlinx/serialization/encoding/CompositeEncoder;Lkotlinx/serialization/descriptors/SerialDescriptor;{type_serializers})V"
-                        ),
-                        inline: InlineKind::None,
-                    }
-                }
+                None => Callee::GeneratedStatic {
+                    owner: inherited.owner,
+                    name: "write$Self".to_string(),
+                    params: write_self_parameters(inherited.owner, inherited.type_arguments.len()),
+                    ret: Ty::Unit,
+                },
             };
             let write_self = ir.add_expr(IrExpr::Call {
                 callee: Box::new(callee),

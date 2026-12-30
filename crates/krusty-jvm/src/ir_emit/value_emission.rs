@@ -1139,6 +1139,32 @@ impl super::Emitter<'_> {
                     code.invokestatic(m, aw, physical_call_result_words(ret));
                     self.guard_private_lateinit_read(e, &desc, code);
                 }
+                Callee::GeneratedStatic {
+                    owner,
+                    name,
+                    params,
+                    ret,
+                } => {
+                    let param_tys = jvm_tys(params);
+                    let ret = jvm_declared_ty(ret);
+                    let owner_is_interface = self.classifier_is_interface(*owner);
+                    let (owner, name, args) = (owner.render(), name.clone(), args.clone());
+                    if let Err(mismatch) =
+                        self.emit_call_descriptor_operands(e, 0, &args, &param_tys, code)
+                    {
+                        self.bail_descriptor_arity(&mismatch, ret, code);
+                        return;
+                    }
+                    let aw: i32 = param_tys.iter().map(|t| slot_words(*t) as i32).sum();
+                    let desc = method_descriptor(&param_tys, ret);
+                    let method = if owner_is_interface {
+                        self.cw.interface_methodref(&owner, &name, &desc)
+                    } else {
+                        self.cw.methodref(&owner, &name, &desc)
+                    };
+                    self.mark_call_start(e, code);
+                    code.invokestatic(method, aw, physical_call_result_words(ret));
+                }
                 Callee::Module { .. }
                 | Callee::ModuleDefaultEntry { .. }
                 | Callee::ModuleConstructorDefaultEntry { .. }

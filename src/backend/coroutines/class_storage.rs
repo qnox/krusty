@@ -393,7 +393,9 @@ impl MachineStorage for ContinuationFields {
                         *continuation = Some(continuation_ty);
                         *ret = any;
                     }
-                    Callee::Module { params, ret, .. } | Callee::CrossFile { params, ret, .. } => {
+                    Callee::Module { params, ret, .. }
+                    | Callee::CrossFile { params, ret, .. }
+                    | Callee::GeneratedStatic { params, ret, .. } => {
                         params.push(continuation_ty);
                         *ret = any;
                     }

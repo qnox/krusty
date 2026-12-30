@@ -741,6 +741,12 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             params,
             ret,
             ..
+        }
+        | Callee::GeneratedStatic {
+            owner: facade,
+            params,
+            ret,
+            ..
         } => {
             name(facade, names);
             tys(params, names);

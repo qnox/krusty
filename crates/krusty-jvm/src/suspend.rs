@@ -3424,7 +3424,7 @@ fn typed_suspension_operands(
                     dispatch_receiver.is_none().then_some(())?;
                     ir.functions[*function as usize].params.clone()
                 }
-                Callee::CrossFile { params, .. } => {
+                Callee::CrossFile { params, .. } | Callee::GeneratedStatic { params, .. } => {
                     dispatch_receiver.is_none().then_some(())?;
                     params.clone()
                 }

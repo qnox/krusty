@@ -1908,6 +1908,32 @@ impl<'a> Body<'a> {
                     })?;
                 self.direct_call(function, params, &args)?;
             }
+            // A static a plugin generated on a class another file declares, linked to the entry
+            // that file publishes.
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::GeneratedStatic {
+                owner,
+                name,
+                params,
+                ..
+            } = &**call_callee =>
+            {
+                let function = self
+                    .calls
+                    .instance(
+                        &krusty::backend::instance_links::InstanceEntry::GeneratedStatic {
+                            owner: *owner,
+                            name: name.clone(),
+                        },
+                    )
+                    .ok_or_else(|| {
+                        "a generated static call whose entry was not linked".to_string()
+                    })?;
+                self.direct_call(function, params, &args)?;
+            }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {
                 callee: ref call_callee,
@@ -2939,6 +2965,7 @@ fn callee_kind(callee: &Callee) -> String {
         Callee::CrossFile { .. } | Callee::Module { .. } => {
             "a function of another file".to_string()
         }
+        Callee::GeneratedStatic { .. } => "a generated static of a dependency class".to_string(),
         Callee::ModuleWithDefaults {
             target,
             default_provider,

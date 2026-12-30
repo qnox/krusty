@@ -13,6 +13,9 @@ open class Numbered(val id: Int) {
 @Serializable
 abstract class Tagged(val tag: String) : Numbered(2)
 
+@Serializable
+open class Held<T>(val held: T)
+
 // FILE: Main.kt
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -30,6 +33,9 @@ class Leaf(val name: String) : Numbered(7)
 
 @Serializable
 class Named(val size: Long) : Tagged("t")
+
+@Serializable
+class Holder(val count: Int) : Held<String>("h")
 
 // Records each value `serialize` writes.
 @OptIn(ExperimentalSerializationApi::class)
@@ -65,9 +71,12 @@ private fun <T> read(serializer: DeserializationStrategy<T>, vararg values: Any)
 fun box(): String {
     val leaf = read(Leaf.serializer(), 5, "n")
     val named = read(Named.serializer(), 3, "u", 9L)
+    val holder = read(Holder.serializer(), "g", 4)
     val written = written(Leaf.serializer(), Leaf("a")) +
         written(Leaf.serializer(), leaf) +
         written(Named.serializer(), Named(1L)) +
-        written(Named.serializer(), named)
-    return if (written == "7;a;5;n;2;t;1;3;u;9;") "OK" else written
+        written(Named.serializer(), named) +
+        written(Holder.serializer(), Holder(8)) +
+        written(Holder.serializer(), holder)
+    return if (written == "7;a;5;n;2;t;1;3;u;9;h;8;g;4;") "OK" else written
 }
