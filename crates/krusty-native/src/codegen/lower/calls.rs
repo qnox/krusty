@@ -7,6 +7,7 @@
 mod c_calls;
 mod default_entries;
 mod dependency_exports;
+mod foreign_struct;
 
 use super::*;
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -796,13 +797,31 @@ impl BodyLowering<'_, '_, '_> {
                                     signature,
                                 )
                             {
-                                if let Some(realized) = self.implemented_member(
-                                    internal, *target, signature, receiver, args, *ret,
-                                ) {
+                                self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
+                                let realized = self.implemented_member(
+                                    internal,
+                                    *target,
+                                    signature,
+                                    super::lists::MemberOperands {
+                                        receiver,
+                                        args,
+                                        ret: *ret,
+                                    },
+                                    realization
+                                        .owner_is_interface
+                                        .then(|| realization.member_slot_identity())
+                                        .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
+                                        .map(|identity| (identity, params.as_slice())),
+                                );
+                                self.frame.iterator_site = false;
+                                if let Some(realized) = realized {
                                     return realized;
                                 }
                                 if let Some(realized) =
-                                    self.iteration_member(signature, receiver, args, *ret)
+                                    self.iteration_member(site, signature, receiver, args, *ret)
                                 {
                                     return realized;
                                 }
@@ -899,7 +918,7 @@ impl BodyLowering<'_, '_, '_> {
                             return realized;
                         }
                         if let Some(realized) =
-                            self.iteration_member(signature, receiver, args, *ret)
+                            self.iteration_member(site, signature, receiver, args, *ret)
                         {
                             return realized;
                         }
@@ -1103,6 +1122,12 @@ impl BodyLowering<'_, '_, '_> {
                         if let Some((symbol, carried, answer)) =
                             super::super::super::intrinsics::scalar_member(owner, &name, params)
                         {
+                            if let Some(read) = self.number_conversion(symbol, answer, receiver) {
+                                let Some(read) = read? else {
+                                    return Ok(None);
+                                };
+                                return self.convert(read, Some(answer), *ret);
+                            }
                             let mut arguments = vec![self.reference(receiver)?];
                             for (argument, ty) in args.iter().zip(&carried[1..]) {
                                 let Some(value) = self.coerce(*argument, *ty)? else {
