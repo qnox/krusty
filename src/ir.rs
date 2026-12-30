@@ -52,6 +52,8 @@ mod constants;
 mod constructors;
 mod default_arguments;
 mod endless_loops;
+mod enum_static_member;
+pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
 mod shared_cell_aliases;
 pub mod version_overloads;
@@ -90,6 +92,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+mod held_types;
 mod inline_copies;
 pub mod number_runtime;
 mod range_runtime;

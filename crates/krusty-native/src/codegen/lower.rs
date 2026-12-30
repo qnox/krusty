@@ -17,6 +17,7 @@ mod arithmetic;
 mod arrays;
 use arrays::IndexCheck;
 mod boxed;
+mod builtin_overrides;
 mod c_abi;
 mod c_globals;
 mod calls;
@@ -72,6 +73,7 @@ mod references;
 mod reified_templates;
 mod representation;
 mod scalar_handover;
+pub(super) use scalar_handover::type_inline_locals;
 mod scope;
 mod static_c_function;
 mod statics;
@@ -142,7 +144,7 @@ fn trusted() -> MemFlagsData {
 /// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
 /// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
-fn isa_for(
+pub(crate) fn isa_for(
     target: NativeTarget,
     verify: bool,
 ) -> Result<cranelift_codegen::isa::OwnedTargetIsa, Unsupported> {
@@ -156,6 +158,8 @@ fn isa_for(
         ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "true"),
+        // A throwable's stack is found by following frame pointers: there is no unwinder.
+        ("preserve_frame_pointers", "true"),
     ] {
         flags
             .set(name, value)
