@@ -1554,7 +1554,7 @@ fn enum_entry_override_plans(
         let implementation_owner = parent_header.classifier.nested_child(entry_name);
         // The entry subclass directly extends the enum. Shift the enum's already-applied hierarchy
         // down one rung so matching sees both enum-declared abstract members and its interfaces.
-        let hierarchy = index
+        let shifted = index
             .classifier_hierarchy(parent)
             .unwrap_or_default()
             .iter()
@@ -1564,6 +1564,9 @@ fn enum_entry_override_plans(
                 depth: supertype.depth.saturating_add(1),
             })
             .collect::<Vec<_>>();
+        // A function-type supertype of the enum stays a callable shape; its `invoke` is declared by
+        // the function classifier, which joins the walk exactly as for any other class.
+        let hierarchy = with_function_supertypes(source, &shifted);
         let mut properties = Vec::new();
         let mut property_seen = HashSet::default();
         let mut functions = Vec::new();

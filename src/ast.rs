@@ -1313,6 +1313,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 
@@ -1942,6 +1944,9 @@ pub struct File {
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
     pub base_class_callee_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The parenthesized arguments of each supertype written as a constructor call, by the
+    /// supertype's span start.
+    pub supertype_call_spans: crate::fx_hash::HashMap<u32, Span>,
     /// Declared return type of an anonymous function (`fun (…): T = …`), keyed by the desugared
     /// lambda's `ExprId.0`. A block body that ends in `return` has body type `Nothing`, so the checker
     /// must take the function's type from this annotation, not from the (diverging) body value.
