@@ -522,7 +522,9 @@ impl Emitter<'_> {
             }
             return;
         }
-        self.emit_suspend_marker(SuspendMarker::BeforeSuspend, code);
+        for _ in 0..self.suspend_marker_layers(e) {
+            self.emit_suspend_marker(SuspendMarker::BeforeSuspend, code);
+        }
         if result == Ty::Unit || self.ir.logical_type(e) == Some(Ty::Unit) {
             self.emit_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
         }
@@ -537,6 +539,22 @@ impl Emitter<'_> {
             IrExpr::Call { callee, .. }
                 if matches!(&**callee, Callee::Static { inline, .. } if inline.can_inline())
         )
+    }
+
+    /// How many pairs of suspend markers kotlinc writes around suspension point `e`. An invoke of
+    /// a function value an inlined lambda captured is marked by its own code generation and again
+    /// by `surroundInvokesWithSuspendMarkersIfNeeded`. The outer closing marker is a call between
+    /// the resumed value and the next line mark, so the coroutine transformer writes the invoke's
+    /// line at the resume join.
+    fn suspend_marker_layers(&self, e: ExprId) -> u8 {
+        let captured = matches!(
+            self.ir.expr(e),
+            IrExpr::InvokeFunction {
+                captured_callee: true,
+                ..
+            }
+        );
+        1 + u8::from(captured)
     }
 
     /// Open suspension point `e`, before its arguments. A block has no invoke to mark: it is the
@@ -597,7 +615,9 @@ impl Emitter<'_> {
         }
         if self.is_marked(e) {
             if !self.transformed_suspensions.spliced.contains(&e) {
-                self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
+                for _ in 0..self.suspend_marker_layers(e) {
+                    self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
+                }
                 if let Some(&(value_class, carrier)) =
                     self.transformed_suspensions.resumed_boxes.get(&e)
                 {

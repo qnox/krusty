@@ -404,6 +404,7 @@ fn toplevel_default_stub_safe_accepts_an_invoked_lambda_and_rejects_a_spilled_ca
         params: vec![],
         ret: Ty::Int,
         owner: None,
+        captured_callee: false,
     });
     f.facts_mut(fid).params = Some(FnParamInfo::source_defaults(Vec::new(), vec![Some(invoke)]));
     assert!(toplevel_default_stub_safe(&f, fid));
@@ -425,6 +426,7 @@ fn toplevel_default_stub_safe_accepts_an_invoked_lambda_and_rejects_a_spilled_ca
         params: vec![],
         ret: Ty::Int,
         owner: None,
+        captured_callee: false,
     });
     g.facts_mut(gid).params = Some(FnParamInfo::source_defaults(
         Vec::new(),

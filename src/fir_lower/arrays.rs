@@ -203,6 +203,7 @@ impl BodyLowering<'_> {
             params: vec![Ty::Int],
             ret: element_type.get(),
             owner: None,
+            captured_callee: false,
         });
         if let Some(implementation) = inlined_implementation {
             self.splice_inline_lambda(value, LambdaParameterBinding::Remapped)

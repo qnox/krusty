@@ -1986,6 +1986,7 @@ mod tests {
                 params: vec![Ty::Int, Ty::String],
                 ret: Ty::String,
                 owner: Some(suspend_fn2),
+                captured_callee: false,
             });
             ir.suspend_calls.insert(invoke, Ty::String);
             ir.set_logical_type(invoke, Ty::String);

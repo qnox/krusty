@@ -1951,6 +1951,7 @@ impl super::Emitter<'_> {
                 params,
                 ret,
                 owner,
+                captured_callee: _,
             } => {
                 self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);

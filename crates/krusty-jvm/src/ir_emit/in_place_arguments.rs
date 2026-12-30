@@ -802,6 +802,7 @@ mod tests {
             params: vec![Ty::Int],
             ret: Ty::String,
             owner: None,
+            captured_callee: false,
         });
         assert!(arguments_movable(&ir, &[invoke], &Plain));
         assert!(!arguments_movable(&ir, &[invoke], &NonPlainInvoke));
@@ -842,6 +843,7 @@ mod tests {
             params: vec![Ty::Boolean],
             ret: Ty::Unit,
             owner: None,
+            captured_callee: false,
         });
         assert!(!arguments_movable(&unmovable, &[invoke_with_and], &Plain));
     }

@@ -1964,6 +1964,7 @@ impl BodyLowering<'_> {
             params: signature.params.to_vec(),
             ret: signature.ret,
             owner: None,
+            captured_callee: false,
         });
         if let Some(line) = result_line {
             self.ir.mark_invocation_result_adaptation(invocation, line);
