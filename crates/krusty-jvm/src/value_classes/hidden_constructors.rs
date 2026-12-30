@@ -9,28 +9,42 @@
 
 use krusty::fx_hash::{HashMap, HashSet};
 
-use krusty::ir::{ExprId, IrClass, IrFile};
+use krusty::ir::{ClassId, ExprId, IrFile};
 use krusty::types::{Ty, TypeName};
 
 /// Per primary-constructor slot of `class`, whether a value class there selects the hidden
-/// constructor.
-pub(super) fn selecting_slots(class: &IrClass) -> impl Iterator<Item = bool> + '_ {
-    let captures_count = !class.is_anonymous_object && class.lambda.is_none();
-    class
+/// constructor. A captured `var` never does: the constructor takes its holder, not its value.
+pub(super) fn selecting_slots(ir: &IrFile, class: ClassId) -> impl Iterator<Item = bool> + '_ {
+    let declaration = &ir.classes[class as usize];
+    let captures_count = !declaration.is_anonymous_object && declaration.lambda.is_none();
+    declaration
         .ctor_args
         .iter()
-        .map(move |argument| argument.declared_ty.is_some() || captures_count)
+        .enumerate()
+        .map(move |(parameter, argument)| {
+            (argument.declared_ty.is_some() || captures_count)
+                && ir
+                    .constructor_shared_cell_element(class, parameter)
+                    .is_none()
+        })
 }
 
-/// Whether a value-class parameter in a selecting primary-constructor slot hides `class`'s
+/// The classes a value-class parameter in a selecting primary-constructor slot gives a hidden
 /// constructor.
-pub(super) fn primary_has_value_class(
-    class: &IrClass,
+pub(super) fn classes_hiding_the_primary(
+    ir: &IrFile,
     is_value_class: impl Fn(&Ty) -> bool,
-) -> bool {
-    selecting_slots(class)
-        .zip(&class.ctor_args)
-        .any(|(selects, argument)| selects && is_value_class(&argument.ty))
+) -> HashSet<TypeName> {
+    ir.classes
+        .iter()
+        .enumerate()
+        .filter(|(class, declaration)| {
+            selecting_slots(ir, *class as ClassId)
+                .zip(&declaration.ctor_args)
+                .any(|(selects, argument)| selects && is_value_class(&argument.ty))
+        })
+        .map(|(_, declaration)| declaration.fq_name)
+        .collect()
 }
 
 /// The primary-constructor facts needed after expression erasure begins.
@@ -44,7 +58,11 @@ impl PrimaryConstructorSelection {
         let selecting_slots = ir
             .classes
             .iter()
-            .map(|class| (class.fq_name, selecting_slots(class).collect()))
+            .enumerate()
+            .map(|(class, declaration)| {
+                let slots = selecting_slots(ir, class as ClassId).collect();
+                (declaration.fq_name, slots)
+            })
             .collect();
         let constructions = ir
             .exprs

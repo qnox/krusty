@@ -1151,14 +1151,10 @@ pub(crate) fn lower_value_classes(
     //    that erased to a non-reference (a value-class ctor arg `a: Na` → `int` can't be null-checked).
     // A NON-value class whose primary ctor has a value-class-typed param gets kotlinc's private-primary +
     // synthetic marker accessor ABI — recorded BEFORE erasure loses the value-class identity of the param.
-    // Which slots count is `hidden_constructors::selecting_slots`.
     let mut value_param_ctors: Vec<(TypeName, Vec<Ty>)> = Vec::new();
+    let hiding = hidden_constructors::classes_hiding_the_primary(ir, hides_constructor);
     for c in ir.classes.iter_mut() {
-        if !c.is_value
-            && !c.is_object
-            && !c.is_interface
-            && hidden_constructors::primary_has_value_class(c, hides_constructor)
-        {
+        if !c.is_value && !c.is_object && !c.is_interface && hiding.contains(&c.fq_name) {
             // Capture the DECLARED ctor param types before the erase below rewrites them — the
             // class metadata constructor record must name the value classes.
             value_param_ctors.push((c.fq_name, c.ctor_args.iter().map(|a| a.ty).collect()));
@@ -1330,7 +1326,7 @@ pub(crate) fn lower_value_classes(
         hidden_constructors::PrimaryConstructorSelection::record(ir);
     let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
     let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
-    inline_body_slots::erase_deferred_declarations(ir, &under);
+    inline_body_slots::erase_side_table_slots(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {

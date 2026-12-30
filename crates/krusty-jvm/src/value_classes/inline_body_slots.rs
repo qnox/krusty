@@ -7,6 +7,7 @@
 //! the implementation does not, such as the result of the frame a local `return` leaves; a store
 //! into one is a representation boundary like any other.
 
+use crate::shared_captures::holder_class;
 use krusty::fx_hash::{HashMap, HashSet};
 
 use krusty::ir::{ExprId, IrExpr, IrFile};
@@ -134,11 +135,20 @@ pub(super) fn erased_type_parameter_boxes(
         .collect()
 }
 
-/// A local declared without an initializer keeps its declaration's type for the slot, beside the
-/// type of the variable node. A value class there erases as it does on the node, or the slot would
-/// hold the box of a value that is stored as its carrier.
-pub(super) fn erase_deferred_declarations(ir: &mut IrFile, under: &super::Under) {
+/// A local declared without an initializer keeps its declaration's type beside the type of the
+/// variable node, and a value class there erases as it does on the node, or the slot would hold the
+/// box of a value that is stored as its carrier. A class capturing a `var` keeps the holder's
+/// element type beside its field: it erases where that changes the holder, or the class would
+/// expect another one than its caller makes. An `ObjectRef` keeps the declared element, which its
+/// generic signature names.
+pub(super) fn erase_side_table_slots(ir: &mut IrFile, under: &super::Under) {
     for declared in ir.deferred_local_types.values_mut() {
         *declared = super::erase(declared, under);
+    }
+    for element in ir.shared_class_capture_fields.values_mut() {
+        let carrier = super::erase(element, under);
+        if holder_class(&carrier).0 != holder_class(element).0 {
+            *element = carrier;
+        }
     }
 }
