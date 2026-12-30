@@ -3965,7 +3965,6 @@ compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElv
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/uselessElvisRightIsNull.kt
 compiler/testData/diagnostics/tests/platformTypes/override.kt
 compiler/testData/diagnostics/tests/platformTypes/rawOverrides.kt
-compiler/testData/diagnostics/tests/platformTypes/rawSamOverrides.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/errorType.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/genericInnerClass.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/interClassesRecursion.kt
@@ -3975,14 +3974,12 @@ compiler/testData/diagnostics/tests/platformTypes/rawTypes/nonProjectedInnerEras
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/nonRawArraysInRawType.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawEnhancment.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawSupertype.kt
-compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawSupertypeOverride.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawTypeInUpperBound.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/rawTypeSyntheticExtensions.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/samRaw.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/saveRawCapabilitiesAfterSubtitution.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/simple.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/smartCastToClassWithRawSupertype.kt
-compiler/testData/diagnostics/tests/platformTypes/rawTypes/typeEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/starProjectionToFlexibleVariable.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/buildFlexibleEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/overriddenExtensions.kt
