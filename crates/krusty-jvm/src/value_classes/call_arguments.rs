@@ -26,6 +26,24 @@ pub(super) fn record_boundaries(
                 ),
             "a call reached value-class lowering without its declared parameters: {callee:?}"
         );
+        if matches!(
+            callee,
+            Callee::Intrinsic {
+                operation: krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty },
+                ..
+            } if ty.non_null().is_ty_param()
+        ) {
+            for &argument in arguments {
+                record_value_boundary(
+                    operations,
+                    context.exprs,
+                    context,
+                    argument,
+                    Ty::nullable(Ty::obj_name(krusty::types::wk::any())),
+                    under,
+                );
+            }
+        }
         return;
     };
     for (&argument, &parameter) in arguments.iter().zip(parameters) {

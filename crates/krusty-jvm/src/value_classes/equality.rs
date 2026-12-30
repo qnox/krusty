@@ -42,7 +42,11 @@ struct Operand {
 /// The specialization kotlinc applies to `left == right`, if any.
 pub(super) fn specialize(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> Option<Equality> {
     let is_null = |id: ExprId| matches!(ctx.exprs[id as usize], IrExpr::Const(IrConst::Null));
-    if is_null(left) || is_null(right) {
+    if is_null(left)
+        || is_null(right)
+        || ctx.is_ty_param_operand(left)
+        || ctx.is_ty_param_operand(right)
+    {
         return None;
     }
     let carrier = |x: TypeName, nullable: bool| {

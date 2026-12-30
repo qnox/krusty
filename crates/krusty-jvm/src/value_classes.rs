@@ -94,7 +94,7 @@ pub(crate) use representation::{
     is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
     type_operation_internal_name, unboxed_value_class_parameter,
 };
-use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
+use representation::{boxed_vc, erase, is_ref, nullable_is_boxed, repr_of_ty, target};
 use sole_property_concat::property_has_erased_generic_slot;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use tail_boxing::{
@@ -3677,22 +3677,6 @@ fn array_element_type(
     }
 }
 
-fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
-    // A type parameter bounded by a value class is that class's own occurrence.
-    let t = member_names::value_class_bound_occurrence(*t, under);
-    if let Some(fq_name) = t.non_null().obj_internal() {
-        let nullable = t.is_nullable();
-        if under.contains_key(&fq_name) {
-            return if nullable && nullable_is_boxed(fq_name, under) {
-                Repr::Boxed(fq_name)
-            } else {
-                Repr::Unboxed(fq_name)
-            };
-        }
-    }
-    Repr::NotVc
-}
-
 /// The actual value passed to the already-selected `equals(Any?)` declaration. Common IR keeps the
 /// checked widening to `Any?`; JVM value-class realization needs the value underneath when two
 /// unboxed instances can compare their carriers directly.
@@ -3712,25 +3696,6 @@ fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
         }
         _ => argument,
     }
-}
-
-fn target(t: &Ty, under: &Under) -> Target {
-    // A type parameter bounded by a value class is that class's own occurrence.
-    let t = member_names::value_class_bound_occurrence(*t, under);
-    if let Some(fq_name) = t.non_null().obj_internal() {
-        let nullable = t.is_nullable();
-        if under.contains_key(&fq_name) {
-            return if nullable && nullable_is_boxed(fq_name, under) {
-                Target::Boxed
-            } else {
-                Target::UnboxedX(fq_name)
-            };
-        }
-        if fq_name == krusty::types::wk::any() {
-            return Target::Boxed;
-        }
-    }
-    Target::Other
 }
 
 /// The representation of the value the expr at `id` produces (after the construction/property rewrite).

@@ -271,6 +271,41 @@ pub(super) fn boxed_vc(t: &Ty, under: &Under) -> Option<TypeName> {
     None
 }
 
+pub(super) fn repr_of_ty(t: &Ty, under: &Under) -> super::Repr {
+    // A type parameter bounded by a value class is that class's own occurrence.
+    let t = super::member_names::value_class_bound_occurrence(*t, under);
+    if let Some(fq_name) = t.non_null().obj_internal() {
+        let nullable = t.is_nullable();
+        if under.contains_key(&fq_name) {
+            return if nullable && nullable_is_boxed(fq_name, under) {
+                super::Repr::Boxed(fq_name)
+            } else {
+                super::Repr::Unboxed(fq_name)
+            };
+        }
+    }
+    super::Repr::NotVc
+}
+
+pub(super) fn target(t: &Ty, under: &Under) -> super::Target {
+    // A type parameter bounded by a value class is that class's own occurrence.
+    let t = super::member_names::value_class_bound_occurrence(*t, under);
+    if let Some(fq_name) = t.non_null().obj_internal() {
+        let nullable = t.is_nullable();
+        if under.contains_key(&fq_name) {
+            return if nullable && nullable_is_boxed(fq_name, under) {
+                super::Target::Boxed
+            } else {
+                super::Target::UnboxedX(fq_name)
+            };
+        }
+        if fq_name == krusty::types::wk::any() {
+            return super::Target::Boxed;
+        }
+    }
+    super::Target::Other
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,6 +21,32 @@ impl super::ReprCtx<'_> {
             .types
             .declared_non_null(id, &self.exprs[id as usize], self.under)
     }
+
+    /// Whether the operand's checked declaration is a type parameter rather than a concrete value
+    /// class, so JVM lowering keeps boxed generic behavior (`box-impl`, `areEqual`, `Object` concat).
+    pub(super) fn is_ty_param_operand(&self, id: ExprId) -> bool {
+        let is_ty_param = |ty: &Ty| ty.non_null().is_ty_param();
+        match &self.exprs[id as usize] {
+            IrExpr::GetField { class, index, .. } => self
+                .fields
+                .get(*class as usize)
+                .and_then(|fields| fields.get(*index as usize))
+                .is_some_and(is_ty_param),
+            IrExpr::PropertyRead { ty, .. } => is_ty_param(ty),
+            IrExpr::GetValue(slot) => self.slots.get(slot).is_some_and(is_ty_param),
+            IrExpr::MethodCall { class, index, .. }
+                if self.field_getters.contains_key(&(*class, *index)) =>
+            {
+                is_ty_param(&self.field_getters[&(*class, *index)])
+            }
+            IrExpr::Call { callee, .. } if callee.source_function().is_some() => self
+                .rets
+                .get(callee.source_function().expect("guarded source function") as usize)
+                .is_some_and(is_ty_param),
+            IrExpr::Block { value: Some(v), .. } => self.is_ty_param_operand(*v),
+            _ => self.types.get(&id).as_ref().is_some_and(is_ty_param),
+        }
+    }
 }
 
 /// Whether the value the expr at `id` produces is statically NON-NULL — so boxing it (`box-impl`) can't
