@@ -347,6 +347,16 @@ impl ResolvedModuleIndex {
         sealed_subclasses: impl IntoIterator<Item = TypeName>,
     ) -> Result<(), UnpublishableType> {
         let interfaces_before_superclass = superclass.map_or(0, |parent| parent.interfaces_before);
+        // A function type written with a constructor call is no superclass: it is implemented like
+        // any other function supertype, and the body check reports the call.
+        let mut interfaces = interfaces.into_iter().collect::<Vec<_>>();
+        let superclass = match superclass {
+            Some(parent) if parent.ty.non_null().is_fun() => {
+                interfaces.insert(parent.interfaces_before as usize, parent.ty);
+                None
+            }
+            superclass => superclass,
+        };
         // A type parameter is no supertype; the body check reports it.
         let superclass = superclass
             .filter(|parent| !parent.ty.non_null().is_ty_param())
