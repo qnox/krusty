@@ -518,6 +518,29 @@ pub(super) fn classifier_name(module: &str, signature: &KlibIrSignature) -> Opti
     )
 }
 
+/// The class `module` serializes without publishing it whose [`classifier_name`] is `name`. A
+/// file-local name spells its file and slot, which identify the class directly.
+pub(super) fn local_class_named<'a>(
+    bodies: &'a KlibDeclarationBodies,
+    module: &str,
+    name: TypeName,
+) -> Option<(&'a KlibIrArena, &'a KlibIrClass)> {
+    match file_local_signature(module, name) {
+        Some(signature) => bodies.module_local_class(module, &signature),
+        None => bodies.module_public_local_class_named(module, name),
+    }
+}
+
+/// The file-local signature [`classifier_name`] spells as `name` in `module`.
+fn file_local_signature(module: &str, name: TypeName) -> Option<KlibIrSignature> {
+    let file = name.exact_nested_owner()?;
+    let signature = KlibIrSignature::FileLocal {
+        file: file.nested_segment_ref().parse().ok()?,
+        slot: name.nested_segment_ref().parse().ok()?,
+    };
+    (classifier_name(module, &signature) == Some(name)).then_some(signature)
+}
+
 /// The classifier `module` itself declares at `signature`, when that declaration is a class.
 pub(super) fn classifier(
     bodies: &KlibDeclarationBodies,
@@ -559,9 +582,7 @@ pub(super) fn classifier_is_interface(
     module: &str,
     name: TypeName,
 ) -> Option<bool> {
-    match bodies.module_local_class_where(module, |signature| {
-        classifier_name(module, signature) == Some(name)
-    }) {
+    match local_class_named(bodies, module, name) {
         Some((_, class)) => Some(class_kind(class.base.flags) == TypeKind::Interface),
         None => declarations
             .classifier(name)
@@ -683,10 +704,7 @@ impl DeclaredClassModel<'_> {
     }
 
     fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
-        self.bodies
-            .module_local_class_where(self.module, |signature| {
-                classifier_name(self.module, signature) == Some(name)
-            })
+        local_class_named(self.bodies, self.module, name)
     }
 
     fn local_formals(&self, arena: &KlibIrArena, class: &KlibIrClass) -> Option<ClassFormals> {

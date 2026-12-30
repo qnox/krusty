@@ -1079,6 +1079,7 @@ impl KlibDeclarationBodies {
 
     /// The file-local declaration owner of a type named in `module`'s bodies whose serialized
     /// signature `wanted` accepts.
+    #[cfg(test)]
     pub(crate) fn module_local_class_where(
         &self,
         module: &str,
@@ -1086,6 +1087,16 @@ impl KlibDeclarationBodies {
     ) -> Option<(&KlibIrArena, &KlibIrClass)> {
         let library = *self.modules.get(module)?;
         self.libraries[library].local_class_where(wanted)
+    }
+
+    /// The publicly signed class `module` keeps to itself whose classifier is `name`.
+    pub(crate) fn module_public_local_class_named(
+        &self,
+        module: &str,
+        name: TypeName,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        let library = *self.modules.get(module)?;
+        self.libraries[library].public_local_class_named(name)
     }
 
     /// The top-level class private to its file that `module` itself serializes under the

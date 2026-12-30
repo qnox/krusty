@@ -11,6 +11,7 @@
 //! structure the index is built from. It is indexed when the tree holding it is decoded, which is
 //! before any body of that tree can name it.
 
+use crate::types::TypeName;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -116,6 +117,9 @@ pub struct KlibIrModuleTrees {
     index: StructureIndex,
     body_declarations: Mutex<BodyDeclarations>,
     file_private_functions: Mutex<FilePrivateFunctions>,
+    /// The publicly signed classes of `index.local_classes` by classifier name, so that a type
+    /// name is looked up once rather than compared against every class the library serializes.
+    public_local_class_names: OnceLock<HashMap<TypeName, KlibIrSignature>>,
     /// See [`Self::local_class_supertypes`].
     local_class_supertypes: OnceLock<Result<Vec<KlibPublicIdSignature>, KlibIrDecodeError>>,
 }
@@ -768,8 +772,30 @@ impl KlibIrModuleTrees {
             .collect()
     }
 
+    /// The publicly signed class this library keeps to itself whose classifier is `name`; the
+    /// first, when several are. A class with a file-local signature has no public name.
+    pub(crate) fn public_local_class_named(
+        &self,
+        name: TypeName,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        let names = self.public_local_class_names.get_or_init(|| {
+            let mut names = HashMap::default();
+            for signature in self.index.local_classes.keys() {
+                let KlibIrSignature::Public(public) = signature else {
+                    continue;
+                };
+                if let Ok(name) = super::semantic_types::classifier_name(public) {
+                    names.entry(name).or_insert_with(|| signature.clone());
+                }
+            }
+            names
+        });
+        self.local_class(names.get(&name)?)
+    }
+
     /// The file-local class this library serializes whose signature `wanted` accepts; the first,
     /// when several are.
+    #[cfg(test)]
     pub(crate) fn local_class_where(
         &self,
         wanted: impl Fn(&KlibIrSignature) -> bool,
