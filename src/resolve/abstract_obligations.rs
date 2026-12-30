@@ -188,9 +188,12 @@ fn function_key(function: &FunctionInfo) -> FunctionKey {
     }
 }
 
+/// The slot a forwarder of `function` fills for `declaration`, its types as `applied` states them:
+/// at the type arguments a subclass gives the delegating class.
 fn delegated_function_key(
     function: &crate::fir::ResolvedDelegatedFunction,
     declaration: &crate::fir::ResolvedDelegatedFunctionDeclaration,
+    applied: impl Fn(Ty) -> Ty,
 ) -> FunctionKey {
     let formals = function
         .type_parameters
@@ -198,7 +201,10 @@ fn delegated_function_key(
         .map(|parameter| crate::types::TyParamName::new(&parameter.semantic_name))
         .collect::<Vec<_>>();
     let normalize = |ty| {
-        crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, &formals), &formals)
+        crate::types::ty_canonicalize_params(
+            neutral_formal_occurrences(applied(ty), &formals),
+            &formals,
+        )
     };
     let mut parameters = declaration
         .applied_parameters
@@ -335,14 +341,21 @@ fn normalized_property_result_type(property: &PropertyInfo) -> Ty {
     )
 }
 
-fn delegated_property_key(property: &crate::fir::ResolvedDelegatedProperty) -> PropertyKey {
+/// As [`delegated_function_key`], for a property.
+fn delegated_property_key(
+    property: &crate::fir::ResolvedDelegatedProperty,
+    applied: impl Fn(Ty) -> Ty,
+) -> PropertyKey {
     let formals = property
         .type_parameters
         .iter()
         .map(|parameter| crate::types::TyParamName::new(&parameter.semantic_name))
         .collect::<Vec<_>>();
     let normalize = |ty| {
-        crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, &formals), &formals)
+        crate::types::ty_canonicalize_params(
+            neutral_formal_occurrences(applied(ty), &formals),
+            &formals,
+        )
     };
     let receiver = property
         .getter
@@ -533,18 +546,19 @@ fn unimplemented_abstract_members_in_source(
     // not a signature key, is the identity, because a failed signature is re-projected with
     // error types in every position and would not match the declaration's real parameters.
     let mut delegated_functions = crate::fx_hash::HashMap::<FunctionKey, Vec<Ty>>::default();
-    // The declarations a delegation overrides, by identity: a subclass states the member in its
-    // own type arguments, which the signature above does not follow.
-    let mut delegated_targets =
-        crate::fx_hash::HashSet::<crate::fir::ResolvedFunctionOverrideTarget>::default();
     let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
     let mut error_signature_delegations =
         crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
     if let Some(index) = resolved_index {
-        for (classifier, _, _) in &hierarchy {
+        for (classifier, applied, _) in &hierarchy {
             let Some(declaration) = index.classifier_declaration(*classifier) else {
                 continue;
             };
+            let bindings = source
+                .classifier(*classifier)
+                .map(|class| crate::symbol_resolver::classifier_bindings(&class, *applied))
+                .unwrap_or_default();
+            let applied = |ty| crate::types::ty_subst_keep_unbound(ty, &bindings);
             let Some(header) = index.classifier_header(declaration) else {
                 continue;
             };
@@ -556,14 +570,13 @@ fn unimplemented_abstract_members_in_source(
                         crate::fir::ResolvedDelegatedMember::Function(function) => {
                             for overridden in &function.overridden {
                                 delegated_functions
-                                    .entry(delegated_function_key(function, overridden))
+                                    .entry(delegated_function_key(function, overridden, applied))
                                     .or_default()
-                                    .push(overridden.applied_result.get());
-                                delegated_targets.insert(overridden.target);
+                                    .push(applied(overridden.applied_result.get()));
                             }
                         }
                         crate::fir::ResolvedDelegatedMember::Property(property) => {
-                            delegated_properties.insert(delegated_property_key(property));
+                            delegated_properties.insert(delegated_property_key(property, applied));
                         }
                     }
                 }
@@ -616,12 +629,9 @@ fn unimplemented_abstract_members_in_source(
                 results.iter().any(|&result| {
                     crate::symbol_resolver::resolution_subtype(source, result, declared_result)
                 })
-            }) || resolved_index
-                .and_then(|index| super::override_plans::function_target(index, function))
-                .is_some_and(|target| delegated_targets.contains(&target))
-                || function
-                    .stable_declaration
-                    .is_some_and(|declaration| error_signature_delegations.contains(&declaration))
+            }) || function
+                .stable_declaration
+                .is_some_and(|declaration| error_signature_delegations.contains(&declaration))
                 || unresolved_functions.iter().any(|(existing, existing_key)| {
                     existing_key == &key
                         || (existing.callable.name == function.callable.name
