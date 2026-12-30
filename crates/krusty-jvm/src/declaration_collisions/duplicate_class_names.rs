@@ -38,7 +38,12 @@ pub(crate) fn report(ir: &IrFile, diags: &mut DiagSink) -> Result<(), ()> {
             continue;
         }
         clashed = true;
-        let sources = group.iter().map(|(_, source)| *source).collect::<Vec<_>>();
+        // However many declarations share the name, kotlinc's message names two of them.
+        let sources = group
+            .iter()
+            .take(2)
+            .map(|(_, source)| *source)
+            .collect::<Vec<_>>();
         diags.error_named(
             span,
             names::DUPLICATE_CLASS_NAMES,
