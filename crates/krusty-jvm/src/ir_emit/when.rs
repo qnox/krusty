@@ -671,7 +671,8 @@ impl Emitter<'_> {
                         self.erased_reference_result(body),
                         Some(
                             super::operand_representation::ErasedResult::SharedCell { .. }
-                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                                | super::operand_representation::ErasedResult::SharedCellAssertion
+                                | super::operand_representation::ErasedResult::Suspension,
                         )
                     )
                 {
