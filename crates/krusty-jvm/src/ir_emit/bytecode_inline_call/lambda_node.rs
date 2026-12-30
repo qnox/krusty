@@ -1091,16 +1091,11 @@ impl Emitter<'_> {
                 .or(expression_end)
                 .filter(|_| !is_callable_reference);
             if result_erased_by_callee {
+                let result = self.cast_lambda_result(declared_result, result, &mut scratch);
                 if let Some(line) = end_mark {
                     self.mark_expression_line(tail, line, &mut scratch);
                 }
-                // A body that ends in an inlined call leaves the callee's erased result to the
-                // cast after that call's frame closes (its `nop`s come first).
-                if scratch.line_forgotten() {
-                    result
-                } else {
-                    self.cast_lambda_result(declared_result, result, &mut scratch)
-                }
+                result
             } else {
                 // Any other body is cast to its declared result inside the lambda, ahead of its
                 // own closing `nop`: kotlinc's `visitReturn` marks the return's line once the
