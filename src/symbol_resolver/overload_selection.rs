@@ -233,7 +233,15 @@ pub(super) fn select_recorded_exact<'a>(
                     && parameter.has_receiver == lambda.has_receiver
                     && parameter.suspend == lambda.suspend
             }
-            _ => *parameter == argument.ty(),
+            _ => {
+                // A platform type is the same exact fit as its base: kotlinc has no exact pass
+                // that a flexible `String!` instantiation could fail.
+                let base = |ty: Ty| match ty.kind() {
+                    TyKind::PlatformNullable(inner) => inner,
+                    _ => ty,
+                };
+                base(*parameter) == base(argument.ty())
+            }
         };
     let mut applicable = candidates
         .iter()
