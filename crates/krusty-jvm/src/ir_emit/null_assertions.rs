@@ -73,7 +73,7 @@ impl Emitter<'_> {
                 .source_line(expression)
                 .filter(|&line| line != 0)
                 .map(|line| self.mapped_expression_line(expression, line));
-            self.discarded_values.dropped(line);
+            self.operand_lines.discarded_values.dropped(line);
         }
         code.dup();
         // A platform value narrowed to a declared non-null type names the checked expression
