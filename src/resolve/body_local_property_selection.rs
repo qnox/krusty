@@ -173,12 +173,25 @@ impl Checker<'_> {
                 .collect::<Vec<_>>();
             let result = match property.declared_ty() {
                 Some(declared) => self.check_declaration_type(&header_scope, declared),
-                None => self.infer_member_extension_getter(
-                    &header_scope,
-                    property,
-                    (receiver_ref, receiver),
-                    &context_params,
-                ),
+                None => {
+                    let inferred = self.infer_member_extension_getter(
+                        &header_scope,
+                        property,
+                        (receiver_ref, receiver),
+                        &context_params,
+                    );
+                    // The declaration stated no type, so this one is its signature's.
+                    if inferred != Ty::Error && !inferred.mentions_pending() {
+                        self.property_decl_types
+                            .insert((property.span.lo, property.span.hi), inferred);
+                        self.record_checked_source_member_result(
+                            source_member,
+                            stable_declaration,
+                            inferred,
+                        );
+                    }
+                    inferred
+                }
             };
             let type_params = property
                 .type_params
