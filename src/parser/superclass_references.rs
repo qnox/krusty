@@ -192,7 +192,7 @@ impl Parser<'_> {
                 if self.eat(TokenKind::LParen) {
                     // constructor call → base class. Arguments may be NAMED (`Base(name = …, addr = …)`);
                     // the per-arg name is recorded so the checker/lowerer reorder to the base ctor order.
-                    let (args, arg_names, _) = self.parse_call_argument_list();
+                    let (args, arg_names, name_spans) = self.parse_call_argument_list();
                     self.expect(TokenKind::RParen, "')'");
                     let mut reference = simple_type_ref(&name, sup_span);
                     reference.targs = targs.clone();
@@ -209,6 +209,7 @@ impl Parser<'_> {
                     if arg_names.iter().any(|n| n.is_some()) {
                         if let Some(first) = args.first() {
                             self.file.base_arg_names.insert(first.0, arg_names);
+                            self.file.base_arg_name_spans.insert(first.0, name_spans);
                         }
                     }
                     base_args = args;

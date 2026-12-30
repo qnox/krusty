@@ -1940,6 +1940,9 @@ pub struct File {
     /// argument's `ExprId.0`. The checker/lowerer reorder the base args to the base constructor's
     /// parameter order before use. Absent ⇒ all base args are positional.
     pub base_arg_names: crate::fx_hash::HashMap<u32, Vec<Option<String>>>,
+    /// The source span of each `name =` label in a named super-constructor call, parallel to
+    /// `base_arg_names` and keyed the same way.
+    pub base_arg_name_spans: crate::fx_hash::HashMap<u32, Vec<Option<Span>>>,
     /// The callee name of a superclass constructor call (`Base` in `: pkg.Base(args)`), keyed by
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
@@ -2110,6 +2113,7 @@ impl File {
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
         self.base_arg_names = Default::default();
+        self.base_arg_name_spans = Default::default();
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
         self.spread_arg_stars = Default::default();

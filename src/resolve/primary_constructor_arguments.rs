@@ -146,7 +146,12 @@ impl Checker<'_> {
                                     keyword,
                                     &cl.name,
                                     &arguments,
-                                    &[],
+                                    cl.base_args
+                                        .first()
+                                        .and_then(|argument| {
+                                            c.file.base_arg_name_spans.get(&argument.0)
+                                        })
+                                        .map_or(&[], Vec::as_slice),
                                     &candidates,
                                 );
                             }
