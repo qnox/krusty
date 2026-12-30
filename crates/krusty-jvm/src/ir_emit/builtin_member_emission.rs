@@ -185,6 +185,10 @@ impl Emitter<'_> {
             // A platform `Int!` is consumed as an `Object` by `valueOf`, so an erased result
             // reaches it without a cast.
             self.emit_consumed_operand(produced, code);
+        } else if semantic.is_reference() {
+            // `String.valueOf(Object)` takes the value as the `Object` a generic call's erased
+            // result already is, so no cast to the result's own type comes first.
+            self.emit_consumed_operand(receiver, code);
         } else {
             self.emit_value(receiver, code);
         }

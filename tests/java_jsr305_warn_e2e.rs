@@ -529,6 +529,7 @@ const MAYBE_RESULTS: &[(&str, &str)] = &[
         "package lib;\n\
          public class Source {\n\
          \x20   @MaybeResults public static String maybe() { return null; }\n\
+         \x20   @MaybeResults public static <T> T pick() { return null; }\n\
          }\n",
     ),
 ];
@@ -876,6 +877,7 @@ fn a_member_of_an_implicit_receiver_and_a_bound_reference_see_the_mark() {
 fn a_function_value_that_rejects_a_possibly_null_input_is_reported() {
     let classpath = compile_java(MAYBE_RESULTS);
     let kotlin = "import lib.Source.maybe\n\
+        import lib.Source.pick\n\
         \n\
         class M { fun m(s: String) = 1; fun <T : Any> genM(t: T) = 1 }\n\
         class Box<T : Any> { fun m(t: T) = 1 }\n\
@@ -911,22 +913,26 @@ fn a_function_value_that_rejects_a_possibly_null_input_is_reported() {
         \x20   keep(with(maybe(), String::length))\n\
         \x20   keep(maybe().runCatching(String::length))\n\
         \x20   listOf(maybe()).takeIf { true }?.forEach(m::m)\n\
-        }\n";
+        \x20   take(pick<(String) -> Unit>())\n\
+        }\n\
+        \n\
+        fun take(f: (String) -> Unit) {}\n";
     let expected = [
-        mismatch("14:22", "(String) -> Int", "(String?) -> Int"),
-        mismatch("15:22", "String.() -> Int", "String?.() -> Int"),
-        mismatch("16:22", "KFunction1<String, Int>", "(String?) -> Int"),
-        mismatch("17:30", "(String) -> Int", "(String?) -> Int"),
-        mismatch("18:29", "(String) -> Unit", "(String?) -> Unit"),
-        mismatch("19:23", "(String) -> Unit", "(String?) -> Unit"),
-        mismatch("20:22", "(String) -> Int", "(String?) -> Int"),
-        mismatch("25:22", "KFunction1<String, Int>", "(String?) -> Int"),
-        mismatch("31:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("15:22", "(String) -> Int", "(String?) -> Int"),
+        mismatch("16:22", "String.() -> Int", "String?.() -> Int"),
+        mismatch("17:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("18:30", "(String) -> Int", "(String?) -> Int"),
+        mismatch("19:29", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("20:23", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("21:22", "(String) -> Int", "(String?) -> Int"),
+        mismatch("26:22", "KFunction1<String, Int>", "(String?) -> Int"),
         mismatch("32:22", "KFunction1<String, Int>", "(String?) -> Int"),
-        mismatch("33:22", "KProperty1<String, Int>", "(String?) -> Int"),
-        mismatch("34:24", "KProperty1<String, Int>", "String?.() -> Int"),
-        mismatch("35:30", "KProperty1<String, Int>", "String?.() -> Int"),
-        mismatch("36:46", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("33:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("34:22", "KProperty1<String, Int>", "(String?) -> Int"),
+        mismatch("35:24", "KProperty1<String, Int>", "String?.() -> Int"),
+        mismatch("36:30", "KProperty1<String, Int>", "String?.() -> Int"),
+        mismatch("37:46", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("38:10", "((String) -> Unit)?", "(String) -> Unit"),
     ];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
