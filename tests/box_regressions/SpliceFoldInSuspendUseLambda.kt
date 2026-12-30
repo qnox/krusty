@@ -1,3 +1,7 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the lost fold is the charset temporary of `String.toByteArray()` that the JVM's inline expansion
+// leaves in a nested lambda; Native and Wasm have no such temporary, and `MessageDigest` and `toSortedMap`
+// exist only on the JVM, so this whole program is a JVM fixture.
 import kotlin.coroutines.*
 import java.security.MessageDigest
 

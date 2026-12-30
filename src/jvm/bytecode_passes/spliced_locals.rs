@@ -241,14 +241,14 @@ pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
     sort_scoped_locals_with_mode(method, false)
 }
 
-/// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
-/// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
 /// The same folding for a body about to be inlined: kotlinc expanded each body nested in it
 /// when it generated that body, so their temporaries are already folded once.
 pub(crate) fn preprocess_spliced_bodies_before_inline(method: &mut MethodNode) -> bool {
     preprocess_spliced_bodies(method)
 }
 
+/// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
+/// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
 pub(crate) fn sort_scoped_locals_before_optimization(method: &mut MethodNode) -> bool {
     let preprocessed = preprocess_spliced_bodies(method);
     sort_scoped_locals_with_mode(method, true) || preprocessed
