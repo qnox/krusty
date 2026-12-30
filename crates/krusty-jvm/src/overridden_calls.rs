@@ -1322,6 +1322,7 @@ mod tests {
             Some(krusty::libraries::ExternalCallableRealization {
                 callable,
                 kind: krusty::libraries::ExternalCallableKind::Member,
+                companion_extension: false,
                 declaration_owner: Some(krusty::types::SemanticCallableOwner::Classifier(owner)),
                 parameter_identities: Box::new([]),
                 declaration_signature: None,

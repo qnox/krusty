@@ -526,20 +526,43 @@ impl FileLowering<'_> {
         let Some(slot) = self.collection_size_slot(class)? else {
             return Ok(None);
         };
-        // The edge's types and the physical slot must agree. A field getter and a bridge are
-        // valid implementations too; the generic iterator-result reader cannot describe them.
-        let entry = &self.model.layout(class).vtable[slot as usize];
-        let owner = &self.ir.classes[class as usize];
-        if matches!(entry, Slot::Abstract) && owner.is_abstract {
+        // The edge's types and the physical slot must agree. A field getter, bridge, or laid-out
+        // superclass slot is valid too; the generic iterator-result reader cannot describe them.
+        let entry = self.model.layout(class).vtable[slot as usize].clone();
+        let is_abstract = self.ir.classes[class as usize].is_abstract;
+        let is_inherited_abstract = matches!(
+            &entry,
+            Slot::Inherited { slot: inherited }
+                if matches!(
+                    self.laid_out_superclass(class)
+                        .and_then(|record| record.vtable.get(*inherited as usize)),
+                    Some(crate::laid_out_classes::ObjectFunction::Linked { symbol, .. })
+                        if symbol == "kt_abstract_method_called"
+                )
+        );
+        if is_abstract && (matches!(entry, Slot::Abstract) || is_inherited_abstract) {
             // No instance can reach this descriptor's abstract member. A concrete subclass
             // resolves the inherited property identity against its own executable table.
             return Ok(None);
         }
-        let exact = match entry {
-            Slot::Function(function) | Slot::ValueBridge { function, .. } => {
+        let expected = self.signature_of(&[any()], Ty::Int)?;
+        let exact = match &entry {
+            Slot::Function(function)
+            | Slot::ValueBridge { function, .. }
+            | Slot::Bridge {
+                declared: function, ..
+            } => {
                 let declaration = &self.ir.functions[*function as usize];
                 declaration.params.is_empty() && declaration.ret == Ty::Int
             }
+            Slot::DeclaredBridge {
+                parameters, result, ..
+            } => parameters.is_empty() && *result == Ty::Int,
+            Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                ..
+            } => declared.is_empty() && *declared_result == Ty::Int,
             Slot::FieldGetter { class, field } => {
                 self.ir.classes[*class as usize].fields[*field as usize].ty == Ty::Int
             }
@@ -550,6 +573,14 @@ impl FileLowering<'_> {
                 setter,
                 ..
             } => *declared == Ty::Int && *implemented == Ty::Int && operands.is_empty() && !setter,
+            Slot::Inherited { slot: inherited } => matches!(
+                self.laid_out_superclass(class)
+                    .and_then(|record| record.vtable.get(*inherited as usize)),
+                Some(crate::laid_out_classes::ObjectFunction::Linked { signature, .. })
+                    if signature.call_conv == expected.call_conv
+                        && signature.params == expected.params
+                        && signature.returns == expected.returns
+            ),
             _ => false,
         };
         if !exact {
@@ -557,8 +588,7 @@ impl FileLowering<'_> {
         }
         let name = format!("{base}_collection_size");
         let thunk = self.declare_local_function(&name, &[any()], Ty::Int)?;
-        let signature = self.signature_of(&[any()], Ty::Int)?;
-        self.emit_function(thunk, signature, Ty::Int, &name, &mut |body, params| {
+        self.emit_function(thunk, expected, Ty::Int, &name, &mut |body, params| {
             let value = body
                 .dispatch(params[0], slot, &[], Ty::Int, &[])?
                 .ok_or_else(|| declined!("a Unit answer from Collection.size"))?;
