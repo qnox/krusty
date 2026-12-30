@@ -79,6 +79,7 @@ pub(super) struct ConstantEvaluation {
     folds_string_length: bool,
     folds_inlined_conversions: bool,
     folds_numeric_steps: bool,
+    folds_template_and_trailing_null_strings: bool,
 }
 
 /// Which constants folding renders as text. A constant it does not render stays a value that the
@@ -118,11 +119,13 @@ impl ConstantEvaluation {
             !ir.string_length_at_run_time,
             ir.folds_inlined_conversions(),
             ir.folds_numeric_steps(),
+            ir.reference
+                .has(crate::kotlin_version::Quirk::TemplateAndTrailingNullStringsFold),
         )
     }
 
     pub(super) fn for_const_initializer() -> Self {
-        Self::new(true, true, true, true, true, true)
+        Self::new(true, true, true, true, true, true, false)
     }
 
     fn new(
@@ -132,6 +135,7 @@ impl ConstantEvaluation {
         folds_string_length: bool,
         folds_inlined_conversions: bool,
         folds_numeric_steps: bool,
+        folds_template_and_trailing_null_strings: bool,
     ) -> Self {
         Self {
             values: HashMap::default(),
@@ -146,6 +150,7 @@ impl ConstantEvaluation {
             folds_string_length,
             folds_inlined_conversions,
             folds_numeric_steps,
+            folds_template_and_trailing_null_strings,
         }
     }
 
@@ -404,8 +409,9 @@ impl ConstantEvaluation {
                 let mut over_null = false;
                 for part in parts.iter() {
                     let constant = self.evaluate(body, *part)?;
-                    over_null |= matches!(constant.value, FirConstant::Null)
-                        || self.null_strings.contains(part);
+                    over_null |= self.null_strings.contains(part)
+                        || (!self.folds_template_and_trailing_null_strings
+                            && matches!(constant.value, FirConstant::Null));
                     self.text.push(&constant, &mut text)?;
                 }
                 if over_null {
@@ -577,6 +583,13 @@ impl ConstantEvaluation {
         let Some((receiver, arguments)) = self.operands(body, call, true) else {
             return false;
         };
+        if self.folds_template_and_trailing_null_strings {
+            return matches!(receiver.value, FirConstant::Null)
+                || call
+                    .dispatch_receiver
+                    .or(call.extension_receiver)
+                    .is_some_and(|receiver| self.null_strings.contains(&receiver.value));
+        }
         std::iter::once(&receiver)
             .chain(&arguments)
             .any(|operand| matches!(operand.value, FirConstant::Null))
