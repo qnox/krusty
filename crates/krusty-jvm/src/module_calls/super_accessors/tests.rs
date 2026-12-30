@@ -109,12 +109,16 @@ fn reuse_is_bound_to_target_parent_qualifier_kind_and_abi() {
     assert_eq!(cache.existing(&different), None);
 
     let mut getter = request();
-    getter.kind = IrSuperCallKind::PropertyGetter(krusty::fir::PropertyId::from_raw(2));
+    getter.kind = IrSuperCallKind::PropertyGetter(
+        krusty::fir::ResolvedPropertyOverrideTarget::Module(krusty::fir::PropertyId::from_raw(2)),
+    );
     getter.declaration = None;
     let getter = SuperAccessors::select(&ir, &Names, getter).unwrap();
     cache.record(getter, 4, 1);
     let mut setter = request();
-    setter.kind = IrSuperCallKind::PropertySetter(krusty::fir::PropertyId::from_raw(2));
+    setter.kind = IrSuperCallKind::PropertySetter(
+        krusty::fir::ResolvedPropertyOverrideTarget::Module(krusty::fir::PropertyId::from_raw(2)),
+    );
     setter.declaration = None;
     assert_eq!(
         cache.existing(&SuperAccessors::select(&ir, &Names, setter).unwrap()),

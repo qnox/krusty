@@ -450,8 +450,16 @@ fn property_target(target: &mut crate::fir::FirPropertyTarget, names: &IdentityR
                 resolved_ty(parameter, names);
             }
             resolved_ty(result, names);
-            if let crate::fir::FirPropertyDispatch::Super { owner, .. } = dispatch {
+            if let crate::fir::FirPropertyDispatch::Super {
+                qualifier,
+                owner,
+                dispatch_owner,
+                ..
+            } = dispatch
+            {
+                name(qualifier, names);
                 name(owner, names);
+                name(dispatch_owner, names);
             }
         }
     }
@@ -804,11 +812,18 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             dispatch_owner,
             params,
             ret,
+            forwarder,
             ..
         } => {
             name(qualifier, names);
             name(owner, names);
             name(dispatch_owner, names);
+            if let Some(forwarder) = forwarder {
+                name(&mut forwarder.class, names);
+                let results = &mut forwarder.results;
+                results.declared = ty(results.declared, names);
+                tys(&mut results.overridden, names);
+            }
             tys(params, names);
             *ret = ty(*ret, names);
         }

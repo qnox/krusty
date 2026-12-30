@@ -949,19 +949,21 @@ impl BodyLowering<'_> {
                 // its own forwarder does, which can be narrower than the interface's declaration.
                 let delegated = call
                     .delegated_forwarder
-                    .map(|forwarder| self.delegated_super_member(forwarder, *kind))
+                    .map(|forwarder| self.delegated_super_member(forwarder, (*kind).into()))
                     .transpose()?;
-                let (params, ret, delegated_results, interface, descriptor) = match delegated {
+                let (name, params, ret, forwarder, interface, descriptor) = match delegated {
                     Some(member) => (
+                        member.name,
                         member.parameters,
                         member.result,
-                        Some(member.results),
+                        Some(member.forwarder),
                         false,
                         String::new(),
                     ),
                     // A parameter holds a value, and a getter answers one: typed `Unit`, it is the
                     // singleton.
                     None => (
+                        name.clone(),
                         parameters
                             .iter()
                             .map(|parameter| crate::types::stored_value_ty(parameter.get()))
@@ -977,8 +979,7 @@ impl BodyLowering<'_> {
                         descriptor.clone(),
                     ),
                 };
-                let declared_parameters: Option<Box<[crate::types::Ty]>> = match &delegated_results
-                {
+                let declared_parameters: Option<Box<[crate::types::Ty]>> = match &forwarder {
                     Some(_) => Some(params.clone().into_boxed_slice()),
                     None => declared_parameters
                         .as_ref()
@@ -996,20 +997,24 @@ impl BodyLowering<'_> {
                             crate::ir::IrSuperCallKind::Function
                         }
                         crate::fir::FirSuperCallKind::PropertyGetter(property) => {
-                            crate::ir::IrSuperCallKind::PropertyGetter(*property)
+                            crate::ir::IrSuperCallKind::PropertyGetter(
+                                crate::fir::ResolvedPropertyOverrideTarget::Module(*property),
+                            )
                         }
                         crate::fir::FirSuperCallKind::PropertySetter(property) => {
-                            crate::ir::IrSuperCallKind::PropertySetter(*property)
+                            crate::ir::IrSuperCallKind::PropertySetter(
+                                crate::fir::ResolvedPropertyOverrideTarget::Module(*property),
+                            )
                         }
                     },
-                    name: name.clone(),
+                    name,
                     params,
                     ret,
                     interface,
                     realization: *realization,
                     descriptor,
                     declaration: realized_declaration,
-                    delegated_results,
+                    forwarder,
                     defaults,
                     source_member: *source_member,
                 };
@@ -1448,6 +1453,14 @@ impl BodyLowering<'_> {
         delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
         if let Some(forwarder_id) = delegated_forwarder {
+            if let Some(site) = super::delegated_calls::SuperSite::of_property(target) {
+                return self.delegated_super_property(
+                    forwarder_id,
+                    site,
+                    receivers.dispatch_receiver,
+                    None,
+                );
+            }
             return self.checked_delegated_property_access(
                 forwarder_id,
                 receivers,
@@ -1542,6 +1555,14 @@ impl BodyLowering<'_> {
         delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
         if let Some(forwarder_id) = delegated_forwarder {
+            if let Some(site) = super::delegated_calls::SuperSite::of_property(target) {
+                return self.delegated_super_property(
+                    forwarder_id,
+                    site,
+                    receivers.dispatch_receiver,
+                    Some((value, conversion)),
+                );
+            }
             return self.checked_delegated_property_access(
                 forwarder_id,
                 receivers,

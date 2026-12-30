@@ -47,6 +47,7 @@ fn super_accessor_parameter_identities(
             converted.provenance = krusty::ir::IrParameterProvenance::CompilerGenerated;
             identities.push(converted);
         };
+    use krusty::fir::ResolvedPropertyOverrideTarget::{External, Module};
     match (kind, declaration) {
         (_, Some(krusty::fir::ResolvedFunctionOverrideTarget::Module(callable_id))) => {
             let target_identities = ir
@@ -78,12 +79,22 @@ fn super_accessor_parameter_identities(
                 push_resolved(&mut identities, identity);
             }
         }
-        (krusty::ir::IrSuperCallKind::PropertyGetter(property), None) => {
+        (krusty::ir::IrSuperCallKind::PropertyGetter(_), None) => {
             if param_count != 0 {
-                return Err(ModuleRealizationTarget::Property(property));
+                return Err(ModuleRealizationTarget::Classifier(owner));
             }
         }
-        (krusty::ir::IrSuperCallKind::PropertySetter(property), None) => {
+        // A forwarder of a dependency's property names its value as any generated setter does.
+        (krusty::ir::IrSuperCallKind::PropertySetter(External(_)), None) => {
+            if param_count != 1 {
+                return Err(ModuleRealizationTarget::Classifier(owner));
+            }
+            push_resolved(
+                &mut identities,
+                &krusty::fir::ResolvedParameterIdentity::PropertySetterValue,
+            );
+        }
+        (krusty::ir::IrSuperCallKind::PropertySetter(Module(property)), None) => {
             let record = ir
                 .referenced_module_properties
                 .get(&property)
@@ -881,6 +892,7 @@ pub(super) fn realize_super_calls(
     accessors: &mut SuperAccessors,
     jvm_default: crate::ir_emit::JvmDefaultMode,
 ) -> Result<(), ModuleRealizationTarget> {
+    use krusty::fir::ResolvedPropertyOverrideTarget::Module;
     for raw in 0..ir.exprs.len() {
         // `super` dispatch: the checker fixed the supertype declaration, so only the PHYSICAL
         // descriptor is left to choose, and that is a JVM ABI decision derived from the semantic
@@ -906,7 +918,7 @@ pub(super) fn realize_super_calls(
             realization,
             descriptor,
             declaration,
-            delegated_results,
+            forwarder,
             defaults,
             source_member,
         } = *callee
@@ -918,6 +930,13 @@ pub(super) fn realize_super_calls(
         ir.call_declared_params
             .entry(raw as ExprId)
             .or_insert_with(|| params.clone().into_boxed_slice());
+        // The method takes what it declares: a forwarder may box a parameter its Kotlin signature,
+        // which names it, has unboxed.
+        let named_parameters = params;
+        let params = match &forwarder {
+            Some(_) => ir.call_declared_params[&(raw as ExprId)].to_vec(),
+            None => named_parameters.clone(),
+        };
         // The current-module declaration a realized call keeps as its source. A dependency
         // declaration whose ordinary descriptor is not a legal nonvirtual entry (a legacy
         // interface body) names its holder: realize the selected declaration there, as a
@@ -931,7 +950,8 @@ pub(super) fn realize_super_calls(
             }
             None => (None, None),
         };
-        let holder = match external {
+        // A forwarder is the class's own method, whatever realizes the declaration it forwards.
+        let holder = match external.filter(|_| forwarder.is_none()) {
             Some(target) => callables
                 .callable(target)
                 .ok_or(ModuleRealizationTarget::DependencyCallable(target))?
@@ -964,15 +984,17 @@ pub(super) fn realize_super_calls(
         // class declares: `super<Base>@Outer.value` died at its first read with a
         // `NoSuchMethodError`. `kind` remains the semantic fact for targets that need it;
         // nothing about the JVM spelling is derived from it.
-        if let (krusty::ir::IrSuperCallKind::PropertyGetter(property), None) =
-            (kind, &delegated_results)
+        if let (krusty::ir::IrSuperCallKind::PropertyGetter(Module(property)), None) =
+            (kind, &forwarder)
         {
             property_realizations.record_super_getter(raw as ExprId, property);
         }
-        let boxed_result = delegated_results
+        let boxed_result = forwarder
             .as_ref()
             .filter(|_| !ir.suspend_calls.contains_key(&(raw as ExprId)))
-            .and_then(crate::override_results::boxed_forwarder_result);
+            .and_then(|forwarder| {
+                crate::override_results::boxed_forwarder_result(&forwarder.results)
+            });
         // A class that inherits the selected declaration as a specialized default answers the
         // call with its typed forwarder; its erased entry is a bridge back to that forwarder.
         let specialized = match (declaration, interface, &realization) {
@@ -991,17 +1013,16 @@ pub(super) fn realize_super_calls(
             // An interface-delegation forwarder has a signature of its own, by which it is named,
             // and is no realization of the selected declaration either. A property's accessor is
             // named by its declared signature: no callable of its own identifies it.
-            _ if delegated_results.is_some()
+            _ if forwarder.is_some()
                 || (descriptor.is_empty() && kind != krusty::ir::IrSuperCallKind::Function) =>
             {
-                let (name, descriptor) = crate::value_classes::member_entry(
-                    ir,
-                    &name,
-                    &ir.call_declared_params[&(raw as ExprId)],
-                    &ret,
-                    ir.suspend_calls.contains_key(&(raw as ExprId)),
-                );
-                (name, descriptor, None)
+                let suspend = ir.suspend_calls.contains_key(&(raw as ExprId));
+                let entry = |parameters: &[krusty::types::Ty]| {
+                    crate::value_classes::member_entry(ir, &name, parameters, &ret, suspend)
+                };
+                let (entry_name, _) = entry(&named_parameters);
+                let (_, descriptor) = entry(&ir.call_declared_params[&(raw as ExprId)]);
+                (entry_name, descriptor, None)
             }
             // A value-class-specialized forwarder is not the selected declaration's own
             // realization: it no longer names that declaration as its source, and its
@@ -1024,11 +1045,11 @@ pub(super) fn realize_super_calls(
             None => (name, descriptor, source),
         };
         let accessed_property = match kind {
-            krusty::ir::IrSuperCallKind::PropertyGetter(target) => Some((target, false)),
-            krusty::ir::IrSuperCallKind::PropertySetter(target) => Some((target, true)),
-            krusty::ir::IrSuperCallKind::Function => None,
+            krusty::ir::IrSuperCallKind::PropertyGetter(Module(target)) => Some((target, false)),
+            krusty::ir::IrSuperCallKind::PropertySetter(Module(target)) => Some((target, true)),
+            _ => None,
         }
-        .filter(|_| delegated_results.is_none())
+        .filter(|_| forwarder.is_none())
         .map(
             |(target, write)| krusty::ir::IrModuleMemberAccess::Property {
                 target,

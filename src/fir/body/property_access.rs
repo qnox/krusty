@@ -10,7 +10,13 @@ pub enum FirPropertyDispatch {
     /// Non-virtual dispatch selected through `super`. This says nothing about physical storage:
     /// the target backend still decides whether the exact property is a field or an accessor.
     Super {
+        /// The selected source qualifier, before a target maps the invocation owner.
+        qualifier: TypeName,
         owner: TypeName,
+        /// Classifier whose instance supplies the receiver.
+        dispatch_owner: TypeName,
+        /// The receiver is an enclosing classifier's instance, not the current one's.
+        enclosing_dispatch: bool,
         interface: bool,
     },
 }

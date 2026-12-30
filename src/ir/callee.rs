@@ -253,8 +253,8 @@ pub enum Callee {
         /// physical entry from the external case.
         declaration: Option<crate::fir::ResolvedFunctionOverrideTarget>,
         /// Set where `owner`, or a class above it, supplies the selected interface member by
-        /// delegation: `params` and `ret` are then the generated forwarder's own.
-        delegated_results: Option<IrForwarderResults>,
+        /// delegation: `name`, `params` and `ret` are then the generated forwarder's own.
+        forwarder: Option<Box<IrSuperForwarder>>,
         /// Final semantic parameter ordinals omitted at the checked call site.
         defaults: Vec<u32>,
         source_member: Option<crate::libraries::SourceMember>,
@@ -318,14 +318,15 @@ pub enum DependencySupportEntry {
 
 /// Source-level member operation selected for a semantic `super` dispatch. This common-IR identity
 /// is target-neutral; backends realize the getter/setter spelling and physical invocation shape.
-/// An accessor names the current-module property it belongs to, so a backend reaches the
-/// property's own realization without deriving it from the accessor's spelling. A dependency
-/// property reached through `super` stays a property operation and never becomes a super call.
+/// An accessor names the property it belongs to, so a backend reaches the property's own
+/// realization without deriving it from the accessor's spelling. A dependency's property is named
+/// only where a class of this module supplies it by delegation: any other one reached through
+/// `super` stays a property operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IrSuperCallKind {
     Function,
-    PropertyGetter(crate::fir::PropertyId),
-    PropertySetter(crate::fir::PropertyId),
+    PropertyGetter(crate::fir::ResolvedPropertyOverrideTarget),
+    PropertySetter(crate::fir::ResolvedPropertyOverrideTarget),
 }
 
 /// The Kotlin results an interface-delegation forwarder stands between. A target may carry the
@@ -337,6 +338,23 @@ pub struct IrForwarderResults {
     pub declared: crate::types::Ty,
     /// The results the members it overrides declare, before any substitution.
     pub overridden: Box<[crate::types::Ty]>,
+}
+
+/// The interface-delegation forwarder a [`Callee::Super`] enters.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrSuperForwarder {
+    /// The class whose delegation generates it.
+    pub class: TypeName,
+    pub member: crate::fir::ResolvedDelegatedMemberId,
+    /// The method generated for it, where this file declares the class.
+    pub function: Option<FunId>,
+    pub results: IrForwarderResults,
+}
+
+impl IrSuperForwarder {
+    /// A forwarder is a method of its class, whatever a provider realizes the member it answers as.
+    pub const REALIZATION: crate::libraries::MemberRealization =
+        crate::libraries::MemberRealization::Dispatch;
 }
 
 /// The member a [`Callee::Virtual`] dispatches to, as the frontend selected it.

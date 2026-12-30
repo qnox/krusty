@@ -703,8 +703,12 @@ pub(super) fn publish_referenced(
                 {
                     callables.insert(*target);
                 }
-                if let crate::ir::IrSuperCallKind::PropertyGetter(property)
-                | crate::ir::IrSuperCallKind::PropertySetter(property) = kind
+                if let crate::ir::IrSuperCallKind::PropertyGetter(
+                    crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                )
+                | crate::ir::IrSuperCallKind::PropertySetter(
+                    crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                ) = kind
                 {
                     properties.insert(*property);
                 }

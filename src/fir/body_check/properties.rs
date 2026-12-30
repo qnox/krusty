@@ -234,7 +234,10 @@ impl BodyFirChecker<'_> {
             result: resolved(target.ret)?,
             extension_receiver_parameter: None,
             dispatch: crate::fir::FirPropertyDispatch::Super {
+                qualifier: target.qualifier,
                 owner: target.owner,
+                dispatch_owner: self.super_dispatch_owner(span, target)?,
+                enclosing_dispatch: self.is_enclosing_super_dispatch(&target.receiver),
                 interface: target.interface,
             },
             metadata_constant_read: false,

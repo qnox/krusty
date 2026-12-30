@@ -11,9 +11,7 @@ use krusty::ir::{IrFile, IrForwarderResults, IrFunctionOverride, IrPropertyOverr
 use krusty::types::{Ty, TypeName};
 
 use super::{BridgeTargetClass, SuperclassSources};
-use crate::collection_boxed_parameters::{
-    is_int_carried_parameter, overrides_int_boxed_collection_declaration,
-};
+use crate::collection_boxed_parameters::box_int_carried_forwarder_parameter;
 use crate::override_results::boxed_forwarder_result;
 
 /// One overridden member.
@@ -51,21 +49,12 @@ pub(super) fn functions<'e>(
                 })
             };
             let mut parameters = forwarder.implementation_parameters.clone();
-            if let [parameter] = parameters.as_mut_slice() {
-                if is_int_carried_parameter(ir, *parameter)
-                    && realized().any(|declaration| {
-                        overrides_int_boxed_collection_declaration(
-                            superclasses.classpath,
-                            declaration.overridden_owner,
-                            &declaration.name,
-                            &declaration.declared_parameters,
-                            declaration.declared_result,
-                        )
-                    })
-                {
-                    *parameter = Ty::nullable(*parameter);
-                }
-            }
+            box_int_carried_forwarder_parameter(
+                ir,
+                superclasses.classpath,
+                &mut parameters,
+                || realized().cloned().collect(),
+            );
             let mut result = forwarder.implementation_result;
             if !forwarder.suspend {
                 result = physical_result(

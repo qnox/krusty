@@ -135,12 +135,12 @@ fn accessor_plan(
         property: *property,
         dispatch: match dispatch {
             krusty::fir::FirPropertyDispatch::Ordinary => krusty::ir::IrPropertyDispatch::Ordinary,
-            krusty::fir::FirPropertyDispatch::Super { owner, interface } => {
-                krusty::ir::IrPropertyDispatch::Super {
-                    owner: *owner,
-                    interface: *interface,
-                }
-            }
+            krusty::fir::FirPropertyDispatch::Super {
+                owner, interface, ..
+            } => krusty::ir::IrPropertyDispatch::Super {
+                owner: *owner,
+                interface: *interface,
+            },
         },
         receiver: receiver.map(|receiver| receiver.get()),
         parameters: parameters.iter().map(|parameter| parameter.get()).collect(),

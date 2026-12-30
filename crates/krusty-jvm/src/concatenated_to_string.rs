@@ -545,7 +545,7 @@ mod tests {
                 realization: MemberRealization::Dispatch,
                 descriptor: "()Ljava/lang/String;".to_string(),
                 declaration: None,
-                delegated_results: None,
+                forwarder: None,
                 defaults: Vec::new(),
                 source_member: None,
             }),

@@ -57,7 +57,7 @@ impl BodyFirChecker<'_> {
     /// class's own scope-scoped blocks (`with(x) { super.f() }`, member extensions, or receiver
     /// lambdas), the receiver is not the innermost stack rung (`!receiver.current`), yet execution
     /// still dispatches directly from the same class when inside that class's own methods.
-    fn is_enclosing_super_dispatch(
+    pub(in crate::fir::body_check) fn is_enclosing_super_dispatch(
         &self,
         receiver: &crate::resolve::ImplicitReceiverSelection,
     ) -> bool {
@@ -78,6 +78,20 @@ impl BodyFirChecker<'_> {
             return true;
         }
         !receiver.current
+    }
+
+    /// The classifier whose instance supplies the receiver of the selected `super` access.
+    pub(in crate::fir::body_check) fn super_dispatch_owner(
+        &self,
+        span: Option<Span>,
+        target: &crate::resolve::ResolvedSuperCall,
+    ) -> Result<crate::types::TypeName, BodyCheckFailure> {
+        target
+            .receiver
+            .ty
+            .non_null()
+            .obj_internal()
+            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))
     }
 
     /// As [`Self::selected_super_call`], but for a site that is a STATEMENT rather than an
@@ -142,12 +156,7 @@ impl BodyFirChecker<'_> {
         };
         let result = ResolvedTy::new(target.ret)
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
-        let dispatch_owner = target
-            .receiver
-            .ty
-            .non_null()
-            .obj_internal()
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
+        let dispatch_owner = self.super_dispatch_owner(span, target)?;
         // The declaration's physical parameters derive the descriptor only for a source
         // declaration, which publishes none, and must then be parallel to the call's parameters.
         // A provider-described declaration keeps its own ABI shape (a dependency suspend member

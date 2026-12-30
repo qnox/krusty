@@ -17,7 +17,10 @@ fn dependency_super_property_keeps_property_identity_and_non_virtual_dispatch() 
     let FirExprKind::PropertyRead {
         target:
             FirPropertyTarget::External {
-                dispatch: crate::fir::FirPropertyDispatch::Super { owner, interface },
+                dispatch:
+                    crate::fir::FirPropertyDispatch::Super {
+                        owner, interface, ..
+                    },
                 ..
             },
         ..
@@ -43,7 +46,10 @@ fn inherited_dependency_super_property_keeps_property_identity_and_non_virtual_d
     let FirExprKind::PropertyRead {
         target:
             FirPropertyTarget::External {
-                dispatch: crate::fir::FirPropertyDispatch::Super { owner, interface },
+                dispatch:
+                    crate::fir::FirPropertyDispatch::Super {
+                        owner, interface, ..
+                    },
                 ..
             },
         ..
@@ -62,7 +68,10 @@ fn inherited_dependency_super_property_keeps_property_identity_and_non_virtual_d
     let FirExprKind::PropertyWrite {
         target:
             FirPropertyTarget::External {
-                dispatch: crate::fir::FirPropertyDispatch::Super { owner, interface },
+                dispatch:
+                    crate::fir::FirPropertyDispatch::Super {
+                        owner, interface, ..
+                    },
                 ..
             },
         ..

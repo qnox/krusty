@@ -197,12 +197,8 @@ impl ModuleSlotPlan {
         declaration: Option<ResolvedFunctionOverrideTarget>,
     ) -> Result<Option<PlannedMember<'_>>, Unsupported> {
         let member = match (kind, declaration) {
-            (IrSuperCallKind::PropertyGetter(property), _) => {
-                PlanKey::accessor(ResolvedPropertyOverrideTarget::Module(property), false)
-            }
-            (IrSuperCallKind::PropertySetter(property), _) => {
-                PlanKey::accessor(ResolvedPropertyOverrideTarget::Module(property), true)
-            }
+            (IrSuperCallKind::PropertyGetter(property), _) => PlanKey::accessor(property, false),
+            (IrSuperCallKind::PropertySetter(property), _) => PlanKey::accessor(property, true),
             (IrSuperCallKind::Function, Some(callable)) => PlanKey::function(callable),
             (IrSuperCallKind::Function, None) => return Ok(None),
         };

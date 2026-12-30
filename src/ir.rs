@@ -189,7 +189,7 @@ pub use bridges::{
 };
 pub use callee::{
     Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrForwarderResults,
-    IrSuperCallKind, IrVirtualTarget, ValueClassAdapter,
+    IrSuperCallKind, IrSuperForwarder, IrVirtualTarget, ValueClassAdapter,
 };
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};

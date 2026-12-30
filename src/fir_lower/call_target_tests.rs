@@ -309,11 +309,12 @@ class Derived : Base() {
     let level = member_property(&ir, "Base", "level");
     assert_ne!(level, member_property(&ir, "Other", "level"));
     let rank = member(&ir, "Base", "rank", &[Ty::Int]);
+    let super_level = crate::fir::ResolvedPropertyOverrideTarget::Module(level);
     let mut actual = super_calls(&ir);
     let mut expected = vec![
         // An accessor has no callable of its own: its kind names its property.
-        (IrSuperCallKind::PropertyGetter(level), None),
-        (IrSuperCallKind::PropertySetter(level), None),
+        (IrSuperCallKind::PropertyGetter(super_level), None),
+        (IrSuperCallKind::PropertySetter(super_level), None),
         (
             IrSuperCallKind::Function,
             Some(ResolvedFunctionOverrideTarget::Module(rank)),
