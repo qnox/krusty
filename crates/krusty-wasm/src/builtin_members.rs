@@ -478,7 +478,7 @@ fn builder_operation(
             Some(BuilderMember::AppendCharSequence)
         }
         ("append", [Ty::Char]) if params[1..] == [ValType::I32] => Some(BuilderMember::AppendChar),
-        ("length", []) if declaration.ret == Ty::Int && *results == [ValType::I32] => {
+        ("<get-length>", []) if declaration.ret == Ty::Int && *results == [ValType::I32] => {
             Some(BuilderMember::Length)
         }
         ("get", [Ty::Int]) if declaration.ret == Ty::Char && params[1..] == [ValType::I32] => {

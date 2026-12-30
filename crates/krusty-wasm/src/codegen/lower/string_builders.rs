@@ -773,9 +773,8 @@ impl Body<'_> {
             .callables
             .property(protocol.length)
             .ok_or("a `CharSequence.length` without its declaration")?;
-        let (getter, name) = (property.getter, property.name.to_string());
-        let length = self.char_sequence_member(getter, MemberRole::Getter, &name)?;
-        let get = self.char_sequence_member(protocol.get, MemberRole::Function, "get")?;
+        let length = self.char_sequence_member(property.getter, MemberRole::Getter)?;
+        let get = self.char_sequence_member(protocol.get, MemberRole::Function)?;
         self.runtime
             .char_sequence_appends
             .record_reads(crate::char_sequence_appends::SequenceReads { length, get });
@@ -797,7 +796,6 @@ impl Body<'_> {
         &mut self,
         target: ExternalCallableId,
         role: MemberRole,
-        name: &str,
     ) -> Result<crate::interface_dispatch::MemberRef, Unsupported> {
         let fact = self
             .callables
@@ -806,7 +804,7 @@ impl Body<'_> {
             .clone();
         let identity = library_member_identity(&fact, role)
             .ok_or("a `CharSequence` member without its identity")?;
-        self.library_member_of(&fact, identity, role, name)
+        self.library_member_of(&fact, identity, role)
     }
 }
 
