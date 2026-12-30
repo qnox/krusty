@@ -387,3 +387,11 @@ fn assert_same_method(sources: &[(&str, &str)], class: &str, method: &str) {
         "{class}.{method} instructions differ\n--- kotlinc ---\n{kotlinc}--- krusty ---\n{krusty}"
     );
 }
+
+#[test]
+fn a_parenthesized_function_supertype() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/parenthesizedFunctionSupertype.kt"),
+        "parenthesized-function-supertype",
+    );
+}

@@ -1934,6 +1934,13 @@ impl Parser<'_> {
     pub(super) fn at_function_type_supertype(&self) -> bool {
         let mut j = self.i;
         let mut depth = 0i32;
+        // Parentheses opening the entry may wrap the whole function type (`((A) -> R)`), so its
+        // arrow sits as deep as they do; a type argument's arrow is below a `<` as well.
+        let wrappers = self.t[self.i..]
+            .iter()
+            .take_while(|token| token.kind == TokenKind::LParen)
+            .count() as i32;
+        let mut brackets = 0i32;
         loop {
             // A bodyless declaration is complete at a line break that starts another declaration.
             // Do not scan into it, where its own function type or lambda may contain `->`.
@@ -1946,7 +1953,7 @@ impl Parser<'_> {
             }
             match self.t.get(j).map(|t| t.kind) {
                 None => return false,
-                Some(TokenKind::Arrow) if depth == 0 => return true,
+                Some(TokenKind::Arrow) if depth <= wrappers && brackets == 0 => return true,
                 Some(TokenKind::LBrace) if depth == 0 => return false, // class body
                 // A closing `}` at depth 0 is the END of the enclosing class body — the supertype
                 // clause is over. Stop here rather than decrementing into negative depth and scanning
@@ -1958,12 +1965,16 @@ impl Parser<'_> {
                 // Track generic-argument brackets too (`<` is a single `Lt`, `>` a single `Gt`), so a
                 // function type used as a type ARGUMENT — `Base<() -> R>` — keeps its `->` at depth > 0
                 // and is NOT mistaken for a function-type supertype.
-                Some(
-                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Lt,
-                ) => depth += 1,
-                Some(
-                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Gt,
-                ) => depth -= 1,
+                Some(TokenKind::LParen) => depth += 1,
+                Some(TokenKind::RParen) => depth -= 1,
+                Some(TokenKind::LBracket | TokenKind::LBrace | TokenKind::Lt) => {
+                    depth += 1;
+                    brackets += 1;
+                }
+                Some(TokenKind::RBracket | TokenKind::RBrace | TokenKind::Gt) => {
+                    depth -= 1;
+                    brackets -= 1;
+                }
                 // `by` (delegation) / `where` (constraints) terminate a plain-name supertype entry.
                 Some(TokenKind::Ident)
                     if depth == 0 && matches!(self.t[j].text(self.src), "by" | "where") =>
