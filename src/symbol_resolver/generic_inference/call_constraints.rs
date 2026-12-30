@@ -1153,14 +1153,14 @@ fn collect_call_inference_constraints(
         // uninferred and reports the mismatch, as kotlinc does.
         TyKind::DefinitelyNotNull(_) if matches!(actual.kind(), TyKind::Nullable(_)) => {}
         TyKind::DefinitelyNotNull(inner) => {
-            collect_call_inference_constraints(
-                source,
-                inner,
-                actual.non_null(),
-                position,
-                origin,
-                constraints,
-            );
+            // A flexible actual already stands for its non-null face: `String! <: T & Any` fixes
+            // `T` to `String!`, as kotlinc keeps the platform type of a bounded `T : Any`.
+            let face = if actual.is_platform_nullable() {
+                actual
+            } else {
+                actual.non_null()
+            };
+            collect_call_inference_constraints(source, inner, face, position, origin, constraints);
         }
         TyKind::PlatformNullable(inner) => {
             let actual = nullable_generic_actual(actual);
