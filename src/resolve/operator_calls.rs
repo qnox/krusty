@@ -647,6 +647,11 @@ impl<'a> Checker<'a> {
                 scope,
                 IndexedOperatorParameters {
                     params: &params,
+                    declared: selected
+                        .generic_sig
+                        .as_ref()
+                        .map(|signature| signature.params.as_slice())
+                        .filter(|declared| declared.len() == params.len()),
                     vararg_index: vararg,
                     set: true,
                 },

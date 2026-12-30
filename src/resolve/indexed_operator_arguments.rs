@@ -10,6 +10,10 @@ use crate::types::Ty;
 /// The selected operator's parameters and how the call's operands map onto them.
 pub(super) struct IndexedOperatorParameters<'a> {
     pub(super) params: &'a [Ty],
+    /// The parameters as declared, before the call's type variables were bound, when the selected
+    /// declaration is generic. A platform argument is asserted only where the declared type
+    /// excludes null, so `set(key: K, ...)` over `Map<String, V>` asserts no key.
+    pub(super) declared: Option<&'a [Ty]>,
     pub(super) vararg_index: Option<usize>,
     /// Whether the call is the assignment form `a[i] = v`.
     pub(super) set: bool,
@@ -26,6 +30,7 @@ impl Checker<'_> {
     ) -> bool {
         let IndexedOperatorParameters {
             params,
+            declared: declared_params,
             vararg_index,
             set,
         } = parameters;
@@ -35,18 +40,23 @@ impl Checker<'_> {
             return false;
         };
         for (source, parameter) in parameters.into_iter().enumerate() {
-            let declared = params[parameter];
-            let expected = if vararg_index == Some(parameter) {
-                declared.array_read_elem().unwrap_or(declared)
-            } else {
-                declared
+            let element = |ty: Ty| {
+                if vararg_index == Some(parameter) {
+                    ty.array_read_elem().unwrap_or(ty)
+                } else {
+                    ty
+                }
             };
+            let expected = element(params[parameter]);
+            let declared = declared_params
+                .and_then(|declared| declared.get(parameter))
+                .map_or(expected, |&declared| element(declared));
             // A parameter the platform passes erased asserts no argument.
             self.expect_call_arg_labeled(
                 scope,
                 ParameterTypeExpectation {
                     enhanced: erased.get(parameter).copied().unwrap_or(false),
-                    ..ParameterTypeExpectation::new(expected, expected)
+                    ..ParameterTypeExpectation::new(expected, declared)
                 },
                 args[source],
                 arg_tys[source],

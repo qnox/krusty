@@ -621,6 +621,7 @@ impl Checker<'_> {
                 scope,
                 IndexedOperatorParameters {
                     params: &validation_params,
+                    declared: None,
                     vararg_index: vararg,
                     set: true,
                 },
