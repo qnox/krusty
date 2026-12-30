@@ -42,6 +42,7 @@ impl Emitter<'_> {
             .and_then(|frame| frame.start)
             .or_else(|| u16::try_from(code.bytes.len()).ok())
             .unwrap_or(u16::MAX);
+        let reference_frame = self.open_reference_frame(declaration, code);
         let slot = self
             .frame
             .enter(FrameKey::InlineFrameMarker(declaration), Ty::Int);
@@ -78,6 +79,9 @@ impl Emitter<'_> {
         let Some(frame) = self.open_declared_local(declaration, slot, Ty::Int, code) else {
             return;
         };
+        if let Some(reference_frame) = reference_frame {
+            self.list_reference_frame(reference_frame, frame);
+        }
         self.open_inline_scope_frame(
             declaration,
             frame,
@@ -100,5 +104,59 @@ impl Emitter<'_> {
                 local.inline_frame = Some(frame);
             }
         }
+    }
+
+    /// kotlinc opens a frame for a reference adapter ahead of the lambda marker of its expansion.
+    /// Stores that frame's local and returns its name, slot and range start.
+    fn open_reference_frame(
+        &mut self,
+        declaration: krusty::ir::ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<(String, u16, u16)> {
+        let Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) =
+            self.ir.debug_local_provenance(declaration)
+        else {
+            return None;
+        };
+        let name = crate::reference_frames::expanded_name(self.ir, self.function?, implementation)?;
+        let slot = self
+            .frame
+            .enter(FrameKey::ReferenceFrameMarker(declaration), Ty::Int);
+        code.push_int(0, self.cw);
+        store(Ty::Int, slot, code);
+        Some((name, slot, u16::try_from(code.bytes.len()).ok()?))
+    }
+
+    /// List the reference frame's local ahead of the lambda marker that opened `frame`, ending
+    /// where that marker does.
+    fn list_reference_frame(&mut self, (name, slot, start): (String, u16, u16), frame: u64) {
+        let Some(marker) = self
+            .open_locals
+            .iter()
+            .position(|local| local.opens_inline_frame && local.inline_frame == Some(frame))
+        else {
+            return;
+        };
+        let descriptor = self.open_locals[marker].descriptor.clone();
+        let local = super::block_scope::OpenLocal {
+            depth: self.open_locals[marker].depth,
+            slot,
+            start,
+            name,
+            descriptor,
+            inline_operand: false,
+            parameter_order: false,
+            inline_frame: Some(frame),
+            opens_inline_frame: false,
+            precedes_recorded_locals: false,
+            precedes_marker: true,
+            destructured_parameter_component: false,
+            destructured_lambda: false,
+            explicit_end: None,
+            lambda_outermost: false,
+            finally: super::try_emission::FinallyLocalState::new(&self.return_finalizers),
+        };
+        // After the marker, so that the marker is already in the table when this row is added.
+        self.open_locals.insert(marker + 1, local);
     }
 }

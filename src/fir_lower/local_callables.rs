@@ -2183,6 +2183,7 @@ pub(super) fn record_reference_lifting(
                 container: site.container.clone(),
             },
             position: step.position,
+            inlined_ordinal: None,
         }));
     }
 }

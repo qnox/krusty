@@ -151,7 +151,8 @@ fn realized_callee_frame_name<'a>(
 }
 
 /// The name of the frame kotlinc 2.5 opens for the adapter of a callable reference to an inline
-/// function placed as an inline lambda: `$i$f$<enclosing function>$<target>`, each spelled as a
+/// function placed as an inline lambda: `$i$f$<enclosing function>$<target>`, without the
+/// `$i$f$` every frame marker takes. Each part is spelled as a
 /// frame marker spells its callee.
 pub(super) fn inline_reference_frame_name(
     ir: &IrFile,
@@ -160,7 +161,7 @@ pub(super) fn inline_reference_frame_name(
     source_target: &str,
 ) -> String {
     format!(
-        "$i$f${}${}",
+        "{}${}",
         realized_callee_frame_name(ir, Some(enclosing), ""),
         realized_callee_frame_name(ir, target, source_target),
     )
