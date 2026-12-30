@@ -258,6 +258,8 @@ fn specialize(
             .collect();
     }
     ir.extension_receiver_fns.remove(&function);
+    // kotlinc's copy returns without the closing brace's line.
+    ir.function_position_mut(function).close_line = None;
     ir.synthetic_methods.insert(function);
     if let Some(parameters) = ir.facts_mut(function).params.as_mut() {
         let declared = parameters
