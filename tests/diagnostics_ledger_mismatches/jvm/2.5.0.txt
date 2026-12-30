@@ -3893,7 +3893,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/returnTypeMism
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/unrelatedInherited.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/valTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/varTypeMismatch.kt
-compiler/testData/diagnostics/tests/override/contextParameters.kt
 compiler/testData/diagnostics/tests/override/dnnOverridesFlexibleOff.kt
 compiler/testData/diagnostics/tests/override/intersectionOfAbstractAndOpen.kt
 compiler/testData/diagnostics/tests/override/kt12358.kt
@@ -3906,10 +3905,8 @@ compiler/testData/diagnostics/tests/override/kt53408.kt
 compiler/testData/diagnostics/tests/override/kt880.kt
 compiler/testData/diagnostics/tests/override/manyImplFromOneKotlinInterfaceWithDelegation.kt
 compiler/testData/diagnostics/tests/override/manyImplFromOneKotlinInterfaceWithDelegation2.kt
-compiler/testData/diagnostics/tests/override/nothingToOverrideMessage.kt
 compiler/testData/diagnostics/tests/override/overrideMemberFromFinalClass.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox.kt
-compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox2.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver2.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff.kt
