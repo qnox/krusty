@@ -30,7 +30,7 @@ pub(super) struct BinaryCheck {
 }
 
 impl Checker<'_> {
-    fn open_safe_selector_scope<'a>(
+    pub(super) fn open_safe_selector_scope<'a>(
         &mut self,
         scope: &'a CheckerScope<'a>,
         receiver: ExprId,
@@ -48,14 +48,15 @@ impl Checker<'_> {
         selector_scope
     }
 
-    fn safe_index_member(
+    /// Check `access`, a member of a safe access's receiver, on the non-null receiver.
+    pub(super) fn safe_member(
         &mut self,
         scope: &CheckerScope<'_>,
         access: ExprId,
         receiver_ty: Ty,
     ) -> Ty {
         let Expr::Member { name, .. } = self.file.expr(access).clone() else {
-            unreachable!("a safe index selector is a member access");
+            unreachable!("a guarded selector is a member access");
         };
         let safe_receiver = receiver_ty.non_null().definitely_non_null();
         let member_ty =
@@ -218,7 +219,7 @@ impl Checker<'_> {
             return self.set(expression, Ty::Error);
         }
         let selector_scope = self.open_safe_selector_scope(scope, receiver, receiver_ty);
-        let member_ty = self.safe_index_member(&selector_scope, access, receiver_ty);
+        let member_ty = self.safe_member(&selector_scope, access, receiver_ty);
         if member_ty == Ty::Error {
             return self.set(expression, Ty::Error);
         }
@@ -249,7 +250,7 @@ impl Checker<'_> {
             return self.set(expression, Ty::Error);
         }
         let selector_scope = self.open_safe_selector_scope(scope, receiver, receiver_ty);
-        let member_ty = self.safe_index_member(&selector_scope, access, receiver_ty);
+        let member_ty = self.safe_member(&selector_scope, access, receiver_ty);
         if member_ty == Ty::Error {
             return self.set(expression, Ty::Error);
         }
@@ -403,7 +404,7 @@ impl Checker<'_> {
             return;
         }
         let selector_scope = self.open_safe_selector_scope(scope, receiver, receiver_ty);
-        let member_ty = self.safe_index_member(&selector_scope, access, receiver_ty);
+        let member_ty = self.safe_member(&selector_scope, access, receiver_ty);
         if member_ty == Ty::Error {
             return;
         }

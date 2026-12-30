@@ -22,6 +22,15 @@ pub trait FirQueryPlugin: std::fmt::Debug + Send + Sync {
     /// Whether a SAM conversion transformer makes the first parameter of the abstract function of
     /// the functional interface `converted` the converted lambda's receiver.
     fn sam_takes_receiver(&self, converted: &ClassName) -> Result<bool, ModuleIrRefusal>;
+
+    /// Whether an assignment alterer makes `target = value`, where `target` is a variable of the
+    /// class `target`, the call `assign` on it. `writable` tells a `var` from a `val`; an
+    /// alteration of a `var` is not applied, so it is refused.
+    fn alters_assignment(
+        &self,
+        target: &ClassName,
+        writable: bool,
+    ) -> Result<bool, ModuleIrRefusal>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

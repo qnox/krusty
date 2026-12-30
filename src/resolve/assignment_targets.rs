@@ -3,6 +3,7 @@
 //! annotated type the call `target.assign(value)`.
 
 use super::*;
+use crate::libraries::PropertyInfo;
 
 /// The function an overloaded assignment calls.
 pub(super) const ASSIGNMENT_CONVENTION: &str = "assign";
@@ -63,6 +64,27 @@ impl Checker<'_> {
             .unwrap_or_else(|| Span::new(target.lo.saturating_sub(1), target.lo))
     }
 
+    /// The write of a property or variable of type `ty`: a `val` cannot be reassigned, and the
+    /// hosted assignment alterers are asked about a `var`, which kotlinc offers them too.
+    pub(super) fn admit_assignment(&mut self, span: Span, ty: Ty, writable: bool) {
+        if !writable {
+            self.report_val_reassignment(span);
+        }
+        self.offer_var_write(ty, writable);
+    }
+
+    /// [`Self::admit_assignment`] of a property, which is a `var` when it has a setter.
+    pub(super) fn admit_property_write(&mut self, span: Span, property: &PropertyInfo) {
+        self.admit_assignment(span, property.ty, property.setter.is_some());
+    }
+
+    /// Offers a write to the hosted assignment alterers when what it writes is a `var`.
+    pub(super) fn offer_var_write(&self, ty: Ty, writable: bool) {
+        if writable {
+            self.resolver().offer_var_assignment(ty);
+        }
+    }
+
     pub(super) fn report_val_reassignment(&mut self, span: Span) {
         if self.unreachable_statement_depth != 0 {
             return;
@@ -96,7 +118,7 @@ impl Checker<'_> {
         };
         let operator = self.value_operator_span(value);
         let checkpoint = self.diags.diags.len();
-        let result = self.expr(scope, call);
+        let result = self.check_assignment_overload_call(scope, statement, call);
         let failed = result == Ty::Error
             || self.diags.diags[checkpoint..]
                 .iter()
@@ -110,5 +132,42 @@ impl Checker<'_> {
                 .insert(statement, StmtLowering::OverloadedAssignment { call });
         }
         true
+    }
+
+    /// The type of `call`, the `target.assign(value)` of `statement`. In `receiver?.name = value`
+    /// the call runs inside the guard: its target is checked once, as the member of the non-null
+    /// receiver, and the call takes that checked operand.
+    fn check_assignment_overload_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        statement: StmtId,
+        call: ExprId,
+    ) -> Ty {
+        let Stmt::AssignMember {
+            receiver,
+            safe: true,
+            ..
+        } = self.file.stmt(statement)
+        else {
+            return self.expr(scope, call);
+        };
+        let receiver = *receiver;
+        let Expr::Call { callee, .. } = self.file.expr(call) else {
+            unreachable!("an assignment overload is a call");
+        };
+        let Expr::Member {
+            receiver: target, ..
+        } = self.file.expr(*callee)
+        else {
+            unreachable!("an assignment overload calls a member of its target");
+        };
+        let target = *target;
+        let receiver_ty = self.expr_types[receiver.0 as usize];
+        let selector_scope = self.open_safe_selector_scope(scope, receiver, receiver_ty);
+        self.safe_member(&selector_scope, target, receiver_ty);
+        let previous = self.checked_operand.replace(target);
+        let result = self.expr(&selector_scope, call);
+        self.checked_operand = previous;
+        result
     }
 }

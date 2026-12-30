@@ -353,7 +353,7 @@ impl Parser<'_> {
                             let statement = self.finish_assignment_stmt(
                                 Stmt::AssignMember {
                                     receiver,
-                                    name,
+                                    name: name.clone(),
                                     value,
                                     safe: true,
                                 },
@@ -361,6 +361,15 @@ impl Parser<'_> {
                                 target_span,
                             );
                             self.record_assignment_member_name(statement, e);
+                            // The overload call reads the member of the guarded receiver, so its
+                            // target is the plain member of that same receiver expression.
+                            let target = self
+                                .file
+                                .add_expr(Expr::Member { receiver, name }, target_span);
+                            if let Some(&span) = self.file.exact_member_name_spans.get(&e.0) {
+                                self.file.exact_member_name_spans.insert(target.0, span);
+                            }
+                            self.record_assignment_overload_call(statement, target, value);
                             return statement;
                         }
                         Expr::SafeIndex { .. } => {

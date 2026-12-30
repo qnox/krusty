@@ -17,6 +17,8 @@ mod bytecode_comparison_support;
 mod common_core;
 #[cfg(test)]
 pub(crate) use common_core::server_pool::{Budget as ServerBudget, Pool as ServerPool};
+#[path = "common/assignment_program.rs"]
+mod assignment_program;
 #[path = "common/class_calls.rs"]
 mod class_calls_support;
 #[path = "common/compiler_plugin_fixture.rs"]

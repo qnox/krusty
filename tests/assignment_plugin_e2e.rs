@@ -6,8 +6,7 @@
 //! resolves like any other: a member or an extension, with no `operator` modifier. Every class
 //! krusty emits must equal the reference compiler's byte for byte, and `box()` must return `OK`.
 
-use std::path::PathBuf;
-
+use super::assignment_program::{java_library, GUARDED_AND_SELECTED_MAIN, JAVA_MAIN, KOTLIN_MAIN};
 use super::common;
 use super::compiler_plugin_fixture::{assert_same_classes_and_box, plugin_switches, PluginFixture};
 
@@ -20,94 +19,6 @@ fn assignment_switches(annotation: &str) -> Vec<String> {
         &[&format!("annotation={annotation}")],
     )
 }
-
-/// Java declarations, built by javac for both compilers: an annotated `Text` with a member
-/// `assign`, and a `Form` exposing one as a final field and one through a getter alone.
-fn java_library() -> PathBuf {
-    let sources = [
-        (
-            "Assign.java",
-            "package j;\n\
-             @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\n\
-             public @interface Assign {}\n",
-        ),
-        (
-            "Text.java",
-            "package j;\n\
-             @Assign\n\
-             public class Text {\n\
-             \x20   public String value = \"\";\n\
-             \x20   public void assign(String value) { this.value = value; }\n\
-             }\n",
-        ),
-        (
-            "Form.java",
-            "package j;\n\
-             public final class Form {\n\
-             \x20   public final Text title = new Text();\n\
-             \x20   private final Text label = new Text();\n\
-             \x20   public Text getLabel() { return label; }\n\
-             }\n",
-        ),
-    ]
-    .map(|(name, text)| (name.to_string(), text.to_string()));
-    common::javac_compile(&sources, &[])
-        .map(|(dir, _)| dir)
-        .expect("javac compiles the Java declarations")
-}
-
-const KOTLIN_MAIN: &str = r#"package k
-
-annotation class Assignable
-
-@Assignable class Prop { var v = ""; fun assign(value: String) { v += value } }
-
-@Assignable open class Base { var log = "" }
-class Child : Base()
-fun Base.assign(value: Int) { log += value }
-
-@Assignable interface Settable
-class Impl : Settable { var v = "" }
-fun Settable.assign(value: Char) { (this as Impl).v += value }
-
-val top = Prop()
-
-object Config { val p = Prop() }
-
-class Holder {
-    val p = Prop()
-    val c = Child()
-    val s: Settable = Impl()
-    var q = Prop()
-    init { p = "init" }
-    companion object { val shared = Prop() }
-}
-
-fun Holder.fill() { p = "ext"; c = 4 }
-
-fun scoped(h: Holder) { with(h) { p = "with"; s = 'y' } }
-
-fun box(): String {
-    top = "a"
-    k.top = "b"
-    Config.p = "c"
-    Holder.shared = "d"
-    val h = Holder()
-    h.p = "b"
-    h.fill()
-    h.c = 5
-    h.s = 'x'
-    scoped(h)
-    h.q = Prop()
-    if (top.v != "ab") return "top=${top.v}"
-    if (Config.p.v + Holder.shared.v != "cd") return "qualified=${Config.p.v}${Holder.shared.v}"
-    if (h.p.v != "initbextwith") return "member=${h.p.v}"
-    if (h.c.log != "45") return "supertype=${h.c.log}"
-    val impl = h.s as Impl
-    if (impl.v != "xy") return "interface=${impl.v}"
-    return "OK"
-}
-"#;
 
 /// Member and extension `assign`, an annotation inherited from a superclass or an interface, a
 /// top-level `val` (also package-qualified), an object's and a companion's `val`, an initializer,
@@ -123,19 +34,21 @@ fn val_assignments_call_assign_like_kotlinc() {
     assert_same_classes_and_box(&reference, &krusty, &[common::stdlib_jar()]);
 }
 
-const JAVA_MAIN: &str = r#"import j.*
-
-fun box(): String {
-    val form = Form()
-    form.title = "title"
-    form.label = "label"
-    if (form.title.value != "title") return "field=${form.title.value}"
-    if (form.label.value != "label") return "getter=${form.label.value}"
-    return "OK"
+/// `receiver?.name = value`, which evaluates its receiver once and the value only when it is
+/// present, and the `val`s selected past an explicit receiver: a local class's, an anonymous
+/// object's, a member extension, an extension, a generic member, an enum entry's and an object's.
+#[test]
+fn safe_and_explicit_receiver_val_assignments_call_assign_like_kotlinc() {
+    let fixture = PluginFixture::new("assignment-receivers");
+    let sources = [("Main.kt", GUARDED_AND_SELECTED_MAIN)];
+    let switches = assignment_switches("k.VC");
+    let reference = fixture.kotlinc("main", &sources, &[], &switches);
+    let krusty = fixture.krusty("main", &sources, &[], &switches);
+    assert_same_classes_and_box(&reference, &krusty, &[common::stdlib_jar()]);
 }
-"#;
 
-/// A final Java field and a Java getter without a setter, of a Java class carrying the annotation.
+/// A final Java field, instance or static, and a Java getter without a setter, of a Java class
+/// carrying the annotation.
 #[test]
 fn java_fields_and_getters_call_assign_like_kotlinc() {
     let fixture = PluginFixture::new("assignment-java");

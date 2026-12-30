@@ -149,6 +149,35 @@ impl Checker<'_> {
         }
     }
 
+    /// The type of the `val` this write names, which only an overloaded assignment may take.
+    /// A constructor initializing its own `val` is not such a write.
+    fn read_only_target_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        name: &str,
+        selection: &ExplicitPropertyWrite,
+    ) -> Option<Ty> {
+        match selection {
+            ExplicitPropertyWrite::Source(property) => (!property.is_var
+                && self
+                    .deferred_constructor_receiver(scope, receiver, name, property.owner)
+                    .is_none())
+            .then_some(property.ty),
+            ExplicitPropertyWrite::ReadOnlyMember(ty) => Some(*ty),
+            ExplicitPropertyWrite::MemberExtension(property) => {
+                (!property.is_var).then_some(property.ty)
+            }
+            ExplicitPropertyWrite::Extension(property) => {
+                property.setter.is_none().then_some(property.ty)
+            }
+            ExplicitPropertyWrite::Setter { .. }
+            | ExplicitPropertyWrite::MemberExtensionAmbiguous
+            | ExplicitPropertyWrite::ExtensionAmbiguous(_)
+            | ExplicitPropertyWrite::None => None,
+        }
+    }
+
     /// Check and record `receiver.name = value` through the selected non-accessor member rung.
     pub(super) fn assign_explicit_receiver_property(
         &mut self,
@@ -174,6 +203,11 @@ impl Checker<'_> {
                 ExplicitPropertyWrite::None => "none",
             },
         );
+        if let Some(target_ty) = self.read_only_target_type(scope, receiver, name, &selection) {
+            if self.try_overloaded_assignment(scope, s, target_ty, value) {
+                return;
+            }
+        }
         let vt = match selection.expected_value_ty() {
             Some(expected) => {
                 let nominal = self.expr_expected(scope, value, expected);
@@ -199,6 +233,7 @@ impl Checker<'_> {
                 let setter_declaration = setter.stable_declaration;
                 let callable = setter.callable;
                 let pty = callable.params.first().copied().unwrap_or(Ty::Error);
+                self.resolver().offer_var_assignment(pty);
                 self.expect_assignable(
                     pty,
                     vt,
@@ -304,6 +339,9 @@ impl Checker<'_> {
             .then(|| self.deferred_constructor_receiver(scope, site.receiver, site.name, owner))
             .flatten();
         let deferred_constructor_write = initialized_through.is_some();
+        if is_var {
+            self.resolver().offer_var_assignment(ty);
+        }
         if !is_var && !deferred_constructor_write {
             self.report_val_reassignment(target_span);
         } else if let Some(visibility) = setter_visibility {
@@ -409,9 +447,7 @@ impl Checker<'_> {
                 self.mark_extension_receiver_stmt_used(site.stmt, receiver);
             }
         }
-        if !property.is_var {
-            self.report_val_reassignment(target_span);
-        }
+        self.admit_assignment(target_span, property.ty, property.is_var);
         self.expect_assignable(
             property.ty,
             site.value_ty,
@@ -451,9 +487,7 @@ impl Checker<'_> {
                 self.expect_assignable(declared, site.receiver_ty, span, "extension receiver");
             }
         }
-        if property.setter.is_none() {
-            self.report_val_reassignment(target_span);
-        }
+        self.admit_assignment(target_span, property.ty, property.setter.is_some());
         self.expect_assignable(
             property.ty,
             site.value_ty,
@@ -514,6 +548,9 @@ impl Checker<'_> {
                 self.report_val_reassignment(target_span);
             }
             return;
+        }
+        if property.setter.is_some() {
+            self.resolver().offer_var_assignment(property.ty);
         }
         let context_args = if deferred_constructor_write || property.context_count == 0 {
             Vec::new()
