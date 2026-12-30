@@ -26,7 +26,7 @@ impl Parser<'_> {
                 self.record_type_annotation_arguments(annotation_span, arguments);
             }
             if !name.is_empty() {
-                let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
+                let application_end = self.last_written_span().hi.max(name_end);
                 annotations.push(AnnotationRef {
                     name,
                     at,
@@ -48,7 +48,7 @@ impl Parser<'_> {
 
     /// Extend a parsed receiver through its enclosing parentheses, keeping its annotations.
     pub(super) fn widen_receiver_type_span(&mut self, receiver: &mut super::TypeRef, start: u32) {
-        let end = self.t[self.i.saturating_sub(1)].span.hi;
+        let end = self.last_written_span().hi;
         self.move_leading_type_annotations(receiver.span.lo, start);
         receiver.span = Span::new(start, end);
     }

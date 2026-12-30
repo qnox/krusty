@@ -11,7 +11,7 @@ impl Parser<'_> {
         if !name.starts_with("super") {
             return token;
         }
-        let last = self.t[self.i.saturating_sub(1)].span;
+        let last = self.last_written_span();
         Span::new(token.lo, last.hi.max(token.hi))
     }
 
@@ -290,7 +290,7 @@ impl Parser<'_> {
                 self.bump(); // 'as'
                 let nullable = self.eat_type_nullable();
                 let ty = self.parse_type();
-                let end = self.t[self.i.saturating_sub(1)].span;
+                let end = self.last_written_span();
                 lhs = self.file.add_expr(
                     Expr::As {
                         operand: lhs,
@@ -322,7 +322,7 @@ impl Parser<'_> {
                     }
                     self.bump(); // 'is'
                     let ty = self.parse_type();
-                    let end = self.t[self.i.saturating_sub(1)].span;
+                    let end = self.last_written_span();
                     lhs = self.file.add_expr(
                         Expr::Is {
                             operand: lhs,
@@ -830,7 +830,7 @@ impl Parser<'_> {
                     } else {
                         None
                     };
-                    let end = self.t[self.i.saturating_sub(1)].span;
+                    let end = self.last_written_span();
                     let needs_exact_name_span = name_span != name_token.span || args.is_some();
                     let safe_call = self.file.add_expr(
                         Expr::SafeCall {
@@ -877,7 +877,7 @@ impl Parser<'_> {
                     } else {
                         "<error>".to_string()
                     };
-                    let end = self.t[self.i.saturating_sub(1)].span;
+                    let end = self.last_written_span();
                     // Type arguments erase from the JVM owner but remain part of the semantic
                     // receiver (`Pair<String, Int>?::first` returns `String`). They belong to the
                     // receiver segment, not to the referenced member.
@@ -917,7 +917,7 @@ impl Parser<'_> {
                     let name_span = self.syntactic_ident_span(name_token);
                     let name = self.ident_or_error("member name");
                     let lspan = self.written_operand_span(lhs);
-                    let end = self.t[self.i.saturating_sub(1)].span;
+                    let end = self.last_written_span();
                     // In a classifier/callable-reference LHS, type arguments belong to the
                     // classifier segment immediately to their LEFT:
                     // `Outer<A>.Inner<B>::member`. Keeping them in one pending slot until the final
@@ -957,7 +957,7 @@ impl Parser<'_> {
                     } else {
                         "<error>".to_string()
                     };
-                    let end = self.t[self.i.saturating_sub(1)].span;
+                    let end = self.last_written_span();
                     // Complete the receiver classifier segment before constructing the reference.
                     // The arguments describe `A<T>` in `A<T>::member`, not the referenced member;
                     // retaining them on the receiver also preserves every applied segment in
@@ -1021,7 +1021,7 @@ impl Parser<'_> {
                     let lambda = self.with_lambda_label(Some(label), Self::parse_lambda);
                     self.record_lambda_labels(lambda, std::mem::take(&mut pending_lambda_labels));
                     let lspan = self.written_operand_span(lhs);
-                    let end = self.t[self.i.saturating_sub(1)].span;
+                    let end = self.last_written_span();
                     let old = lhs;
                     // Parentheses terminate the inner call's trailing-argument eligibility. The
                     // same is true once one trailing lambda has already been attached: a following
@@ -1376,7 +1376,7 @@ impl Parser<'_> {
                 self.bump();
                 let e = self.with_newlines_insignificant(Self::parse_expr);
                 self.expect(TokenKind::RParen, "')'");
-                let close = self.t[self.i.saturating_sub(1)].span;
+                let close = self.last_written_span();
                 // Parentheses end a safe selector. The index becomes an ordinary subscript of the
                 // nullable safe call, so a later update selects the nullable operator.
                 let e = self.reopen_parenthesized_safe_index(e);
@@ -1411,7 +1411,7 @@ impl Parser<'_> {
                 } else {
                     "<error>".to_string()
                 };
-                let end = self.t[self.i.saturating_sub(1)].span;
+                let end = self.last_written_span();
                 let reference = self.file.add_expr(
                     Expr::CallableRef {
                         receiver: None,
@@ -1498,7 +1498,7 @@ impl Parser<'_> {
             self.i = save;
             None
         };
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.file.add_expr(
             Expr::If {
                 cond,
@@ -1564,7 +1564,7 @@ impl Parser<'_> {
                 }
             }
         }
-        let span = Span::new(start.lo, self.t[self.i.saturating_sub(1)].span.hi);
+        let span = Span::new(start.lo, self.last_written_span().hi);
         if let Some(report) = unsupported {
             self.diags.report_error(span, report);
         }
@@ -1636,7 +1636,7 @@ impl Parser<'_> {
             self.diags
                 .syntax_error(start, "expected 'catch' or 'finally' after try body");
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.file.add_expr(
             Expr::Try {
                 body,
@@ -1752,12 +1752,12 @@ impl Parser<'_> {
             let guard = if self.eat(TokenKind::KwIf) {
                 if subject.is_none() {
                     self.diags.error(
-                        self.t[self.i.saturating_sub(1)].span,
+                        self.last_written_span(),
                         "guard statements are only allowed in 'when' with subject.",
                     );
                 } else if !self.syntax.when_guards {
                     self.diags.error(
-                        self.t[self.i.saturating_sub(1)].span,
+                        self.last_written_span(),
                         "when guards are disabled by the language feature set",
                     );
                 }
@@ -1807,7 +1807,7 @@ impl Parser<'_> {
             }
             self.bump(); // 'is'
             let ty = self.parse_type();
-            let end = self.t[self.i.saturating_sub(1)].span;
+            let end = self.last_written_span();
             return WhenCondition::Predicate(self.file.add_expr(
                 Expr::Is {
                     operand: subj,
@@ -2067,7 +2067,7 @@ impl Parser<'_> {
             self.move_statement_annotations_to_value(s, value);
             return value;
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.file.add_expr(
             Expr::Block {
                 stmts: vec![s],

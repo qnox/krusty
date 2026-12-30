@@ -246,10 +246,7 @@ impl Parser<'_> {
                 // The accessor header — keyword through its parameter list, before any declared
                 // return type or body. A diagnostic about the accessor points at this, not at the
                 // property, so it is captured while the tokens are in hand.
-                getter_span = Some(Span::new(
-                    accessor_keyword.lo,
-                    self.t[self.i.saturating_sub(1)].span.hi,
-                ));
+                getter_span = Some(Span::new(accessor_keyword.lo, self.last_written_span().hi));
                 getter_ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
                 if self.at(TokenKind::Eq) || self.at(TokenKind::LBrace) {
                     getter = Some(self.parse_accessor_body());
@@ -265,10 +262,7 @@ impl Parser<'_> {
             } else {
                 // setter: optional `(param)` then optional body; `private set` has neither.
                 let (param, param_annotations) = self.parse_setter_param();
-                let accessor_span = Span::new(
-                    accessor_keyword.lo,
-                    self.t[self.i.saturating_sub(1)].span.hi,
-                );
+                let accessor_span = Span::new(accessor_keyword.lo, self.last_written_span().hi);
                 let body = if self.eat(TokenKind::Eq) {
                     self.skip_semicolons();
                     Some(FunBody::Expr(self.parse_expr()))
@@ -283,7 +277,7 @@ impl Parser<'_> {
                     declaration_start: accessor_declaration_start,
                     declaration_span: Span::new(
                         accessor_declaration_start,
-                        self.t[self.i.saturating_sub(1)].span.hi,
+                        self.last_written_span().hi,
                     ),
                     visibility_span,
                     body,
@@ -298,7 +292,7 @@ impl Parser<'_> {
         // abstract/expect/external members, deferred initialization, delegated/default-accessor
         // combinations, and invalid neighboring forms alike; signature collection/checking decides
         // which declaration contexts permit it.
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         let getter_reads_field =
             crate::ast::getter_declares_field(ty.is_some() || getter_ty.is_some(), init.is_some())
                 && getter

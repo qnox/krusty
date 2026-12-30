@@ -36,7 +36,7 @@ impl Parser<'_> {
             .unwrap_or(keyword.lo);
         self.bump(); // 'constructor'
         let params = self.parse_param_list();
-        let signature_end = self.t[self.i.saturating_sub(1)].span.hi;
+        let signature_end = self.last_written_span().hi;
         let mut delegation = CtorDelegation::None;
         let mut delegation_offset = 0;
         let mut delegation_keyword = Span::new(0, 0);
@@ -55,10 +55,7 @@ impl Parser<'_> {
             };
             let (args, names, name_spans) = self.parse_call_arguments_with_names();
             if delegation_keyword.lo != 0 {
-                delegation_span = Span::new(
-                    delegation_keyword.lo,
-                    self.t[self.i.saturating_sub(1)].span.hi,
-                );
+                delegation_span = Span::new(delegation_keyword.lo, self.last_written_span().hi);
             }
             if names.iter().any(|name| name.is_some()) {
                 delegation_argument_name_spans = name_spans.clone();
@@ -82,13 +79,13 @@ impl Parser<'_> {
             };
         }
         // A bodyless constructor ends at its delegation, not at the newlines skipped after it.
-        let mut end = self.t[self.i.saturating_sub(1)].span.hi;
+        let mut end = self.last_written_span().hi;
         self.skip_semicolons();
         let body = self
             .at(TokenKind::LBrace)
             .then(|| self.parse_block_expr(false));
         if body.is_some() {
-            end = self.t[self.i.saturating_sub(1)].span.hi;
+            end = self.last_written_span().hi;
         }
         SecondaryCtor {
             annotations,

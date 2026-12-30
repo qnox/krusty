@@ -855,6 +855,11 @@ impl<'a> Parser<'a> {
     fn syntactic_ident_span(&self, token: Token) -> Span {
         token.syntactic_span(self.src)
     }
+    /// The span of the token just consumed as written: a node that ends with a back-ticked name
+    /// ends at the closing back-tick, as kotlinc's does.
+    fn last_written_span(&self) -> Span {
+        self.syntactic_ident_span(self.t[self.i.saturating_sub(1)])
+    }
 
     fn expect(&mut self, k: TokenKind, what: &str) -> bool {
         if self.eat(k) {
@@ -1688,7 +1693,7 @@ impl<'a> Parser<'a> {
             }
             self.expect(TokenKind::RBrace, "'}'");
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.restore_lexical_type_parameter_scope(lexical_scope);
         let declaration = ClassDecl {
             name_span,
@@ -1823,7 +1828,7 @@ impl<'a> Parser<'a> {
         // consumer sees one list.
         let mut type_param_bounds = type_param_bounds;
         type_param_bounds.extend(self.parse_where_clause(&type_params, &name));
-        let signature_end = self.t[self.i.saturating_sub(1)].span.hi;
+        let signature_end = self.last_written_span().hi;
         // A `=`-body or block body may sit on a following line (`fun f(): T\n{ … }`). Skip plain line
         // breaks to find it, restoring the position if what follows is neither — an abstract/no-body
         // function (no valid member/declaration begins with a bare `=` or `{`, so this is unambiguous).
@@ -1838,7 +1843,7 @@ impl<'a> Parser<'a> {
             self.i = body_save;
             FunBody::None
         };
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.pop_lexical_type_params(lexical_type_param_lens);
         self.function_spans.push(Span::new(start.lo, end.hi));
         FunDecl {
@@ -2325,7 +2330,7 @@ impl<'a> Parser<'a> {
             }
             self.expect(TokenKind::RBrace, "'}'");
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
@@ -2490,7 +2495,7 @@ impl<'a> Parser<'a> {
             }
             self.expect(TokenKind::RBrace, "'}'");
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
@@ -2613,7 +2618,7 @@ impl<'a> Parser<'a> {
         } = self.parse_supertypes();
         let hoisted_from = self.file.decls.len();
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         let synth = ClassDecl {
             primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name: name.clone(),
@@ -2747,7 +2752,7 @@ impl<'a> Parser<'a> {
             }
             self.expect(TokenKind::RBrace, "'}'");
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         ClassDecl {
             name_span,
             primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
@@ -2835,7 +2840,7 @@ impl<'a> Parser<'a> {
     }
 
     fn record_written_type_span(&mut self, anchor: Span, start: u32) {
-        let end = self.t[self.i.saturating_sub(1)].span.hi.max(anchor.hi);
+        let end = self.last_written_span().hi.max(anchor.hi);
         let full = Span::new(start, end);
         if full != anchor {
             self.file.written_type_spans.insert(anchor, full);
@@ -3047,7 +3052,7 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
         let mut nullable = self.eat_type_nullable();
-        let mut receiver_hi = self.t[self.i.saturating_sub(1)].span.hi;
+        let mut receiver_hi = self.last_written_span().hi;
         self.expect(TokenKind::Dot, "'.'");
         let mut receiver_name = first;
 
@@ -3056,7 +3061,7 @@ impl<'a> Parser<'a> {
             if segment == "<error>" {
                 break segment;
             }
-            let segment_hi = self.t[self.i.saturating_sub(1)].span.hi;
+            let segment_hi = self.last_written_span().hi;
             if self.at(TokenKind::Lt) || self.at(TokenKind::Question) {
                 let segment_targs = if self.at(TokenKind::Lt) {
                     self.parse_type_args()
@@ -3069,7 +3074,7 @@ impl<'a> Parser<'a> {
                 let mut applied = segment_targs;
                 applied.extend(receiver_targs);
                 receiver_targs = applied;
-                receiver_hi = self.t[self.i.saturating_sub(1)].span.hi;
+                receiver_hi = self.last_written_span().hi;
                 self.expect(TokenKind::Dot, "'.'");
             } else if self.eat(TokenKind::Dot) {
                 receiver_name.push('.');
@@ -3170,7 +3175,7 @@ impl<'a> Parser<'a> {
     }
 
     fn finish_stmt(&mut self, s: Stmt, start: Span) -> StmtId {
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         self.file.add_stmt(s, Span::new(start.lo, end.hi))
     }
 

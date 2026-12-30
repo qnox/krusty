@@ -77,7 +77,7 @@ impl Parser<'_> {
         }
         let start = self.tok().span.lo;
         let parameters = self.parse_type_params(declaration_start);
-        let end = self.t[self.i.saturating_sub(1)].span.hi;
+        let end = self.last_written_span().hi;
         (parameters, Some(Span::new(start, end)))
     }
 

@@ -795,10 +795,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         {
             // kotlinc gives a read of an entry the offsets of its name, without the qualifier.
             return Ok(ExpressionIr {
-                span: plugin_span(
-                    self.offsets,
-                    Span::new(span.hi - name.len() as u32, span.hi),
-                ),
+                span: plugin_span(self.offsets, self.calls.get(span).unwrap_or(span)),
                 kind: ExpressionKind::GetEnumValue {
                     class: class_name(*classifier),
                     entry: name.to_string(),

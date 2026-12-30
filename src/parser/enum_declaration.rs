@@ -118,7 +118,7 @@ impl Parser<'_> {
             }
             self.expect(TokenKind::RBrace, "'}'");
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         let has_primary_ctor = has_primary_ctor || secondary_ctors.is_empty();
         ClassDecl {
             primary_ctor_modifiers: primary_constructor_prefix.modifiers,

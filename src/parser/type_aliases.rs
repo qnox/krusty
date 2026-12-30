@@ -22,7 +22,7 @@ impl Parser<'_> {
         };
         self.expect(TokenKind::Eq, "'='");
         let target = self.parse_type();
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         let declaration_start = self
             .file
             .declaration_prefixes
