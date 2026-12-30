@@ -41,14 +41,7 @@ fn a_class_with_some_members_implemented_reports_the_rest() {
 #[test]
 fn delegation_implements_members_through_any_subclass() {
     common::expect_box_same_as_kotlinc(
-        "interface Base<T> { fun foo(a: T): T }\n\
-         class Impl<D : Base<D>>(val a: D) : Base<D> by a\n\
-         open class Wrapper<K, V>(private val m: Map<K, V>) : Map<K, V> by m\n\
-         class Keyed(m: Map<String, Int>) : Wrapper<String, Int>(m)\n\
-         typealias Alias<X> = Base<X>\n\
-         abstract class Aliased<T>(b: Alias<T>) : Alias<T> by b\n\
-         class Concrete : Aliased<String>(object : Base<String> { override fun foo(a: String) = a })\n\
-         fun box() = Concrete().foo(\"OK\")\n",
+        include_str!("box_regressions/sourceDelegationImplementsAbstractMembers.kt"),
         "source_abstract_member_delegation",
     );
 }
@@ -56,11 +49,7 @@ fn delegation_implements_members_through_any_subclass() {
 #[test]
 fn abstract_classes_and_interfaces_owe_nothing() {
     common::expect_box_same_as_kotlinc(
-        "interface I { fun f() }\n\
-         abstract class B : I\n\
-         interface J : I\n\
-         sealed class S : I\n\
-         fun box() = \"OK\"\n",
+        include_str!("box_regressions/abstractClassesAndInterfacesOweNothing.kt"),
         "source_abstract_member_owes_nothing",
     );
 }
