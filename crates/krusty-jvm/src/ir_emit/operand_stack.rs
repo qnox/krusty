@@ -274,6 +274,16 @@ impl Emitter<'_> {
         self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e)
     }
 
+    /// Whether `e` is, or has among its operands, a suspension point of the method's machine or an
+    /// inlined invoke.
+    pub(super) fn contains_suspension_point(&self, e: u32) -> bool {
+        let mut found = self.is_suspension_point(e);
+        krusty::ir::for_each_child(&self.ir.exprs, e, &mut |child| {
+            found = found || self.contains_suspension_point(child);
+        });
+        found
+    }
+
     /// Whether operands already on the stack must be moved to temporaries before `e` is emitted.
     ///
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
@@ -391,8 +401,9 @@ impl Emitter<'_> {
         // Only the operands up to the last one that cannot carry its prefix are held in locals;
         // the ones after it are evaluated onto the stack once the prefix is reloaded, as the
         // reference compiler's stack fixing saves just what is live at the suspension.
-        let spilled = self.operand_prefix_end(ops);
-        if let Some(last) = self.last_inlined_invoke(default_plan, ops, spilled) {
+        let below = self.operand_base.len();
+        let spilled = self.operand_prefix_end(ops, below);
+        if let Some(last) = self.last_inlined_invoke(default_plan, ops, spilled, below) {
             let (_, held) =
                 self.sequence_operands_across_inlined_invoke(ops, last, operand_use, code, adapt);
             self.release_operand_spills(&held);
@@ -421,10 +432,11 @@ impl Emitter<'_> {
 
     /// The count of leading operands held in locals: up to and including the last one after the
     /// first that cannot carry the operands before it.
-    fn operand_prefix_end(&self, ops: &[u32]) -> usize {
+    fn operand_prefix_end(&self, ops: &[u32], below: usize) -> usize {
+        // An operand pushed before the first one (`below`) is already a prefix held on the stack.
         ops.iter()
             .enumerate()
-            .skip(1)
+            .skip(usize::from(below == 0))
             .filter(|&(_, &o)| self.spills_operand_prefix(o))
             .map(|(index, _)| index + 1)
             .next_back()
@@ -432,13 +444,14 @@ impl Emitter<'_> {
     }
 
     /// Whether `value` is a binary operation whose operands are pushed across an inlined invoke.
-    pub(super) fn binary_operands_cross_inlined_invoke(&self, value: u32) -> bool {
+    pub(super) fn binary_operands_cross_inlined_invoke(&self, value: u32, below: usize) -> bool {
         let IrExpr::PrimitiveBinOp { lhs, rhs, .. } = *self.ir.expr(value) else {
             return false;
         };
         let ops = [lhs, rhs];
-        let spilled = self.operand_prefix_end(&ops);
-        self.last_inlined_invoke(None, &ops, spilled).is_some()
+        let spilled = self.operand_prefix_end(&ops, below);
+        self.last_inlined_invoke(None, &ops, spilled, below)
+            .is_some()
     }
 
     /// The last spilled operand when it is an invoke of an inline lambda parameter in a body kept
@@ -449,8 +462,9 @@ impl Emitter<'_> {
         default_plan: Option<(u32, &[crate::default_call_operands::DefaultOperandOrigin])>,
         ops: &[u32],
         spilled: usize,
+        below: usize,
     ) -> Option<LastInvoke> {
-        if default_plan.is_some() || spilled < 2 {
+        if default_plan.is_some() || spilled + below < 2 {
             return None;
         }
         let last = ops[spilled - 1];
@@ -559,7 +573,7 @@ impl Emitter<'_> {
         let erased_scalar = self.inlined_invoke_scalar(value);
         let receiver_below = takes_receiver
             && erased_scalar.is_none()
-            && self.binary_operands_cross_inlined_invoke(value);
+            && self.binary_operands_cross_inlined_invoke(value, usize::from(takes_receiver));
         let spilled = if takes_receiver && !receiver_below && self.spills_operand_prefix(value) {
             let receiver = receiver.expect("instance property writes have a dispatch receiver");
             Some(if erased_scalar.is_some() {
@@ -699,8 +713,9 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> Vec<(u16, Ty, TemporaryLease)> {
         if !in_place {
-            let spilled = self.operand_prefix_end(ops);
-            if let Some(last) = self.last_inlined_invoke(None, ops, spilled) {
+            let below = self.operand_base.len();
+            let spilled = self.operand_prefix_end(ops, below);
+            if let Some(last) = self.last_inlined_invoke(None, ops, spilled, below) {
                 // The operands are pushed across the invoke as a call's are, then all saved with
                 // the top of the stack first.
                 let (types, held) = self.sequence_operands_across_inlined_invoke(
