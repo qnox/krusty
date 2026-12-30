@@ -31702,9 +31702,7 @@ impl<'a> Checker<'a> {
                 method_check_index += 1;
             }
             self.check_deferred_override_results(cl, deferred_results);
-            if body_local_class {
-                self.check_class_abstract_members(d, cl, current_owner);
-            }
+            self.check_abstract_members_after_methods(d, cl, current_owner, body_local_class);
             self.check_enum_entry_bodies(
                 scope,
                 enum_entries::EnumEntryCheckContext {
@@ -34934,46 +34932,6 @@ impl<'a> Checker<'a> {
         self.libraries
             .reference_primitive(canonical)
             .unwrap_or_else(|| self.libraries.library_value_form(canonical))
-    }
-
-    /// Contextual scalar expected by an integer literal, following symbolic bounds until the first
-    /// semantic value type. A lexically fixed `T : Int` remains the expression's checked type when
-    /// the literal fits: every legal instantiation of a type variable bounded by a final scalar is
-    /// that scalar, while publishing the symbolic `T` preserves the selected generic value boundary
-    /// in checked FIR. Non-scalar bounds (`T : Number`) deliberately fall back to the ordinary
-    /// no-context literal type.
-    fn contextual_integer_literal_type(
-        &self,
-        expected: Option<Ty>,
-        literal_type: impl FnOnce(Option<Ty>) -> Ty,
-    ) -> Ty {
-        let Some(expected) = expected else {
-            return literal_type(None);
-        };
-        let symbolic = expected.non_null();
-        let mut bound = symbolic;
-        while let TyKind::TyParam(_, upper) | TyKind::Var(_, upper) = bound.kind() {
-            bound = upper.non_null();
-        }
-        let scalar = self.integer_literal_semantic_type(bound);
-        let concrete = literal_type(Some(scalar));
-        if symbolic.is_ty_param() && scalar.scalar_value_repr().is_some() && concrete == scalar {
-            symbolic
-        } else {
-            concrete
-        }
-    }
-
-    fn contextual_signed_integer_literal_type(&self, value: i64, expected: Option<Ty>) -> Ty {
-        self.contextual_integer_literal_type(expected, |expected| {
-            signed_literal_ty(value, expected)
-        })
-    }
-
-    fn contextual_unsigned_integer_literal_type(&self, value: i64, expected: Option<Ty>) -> Ty {
-        self.contextual_integer_literal_type(expected, |expected| {
-            unsigned_literal_ty(value, expected)
-        })
     }
 
     /// The [`CallArgKind`] for an already-checked argument — pure, no checking side effects.
