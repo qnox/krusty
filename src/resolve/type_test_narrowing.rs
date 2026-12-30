@@ -185,10 +185,12 @@ impl Checker<'_> {
         if proof.non_null() == Ty::Nothing {
             return None;
         }
-        let declared = if proof.is_nullable() {
+        // A proof that admits null, written `B?` or a type parameter bounded so, proves nothing
+        // about nullability. Otherwise a type parameter with a nullable bound has no `?` to strip:
+        // it stays as `T & Any`.
+        let declared = if crate::assignable::can_be_null(self, proof) {
             declared
         } else {
-            // A type parameter with a nullable bound has no `?` to strip: it stays as `T & Any`.
             declared.definitely_non_null()
         };
         let context = crate::assignable::TyCtx::new();
