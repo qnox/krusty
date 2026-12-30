@@ -2238,6 +2238,21 @@ impl File {
         })
     }
 
+    /// The enum class whose entry wrote `body`, and that entry's position.
+    pub fn enum_entry_of_body(&self, body: DeclId) -> (&ClassDecl, usize) {
+        self.decls
+            .iter()
+            .find_map(|&declaration| match self.decl(declaration) {
+                Decl::Class(class) => class
+                    .enum_entries
+                    .iter()
+                    .position(|entry| entry.body == Some(body))
+                    .map(|index| (class, index)),
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .expect("an entry's body has an enum entry")
+    }
+
     /// The methods an enum entry's body declares.
     pub fn enum_entry_methods(&self, entry: &AstEnumEntry) -> &[FunDecl] {
         self.enum_entry_body(entry)
