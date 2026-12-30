@@ -13,3 +13,8 @@ fun box(): String {
     val marked: Marker = Grouped()
     return (marked as Grouped).value
 }
+
+@Deprecated("gone", level = DeprecationLevel.ERROR)
+open class Old
+
+class Quiet : @Suppress("DEPRECATION_ERROR") (Old)()
