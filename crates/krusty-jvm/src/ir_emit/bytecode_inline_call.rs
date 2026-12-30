@@ -1009,6 +1009,18 @@ impl Emitter<'_> {
         if !target.inline_only {
             self.cw.map_inline_callee_signature(target.descriptor);
         }
+        // The inliner also maps each checked type argument with its own arguments, `@InlineOnly`
+        // callees included, so a nested class that is only an argument (`takeIf` at
+        // `List<Outer.Nested>`) earns its `InnerClasses` row.
+        if let Some(arguments) = self.ir.inline_call_type_arguments.get(&call_expression) {
+            let formatter =
+                super::JvmSignatureFormatter::with_symbols(self.ir, self.classifiers, self.run);
+            for (_, argument) in arguments {
+                if let Some(signature) = formatter.parameter_ty(argument) {
+                    self.cw.map_inline_callee_signature(&signature);
+                }
+            }
+        }
         // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
         // each parameter it declares even though the inliner binds it beside copied instructions.
         for lambda in lambdas {
