@@ -216,13 +216,16 @@ pub(super) fn finalize_inherited_bridges(
             .collect::<Vec<_>>();
         // A superclass already made the erased descriptor final (`final Set keySet()`): this class
         // keeps only its final method at the narrower result, with no ordinary erased bridge.
+        // The same holds for a type-checked member whose result this class narrows: the
+        // superclass's erased entry is final, and only the narrower one is new.
         let collapse_erased = class
             .bridges
             .iter()
             .zip(clear_special.iter().copied())
             .map(|(bridge, clear)| {
                 !clear
-                    && narrower_renamed_special(bridge)
+                    && (narrower_renamed_special(bridge)
+                        || narrows_checked_result(bridge, &inherited_special))
                     && inherited_special.contains(&(
                         bridge.name.clone(),
                         method_descriptor(&bridge.erased_params, bridge.erased_ret),
@@ -234,7 +237,11 @@ pub(super) fn finalize_inherited_bridges(
             .iter()
             .zip(meta.iter().copied())
             .zip(clear_special.iter().copied())
-            .map(|((bridge, bridge_meta), clear)| {
+            .zip(collapse_erased.iter().copied())
+            .map(|(((bridge, bridge_meta), clear), collapse)| {
+                if collapse {
+                    return true;
+                }
                 if !clear && inherited_special.contains(&published_special_signature(bridge)) {
                     return false;
                 }
@@ -424,6 +431,21 @@ fn narrower_renamed_special(bridge: &Bridge) -> bool {
     let concrete = krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.concrete_ret);
     let erased = krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.erased_ret);
     concrete.is_reference() && erased.is_reference() && concrete != erased
+}
+
+/// Whether `bridge` is a type-checked bridge to a result narrower than its erased entry's, which
+/// no superclass publishes.
+fn narrows_checked_result(bridge: &Bridge, inherited_special: &HashSet<BridgeSignature>) -> bool {
+    if !bridge.special || !crate::collection_barriers::bridge_has_type_safe_barrier(bridge) {
+        return false;
+    }
+    let concrete = krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.concrete_ret);
+    concrete.is_reference()
+        && concrete != krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.erased_ret)
+        && !inherited_special.contains(&(
+            bridge.name.clone(),
+            method_descriptor(&bridge.erased_params, concrete),
+        ))
 }
 
 fn jvm_parameters(descriptor: &str) -> &str {

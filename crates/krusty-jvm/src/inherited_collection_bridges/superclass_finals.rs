@@ -16,7 +16,7 @@ use super::{
 /// The `(name, descriptor)` of each final special bridge a source superclass with the checked
 /// `hierarchy` publishes:
 /// a renamed member's physical name at the superclass's own types, and a type-checked member's
-/// erased entry where the superclass specializes the element away from `Object`.
+/// erased entry where the superclass specializes a parameter away from `Object`.
 pub(crate) fn source_superclass_finals(
     ir: &IrFile,
     classpath: &Classpath,
@@ -34,9 +34,28 @@ pub(crate) fn source_superclass_finals(
         let specialized = descriptor(&member.parameters, result);
         if member.kotlin_jvm_name() != member.physical_name {
             finals.push((member.physical_name.clone(), specialized));
-        } else if member.policy.is_some() && specialized != member.descriptor {
+        } else if member.policy.is_some()
+            && parameters_of(&specialized) != parameters_of(&member.descriptor)
+        {
+            // Only a specialized parameter leaves an erased entry to guard: a narrower result
+            // alone writes no checked bridge.
             finals.push((member.physical_name.clone(), member.descriptor.clone()));
+            // A superclass that also narrows the result publishes the entry at that result.
+            let narrowed = format!(
+                "{}){}",
+                parameters_of(&member.descriptor),
+                specialized.split_once(')').map_or("", |(_, result)| result)
+            );
+            if narrowed != member.descriptor {
+                finals.push((member.physical_name.clone(), narrowed));
+            }
         }
     }
     finals
+}
+
+fn parameters_of(descriptor: &str) -> &str {
+    descriptor
+        .split_once(')')
+        .map_or(descriptor, |(parameters, _)| parameters)
 }
