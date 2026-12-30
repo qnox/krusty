@@ -468,13 +468,23 @@ impl Emitter<'_> {
     /// Emit `e`, whose [`Self::erased_suspension_point`] is a point, leaving the point's erased
     /// `Object` result checked by every `!!` between them.
     pub(super) fn emit_erased_suspension(&mut self, e: ExprId, code: &mut CodeBuilder) {
+        // The point marks where it starts before its operands, and so does a source `!!` over it,
+        // as any intrinsic call. Every other wrapper writes nothing of its own.
+        let marks_start = match self.ir.expr(e) {
+            IrExpr::NotNullAssert { check, .. } => matches!(check, krusty::ir::NullCheck::Source),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                ..
+            }
+            | IrExpr::Block { value: Some(_), .. } => self.transformed_result(e).is_some(),
+            _ => true,
+        };
+        if marks_start {
+            self.mark_expression_start(e, code);
+        }
         match self.ir.expr(e) {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
-                // As any intrinsic call, a source `!!` marks where it starts before its operand.
-                if matches!(check, krusty::ir::NullCheck::Source) {
-                    self.mark_expression_start(e, code);
-                }
                 let marks_before = code.line_marks().len();
                 self.emit_erased_suspension(operand, code);
                 // Only kotlinc's own named check keeps a temporary over the suspension result;
@@ -504,7 +514,6 @@ impl Emitter<'_> {
             }
             _ => {}
         }
-        self.mark_expression_start(e, code);
         self.open_transformed_suspension(e, code);
         let node = self.ir.expr(e).clone();
         self.emit_value_node(e, &node, code);
