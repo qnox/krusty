@@ -1240,9 +1240,16 @@ pub(super) fn override_types_equivalent(
 ) -> bool {
     super::resolution_subtype(source, inherited, implementation)
         && super::resolution_subtype(source, implementation, inherited)
-        && crate::assignable::parameter_faces_agree(inherited, implementation, &|owner, index| {
-            classifier_parameter_is_flexible(source, owner, index)
-        })
+        && crate::assignable::parameter_faces_agree(
+            inherited,
+            implementation,
+            &crate::assignable::OverrideFaces {
+                formal_is_flexible: &|owner, index| {
+                    classifier_parameter_is_flexible(source, owner, index)
+                },
+                upper_bound: &|lower| source.platform_flexible_upper_bound(lower),
+            },
+        )
 }
 
 /// Whether the `index`th type parameter of `owner` is declared flexible, as a Java classifier's

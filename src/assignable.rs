@@ -859,11 +859,8 @@ fn same_parameter_face(left: Ty, right: Ty) -> bool {
 /// with `T & Any`; kotlinc does not. A position that is flexible on either side (a Java type, a
 /// mutability-flexible collection) admits either face, and a position where the two shapes part
 /// was already decided by subtyping.
-pub(crate) fn parameter_faces_agree(
-    left: Ty,
-    right: Ty,
-    formal_is_flexible: &dyn Fn(TypeName, usize) -> bool,
-) -> bool {
+pub(crate) fn parameter_faces_agree(left: Ty, right: Ty, faces: &OverrideFaces<'_>) -> bool {
+    let formal_is_flexible = faces.formal_is_flexible;
     let arguments = |owner: TypeName, left: &[Ty], right: &[Ty]| {
         left.len() != right.len()
             || left
@@ -871,12 +868,7 @@ pub(crate) fn parameter_faces_agree(
                 .zip(right)
                 .enumerate()
                 .all(|(index, (&left, &right))| {
-                    argument_faces_agree(
-                        left,
-                        right,
-                        formal_is_flexible(owner, index),
-                        formal_is_flexible,
-                    )
+                    argument_faces_agree(left, right, formal_is_flexible(owner, index), faces)
                 })
     };
     let each = |left: &[Ty], right: &[Ty]| {
@@ -884,7 +876,7 @@ pub(crate) fn parameter_faces_agree(
             || left
                 .iter()
                 .zip(right)
-                .all(|(&left, &right)| parameter_faces_agree(left, right, formal_is_flexible))
+                .all(|(&left, &right)| parameter_faces_agree(left, right, faces))
     };
     match (left.kind(), right.kind()) {
         (TyKind::TyParam(a, a_bound), TyKind::TyParam(b, b_bound))
@@ -892,34 +884,64 @@ pub(crate) fn parameter_faces_agree(
             a != b || same_parameter_face(a_bound, b_bound)
         }
         (TyKind::DefinitelyNotNull(wrapped), _) => {
-            parameter_faces_agree(wrapped.definitely_non_null(), right, formal_is_flexible)
+            parameter_faces_agree(wrapped.definitely_non_null(), right, faces)
         }
         (_, TyKind::DefinitelyNotNull(wrapped)) => {
-            parameter_faces_agree(left, wrapped.definitely_non_null(), formal_is_flexible)
+            parameter_faces_agree(left, wrapped.definitely_non_null(), faces)
         }
         (TyKind::Nullable(left), TyKind::Nullable(right))
         | (TyKind::InProjection(left), TyKind::InProjection(right))
         | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
-            parameter_faces_agree(left, right, formal_is_flexible)
+            parameter_faces_agree(left, right, faces)
         }
         (TyKind::Obj(a, left), TyKind::Obj(b, right)) => a != b || arguments(a, &left, &right),
         // A flexible classifier is its lower bound's arguments: only the outer nullability is open.
         (TyKind::PlatformNullable(left), TyKind::PlatformNullable(right))
             if is_classifier_shape(left) && is_classifier_shape(right) =>
         {
-            parameter_faces_agree(left, right, formal_is_flexible)
+            parameter_faces_agree(left, right, faces)
         }
+        // The other side may state the read-only face (`Map` for a flexible `(Mutable)Map`), whose
+        // arguments are the same positions.
         (TyKind::PlatformNullable(left), _) if is_classifier_shape(left) => {
-            parameter_faces_agree(left, right, formal_is_flexible)
+            parameter_faces_agree(faces.face_naming(left, right), right, faces)
         }
         (_, TyKind::PlatformNullable(right)) if is_classifier_shape(right) => {
-            parameter_faces_agree(left, right, formal_is_flexible)
+            parameter_faces_agree(left, faces.face_naming(right, left), faces)
         }
         (TyKind::Fun(left), TyKind::Fun(right)) => {
-            each(&left.params, &right.params)
-                && parameter_faces_agree(left.ret, right.ret, formal_is_flexible)
+            each(&left.params, &right.params) && parameter_faces_agree(left.ret, right.ret, faces)
         }
         _ => true,
+    }
+}
+
+/// What a parameter-face comparison reads from the declarations around it.
+pub(crate) struct OverrideFaces<'a> {
+    /// Whether the `index`th type parameter of a classifier is declared flexible, as a Java
+    /// classifier's are, so that an `out` projection of its argument admits either face.
+    pub formal_is_flexible: &'a dyn Fn(TypeName, usize) -> bool,
+    /// The upper face paired with a flexible type's retained lower bound (`MutableMap<K, V>` to
+    /// `Map<K, V>`).
+    pub upper_bound: &'a dyn Fn(Ty) -> Ty,
+}
+
+impl OverrideFaces<'_> {
+    /// The face of the flexible type `lower` that names the classifier `other` states.
+    fn face_naming(&self, lower: Ty, other: Ty) -> Ty {
+        let named = |ty: Ty| match ty.non_null().kind() {
+            TyKind::Obj(owner, _) => Some(owner),
+            _ => None,
+        };
+        let upper = (self.upper_bound)(lower);
+        match (named(lower), named(other)) {
+            (Some(lower_owner), Some(other_owner))
+                if lower_owner != other_owner && named(upper) == Some(other_owner) =>
+            {
+                upper
+            }
+            _ => lower,
+        }
     }
 }
 
@@ -939,7 +961,7 @@ fn argument_faces_agree(
     left: Ty,
     right: Ty,
     argument_formal_is_flexible: bool,
-    formal_is_flexible: &dyn Fn(TypeName, usize) -> bool,
+    faces: &OverrideFaces<'_>,
 ) -> bool {
     let excluded = |left: Ty, right: Ty| {
         flexible_parameter_against_non_null_face(left, right)
@@ -947,13 +969,13 @@ fn argument_faces_agree(
     };
     match (left.kind(), right.kind()) {
         (TyKind::InProjection(left), TyKind::InProjection(right)) => {
-            !excluded(left, right) && parameter_faces_agree(left, right, formal_is_flexible)
+            !excluded(left, right) && parameter_faces_agree(left, right, faces)
         }
         (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
             (argument_formal_is_flexible || !excluded(left, right))
-                && parameter_faces_agree(left, right, formal_is_flexible)
+                && parameter_faces_agree(left, right, faces)
         }
-        _ => parameter_faces_agree(left, right, formal_is_flexible),
+        _ => parameter_faces_agree(left, right, faces),
     }
 }
 
