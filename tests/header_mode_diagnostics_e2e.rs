@@ -5,11 +5,11 @@ use super::common;
 
 const PROGRAM: &str = "open class E\nclass F : E {\n}\n";
 
-/// Both compilers' errors for `PROGRAM`, which must be the same. krusty reads the mode from the
+/// Both compilers' errors for `program`, which must be the same. krusty reads the mode from the
 /// `// HEADER_MODE` directive; kotlinc receives `-Xheader-mode` when `header_mode` is set.
-fn errors(header_mode: bool) -> Vec<String> {
+fn errors_of(program: &str, header_mode: bool) -> Vec<String> {
     let directive = if header_mode { "// HEADER_MODE\n" } else { "" };
-    let source = format!("{directive}{PROGRAM}");
+    let source = format!("{directive}{program}");
     let reference_args: &[String] = if header_mode {
         &["-Xheader-mode".to_string()]
     } else {
@@ -30,6 +30,10 @@ fn errors(header_mode: bool) -> Vec<String> {
         .collect()
 }
 
+fn errors(header_mode: bool) -> Vec<String> {
+    errors_of(PROGRAM, header_mode)
+}
+
 #[test]
 fn an_ordinary_compilation_reports_the_checker_diagnostic() {
     assert_eq!(
@@ -41,4 +45,35 @@ fn an_ordinary_compilation_reports_the_checker_diagnostic() {
 #[test]
 fn header_mode_collects_no_fir_diagnostic() {
     assert_eq!(errors(true), Vec::<String>::new());
+}
+
+/// A body is left out, so what it would report is not hidden but never produced: the declarations
+/// still compile, as in kotlinc.
+#[test]
+fn a_function_body_with_an_unresolved_call_is_left_out() {
+    assert_eq!(
+        errors_of("fun a() { missing() }\n", true),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_init_block_with_an_unresolved_call_is_left_out() {
+    assert_eq!(
+        errors_of("class K { init { zip() } }\n", true),
+        Vec::<String>::new()
+    );
+}
+
+/// The JVM backend's check over declarations still runs: two functions share one signature and
+/// each is reported.
+#[test]
+fn a_jvm_declaration_clash_is_still_reported() {
+    assert_eq!(
+        errors_of("fun two(): Int = 1\nfun two(): Int = 2\n", true),
+        [
+            "2:1: platform declaration clash: The following declarations have the same JVM signature (two()I):",
+            "3:1: platform declaration clash: The following declarations have the same JVM signature (two()I):",
+        ]
+    );
 }

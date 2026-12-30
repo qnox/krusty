@@ -32,6 +32,7 @@ mod expressions;
 mod file_features;
 mod for_loops;
 mod function_types;
+mod header_mode;
 mod incdec;
 mod interface_delegation;
 mod label_syntax;
@@ -115,6 +116,9 @@ fn parse_with_features_and_script(
     }
     apply_file_features(&mut p.file, features);
     hoist_local_classes(&mut p.file);
+    if features.has(crate::features::HEADER_MODE) {
+        header_mode::leave_bodies_out(&mut p.file);
+    }
     fixup_parenless_base_classes(&mut p.file);
     debug_lines::attach(&mut p.file, src);
     p.file.binary_reference_tokens =
