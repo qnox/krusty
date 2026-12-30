@@ -85,3 +85,13 @@ fn native_official_dependency_inline_writes_a_captured_variable_from_a_lambda() 
         "DependencyInlineWritesACapturedVariableFromALambda",
     );
 }
+
+#[test]
+fn native_official_dependency_inline_calls_a_function_beside_a_class_with_a_private_member() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyInlineCallsFunctionBesideClassWithPrivateMember.kt"
+        ),
+        "DependencyInlineCallsFunctionBesideClassWithPrivateMember",
+    );
+}
