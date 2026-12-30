@@ -127,6 +127,13 @@ impl Checker<'_> {
                 let Some(unresolved) = unresolved else {
                     continue;
                 };
+                // What the property's annotations allow holds here too: these diagnostics are
+                // not retracted by its own later check.
+                let policies = self.push_property_declaration_policies(
+                    &property_scope,
+                    &property.annotations,
+                    &property.annotation_args,
+                );
                 let inferred = if let Some(delegate) = property.delegate {
                     self.delegated_body_property_ty(
                         &property_scope,
@@ -140,12 +147,12 @@ impl Checker<'_> {
                         Some(FunBody::Expr(getter)) => Some(*getter),
                         Some(FunBody::Block(_) | FunBody::None) | None => None,
                     });
-                    let Some(expression) = expression else {
-                        continue;
-                    };
-                    let inferred = self.expr(&property_scope, expression);
-                    self.inferred_declaration_value_ty(expression, inferred)
+                    expression.map_or(Ty::Error, |expression| {
+                        let inferred = self.expr(&property_scope, expression);
+                        self.inferred_declaration_value_ty(expression, inferred)
+                    })
                 };
+                self.active_lexical_policies.truncate(policies);
                 if inferred == Ty::Error || inferred.mentions_pending() {
                     continue;
                 }
@@ -266,7 +273,13 @@ impl Checker<'_> {
                 .into_iter()
                 .any(|construction| self.declares_unsolved_member(&anonymous, construction))
             {
+                let policies = self.push_property_declaration_policies(
+                    scope,
+                    &property.annotations,
+                    &property.annotation_args,
+                );
                 self.expr(scope, expression);
+                self.active_lexical_policies.truncate(policies);
             }
         }
     }

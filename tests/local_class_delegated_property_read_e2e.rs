@@ -17,6 +17,7 @@ fn a_local_class_method_uses_an_inferred_delegated_property_like_kotlinc() {
             "LocalDelegateReadKt$inner$Holder",
             "LocalDelegateReadKt$member$Holder",
             "LocalDelegateReadKt$mutable$Counter",
+            "LocalDelegateReadKt$suppressed$Holder",
             "LocalDelegateReadKt",
         ],
     );

@@ -49,7 +49,23 @@ fun anonymous(): String {
     return holder.read()
 }
 
+@Deprecated("old", level = DeprecationLevel.ERROR)
+fun retired(text: String) = Label(text)
+
+// What a property's annotations allow holds where its type is inferred too.
+fun suppressed(): String {
+    class Holder {
+        @Suppress("DEPRECATION_ERROR")
+        val head by retired("O")
+
+        @Suppress("DEPRECATION_ERROR")
+        val tail = retired("K")
+        fun read() = head + tail.getValue(null, null)
+    }
+    return Holder().read()
+}
+
 fun box(): String {
-    val results = member() + inner() + mutable() + anonymous()
-    return if (results == "OKOK3OK") "OK" else results
+    val results = member() + inner() + mutable() + anonymous() + suppressed()
+    return if (results == "OKOK3OKOK") "OK" else results
 }
