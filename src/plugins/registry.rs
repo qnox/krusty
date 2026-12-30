@@ -387,6 +387,8 @@ pub struct NativePlugins {
     compilation_target: Option<CompilationTarget>,
     /// Plugins the driver hosts outside the compiler whose status transformers the frontend asks.
     status_plugin: Option<std::sync::Arc<dyn krusty_plugin_api::fir::DeclarationStatusPlugin>>,
+    /// The questions the frontend asks the FIR extensions of those plugins.
+    hosted_queries: Option<super::hosted_queries::HostedQueries>,
 }
 
 #[derive(Clone, Debug)]
@@ -406,6 +408,7 @@ impl NativePlugins {
             classpath: Vec::new(),
             compilation_target: None,
             status_plugin: None,
+            hosted_queries: None,
         }
     }
 
@@ -418,6 +421,21 @@ impl NativePlugins {
             status_plugin: Some(plugin),
             ..self
         }
+    }
+
+    /// Asks `plugin`'s FIR extensions the questions the frontend has for them.
+    pub fn with_query_plugin(
+        self,
+        plugin: std::sync::Arc<dyn krusty_plugin_api::fir::FirQueryPlugin>,
+    ) -> Self {
+        Self {
+            hosted_queries: Some(super::hosted_queries::HostedQueries::new(plugin)),
+            ..self
+        }
+    }
+
+    pub(crate) fn hosted_queries(&self) -> Option<&super::hosted_queries::HostedQueries> {
+        self.hosted_queries.as_ref()
     }
 
     pub(crate) fn status_plugin(
@@ -778,6 +796,7 @@ impl PluginRegistry {
             classpath: act.classpath.to_vec(),
             compilation_target: None,
             status_plugin: None,
+            hosted_queries: None,
         };
         let order_constraints = match plugin_order::parse_constraints(&act.config.order_constraints)
         {
@@ -1596,9 +1615,6 @@ mod tests {
         assert!(msg.contains("unsupported"));
     }
 
-    /// A driver that runs a module-IR host hands it the jar of a plugin krusty neither reimplements
-    /// nor substitutes, instead of refusing the compilation. Which jars those are is the registry's
-    /// answer, from the registrars the jars declare; krusty starts nothing itself.
     #[test]
     fn a_driver_hosting_every_plugin_receives_the_jars_krusty_would_substitute() {
         for plugin_id in [ALLOPEN_PLUGIN_ID, COMPOSE_PLUGIN_ID, POWER_ASSERT_PLUGIN_ID] {
@@ -1630,6 +1646,9 @@ mod tests {
         }
     }
 
+    /// A driver that runs a module-IR host hands it the jar of a plugin krusty neither reimplements
+    /// nor substitutes, instead of refusing the compilation. Which jars those are is the registry's
+    /// answer, from the registrars the jars declare; krusty starts nothing itself.
     #[test]
     fn a_driver_with_a_module_ir_host_receives_the_jar_of_a_plugin_krusty_does_not_implement() {
         let jar = plugin_jar("widget-compiler-plugin.jar", &[WIDGET_REGISTRAR]);

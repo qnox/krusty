@@ -319,7 +319,35 @@ struct PassTwoHooks<'a> {
 /// Lower one separately analyzed source module into an existing backend state. Backend
 /// validation/finalization belongs to the owner of `state`, after every source module has been
 /// supplied.
+/// [`check_and_lower`], then what the hosted FIR extensions refused while it checked bodies.
 fn emit_analyzed_into<B: Backend>(
+    analysis: impl Into<StreamingSourceSetAnalysis>,
+    stems: &[String],
+    emission: &mut TargetEmission<'_, B>,
+    diags: &mut DiagSink,
+    hooks: PassTwoHooks<'_>,
+) -> Option<(
+    target_emission::CheckedModule,
+    crate::fir::ResolvedModuleIndex,
+)> {
+    let analysis = analysis.into();
+    let queries = analysis.symbols.native_plugins().hosted_queries().cloned();
+    let checked = check_and_lower(analysis, stems, emission, diags, hooks);
+    match queries.and_then(|queries| queries.take_refusal()) {
+        Some(message) => {
+            diags.set_file(0);
+            diags.error_kind(
+                Span::new(0, 0),
+                crate::diag::DiagnosticKind::PluginRefusal,
+                message,
+            );
+            None
+        }
+        None => checked,
+    }
+}
+
+fn check_and_lower<B: Backend>(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
     emission: &mut TargetEmission<'_, B>,

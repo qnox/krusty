@@ -106,6 +106,7 @@ pub(crate) fn collect_signatures_with_cp_and_plugins(
         let mut table =
             collect_signatures_with_cp_impl(files, libraries, &host, diags, None, target);
         table.native_plugins = native_plugins;
+        table.annotation_conventions.hosted = table.native_plugins.hosted_queries().cloned();
         table.session = session.clone();
         table
     })
@@ -204,6 +205,7 @@ pub(crate) fn collect_signatures_with_cp_headers_and_local_contexts(
         let mut table =
             collect_signatures_with_cp_impl(files, libraries, &host, diags, Some(pass_one), target);
         table.native_plugins = native_plugins;
+        table.annotation_conventions.hosted = table.native_plugins.hosted_queries().cloned();
         table.session = session.clone();
         table
     })
