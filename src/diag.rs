@@ -710,6 +710,15 @@ impl DiagSink {
         }
     }
 
+    /// Keep the errors alone: kotlinc reports no warning of a compilation that failed, unless
+    /// `-Xreport-all-warnings` asks for them.
+    pub fn retain_errors(&mut self) {
+        self.diags
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+        self.module_diagnostics
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+    }
+
     pub fn has_errors(&self) -> bool {
         self.earlier_errors
             || !self.module_errors.is_empty()

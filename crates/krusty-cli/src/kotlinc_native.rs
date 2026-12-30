@@ -20,8 +20,10 @@ use krusty_native::{NativeCompileOptions, NativeProduct, NativeSource, NativeTar
 use crate::cli::LanguageArgument;
 
 /// The shared compiler arguments other than the language settings that a native compilation
-/// honors: the multiplatform fragment structure, the opt-ins and the compiler plugins.
+/// honors: the multiplatform fragment structure, the opt-ins, the compiler plugins and the report
+/// of a failed compilation's warnings.
 const SHARED_ARGUMENTS: &[&str] = &[
+    "-Xreport-all-warnings",
     "-Xplugin",
     "-Xcompiler-plugin",
     "-P",
@@ -222,6 +224,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.libraries = libraries;
     options.plugins = read.plugins;
     options.worker_threads = read.worker_threads;
+    options.report_all_warnings = read.report_all_warnings;
     options.output = output;
     options.module_name = module_name;
     options.separate_fragment_libraries = read.separate_fragment_libraries.clone();

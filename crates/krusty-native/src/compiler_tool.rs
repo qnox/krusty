@@ -55,6 +55,8 @@ pub struct NativeCompileOptions {
     /// `-Xbackend-threads`: the threads the compilation spends on independent work, such as a
     /// module's files. `None` is one per core.
     pub worker_threads: Option<std::num::NonZeroUsize>,
+    /// `-Xreport-all-warnings`: a failed compilation reports its warnings beside its errors.
+    pub report_all_warnings: bool,
 }
 
 /// What a Kotlin/Native compilation writes (`-produce`).
@@ -102,6 +104,7 @@ impl NativeCompileOptions {
             separate_fragment_libraries: Vec::new(),
             plugins: PluginConfig::default(),
             worker_threads: None,
+            report_all_warnings: false,
         }
     }
 
@@ -355,6 +358,9 @@ pub fn compile_native(
         .zip(&texts)
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect::<Vec<_>>();
+    if diags.has_errors() && !options.report_all_warnings {
+        diags.retain_errors();
+    }
     let report = diags.render_all(&rendered, krusty::diag::DiagnosticNames::Hidden);
     if diags.has_errors() {
         return Err(NativeCompileError::Diagnostics(report));

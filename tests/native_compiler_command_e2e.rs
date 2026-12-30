@@ -1058,3 +1058,69 @@ fn an_unpacked_library_replaces_the_previous_one_whole() {
     assert!(unrelated.join("keep").is_file());
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
+
+/// kotlinc reports no warning of a compilation that failed, unless `-Xreport-all-warnings` asks
+/// for them; the whole report is compared with kotlinc-native's.
+#[test]
+fn a_failed_compilation_reports_its_warnings_only_when_asked_to() {
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
+        return;
+    };
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let [warned, broken] = common::write_fixture_sources(
+        &scratch,
+        &[
+            ("first.kt", "fun f() { \"a\".uppercase() }\n"),
+            ("second.kt", "fun g() { val x: Int = \"no\" }\n"),
+        ],
+    )
+    .try_into()
+    .expect("two sources");
+    let warning = format!(
+        "{}:1:15: warning: unused return value of 'uppercase'.\n\
+         fun f() {{ \"a\".uppercase() }}\n              ^^^^^^^^^\n",
+        warned.display()
+    );
+    let error = format!(
+        "{}:1:22: error: initializer type mismatch: expected 'Int', actual 'String'.\n\
+         fun g() {{ val x: Int = \"no\" }}\n                     ^\n",
+        broken.display()
+    );
+    for (flags, report) in [
+        (vec![], error.clone()),
+        (vec!["-Xreport-all-warnings"], warning + &error),
+    ] {
+        let mut arguments: Vec<std::ffi::OsString> = flags.into_iter().map(Into::into).collect();
+        arguments.extend([warned.clone().into(), broken.clone().into()]);
+        let mut reference_args =
+            crate::reference_recording_support::kotlin_native_program_arguments(&root);
+        reference_args.extend(arguments.iter().cloned());
+        reference_args.extend(["-o".into(), scratch.join("reference").into_os_string()]);
+        let reference = common::kotlin_native_server::kotlinc_native(&root, &reference_args);
+        let compiled = Command::new(common::krusty_binary())
+            .arg("kotlinc-native")
+            .args(&arguments)
+            .arg("-o")
+            .arg(scratch.join("app"))
+            .output()
+            .expect("run krusty kotlinc-native");
+        assert_eq!(
+            completed(compiled),
+            (Some(1), String::new(), report.clone())
+        );
+        // The reference compiler server names a source relative to its own directory.
+        let named_by_file = |report: &str| {
+            let directory = format!("{}/", scratch.display());
+            let relative = directory.trim_start_matches(concat!(env!("CARGO_MANIFEST_DIR"), "/"));
+            report.replace(&directory, "").replace(relative, "")
+        };
+        assert_eq!(
+            (reference.status, named_by_file(&reference.stderr)),
+            (1, named_by_file(&report))
+        );
+    }
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
