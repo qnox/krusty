@@ -323,7 +323,9 @@ impl Builder<'_> {
                 .symbol(callee)
                 .cloned()
                 .ok_or("a call to a classpath declaration the plugin boundary did not bind")?,
-            Callee::ModuleMember { .. } | Callee::ModuleAccessor { .. } => {
+            Callee::ModuleMember { .. }
+            | Callee::ModuleAccessor { .. }
+            | Callee::ModuleConstructor { .. } => {
                 return Err(
                     "krusty's KLIB plugin function lowering does not cover module member calls yet"
                         .into(),

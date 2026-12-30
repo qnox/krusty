@@ -308,6 +308,8 @@ pub enum Callee {
         property: u32,
         setter: bool,
     },
+    /// The primary constructor of the `class`th top-level class of the `file`th file.
+    ModuleConstructor { file: u32, class: u32 },
     /// A function on the session's classpath.
     External(Box<CallableIdentity>),
 }

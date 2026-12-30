@@ -965,6 +965,23 @@ fn krusty_refuses_a_constructor_parameter_default() {
     );
 }
 
+/// Only the module's own constructors are calls the plugin IR names.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_call_of_a_dependencys_constructor() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-dependency-constructor.kt");
+    std::fs::write(&source, "fun failure(): Any = RuntimeException()\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover a call of a dependency's constructor"]
+    );
+}
+
 /// A read and a write of the module's own property are the calls of its accessors, as kotlinc's IR
 /// has them.
 #[test]

@@ -11,10 +11,10 @@ use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
 use crate::compiler::ObservedBody;
 use crate::diag::Span;
 use crate::fir::{
-    DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConversion,
-    FirConversionKind, FirExprId, FirExprKind, FirIntrinsic, FirJumpKind, FirPropertyDispatch,
-    FirPropertyTarget, FirStatementId, FirStatementKind, FirTypeParameterRef, LocalValueId, Origin,
-    PropertyId, SyntheticOriginKind,
+    DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConstructorCall,
+    FirConstructorTarget, FirConversion, FirConversionKind, FirExprId, FirExprKind, FirIntrinsic,
+    FirJumpKind, FirPropertyDispatch, FirPropertyTarget, FirStatementId, FirStatementKind,
+    FirTypeParameterRef, LocalValueId, Origin, PropertyId, SyntheticOriginKind,
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
@@ -42,6 +42,7 @@ pub(super) fn encode_function(
         calls,
         positions,
         property_positions,
+        constructors,
         ..
     } = scope;
     let index = observed.index;
@@ -112,6 +113,7 @@ pub(super) fn encode_function(
         calls,
         positions,
         property_positions,
+        constructors,
         has_dispatch_receiver,
         values: Vec::new(),
     };
@@ -230,6 +232,8 @@ pub(super) struct BodyScope<'a, 'o> {
     pub(super) calls: &'a CallSpans,
     pub(super) positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
     pub(super) property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
+    /// The module's primary constructors, by the file and class that declare them.
+    pub(super) constructors: &'a HashMap<DeclarationId, (u32, u32)>,
     pub(super) owner_is_class: bool,
 }
 
@@ -246,6 +250,7 @@ pub(super) struct BodyEncoder<'a, 'o> {
     pub(super) calls: &'a CallSpans,
     positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
     property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
+    constructors: &'a HashMap<DeclarationId, (u32, u32)>,
     has_dispatch_receiver: bool,
     /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
     /// active scopes.
@@ -281,6 +286,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             calls: scope.calls,
             positions: scope.positions,
             property_positions: scope.property_positions,
+            constructors: scope.constructors,
             has_dispatch_receiver: false,
             values: Vec::new(),
         }
@@ -633,6 +639,9 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 };
                 return self.call_expression(call, expression.ty.get(), span, written);
             }
+            FirExprKind::ConstructorCall(call) => ExpressionKind::Call(Box::new(
+                self.constructor_call(call, expression.ty.get(), span)?,
+            )),
             FirExprKind::PropertyRead {
                 target,
                 dispatch_receiver,
@@ -1074,7 +1083,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         span: Span,
         written: Span,
     ) -> Result<ExpressionIr, Refusal> {
-        if !call_reorders_arguments(call) {
+        if !arguments_reordered(&call.arguments) {
             let call_ir = self.call(call, ty, span)?;
             return Ok(ExpressionIr {
                 span: plugin_span(self.offsets, written),
@@ -1166,7 +1175,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     }
 
     pub(super) fn call(&mut self, call: &FirCall, ty: Ty, span: Span) -> Result<CallIr, Refusal> {
-        if call_reorders_arguments(call) {
+        if arguments_reordered(&call.arguments) {
             return Err(self.refuse(span, "reordered named arguments in direct call encoding"));
         }
         if let FirCallTarget::Intrinsic {
@@ -1229,6 +1238,70 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             origin: CallOrigin::None,
             ty: self.ty(ty, span)?,
             type_arguments,
+            arguments,
+        })
+    }
+
+    /// A call of one of the module's primary constructors.
+    fn constructor_call(
+        &mut self,
+        call: &FirConstructorCall,
+        ty: Ty,
+        span: Span,
+    ) -> Result<CallIr, Refusal> {
+        let FirConstructorTarget::Module {
+            declaration,
+            annotation: None,
+        } = &call.target
+        else {
+            return Err(self.refuse(span, "a call of a dependency's constructor"));
+        };
+        if call.outer_receiver.is_some()
+            || call.context_parameter_count != 0
+            || call
+                .external_capture_arguments
+                .as_ref()
+                .is_some_and(|captures| !captures.is_empty())
+            || !call.substitutions.is_empty()
+        {
+            return Err(self.refuse(
+                span,
+                "a constructor call with an outer instance, captures or type arguments",
+            ));
+        }
+        let position = self
+            .observed
+            .index
+            .callable(*declaration)
+            .and_then(|header| self.constructors.get(&header.declaration))
+            .copied();
+        let Some((file, class)) = position else {
+            return Err(self.refuse(span, "a call of a constructor other than a primary one"));
+        };
+        if arguments_reordered(&call.arguments) {
+            return Err(self.refuse(span, "reordered named arguments in a constructor call"));
+        }
+        let mut arguments: Vec<Option<ExpressionIr>> = Vec::new();
+        arguments.resize_with(call.parameter_types.len(), || None);
+        for argument in call.arguments.iter() {
+            let FirCallArgument::Expression {
+                parameter,
+                value,
+                conversion,
+            } = argument
+            else {
+                return Err(self.refuse(span, "a defaulted or vararg constructor argument"));
+            };
+            let Some(slot) = arguments.get_mut(*parameter as usize) else {
+                return Err(self.refuse(span, "an argument beyond the constructor's parameters"));
+            };
+            *slot = Some(self.converted(*value, *conversion, span)?);
+        }
+        Ok(CallIr {
+            callee: Callee::ModuleConstructor { file, class },
+            origin: CallOrigin::None,
+            ty: self.ty(ty, span)?,
+            type_arguments: Vec::new(),
             arguments,
         })
     }
@@ -1660,9 +1733,9 @@ fn expression_kind(kind: &FirExprKind) -> String {
     format!("`{name}`")
 }
 
-fn call_reorders_arguments(call: &FirCall) -> bool {
+fn arguments_reordered(arguments: &[FirCallArgument]) -> bool {
     let mut prev_param = None;
-    for argument in call.arguments.iter() {
+    for argument in arguments {
         if let FirCallArgument::Expression { parameter, .. } = argument {
             if prev_param.is_some_and(|prev| *parameter <= prev) {
                 return true;
@@ -1727,6 +1800,7 @@ mod tests {
                 calls: &calls,
                 positions: &positions,
                 property_positions: &HashMap::default(),
+                constructors: &HashMap::default(),
                 owner_is_class: false,
             };
             match encode_function(scope, declaration, None) {

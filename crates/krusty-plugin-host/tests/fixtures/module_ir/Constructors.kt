@@ -15,3 +15,7 @@ class Hidden private constructor(var name: String?, count: Int) {
 }
 
 fun label(endpoint: Endpoint): String = endpoint.host + endpoint.label
+
+fun make(): Endpoint = Endpoint("h", 1)
+
+fun scaled(count: Int): Int = Plain(count).doubled
