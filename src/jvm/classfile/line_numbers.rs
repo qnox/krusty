@@ -489,6 +489,13 @@ impl CodeBuilder {
         let _ = self.lines.after_inline(false);
     }
 
+    /// Put `line` back in effect after code that was not written in line with its surroundings:
+    /// the `finally` copy kotlinc's inliner inserts ahead of a return that leaves an inline frame,
+    /// which the lambda holding that return was compiled without.
+    pub fn resume_line(&mut self, line: Option<u16>) {
+        self.lines.resume(line);
+    }
+
     /// Line marks whose provenance is an inlined body or its caller-line restoration.
     pub fn inlined_line_marks(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
         self.inlined_line_marks
