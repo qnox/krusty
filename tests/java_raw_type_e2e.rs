@@ -393,3 +393,60 @@ fn a_member_inherited_through_a_java_raw_supertype_is_erased_like_kotlinc() {
         &[],
     );
 }
+
+/// A method Java types `Map<String, String>`, inherited through a raw superclass alone and beside
+/// the typed interface that declares it: listing the interface keeps the typed result.
+const TYPED_BESIDE_RAW: &[(&str, &str)] = &[
+    (
+        "Fetching.java",
+        "import java.util.Map;\n\
+         public interface Fetching { Map<String, String> fetch(); }\n",
+    ),
+    (
+        "Base.java",
+        "import java.util.Map;\n\
+         public class Base<T> implements Fetching {\n\
+         \x20   public Map<String, String> fetch() { return null; }\n\
+         }\n",
+    ),
+    (
+        "Unrelated.java",
+        "import java.util.Map;\n\
+         public class Unrelated<T> {\n\
+         \x20   public Map<String, String> fetch() { return null; }\n\
+         }\n",
+    ),
+    (
+        "Listed.java",
+        "@SuppressWarnings(\"rawtypes\")\n\
+         public class Listed extends Base implements Fetching {}\n",
+    ),
+    (
+        "Inherited.java",
+        "@SuppressWarnings(\"rawtypes\")\n\
+         public class Inherited extends Base {}\n",
+    ),
+    (
+        "Joined.java",
+        "@SuppressWarnings(\"rawtypes\")\n\
+         public class Joined extends Unrelated implements Fetching {}\n",
+    ),
+    (
+        "Alone.java",
+        "@SuppressWarnings(\"rawtypes\")\n\
+         public class Alone extends Unrelated {}\n",
+    ),
+];
+
+#[test]
+fn a_listed_typed_interface_types_a_raw_superclass_member_like_kotlinc() {
+    let mut files = TYPED_BESIDE_RAW.to_vec();
+    files.push((
+        "main.kt",
+        "fun listed(x: Listed) { val a: Int = x.fetch() }\n\
+         fun inherited(x: Inherited) { val a: Int = x.fetch() }\n\
+         fun joined(x: Joined) { val a: Int = x.fetch() }\n\
+         fun alone(x: Alone) { val a: Int = x.fetch() }\n",
+    ));
+    common::assert_errors_match_kotlinc(&files, &[]);
+}

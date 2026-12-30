@@ -1935,6 +1935,25 @@ fn retain_covariant_inherited_overrides(
             // not itself override that class (e.g., an interface declaring a `kotlin/Any` member).
             // Keep the ordinary rank rule for two classes so a nearer abstract class can still
             // re-abstract a concrete superclass member.
+            // Two declarations one receiver inherits side by side contribute one member, and the
+            // strictly more specific declared result types it: a typed interface member over the
+            // same member seen through a raw superclass, whatever their erased faces say.
+            if candidate.receiver_rank == existing.receiver_rank
+                && candidate.callable.owner != existing.callable.owner
+                && function_input_shapes_match(source, existing, &candidate)
+            {
+                match declared_result_order(source, &candidate, existing) {
+                    Some(std::cmp::Ordering::Less) => {
+                        shadowed.push(index);
+                        continue;
+                    }
+                    Some(std::cmp::Ordering::Greater) => {
+                        candidate_is_shadowed = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
             let class_implements_interface = |class_fn: &FunctionInfo, iface_fn: &FunctionInfo| {
                 concrete_class_implements_abstract_interface(source, class_fn, iface_fn)
                     && (same_provider_slot
@@ -2054,6 +2073,28 @@ fn retain_covariant_inherited_overrides(
         retained.push(candidate);
     }
     functions.overloads = retained;
+}
+
+/// How the declared results of two same-slot members compare: `Less` where only `left`'s refines
+/// `right`'s, `Greater` for the converse. `None` where a side publishes no declared signature.
+fn declared_result_order(
+    source: &dyn SymbolSource,
+    left: &FunctionInfo,
+    right: &FunctionInfo,
+) -> Option<std::cmp::Ordering> {
+    let left_result = left.generic_sig.as_ref()?.ret;
+    let right_result = right.generic_sig.as_ref()?.ret;
+    let refines = |sub: (&FunctionInfo, Ty), sup: (&FunctionInfo, Ty)| {
+        checked_function_result_refines(source, sub, sup)
+    };
+    match (
+        refines((left, left_result), (right, right_result)),
+        refines((right, right_result), (left, left_result)),
+    ) {
+        (true, false) => Some(std::cmp::Ordering::Less),
+        (false, true) => Some(std::cmp::Ordering::Greater),
+        _ => Some(std::cmp::Ordering::Equal),
+    }
 }
 
 fn owners_share_intersection_component(
