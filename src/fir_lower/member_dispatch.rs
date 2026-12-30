@@ -102,27 +102,4 @@ impl BodyLowering<'_> {
             self.ir.dispatch_classes.insert(call, class);
         }
     }
-
-    /// The forwarder the member call of the selected dependency declaration `target` on `class` is
-    /// bound to, when the class or one it extends delegates the interface that declares it: kotlinc
-    /// calls that class's own forwarder. A member whose forwarder a special bridge enters keeps its
-    /// interface signature.
-    pub(super) fn delegated_forwarder(
-        &self,
-        class: Option<TypeName>,
-        target: crate::fir::ExternalCallableId,
-    ) -> Option<Box<crate::ir::IrDelegatedForwarder>> {
-        let target = crate::fir::ResolvedFunctionOverrideTarget::External(target);
-        let forwarder = self.index.delegated_function_for_receiver(class?, target)?;
-        let function = self.index.delegated_function(forwarder)?;
-        Some(Box::new(crate::ir::IrDelegatedForwarder {
-            parameters: function
-                .call
-                .parameters
-                .iter()
-                .map(|parameter| parameter.get())
-                .collect(),
-            result: function.call.result.get(),
-        }))
-    }
 }

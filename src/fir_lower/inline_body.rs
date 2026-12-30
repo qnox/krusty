@@ -1195,7 +1195,7 @@ impl BodyLowering<'_> {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        self.external_call(super::source_calls::ExternalCallRequest {
+        self.external_call_result(super::source_calls::ExternalCallRequest {
             target: call.declaration,
             singleton_dispatch: None,
             default_provider: None,

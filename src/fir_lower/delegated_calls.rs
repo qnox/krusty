@@ -3,14 +3,15 @@
 
 use crate::fir::{
     FirCall, FirCallTarget, FirConversion, FirExprId, FirPropertyDispatch, FirPropertyTarget,
-    FirReceiver, FirSuperCallKind, ResolvedDelegatedMemberId, ResolvedTy,
+    FirReceiver, FirSuperCallKind, ResolvedDelegatedMemberId, ResolvedFunctionOverrideTarget,
+    ResolvedTy,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::{
     Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults,
     IrSuperCallKind, IrSuperForwarder, IrTypeOp, IrVirtualTarget,
 };
-use crate::types::{stored_value_ty, Ty};
+use crate::types::{stored_value_ty, Ty, TypeName};
 
 use super::checked::CheckedPropertyReceivers;
 use super::source_calls::{
@@ -62,11 +63,20 @@ pub(super) struct DelegatedSuperMember {
     pub(super) forwarder: Box<IrSuperForwarder>,
 }
 
+/// A call of the member a delegating class generates for its interface's.
+pub(super) struct ForwarderCall<'a> {
+    pub(super) forwarder: ResolvedDelegatedMemberId,
+    pub(super) receiver: ExprId,
+    pub(super) dispatch_class: Option<TypeName>,
+    pub(super) args: Vec<ExprId>,
+    pub(super) substitutions: &'a [crate::fir::FirTypeSubstitution],
+}
+
 /// The class instance a `super` access of a property dispatches on.
 pub(super) struct SuperSite {
-    pub(super) qualifier: crate::types::TypeName,
-    pub(super) owner: crate::types::TypeName,
-    pub(super) dispatch_owner: crate::types::TypeName,
+    pub(super) qualifier: TypeName,
+    pub(super) owner: TypeName,
+    pub(super) dispatch_owner: TypeName,
     pub(super) enclosing_dispatch: bool,
 }
 
@@ -250,7 +260,7 @@ impl BodyLowering<'_> {
         forwarder_id: ResolvedDelegatedMemberId,
         call: &FirCall,
         dispatch_receiver: Option<ExprId>,
-        dispatch_class: Option<crate::types::TypeName>,
+        dispatch_class: Option<TypeName>,
         extension_receiver: Option<ExprId>,
     ) -> Result<ExprId, FirLoweringFailure> {
         let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder_id);
@@ -269,7 +279,6 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| stored_value_ty(parameter.get()))
             .collect();
-        let forwarder_ret = forwarder.call.result.get();
         let extension_pos = forwarder.call.extension_receiver_parameter;
         let checked_args = match &call.target {
             FirCallTarget::Module(target) => {
@@ -328,48 +337,88 @@ impl BodyLowering<'_> {
             return Err(missing());
         };
         debug_assert!(defaults.is_empty());
+        let call_expr = self.forwarder_call(ForwarderCall {
+            forwarder: forwarder_id,
+            receiver: dispatch_receiver,
+            dispatch_class,
+            args,
+            substitutions: &call.substitutions,
+        })?;
+        Ok(self.wrap_call_statements(statements, call_expr))
+    }
+
+    /// The forwarder a call of the dependency's member `target` dispatches to on `class`, when the
+    /// class or one it extends delegates the interface that declares it.
+    pub(super) fn external_member_forwarder(
+        &self,
+        class: Option<TypeName>,
+        target: crate::fir::ExternalCallableId,
+    ) -> Option<ResolvedDelegatedMemberId> {
+        self.index
+            .function_forwarder(class?, ResolvedFunctionOverrideTarget::External(target))
+    }
+
+    /// The call by dispatch of a forwarder, its operands already in the forwarder's own order.
+    pub(super) fn forwarder_call(
+        &mut self,
+        call: ForwarderCall<'_>,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let missing = || FirLoweringFailure::MissingDelegatedForwarder(call.forwarder);
+        let forwarder = self
+            .index
+            .delegated_function(call.forwarder)
+            .ok_or_else(missing)?;
+        let owner = self
+            .index
+            .classifier_header(call.forwarder.classifier)
+            .ok_or_else(missing)?
+            .classifier;
+        let parameters: Vec<Ty> = forwarder
+            .call
+            .parameters
+            .iter()
+            .map(|parameter| stored_value_ty(parameter.get()))
+            .collect();
+        if call.args.len() != parameters.len() {
+            return Err(missing());
+        }
+        let result = forwarder.call.result.get();
         let overridden = forwarder
             .overridden
             .first()
             .map(|edge| edge.target)
             .ok_or_else(missing)?;
         let type_arguments = self
-            .delegated_type_arguments(&forwarder.type_parameters, &call.substitutions)
+            .delegated_type_arguments(&forwarder.type_parameters, call.substitutions)
             .ok_or_else(missing)?;
         let call_expr = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Virtual {
-                owner: owner_fq,
+                owner,
                 name: forwarder.name.to_string(),
                 descriptor: String::new(),
-                params: Some((forwarder_params.clone(), forwarder_ret)),
+                params: Some((parameters.clone(), result)),
                 interface: false,
                 module_target: None,
                 target: Some(IrVirtualTarget::DelegatedFunction {
-                    member: forwarder_id,
+                    member: call.forwarder,
                     overridden,
                     results: function_results(forwarder),
                     type_arguments,
                 }),
             }),
-            dispatch_receiver: Some(dispatch_receiver),
-            args,
+            dispatch_receiver: Some(call.receiver),
+            args: call.args,
         });
-        super::source_calls::argument_boundaries::record(
-            self.ir,
-            call_expr,
-            &forwarder_params,
-            &[],
-            &[],
-        );
-        self.record_dispatch_class(call_expr, dispatch_class);
+        super::source_calls::argument_boundaries::record(self.ir, call_expr, &parameters, &[], &[]);
+        self.record_dispatch_class(call_expr, call.dispatch_class);
         self.ir
             .call_declared_params
-            .insert(call_expr, forwarder_params.into_boxed_slice());
-        self.ir.call_declared_ret.insert(call_expr, forwarder_ret);
+            .insert(call_expr, parameters.into_boxed_slice());
+        self.ir.call_declared_ret.insert(call_expr, result);
         if forwarder.call.suspend {
-            self.ir.suspend_calls.insert(call_expr, forwarder_ret);
+            self.ir.suspend_calls.insert(call_expr, result);
         }
-        Ok(self.wrap_call_statements(statements, call_expr))
+        Ok(call_expr)
     }
 
     /// The checked type arguments the call's substitutions bind to a forwarder's own declared type

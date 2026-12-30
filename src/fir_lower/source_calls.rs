@@ -595,14 +595,27 @@ impl BodyLowering<'_> {
                 }
             }
         }
-        let delegated_forwarder = dispatch_receiver
-            .is_some()
-            .then(|| self.delegated_forwarder(dispatch_class, target))
-            .flatten();
+        // A class that delegates the member's interface answers the call with the member it
+        // generates. An omitted argument is supplied by the interface's own declaration.
+        if let (Some(receiver), Some(_), true) = (receiver, dispatch_receiver, defaults.is_empty())
+        {
+            if let Some(forwarder) = self.external_member_forwarder(dispatch_class, target) {
+                let call = self
+                    .forwarder_call(super::delegated_calls::ForwarderCall {
+                        forwarder,
+                        receiver,
+                        dispatch_class,
+                        args,
+                        substitutions,
+                    })
+                    .ok()?;
+                return Some(self.wrap_call_statements(statements, call));
+            }
+        }
         let arg_count = args.len();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
-                delegated_forwarder,
+                delegated_forwarder: None,
                 target,
                 default_provider,
                 params: parameter_types,

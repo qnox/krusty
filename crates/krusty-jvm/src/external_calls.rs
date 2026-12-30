@@ -506,7 +506,6 @@ fn realize_expressions(
             substitutions,
             defaults,
             extension_receiver_parameter,
-            delegated_forwarder,
         ) = match &ir.exprs[index] {
             IrExpr::Call {
                 callee: call_callee,
@@ -519,7 +518,6 @@ fn realize_expressions(
                 substitutions,
                 defaults,
                 extension_receiver_parameter,
-                delegated_forwarder,
                 ..
             } = &**call_callee =>
             {
@@ -531,7 +529,6 @@ fn realize_expressions(
                     substitutions.clone(),
                     defaults.clone(),
                     *extension_receiver_parameter,
-                    delegated_forwarder.clone(),
                 )
             }
             _ => continue,
@@ -1166,15 +1163,6 @@ fn realize_expressions(
             _ => None,
         }
         .map(|produced| as_wrapper_reference(ir, produced));
-        let forwarder = delegated_forwarder
-            .as_deref()
-            .map(|bound| {
-                (
-                    krusty::jvm::names::method_descriptor(&bound.parameters, bound.result),
-                    bound.result,
-                )
-            })
-            .filter(|_| kind == ExternalCallableKind::Member);
         let IrExpr::Call {
             callee,
             dispatch_receiver,
@@ -1505,27 +1493,18 @@ fn realize_expressions(
                                 classifier: missing.0,
                             }
                         })?;
-                        // A call on a class delegating the interface binds to the class's own
-                        // forwarder, which signs the member as the class sees it.
-                        let dispatched_descriptor = match &forwarder {
-                            Some((forwarded, result)) => {
-                                physical_result = *result;
-                                forwarded.clone()
-                            }
-                            None => descriptor.clone(),
-                        };
                         if is_array_clone(
                             &dispatch_classifiers,
                             &callable,
                             &physical_name,
-                            &dispatched_descriptor,
+                            &descriptor,
                         ) {
                             is_intrinsic_call = true;
                         }
                         let dispatch = Callee::Virtual {
                             owner,
                             name: physical_name.clone(),
-                            descriptor: dispatched_descriptor,
+                            descriptor: descriptor.clone(),
                             params: None,
                             interface,
                             module_target: None,

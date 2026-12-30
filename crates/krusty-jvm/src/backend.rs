@@ -384,8 +384,12 @@ fn run_backend_passes_after_plugins(
     )?;
     facts.override_results.collection_signatures =
         crate::collection_override_signatures::select(ir, classpath);
-    facts.override_results.collection_boxed_parameters =
-        crate::collection_boxed_parameters::select(ir, classpath, facts.jvm_default);
+    facts.override_results.collection_boxed_parameters = crate::collection_boxed_parameters::select(
+        ir,
+        classpath,
+        classifiers.module(),
+        facts.jvm_default,
+    );
     facts.override_results.default_stub_holders =
         crate::default_stub_holders::DefaultStubHolders::select(ir, facts.jvm_default);
     // An abstract class's materialized builtin members precede bridge derivation: their final
@@ -617,6 +621,8 @@ fn run_backend_passes_after_plugins(
     crate::overridden_calls::realize(
         ir,
         classifiers,
+        classpath,
+        classifiers.module(),
         callables,
         &facts.property_realizations,
         &facts.override_results,
@@ -1738,7 +1744,7 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
-        crate::forwarder_super_calls::realize_parameters(
+        crate::forwarder_calls::realize_parameters(
             &mut file.ir,
             &self.cp,
             file.classifiers.module(),

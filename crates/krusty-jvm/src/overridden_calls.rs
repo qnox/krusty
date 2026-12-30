@@ -6,13 +6,15 @@
 
 use krusty::backend::CheckedBackendCallables;
 use krusty::fir::ResolvedFunctionOverrideTarget;
-use krusty::ir::{Callee, IrExpr, IrFile, IrVirtualTarget};
+use krusty::ir::{Callee, IrExpr, IrFile, IrFunctionOverride, IrVirtualTarget};
 use krusty::jvm::jvm_class_map::type_names_map_to_same_jvm_internal;
 use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys};
 use krusty::libraries::{OverriddenCallKind, OverriddenCallRealization};
 use krusty::types::TypeName;
 
+use super::forwarder_calls::realized_declarations;
 use super::member_dispatch::{CheckedDispatchClassifiers, MissingClassifier};
+use super::read_only_collection_stubs::overridden_declaration_policy;
 use krusty::jvm::mapped_builtin_declarations::{
     overridden_builtin_realization, type_safe_override_realization, OverriddenSignature,
 };
@@ -175,6 +177,69 @@ fn function_is_value_class_mangled(
                         &fact.ret,
                     )
             }),
+    }
+}
+
+/// The declarations each interface-delegation forwarder of this file realizes.
+fn forwarded_declarations(
+    ir: &IrFile,
+) -> krusty::fx_hash::HashMap<krusty::ir::FunId, Vec<&IrFunctionOverride>> {
+    let mut forwarded = krusty::fx_hash::HashMap::<_, Vec<_>>::default();
+    for edge in ir.function_overrides.values().flatten() {
+        // A subclass's edge names the forwarder it inherits, for interfaces of its own.
+        if edge.implementation_forwarder.is_some() {
+            continue;
+        }
+        if let Some(function) = edge
+            .implementation_function
+            .filter(|function| ir.interface_delegation_forwarders.contains(function))
+        {
+            forwarded.entry(function).or_default().push(edge);
+        }
+    }
+    forwarded
+}
+
+/// The realizations a forwarder of `declarations` is called through in place of its own method.
+fn forwarder_candidates<'a>(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    classpath: &krusty::jvm::classpath::Classpath,
+    declarations: impl IntoIterator<Item = &'a IrFunctionOverride>,
+) -> Vec<OverriddenCallRealization> {
+    declarations
+        .into_iter()
+        .flat_map(|declaration| {
+            // The forwarder of a platform collection names the Java interface, whose Kotlin face
+            // declares the member.
+            let of_declaration =
+                overridden_declaration_policy(classpath, declaration.overridden_owner, |owner| {
+                    overridden_builtin_realization(OverriddenSignature {
+                        owner,
+                        name: &declaration.name,
+                        receiver: None,
+                        parameters: &declaration.declared_parameters,
+                        result: declaration.declared_result,
+                    })
+                });
+            function_candidates(ir, callables, declaration.overridden)
+                .into_iter()
+                .chain(of_declaration)
+        })
+        .collect()
+}
+
+/// Whether the forwarder that `call` dispatches to has a value class in its signature. It then has
+/// a name of its own, which no bridge of the platform's collection protocol enters.
+fn forwarder_is_value_class_mangled(ir: &IrFile, call: krusty::ir::ExprId) -> bool {
+    match (
+        ir.call_declared_params.get(&call),
+        ir.call_declared_ret.get(&call),
+    ) {
+        (Some(parameters), Some(result)) => {
+            crate::value_classes::member_signature_is_mangled(ir, parameters.iter(), result)
+        }
+        _ => unreachable!("a forwarder call records the signature the forwarder declares"),
     }
 }
 
@@ -848,6 +913,8 @@ fn fake_override_property_realization(
 pub(super) fn realize(
     ir: &mut IrFile,
     classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classpath: &krusty::jvm::classpath::Classpath,
+    module: &krusty::backend::BackendModuleFacts,
     callables: &CheckedBackendCallables,
     property_realizations: &crate::property_realizations::PropertyRealizations,
     override_results: &crate::override_results::OverrideResults,
@@ -858,6 +925,7 @@ pub(super) fn realize(
         .iter()
         .map(|(&callable, &function)| (function, callable))
         .collect::<krusty::fx_hash::HashMap<_, _>>();
+    let forwarders = forwarded_declarations(ir);
     let mut plans = Vec::new();
     for (raw, expression) in ir.exprs.iter().enumerate() {
         let id = u32::try_from(raw).expect("too many common IR expressions");
@@ -905,6 +973,15 @@ pub(super) fn realize(
                             Some(TargetOverrideKind::Function(*target)),
                         )
                     }
+                    Some(IrVirtualTarget::DelegatedFunction { member, .. })
+                        if !forwarder_is_value_class_mangled(ir, id) =>
+                    {
+                        let declarations = realized_declarations(ir, module, *owner, *member, None);
+                        (
+                            forwarder_candidates(ir, callables, classpath, &declarations),
+                            None,
+                        )
+                    }
                     Some(
                         IrVirtualTarget::Function(_)
                         | IrVirtualTarget::DelegatedFunction { .. }
@@ -939,9 +1016,6 @@ pub(super) fn realize(
                 if ir.value_class_mangle_suffixes.contains_key(function) {
                     continue;
                 }
-                let Some(target) = source_callables.get(function) else {
-                    continue;
-                };
                 let declared_owner = declaration.fq_name_id();
                 let owner = super::member_dispatch::call_owner(
                     &dispatch,
@@ -950,10 +1024,28 @@ pub(super) fn realize(
                     ir.dispatch_classes.get(&id).copied(),
                 )?
                 .0;
-                let override_target = ResolvedFunctionOverrideTarget::Module(*target);
-                let candidates = function_candidates(ir, callables, override_target);
-                let fake_override = (!ir.method_visibility(*function).is_private())
-                    .then_some(TargetOverrideKind::Function(override_target));
+                let (candidates, fake_override) = match source_callables.get(function) {
+                    Some(&callable) => {
+                        let target = ResolvedFunctionOverrideTarget::Module(callable);
+                        (
+                            function_candidates(ir, callables, target),
+                            (!ir.method_visibility(*function).is_private())
+                                .then_some(TargetOverrideKind::Function(target)),
+                        )
+                    }
+                    None => match forwarders.get(function) {
+                        Some(declarations) => (
+                            forwarder_candidates(
+                                ir,
+                                callables,
+                                classpath,
+                                declarations.iter().copied(),
+                            ),
+                            None,
+                        ),
+                        None => continue,
+                    },
+                };
                 (id, owner, Some(declared_owner), candidates, fake_override)
             }
             IrExpr::PropertyRead {

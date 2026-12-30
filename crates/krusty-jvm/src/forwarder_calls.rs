@@ -1,12 +1,12 @@
-//! The JVM signature of the forwarder a `super` call enters, where it is not the one its Kotlin
-//! types give: the forwarder of `MutableCollection<Int>.remove` takes a box, as every override of
-//! that member does.
+//! The JVM signature of the forwarder a call enters, where it is not the one its Kotlin types give:
+//! the forwarder of `MutableCollection<Int>.remove` takes a box, as every override of that member
+//! does.
 
 use krusty::backend::BackendModuleFacts;
-use krusty::fir::ResolvedDelegatedMember;
-use krusty::ir::IrSuperForwarder;
-use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrFunctionOverride, IrSuperCallKind};
+use krusty::fir::{ResolvedDelegatedMember, ResolvedDelegatedMemberId};
+use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrFunctionOverride, IrSuperCallKind};
 use krusty::jvm::classpath::Classpath;
+use krusty::types::TypeName;
 
 use crate::collection_boxed_parameters::box_int_carried_forwarder_parameter;
 
@@ -32,7 +32,13 @@ pub(crate) fn realize_parameters(
         };
         let mut physical = params.clone();
         box_int_carried_forwarder_parameter(ir, classpath, &mut physical, || {
-            realized_declarations(ir, module, forwarder)
+            realized_declarations(
+                ir,
+                module,
+                forwarder.class,
+                forwarder.member,
+                forwarder.function,
+            )
         });
         if physical != *params {
             ir.call_declared_params
@@ -41,17 +47,19 @@ pub(crate) fn realize_parameters(
     }
 }
 
-/// The declarations `forwarder` realizes: this file's override edges where it declares the class,
-/// the module's declaration records otherwise.
-fn realized_declarations(
+/// The declarations the forwarder `member` of `class` realizes: this file's override edges where
+/// `function` is its method here, the module's declaration records otherwise.
+pub(crate) fn realized_declarations(
     ir: &IrFile,
     module: &BackendModuleFacts,
-    forwarder: &IrSuperForwarder,
+    class: TypeName,
+    member: ResolvedDelegatedMemberId,
+    function: Option<FunId>,
 ) -> Vec<IrFunctionOverride> {
-    if let Some(function) = forwarder.function {
+    if let Some(function) = function {
         return ir
             .function_overrides
-            .get(&forwarder.class)
+            .get(&class)
             .into_iter()
             .flatten()
             .filter(|edge| edge.implementation_function == Some(function))
@@ -59,21 +67,19 @@ fn realized_declarations(
             .collect();
     }
     module
-        .source_class_members(forwarder.class)
+        .source_class_members(class)
         .and_then(|members| {
             members
                 .interface_delegations
-                .get(forwarder.member.delegation as usize)?
+                .get(member.delegation as usize)?
                 .members
-                .get(forwarder.member.member as usize)
+                .get(member.member as usize)
         })
         .into_iter()
         .filter_map(|member| match member {
             ResolvedDelegatedMember::Function(function) => Some(function),
             ResolvedDelegatedMember::Property(_) => None,
         })
-        .flat_map(|function| {
-            IrFunctionOverride::from_delegated_function(forwarder.class, function, None)
-        })
+        .flat_map(|function| IrFunctionOverride::from_delegated_function(class, function, None))
         .collect()
 }
