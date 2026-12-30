@@ -95,12 +95,17 @@ pub(super) fn stamp_synthesized(ir: &mut IrFile, under: &Under) {
 }
 
 /// A getter bridge whose implementation is another class's member (a superclass property, or an
-/// interface's default) calls the name that declaration's getter was realized under.
+/// interface's default) calls the name that declaration's getter was realized under. A bridge
+/// targeting one of this class's own methods (e.g. an interface-delegated getter) keeps its own
+/// realized target name.
 fn retarget_inherited_getter_bridges(ir: &mut IrFile) {
     let mut targets = Vec::new();
     for (class_index, class) in ir.classes.iter().enumerate() {
         for (bridge_index, bridge) in class.bridges.iter().enumerate() {
-            if bridge.kind != BridgeKind::PropertyGetter {
+            if bridge.kind != BridgeKind::PropertyGetter
+                || bridge.target_function.is_some()
+                || bridge.forwarded_member.is_some()
+            {
                 continue;
             }
             let Some(implementation) = bridge.property_implementation else {
@@ -233,7 +238,7 @@ pub(super) fn stamp_facade_setter(ir: &mut IrFile, storage: u32, declared: Ty, u
 mod tests {
     use super::{
         rename_bound_calls, retarget_property_bridges, retire_replaced_accessor_call,
-        stamp_facade_setter, Under,
+        stamp_facade_setter, stamp_synthesized, Under,
     };
     use krusty::fir::PropertyId;
     use krusty::ir::{
@@ -570,6 +575,68 @@ mod tests {
         assert_eq!(
             ir.jvm_static_accessor_name(6, JvmAccessorSide::Setter),
             None
+        );
+    }
+
+    #[test]
+    fn inherited_getter_bridge_keeps_own_delegated_target_function() {
+        let mut ir = IrFile::default();
+        let owner = ir.add_class(IrClass::synthetic(type_name("sample/Owner")));
+        let inherited = ir.add_class(IrClass::synthetic(type_name("sample/Inherited")));
+        let delegated = ir.add_class(IrClass::synthetic(type_name("sample/Delegated")));
+        let property = PropertyId::from_raw(1);
+        ir.local_property_layouts.insert(
+            property,
+            IrLocalPropertyLayout::Member {
+                class: owner,
+                owner: type_name("sample/Owner"),
+                backing_field: Some(0),
+                getter: None,
+                setter: None,
+                interface: false,
+                name: "p".to_string(),
+                ty: Ty::obj("kotlin/Result"),
+                mutable: false,
+                private: false,
+                context_parameters: Vec::new(),
+                property: 0,
+            },
+        );
+        ir.set_jvm_property_accessor_name(
+            type_name("sample/Owner"),
+            0,
+            JvmAccessorSide::Getter,
+            "getP-owner".to_string(),
+        );
+        ir.classes[inherited as usize].bridges.push(accessor_bridge(
+            BridgeKind::PropertyGetter,
+            Some(implementation(property, BridgeAccessorRole::Getter)),
+            "getP",
+        ));
+        let mut delegated_bridge = accessor_bridge(
+            BridgeKind::PropertyGetter,
+            Some(implementation(property, BridgeAccessorRole::Getter)),
+            "getP",
+        );
+        delegated_bridge.target_function = Some(0);
+        delegated_bridge.target_name = Some("getP-delegated".to_string());
+        ir.classes[delegated as usize]
+            .bridges
+            .push(delegated_bridge);
+
+        stamp_synthesized(&mut ir, &Under::default());
+
+        assert_eq!(
+            ir.classes[inherited as usize].bridges[0]
+                .target_name
+                .as_deref(),
+            Some("getP-owner")
+        );
+        assert_eq!(
+            ir.classes[delegated as usize].bridges[0]
+                .target_name
+                .as_deref(),
+            Some("getP-delegated")
         );
     }
 }

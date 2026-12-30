@@ -36,10 +36,31 @@ interface Low : Middle
 
 class FromDistantInterface : Low
 
+class Impl : Named<V> {
+    override val p get() = V(8)
+}
+
+class DelegatedNew : Named<V> by Impl()
+
+class DelegatedParam(c: Named<V>) : Named<V> by c
+
+interface NamedV : Named<V>
+
+class ImplSub : NamedV {
+    override val p get() = V(9)
+}
+
+class DelegatedSub : NamedV by ImplSub()
+
+abstract class AbstractDelegated : Named<V> by Impl()
+
+class ConcreteDelegated : AbstractDelegated()
+
 fun <T> read(named: Named<T>): T = named.p
 
 fun box(): String {
     val got = "${read(FromInterface())} ${read(FromStored())} ${read(FromComputed())} " +
-        "${read(FromDistantInterface())}"
-    return if (got == "5 6 V(n=8) V(n=3)") "OK" else got
+        "${read(FromDistantInterface())} ${read(DelegatedNew())} ${read(DelegatedParam(Impl()))} " +
+        "${read(DelegatedSub())} ${read(ConcreteDelegated())}"
+    return if (got == "5 6 V(n=8) V(n=3) V(n=8) V(n=8) V(n=9) V(n=8)") "OK" else got
 }

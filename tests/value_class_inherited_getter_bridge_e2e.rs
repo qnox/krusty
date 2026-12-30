@@ -16,6 +16,13 @@ fn a_bridge_to_an_inherited_value_class_getter_calls_its_mangled_name() {
             "FromStored",
             "FromComputed",
             "FromDistantInterface",
+            "Impl",
+            "DelegatedNew",
+            "DelegatedParam",
+            "ImplSub",
+            "DelegatedSub",
+            "AbstractDelegated",
+            "ConcreteDelegated",
         ],
     );
 }
