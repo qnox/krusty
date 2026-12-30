@@ -15,6 +15,7 @@ use super::modifier_pairs;
 use crate::ast::{ClassDecl, Decl, DeclId, File, ModifierKeyword};
 use crate::diag::names;
 use crate::diag::{DiagSink, DiagnosticName, Span};
+use crate::fx_hash::HashMap;
 
 /// A `KotlinTarget` a containing declaration presents to the rule.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,23 +168,27 @@ impl Declaration {
     }
 }
 
+/// Each `companion object` with the class that declares it.
+type Companions = HashMap<DeclId, DeclId>;
+
 /// Report each modifier written inside a declaration kind that does not admit it, in source order.
 pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
     let mut findings = Findings {
         file,
         reports: Vec::new(),
     };
+    let companions = file.companion_object_owners();
     for &id in &file.decls {
         match file.decl(id) {
             Decl::Class(class) => {
-                if let Some(container) = classifier_container(file, id) {
+                if let Some(container) = classifier_container(file, &companions, id) {
                     findings.declaration(
                         class.name_span,
                         Declaration::of_classifier(class),
                         container,
                     );
                 }
-                findings.members(class, container_of(file, id, class));
+                findings.members(class, container_of(file, &companions, id, class));
             }
             Decl::Fun(function)
                 if !function.is_companion_block_member() && is_top_level(file, id) =>
@@ -223,16 +228,14 @@ fn is_top_level(file: &File, id: DeclId) -> bool {
 /// The declaration containing classifier `id`, when the parser records it: the file, the
 /// classifier whose body declares it, or the enum entry whose body does. A classifier nested in a
 /// local class or an object literal has no recorded owner and is not checked here.
-fn classifier_container(file: &File, id: DeclId) -> Option<Container> {
+fn classifier_container(file: &File, companions: &Companions, id: DeclId) -> Option<Container> {
     // A local class's companion has no hoisted owner; the class's own edge names it.
-    if let Some((owner, class)) = file.companion_object_owner(id) {
-        return Some(container_of(file, owner, class));
-    }
-    if let Some(owner) = file.hoisted_classifier_owner(id) {
+    let owner = companions.get(&id).copied();
+    if let Some(owner) = owner.or_else(|| file.hoisted_classifier_owner(id)) {
         let Decl::Class(class) = file.decl(owner) else {
             return None;
         };
-        return Some(container_of(file, owner, class));
+        return Some(container_of(file, companions, owner, class));
     }
     if file.enum_entry_nested_classifier_owners.contains_key(&id) {
         return Some(ENUM_ENTRY);
@@ -245,7 +248,7 @@ fn classifier_container(file: &File, id: DeclId) -> Option<Container> {
 }
 
 /// The target list classifier `id` presents to its own members (`classActualTargets`).
-fn container_of(file: &File, id: DeclId, class: &ClassDecl) -> Container {
+fn container_of(file: &File, companions: &Companions, id: DeclId, class: &ClassDecl) -> Container {
     use crate::ast::ClassKind;
     let local = file.local_class_enclosing_declarations.contains_key(&id)
         || file
@@ -261,7 +264,7 @@ fn container_of(file: &File, id: DeclId, class: &ClassDecl) -> Container {
         ClassKind::Enum if local => LOCAL_CLASS,
         ClassKind::Enum => ENUM_CLASS,
         ClassKind::Class if class.is_singleton() => {
-            if file.companion_object_owner(id).is_some() {
+            if companions.contains_key(&id) {
                 COMPANION_OBJECT
             } else {
                 STANDALONE_OBJECT

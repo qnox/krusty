@@ -24,8 +24,8 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
-    ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
-    LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
+    ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, File, FunBody, FunDecl,
+    LiftingSite, LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::lifting_provenance::LiftingCallableKind;
 
@@ -78,6 +78,7 @@ struct Walker<'a> {
     visited_exprs: HashSet<ExprId>,
     /// Each local delegated property walked, with its lexical owner.
     local_delegate_owners: Vec<(StmtId, String)>,
+    local_member_classifiers: crate::fx_hash::HashMap<StmtId, Vec<DeclId>>,
 }
 
 /// Record the lifting site of every lambda and local function `file` declares.
@@ -88,6 +89,7 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
         sites: LiftingSites::default(),
         visited_exprs: HashSet::default(),
         local_delegate_owners: Vec::new(),
+        local_member_classifiers: file.local_member_classifiers(),
     };
     let anonymous = file
         .anonymous_object_classes
@@ -422,6 +424,13 @@ impl Walker<'_> {
                         let owner =
                             Self::local_owner("local", file.stmt_spans[statement.0 as usize]);
                         self.class_body(hoisted, &owner, false);
+                    }
+                }
+                let members = self.local_member_classifiers.get(&statement).cloned();
+                for member in members.into_iter().flatten() {
+                    if let Decl::Class(class) = file.decl(member) {
+                        let owner = Self::local_owner("local", class.span);
+                        self.class_body(class, &owner, false);
                     }
                 }
             }

@@ -18,6 +18,36 @@ pub(super) fn bind_parser_identity(
     );
 }
 
+/// A companion classifier is emitted recursively with its owning class rather than as a second
+/// file-root block. Its stable anchor is nevertheless exact and occupies its parser declaration
+/// slot, so later signature publication does not need to rediscover it from names or ranges.
+pub(super) fn bind_companion_identities(
+    file: &File,
+    companions: &crate::fx_hash::HashSet<DeclId>,
+    stubs: &[DeclarationStub],
+    source_declarations: &mut [Option<DeclarationId>],
+    identities: &mut ParserDeclarationIdentities,
+) {
+    let companion_stubs = stubs
+        .iter()
+        .filter(|stub| stub.flags.has(DeclarationFlags::COMPANION))
+        .map(|stub| ((stub.range.lo, stub.range.hi), stub.id))
+        .collect::<crate::fx_hash::HashMap<_, _>>();
+    for (index, declaration) in file.decls.iter().copied().enumerate() {
+        if !companions.contains(&declaration) {
+            continue;
+        }
+        let Decl::Class(companion) = file.decl(declaration) else {
+            panic!("a companion declaration edge must target a class")
+        };
+        let range = (companion.span.lo, companion.span.hi);
+        source_declarations[index] = companion_stubs.get(&range).copied();
+        if let Some(stable) = source_declarations[index] {
+            bind_parser_identity(identities, declaration, stable);
+        }
+    }
+}
+
 pub(super) fn companion_declarations(file: &File) -> crate::fx_hash::HashSet<DeclId> {
     file.decls
         .iter()

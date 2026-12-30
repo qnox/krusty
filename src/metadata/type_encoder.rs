@@ -155,6 +155,10 @@ pub enum ClassifierApplication {
         captured_arguments: usize,
     },
     Inner(InnerClassifier),
+    /// An `inner` classifier of a local class: its application names only its own arguments.
+    LocalInner {
+        own_arguments: usize,
+    },
 }
 
 /// Missing declaration evidence stops emission; direct and captured layouts are explicit facts.
@@ -249,7 +253,7 @@ impl<'a> StringTable<'a> {
     }
 
     /// Project a checked application onto this carrier's metadata policy. KLIB retains its existing
-    /// flattened lexical applications; JVM inner types with a local outer retain their flat form.
+    /// flattened lexical applications; a JVM inner type with a local outer has no outer type.
     fn classifier_application(
         &self,
         classifier: TypeName,
@@ -262,7 +266,13 @@ impl<'a> StringTable<'a> {
                 ClassifierApplication::Inner(inner)
                     if self.local_classifiers.contains(&inner.outer) =>
                 {
-                    ClassifierApplication::Direct
+                    if self.is_klib() {
+                        ClassifierApplication::Direct
+                    } else {
+                        ClassifierApplication::LocalInner {
+                            own_arguments: inner.own_arguments,
+                        }
+                    }
                 }
                 other => other,
             })
@@ -1220,6 +1230,7 @@ fn encode_type_with_parameter(
             let (own_arguments, inner) = match application {
                 ClassifierApplication::Direct => (arguments.len(), None),
                 ClassifierApplication::Inner(inner) => (inner.own_arguments, Some(inner)),
+                ClassifierApplication::LocalInner { own_arguments } => (own_arguments, None),
                 ClassifierApplication::LexicalCapture {
                     own_arguments,
                     captured_arguments,

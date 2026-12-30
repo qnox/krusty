@@ -30095,12 +30095,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let is_anonymous_object = self.anonymous_lexical_scope.declarations.contains(&d);
-        // A local class's companion is rejected for its `companion` modifier alone.
-        if cl.is_singleton()
-            && self.file.is_local_declaration(d)
-            && !is_anonymous_object
-            && self.file.companion_object_owner(d).is_none()
-        {
+        if cl.is_singleton() && !is_anonymous_object && self.file.is_local_named_declaration(d) {
             self.diags.error(
                 cl.span,
                 format!(

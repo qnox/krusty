@@ -391,7 +391,9 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// inner-class chain. A body-local classifier's semantic application additionally carries type
     /// parameters captured from its enclosing function so the frontend can check its members and
     /// supertypes. Those captures are not JVM class parameters (kotlinc uses the local/anonymous
-    /// class raw at use sites), so remove exactly the explicitly published captured suffix.
+    /// class raw at use sites), so keep the declared chain's prefix of a complete application.
+    /// An inner classifier's captures start with its outer classes' parameters, which the chain
+    /// declares, so the omitted suffix is only what no classifier of the chain declares.
     fn classifier_usage_arguments<'b>(
         &self,
         owner: TypeName,
@@ -401,23 +403,12 @@ impl<'a> JvmSignatureFormatter<'a> {
         if arguments.len() == declared {
             return Some(arguments);
         }
-        let captured = if let Some(classifier) = self.current_class(owner) {
-            classifier.captured_type_params.len()
+        let complete = if let Some(classifier) = self.current_class(owner) {
+            classifier.type_params.len() + classifier.captured_type_params.len()
         } else {
-            let classifier = self.symbols.classifier(owner)?;
-            classifier
-                .type_param_variances
-                .len()
-                .checked_sub(classifier.own_type_parameter_count)
-                .unwrap_or_else(|| {
-                    self.run.set_emit_error(format!(
-                        "internal: classifier '{}' has more own type parameters than semantic parameters",
-                        owner.render()
-                    ));
-                    0
-                })
+            self.symbols.classifier(owner)?.type_param_variances.len()
         };
-        if captured != 0 && arguments.len() == declared + captured {
+        if arguments.len() == complete && complete > declared {
             return Some(&arguments[..declared]);
         }
         self.run.set_emit_error(format!(

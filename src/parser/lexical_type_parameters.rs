@@ -4,6 +4,8 @@
 //! carry the type parameters visible where the expression was written. Static nested classifiers
 //! and companion objects form boundaries: they do not inherit a containing class's parameters.
 
+use crate::token::TokenKind;
+
 #[derive(Default)]
 pub(super) struct LexicalTypeParameters {
     names: Vec<String>,
@@ -60,6 +62,14 @@ impl LexicalTypeParameters {
     }
 }
 
+/// What a nested classifier's parse does with the type parameters written around it.
+pub(super) enum EnclosingTypeParameters {
+    /// An `inner class` has the containing instance, so its body names these.
+    Inherited(Vec<String>),
+    /// Every other nested classifier is a static boundary: the scope is set aside.
+    Cut(LexicalTypeParameters),
+}
+
 /// The parser's view of the inventory: classifier and callable bodies push their own parameters,
 /// and static classifier boundaries cut the enclosing scope and restore it afterwards.
 impl super::Parser<'_> {
@@ -77,6 +87,37 @@ impl super::Parser<'_> {
 
     pub(super) fn current_lexical_type_params(&self) -> Vec<String> {
         self.lexical_type_parameters.names()
+    }
+
+    /// Enter the nested classifier declaration that starts at the current token.
+    pub(super) fn enter_nested_classifier(&mut self, is_inner: bool) -> EnclosingTypeParameters {
+        let is_inner_class = is_inner
+            && (self.at(TokenKind::KwClass)
+                || (self.at(TokenKind::Ident)
+                    && self.keyword_text("data")
+                    && self
+                        .t
+                        .get(self.i + 1)
+                        .is_some_and(|token| token.kind == TokenKind::KwClass)));
+        if is_inner_class {
+            EnclosingTypeParameters::Inherited(self.current_lexical_type_params())
+        } else {
+            EnclosingTypeParameters::Cut(self.cut_lexical_type_parameter_scope())
+        }
+    }
+
+    /// Restore the enclosing scope, returning the parameters an `inner class` captured from it.
+    pub(super) fn leave_nested_classifier(
+        &mut self,
+        enclosing: EnclosingTypeParameters,
+    ) -> Option<Vec<String>> {
+        match enclosing {
+            EnclosingTypeParameters::Inherited(captures) => Some(captures),
+            EnclosingTypeParameters::Cut(scope) => {
+                self.restore_lexical_type_parameter_scope(scope);
+                None
+            }
+        }
     }
 
     pub(super) fn cut_lexical_type_parameter_scope(&mut self) -> LexicalTypeParameters {

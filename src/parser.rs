@@ -2039,18 +2039,7 @@ impl<'a> Parser<'a> {
     ) -> bool {
         let value_modifier_span = self.take_value_modifier_span(modifiers);
         let is_inner = modifiers.iter().any(|modifier| modifier == "inner");
-        // Only an `inner class` has the containing instance and therefore the containing class's
-        // type parameters in scope. All other nested classifier kinds are static lexical boundaries.
-        let inherits_enclosing_type_parameters = is_inner
-            && (self.at(TokenKind::KwClass)
-                || (self.at(TokenKind::Ident)
-                    && self.keyword_text("data")
-                    && self
-                        .t
-                        .get(self.i + 1)
-                        .is_some_and(|token| token.kind == TokenKind::KwClass)));
-        let enclosing_type_parameters = (!inherits_enclosing_type_parameters)
-            .then(|| std::mem::take(&mut self.lexical_type_parameters));
+        let enclosing_type_parameters = self.enter_nested_classifier(is_inner);
         let start = self.file.decls.len();
         let (mut nested, supports_inner) = match self.kind() {
             TokenKind::KwClass => {
@@ -2107,16 +2096,11 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident if self.keyword_text("object") => (self.parse_object(), false),
             _ => {
-                if let Some(enclosing_type_parameters) = enclosing_type_parameters {
-                    self.lexical_type_parameters = enclosing_type_parameters;
-                }
+                self.leave_nested_classifier(enclosing_type_parameters);
                 return false;
             }
         };
-        if let Some(enclosing_type_parameters) = enclosing_type_parameters {
-            debug_assert!(self.lexical_type_parameters.names().is_empty());
-            self.lexical_type_parameters = enclosing_type_parameters;
-        }
+        let inherited_type_parameters = self.leave_nested_classifier(enclosing_type_parameters);
 
         nested.is_external = modifiers.iter().any(|modifier| modifier == "external");
         if matches!(nested.kind, ClassKind::Class | ClassKind::Interface) {
@@ -2136,6 +2120,9 @@ impl<'a> Parser<'a> {
         // requires: the frontend rejects the modifier there, so the class stays an ordinary nested
         // one. Other classifier kinds ignore an inapplicable `inner` modifier rather than acquiring
         // class-only capture metadata.
+        if let Some(captures) = inherited_type_parameters {
+            nested.lexical_type_parameter_captures = captures;
+        }
         if is_inner && supports_inner && enclosing_instance_exists {
             nested.inner_of = Some(outer.to_string());
         }

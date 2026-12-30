@@ -268,24 +268,7 @@ struct Inventor<'a> {
     resolved: Option<&'a ResolvedNamingFacts>,
     /// Conversions numbered so far in each enclosing callable, innermost last.
     conversion_scopes: Vec<u32>,
-    /// The innermost local class statement whose body declares each member classifier.
-    local_member_classifiers: HashMap<DeclId, StmtId>,
-}
-
-/// The member classifiers of local classes, each with the innermost local class statement that
-/// declares it: a local class written in a member's body records its own classifiers, which the
-/// enclosing local class records too.
-fn local_member_classifiers(file: &File) -> HashMap<DeclId, StmtId> {
-    let mut statements = file.local_class_nested.iter().collect::<Vec<_>>();
-    statements.sort_unstable_by_key(|(statement, members)| {
-        (std::cmp::Reverse(members.len()), statement.0)
-    });
-    statements
-        .into_iter()
-        .flat_map(|(&statement, members)| members.iter().map(move |&member| (member, statement)))
-        // An anonymous object is named where its expression is walked.
-        .filter(|&(member, _)| !file.is_anonymous_object_class(member))
-        .collect()
+    local_member_classifiers: HashMap<StmtId, Vec<DeclId>>,
 }
 
 /// Record the provenance of every local node `file` declares. `counters` carries the per-chain
@@ -308,7 +291,7 @@ fn walk<'a>(
         resolved,
         // A script's top-level statements convert in the file's own scope.
         conversion_scopes: vec![0],
-        local_member_classifiers: local_member_classifiers(file),
+        local_member_classifiers: file.local_member_classifiers().into_iter().collect(),
     };
     let file_chain = Chain::classifier(None, "file".to_string());
     for (_, arguments) in &file.file_annotations {
@@ -856,13 +839,8 @@ impl Inventor<'_> {
     /// follows its owner's, which declaration stabilization records.
     fn local_member_classifier_bodies(&mut self, statement: StmtId, local_class: &Chain) {
         let file = self.file;
-        let Some(members) = file.local_class_nested.get(&statement) else {
-            return;
-        };
-        for &member in members {
-            if self.local_member_classifiers.get(&member) != Some(&statement) {
-                continue;
-            }
+        let members = self.local_member_classifiers.get(&statement).cloned();
+        for member in members.into_iter().flatten() {
             if let Decl::Class(class) = file.decl(member) {
                 let own = Chain {
                     enclosing_function: local_class.enclosing_function,

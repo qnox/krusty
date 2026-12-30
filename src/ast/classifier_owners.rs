@@ -5,7 +5,8 @@
 //! owner itself is published: everything hoisted while its body was parsed and not yet claimed by a
 //! nearer owner is its direct member.
 
-use super::{Decl, DeclId, File};
+use super::{Decl, DeclId, File, StmtId};
+use crate::fx_hash::{HashMap, HashSet};
 
 impl File {
     /// Record `owner` as the owner of the classifiers hoisted from its body, which occupy
@@ -32,6 +33,44 @@ impl File {
         for member in members {
             self.hoisted_classifier_owners.insert(member, owner);
         }
+    }
+
+    /// The member classifiers of local classes, under the innermost local class statement that
+    /// declares each, in source order: a local class written in a member's body records its own
+    /// classifiers, which the enclosing local class records too. Anonymous objects are reached
+    /// through their expressions instead.
+    pub(crate) fn local_member_classifiers(&self) -> HashMap<StmtId, Vec<DeclId>> {
+        let mut statements = self.local_class_nested.iter().collect::<Vec<_>>();
+        statements.sort_unstable_by_key(|(statement, members)| (members.len(), statement.0));
+        let mut claimed = HashSet::default();
+        let mut direct: HashMap<StmtId, Vec<DeclId>> = HashMap::default();
+        // The innermost statement records the fewest classifiers, so it claims its own first.
+        for (&statement, members) in statements {
+            for &member in members {
+                if !self.is_anonymous_object_class(member) && claimed.insert(member) {
+                    direct.entry(statement).or_default().push(member);
+                }
+            }
+        }
+        direct
+    }
+
+    /// Each `companion object` of this file, with the class that declares it.
+    pub(crate) fn companion_object_owners(&self) -> HashMap<DeclId, DeclId> {
+        (0u32..)
+            .map(DeclId)
+            .zip(&self.decl_arena)
+            .filter_map(|(owner, declaration)| match declaration {
+                Decl::Class(class) => class.companion.map(|companion| (companion, owner)),
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .collect()
+    }
+
+    /// Whether `id` is declared in executable code by a declaration of its own, which a local
+    /// class's `companion object` is not.
+    pub(crate) fn is_local_named_declaration(&self, id: DeclId) -> bool {
+        self.is_local_declaration(id) && !self.companion_object_owners().contains_key(&id)
     }
 
     /// The classifier whose body declares `classifier`, or `None` for a top-level or local one.
