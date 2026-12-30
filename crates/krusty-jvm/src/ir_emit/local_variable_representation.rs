@@ -951,6 +951,9 @@ impl Emitter<'_> {
                 .flatten()
             {
                 self.mark_expression_line(initializer, line, code);
+            } else if let Some(answer) = self.folded_safe_call_answer(initializer) {
+                // The folded comparison's initializer starts at the chain's innermost selector.
+                self.write_start_site(answer, crate::line_numbers::visit_folded_answer, code);
             } else {
                 self.mark_initializer_start(initializer, code);
             }
@@ -976,6 +979,25 @@ impl Emitter<'_> {
         }
         if marks_line && !receiver_line_written {
             self.mark_declaration_line(declaration, code);
+        }
+    }
+
+    /// The `null` a safe call's comparison folded into its guard replaced, when `initializer` is
+    /// that guard: the chain's innermost selector, whose line kotlinc's initializer mark takes.
+    fn folded_safe_call_answer(&self, initializer: ExprId) -> Option<ExprId> {
+        match self.ir.expr(initializer) {
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::SafeCallEquality { .. },
+                ..
+            } => self.folded_answer_lines.get(&initializer).copied(),
+            // The links of a chain nest: the comparison folds into the innermost guard.
+            IrExpr::When { branches, .. } => branches
+                .iter()
+                .find_map(|(_, result)| self.folded_safe_call_answer(*result)),
+            IrExpr::Block {
+                value: Some(value), ..
+            } => self.folded_safe_call_answer(*value),
+            _ => None,
         }
     }
 

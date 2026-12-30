@@ -481,6 +481,7 @@ impl Emitter<'_> {
         {
             if !emission.is_stmt {
                 let anchor = chain_null.unwrap_or(*original);
+                self.folded_answer_lines.insert(expression, anchor);
                 self.emit_discarded_safe_call_null_anchor(anchor, selector_diverges, code);
                 self.write_start_site(
                     null_arm,

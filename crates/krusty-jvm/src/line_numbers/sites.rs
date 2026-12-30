@@ -54,6 +54,12 @@ pub(crate) fn visit_when(source: bool, lines: NodeLines) -> SiteMark {
     start(lines, source)
 }
 
+/// The line a folded safe-call comparison's answer is left on after its join: marked alone, for
+/// the declaration that stores it to write its own row behind.
+pub(crate) fn visit_folded_answer(lines: NodeLines) -> SiteMark {
+    start(lines, false)
+}
+
 /// `visitBreakContinue`: the jump's line, then a `nop` ahead of the finally copies and the jump.
 pub(crate) fn visit_break_continue(lines: NodeLines) -> SiteMark {
     start(lines, true)
