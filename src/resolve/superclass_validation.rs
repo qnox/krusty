@@ -635,11 +635,6 @@ impl Checker<'_> {
         if self.class_abstract_members_are_checked(declaration, class, current_owner) {
             self.report_unimplemented_abstract_members(declaration, class, current_owner);
         }
-        // An enum's only superclass is `Enum`, so no Java class implements its members for the
-        // entries: they are checked whatever Java interfaces it names.
-        if class.is_enum() && !self.file.is_local_declaration(declaration) {
-            self.report_enum_entries_missing_members(class, current_owner);
-        }
     }
 
     /// Whether the class's abstract-member obligations are checked at its own declaration: those

@@ -10,10 +10,20 @@ fn an_entry_reports_the_abstract_members_it_leaves_open() {
         &[(
             "Main.kt",
             "interface I { fun f(); val p: Int }\n\
+             interface G<T> { fun m(t: T): List<T>; val v: T }\n\
              enum class E1 : I { X, Y { override fun f() {}; override val p = 1 } }\n\
              enum class E2 { A, B { override fun h() {} }; abstract fun h() }\n\
              enum class E3 : I {\n    X;\n    override fun f() {}\n}\n\
-             enum class E4 { X { }, Y; abstract val q: Int; abstract fun r() }\n",
+             enum class E4 { X { }, Y; abstract val q: Int; abstract fun r() }\n\
+             class O { enum class P : I { X } }\n\
+             class Outer { class Inner { enum class Deep : I { Y } } }\n\
+             enum class A : G<String> { X }\n\
+             enum class ABody : G<String> { X { } }\n\
+             enum class B : Comparator<Int> { X }\n\
+             enum class L : (Int) -> String { X }\n\
+             enum class SuperCall : I {\n\
+                 X { override fun f() = super.f(); override val p = 1 }\n\
+             }\n",
         )],
         &["-Xrender-internal-diagnostic-names".to_string()],
     );

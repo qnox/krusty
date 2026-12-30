@@ -516,6 +516,12 @@ impl Checker<'_> {
             method_capture_plan,
             method_check_index,
         } = context;
+        // An enum's only superclass is `Enum`, so no Java class implements its members for the
+        // entries: they are checked whatever Java interfaces it names, once the enum's own methods
+        // have settled.
+        if cl.is_enum() && !self.file.is_local_declaration(d) {
+            self.report_enum_entries_missing_members(scope, cl, current_owner);
+        }
         for (entry_index, entry) in cl.enum_entries.iter().enumerate() {
             if entry.methods.is_empty() && entry.props.is_empty() && entry.init_order.is_empty() {
                 continue;

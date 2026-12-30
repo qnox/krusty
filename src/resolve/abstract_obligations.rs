@@ -12,10 +12,12 @@ use crate::types::{Ty, TyKind, TypeName};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// An abstract member a concrete class inherits and does not implement, as its supertype declares
-/// it: unsubstituted, with the supertype's own type parameters.
+/// An abstract member a concrete class inherits and does not implement: `declaration` keeps the
+/// supertype's own unsubstituted shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED`), while `specialized`
+/// keeps the hierarchy-applied shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED_BY_ENUM_ENTRY`).
 pub(super) struct UnimplementedMember {
     pub(super) declaration: UnimplementedDeclaration,
+    pub(super) specialized: UnimplementedDeclaration,
     /// Whether an interface declares it, rather than a class.
     pub(super) in_interface: bool,
     /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then the
@@ -234,6 +236,18 @@ fn delegated_function_key(
 /// Whether two properties occupy one override slot. A member-extension receiver compares as an
 /// override input does, so a common declaration's `expect` class and its `actual` typealias are
 /// one slot, as they are for a function's inputs.
+pub(super) fn implements_abstract_property(
+    source: &dyn SymbolSource,
+    implementation: &PropertyInfo,
+    declaration: &PropertyInfo,
+) -> bool {
+    property_slots_match(
+        source,
+        &property_key(implementation),
+        &property_key(declaration),
+    )
+}
+
 fn property_slots_match(
     source: &dyn SymbolSource,
     left: &PropertyKey,
@@ -781,6 +795,7 @@ fn declared_function(
                 })?;
             Some(UnimplementedMember {
                 declaration: UnimplementedDeclaration::Function(Box::new(declaration.clone())),
+                specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
                 in_interface: classifier.is_interface(),
                 order: (
                     place,
@@ -794,6 +809,7 @@ fn declared_function(
         // the hierarchy presents it, after every directly declared one.
         .unwrap_or_else(|| UnimplementedMember {
             declaration: UnimplementedDeclaration::Function(Box::new(function.clone())),
+            specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
             in_interface: false,
             order: (classifiers.len(), 0, false, 0),
         })
@@ -961,6 +977,7 @@ fn declared_property(
     };
     UnimplementedMember {
         declaration: UnimplementedDeclaration::Property(Box::new(declaration)),
+        specialized: UnimplementedDeclaration::Property(Box::new(obligation.clone())),
         // A fake override does not redeclare its interface accessor in the abstract class that
         // merely inherits it. The nearest direct declaration/accessor remains the diagnostic owner.
         in_interface: declaring_interface,
@@ -971,7 +988,7 @@ fn declared_property(
 /// Whether the concrete `implementation` overrides the same-named abstract `declaration`. Both come
 /// from one applied hierarchy, so their parameter types are already substituted for the class
 /// being checked.
-fn implements_abstract_function(
+pub(super) fn implements_abstract_function(
     source: &dyn SymbolSource,
     platform: &dyn crate::libraries::SemanticPlatform,
     hierarchy_classifiers: &[TypeName],
