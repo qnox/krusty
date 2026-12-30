@@ -151,7 +151,15 @@ fn primitive_vs_reference_intersection_fake_overrides_match_kotlinc() {
     assert_byte_identical_and_ok(
         "IntersectionPrimitiveReturns",
         PRIMITIVE_RETURNS,
-        &["IntersectionPrimitiveReturnsKt", "IIntAny1", "IIntAny2"],
+        &[
+            "IntersectionPrimitiveReturnsKt",
+            "IIntAny1",
+            "IIntAny2",
+            "N1",
+            "N2",
+            "N12",
+            "PrimImpl",
+        ],
     );
 
     let ((lib_file, lib_source), caller_source) = two_module_sources(PRIMITIVE_CROSS_MODULE);

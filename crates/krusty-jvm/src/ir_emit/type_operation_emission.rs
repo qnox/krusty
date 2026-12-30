@@ -1039,7 +1039,12 @@ impl Emitter<'_> {
             let converted_source = self
                 .ir
                 .logical_type(arg)
-                .and_then(|logical| numeric_unbox_source(logical, adapter))
+                .and_then(|logical| {
+                    numeric_unbox_source(logical, adapter).or_else(|| {
+                        self.boxed_call_result(arg)
+                            .filter(|source| *source != adapter)
+                    })
+                })
                 .filter(|_| physical_arg.is_reference() && self.is_numeric_conversion_operand(arg));
             if let Some(source) = converted_source {
                 unbox_number_then_convert(self.cw, code, physical_arg, source, adapter);
@@ -1427,7 +1432,7 @@ impl Emitter<'_> {
         }
         // A call bound to a wider JVM signature than its provider declared leaves that
         // signature's result, which the type operation checks or casts itself.
-        if self.transformed_result(operand).is_none() {
+        if self.transformed_result(operand).is_none() && self.boxed_call_result(operand).is_none() {
             if let Some(slot) = self.erased_override_result(operand) {
                 let inserted = self.erased_results.insert(operand);
                 self.emit_value(operand, code);
@@ -1442,6 +1447,13 @@ impl Emitter<'_> {
         // the erased result the common IR records.
         let physical = match self.transformed_result(operand) {
             Some(_) => self.value_ty(operand),
+            // A call whose callee returns the wrapper stays the reference it returns: the
+            // consumer unboxes it to the scalar it needs, as kotlinc does.
+            None if let Some(primitive) = self.boxed_call_result(operand) => {
+                let physical = self.emit_boxed_call_physical(operand, primitive, code);
+                let semantic = self.ir.logical_type(operand).unwrap_or(primitive);
+                return (physical, semantic);
+            }
             None => self
                 .ir
                 .physical_type(operand)

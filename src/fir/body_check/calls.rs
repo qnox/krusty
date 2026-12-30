@@ -4,6 +4,7 @@ use super::inline_body_plan::publish as publish_inline_body_plan;
 use super::*;
 
 mod companion_calls;
+mod fake_override_siblings;
 mod member_extensions;
 pub(super) mod substitutions;
 mod super_calls;
@@ -957,8 +958,10 @@ impl BodyFirChecker<'_> {
                         selected.context_args.len(),
                     )?,
                     parameters,
-                    fake_override_siblings: self
-                        .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
+                    fake_override_siblings: fake_override_siblings::resolve(
+                        self.index,
+                        &selected.member.fake_override_siblings,
+                    ),
                 })
             }
             Some(ResolvedCall::Extension(selected)) => {
@@ -1135,8 +1138,10 @@ impl BodyFirChecker<'_> {
                         selected.context_args.len(),
                     )?,
                     context_arguments: selected.context_args.clone(),
-                    fake_override_siblings: self
-                        .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
+                    fake_override_siblings: fake_override_siblings::resolve(
+                        self.index,
+                        &selected.member.fake_override_siblings,
+                    ),
                 })
             }
             Some(ResolvedCall::Extension(selected)) => {
@@ -2149,8 +2154,10 @@ impl BodyFirChecker<'_> {
             )?,
             substitutions,
             delegated_forwarder: None,
-            fake_override_siblings: self
-                .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
+            fake_override_siblings: fake_override_siblings::resolve(
+                self.index,
+                &selected.member.fake_override_siblings,
+            ),
         }))
     }
 
@@ -2263,29 +2270,11 @@ impl BodyFirChecker<'_> {
             arguments: arguments.into_boxed_slice(),
             substitutions,
             delegated_forwarder: None,
-            fake_override_siblings: self
-                .resolved_fake_override_siblings(&selected.member.fake_override_siblings),
+            fake_override_siblings: fake_override_siblings::resolve(
+                self.index,
+                &selected.member.fake_override_siblings,
+            ),
         }))
-    }
-
-    fn resolved_fake_override_siblings(
-        &self,
-        siblings: &[crate::libraries::FakeOverrideSibling],
-    ) -> Box<[crate::fir::ResolvedFunctionOverrideTarget]> {
-        siblings
-            .iter()
-            .filter_map(|sibling| match *sibling {
-                crate::libraries::FakeOverrideSibling::Module(declaration) => self
-                    .index
-                    .callable_for_declaration(declaration)
-                    .map(|callable| {
-                        crate::fir::ResolvedFunctionOverrideTarget::Module(callable.id)
-                    }),
-                crate::libraries::FakeOverrideSibling::External(external) => Some(
-                    crate::fir::ResolvedFunctionOverrideTarget::External(external),
-                ),
-            })
-            .collect()
     }
 
     fn resolved_member_declaration(

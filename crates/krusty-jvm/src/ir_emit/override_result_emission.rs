@@ -177,13 +177,7 @@ impl Emitter<'_> {
                 self.erased_results.remove(&e);
             }
             let wrapper = jvm_declared_ty(&Ty::nullable(primitive));
-            let on_stack = self
-                .ir
-                .jvm_overridden_call_realizations
-                .get(&e)
-                .map(|realization| ty_from_descriptor_ret(&realization.descriptor))
-                .filter(|ty| ty.is_reference())
-                .unwrap_or(wrapper);
+            let on_stack = self.realized_reference_result(e).unwrap_or(wrapper);
             unbox_prim_from(self.cw, code, on_stack, primitive);
         } else {
             self.emit_physical_value_node(e, node, code);
@@ -441,10 +435,41 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> Option<Ty> {
         let primitive = self.boxed_call_result(e)?;
+        let wrapper = jvm_declared_ty(&Ty::nullable(primitive));
+        let physical = self.emit_boxed_call_physical(e, primitive, code);
+        // A call realized through a reference-returning sibling leaves that sibling's result
+        // (`Object`), not the wrapper the reference consumer takes; kotlinc narrows it once.
+        if !krusty::jvm::names::same_type_descriptor(ir_ty_to_jvm(&physical), wrapper) {
+            let class = self
+                .cw
+                .class_ref(&krusty::jvm::names::instanceof_internal_name(wrapper));
+            code.checkcast(class);
+        }
+        Some(wrapper)
+    }
+
+    /// Emit call `e`, whose callee returns the wrapper of `primitive`, leaving the reference its
+    /// realized descriptor returns (the wrapper itself unless a sibling's result was realized).
+    pub(super) fn emit_boxed_call_physical(
+        &mut self,
+        e: ExprId,
+        primitive: Ty,
+        code: &mut CodeBuilder,
+    ) -> Ty {
         let node = self.ir.expr(e).clone();
         self.mark_expression_start(e, code);
         self.emit_physical_value_node(e, &node, code);
-        Some(jvm_declared_ty(&Ty::nullable(primitive)))
+        self.realized_reference_result(e)
+            .unwrap_or_else(|| jvm_declared_ty(&Ty::nullable(primitive)))
+    }
+
+    /// The reference the realized descriptor of call `e` returns, when it is one.
+    fn realized_reference_result(&self, e: ExprId) -> Option<Ty> {
+        self.ir
+            .jvm_overridden_call_realizations
+            .get(&e)
+            .map(|realization| ty_from_descriptor_ret(&realization.descriptor))
+            .filter(|ty| ty.is_reference())
     }
 }
 
