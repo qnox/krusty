@@ -24,25 +24,39 @@ impl Emitter<'_> {
         operand: ExprId,
         code: &mut CodeBuilder,
     ) {
+        if self.erased_reference_result(operand).is_some() {
+            return;
+        }
         let Some(logical) = self.ir.logical_type(operand) else {
             return;
         };
         let krusty::types::TyKind::PlatformNullable(inner) = logical.kind() else {
             return;
         };
-        let carrier = self.value_ty(operand);
         let Some(value_class) = inner.obj_internal().filter(|&class| {
             self.ir.is_value_class_name(class)
-                && carrier.is_reference()
-                && carrier.obj_internal() != Some(class)
+                && !crate::value_classes::nullable_value_class_is_boxed(self.ir, class)
         }) else {
             return;
         };
+        let Some(expected_carrier) =
+            crate::value_classes::boxed_value_class_carrier(self.ir, value_class)
+        else {
+            return;
+        };
+        let expected_carrier = krusty::jvm::method_descriptors::jvm_declared_ty(&expected_carrier);
+        let carrier = self.value_ty(operand);
+        if !carrier.is_reference()
+            || carrier.non_null().obj_internal() == Some(value_class)
+            || !krusty::jvm::names::same_type_descriptor(expected_carrier, carrier)
+        {
+            return;
+        }
         super::value_class_adapters::emit_value_class_box_adapter(
             self.cw,
             code,
             value_class,
-            carrier,
+            expected_carrier,
             true,
         );
     }
