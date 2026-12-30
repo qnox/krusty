@@ -319,7 +319,12 @@ impl Checker<'_> {
                         .language
                         .reference
                         .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
-                        .then(|| format!("TypeVariable({variable})"))
+                        .then(|| {
+                            format!(
+                                "TypeVariable({})",
+                                crate::types::type_parameter_source_name(variable)
+                            )
+                        })
                         .as_deref(),
                 ),
                 None if self.expr_types[error.expression.0 as usize] == Ty::Error => {

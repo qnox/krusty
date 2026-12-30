@@ -18,6 +18,7 @@ fun <E> generate(block: Controller<E>.() -> Unit): E = TODO()
 fun <E> seeded(seed: E, block: Controller<E>.() -> Unit): E = TODO()
 fun <T> measure(size: (T) -> Int, make: () -> T): Int = size(make())
 fun <E> both(block: Controller<E>.(E) -> Unit): E = TODO()
+fun <E> two(first: Controller<E>.() -> Unit, second: Controller<E>.() -> Unit): E = TODO()
 "#;
 
 #[test]
@@ -62,6 +63,7 @@ fun rejected() {{
         it.m()
         put(Box(1))
     }}
+    two({{ get().length }}, {{ put("") }})
 }}
 
 fun accepted() {{
@@ -87,6 +89,8 @@ fun accepted() {{
     }}
     measure({{ it.length }}, {{ "four" }})
     measure({{ it.m() }}, {{ Box(1) }})
+    two({{ put("") }}, {{ get().length }})
+    two({{ put(Box(1)) }}, {{ get().m() }})
 }}
 "#
     );

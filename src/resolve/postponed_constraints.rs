@@ -569,6 +569,12 @@ impl PostponedCallConstraints {
         declared.rewrap_nullability(expectation)
     }
 
+    fn constrains(&self, declared: &str) -> bool {
+        let formal = self.variables.instantiate_formal(declared);
+        let formal = crate::types::TyParamName::new(&formal);
+        self.lower.contains_key(formal.as_str()) || self.upper.contains_key(&formal)
+    }
+
     pub(super) fn constrain_equal(&mut self, source: &dyn SymbolSource, formal: &str, actual: Ty) {
         let formal = self.variables.instantiate_formal(formal);
         if !self.formals.contains(&formal) {
@@ -985,6 +991,18 @@ impl Checker<'_> {
         aggregate: &mut PostponedCallConstraints,
         frame: PostponedCallConstraints,
     ) -> Ty {
+        let mut frame = frame;
+        for error in &mut frame.deferred_member_errors {
+            // What an earlier argument of the call said about the variable was known to this
+            // lookup, though the lambda's own frame does not hold it.
+            if error
+                .unconstrained
+                .as_deref()
+                .is_some_and(|declared| aggregate.constrains(declared))
+            {
+                error.unconstrained = None;
+            }
+        }
         aggregate.merge(&self.fed_source(), frame);
         self.set(expression, checked);
         checked
@@ -1473,10 +1491,7 @@ impl Checker<'_> {
                 && !frame.bare_inputs.contains(&formal)
                 && !frame.lower.contains_key(formal.as_str())
                 && !frame.upper.contains_key(&formal);
-            open.then(|| {
-                let declared = frame.variables.declared_formal(formal.as_str());
-                crate::types::type_parameter_source_name(declared.as_str()).to_string()
-            })
+            open.then(|| frame.variables.declared_formal(formal.as_str()).to_string())
         });
         let diagnostic = DeferredMemberError {
             expression,
