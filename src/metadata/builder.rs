@@ -13,9 +13,9 @@ use crate::metadata::local_properties::{
     local_property_pb, LocalPropertyMeta, LOCAL_VARIABLE_FIELD,
 };
 use crate::metadata::type_encoder::{
-    bounds_admit_null, encode_declared_type, encode_metadata_type_parameter, encode_type,
-    encode_type_parameter, ty_contains_definitely_non_null, MetadataTypeLookups,
-    MetadataTypeParameter, StringTable, TypeParameterRef, TypeParameters,
+    declared_nullability_of_recorded, encode_declared_type, encode_metadata_type_parameter,
+    encode_type, encode_type_parameter, ty_contains_definitely_non_null, DeclaredNullability,
+    MetadataTypeLookups, MetadataTypeParameter, StringTable, TypeParameterRef, TypeParameters,
 };
 use crate::metadata::{property_flags, protobuf::Pb};
 use crate::types::Ty;
@@ -621,7 +621,7 @@ fn function_pb(
                 (
                     name,
                     semantic,
-                    bounds_admit_null(f.type_param_bounds.get(index).map_or(&[], Vec::as_slice)),
+                    declared_nullability_of_recorded(f.type_param_bounds.get(index)),
                 )
             }),
     );
@@ -971,8 +971,16 @@ pub(crate) fn type_alias_pb(
     let mut tps = TypeParameters::new();
     for formal in &alias.formals {
         let reference = TypeParameterRef::Named(formal.source_name.clone());
-        tps.insert_with_nullability(formal.source_name.clone(), reference.clone(), true);
-        tps.insert_with_nullability(formal.semantic_name.clone(), reference, true);
+        tps.insert_with_nullability(
+            formal.source_name.clone(),
+            reference.clone(),
+            DeclaredNullability::NullableBound,
+        );
+        tps.insert_with_nullability(
+            formal.semantic_name.clone(),
+            reference,
+            DeclaredNullability::NullableBound,
+        );
     }
     for (index, formal) in alias.formals.iter().enumerate() {
         p.repeated_message(
@@ -1092,7 +1100,7 @@ fn property_pb(
                 (
                     name,
                     semantic,
-                    bounds_admit_null(m.type_param_bounds.get(index).map_or(&[], Vec::as_slice)),
+                    declared_nullability_of_recorded(m.type_param_bounds.get(index)),
                 )
             }),
     );
@@ -1106,8 +1114,7 @@ fn property_pb(
         .zip(&m.semantic_type_params)
         .enumerate()
     {
-        let admits_null =
-            bounds_admit_null(m.type_param_bounds.get(index).map_or(&[], Vec::as_slice));
+        let admits_null = declared_nullability_of_recorded(m.type_param_bounds.get(index));
         let id = TypeParameterRef::Id(index as u64);
         setter_tps.insert_with_nullability(name.clone(), id.clone(), admits_null);
         setter_tps.insert_with_nullability(semantic.clone(), id, admits_null);

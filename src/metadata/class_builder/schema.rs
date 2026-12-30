@@ -5,8 +5,9 @@ use super::carrier::{AnnotationSite, ClassCarrier, ConstructorSlot};
 use super::declarations::*;
 use crate::metadata::builder::ContractTypeTable;
 use crate::metadata::type_encoder::{
-    bounds_admit_null, encode_indexed_type_parameter, encode_metadata_type_parameter, encode_type,
-    ir_bounds_admit_null, ty_contains_definitely_non_null, MetadataTypeParameter, StringTable,
+    declared_nullability_of_recorded, encode_indexed_type_parameter,
+    encode_metadata_type_parameter, encode_type, ir_declared_nullability,
+    ty_contains_definitely_non_null, DeclaredNullability, MetadataTypeParameter, StringTable,
     TypeParameterRef, TypeParameters,
 };
 use crate::metadata::version_requirements::{
@@ -425,13 +426,22 @@ pub(crate) fn class_message<'a>(
     for (index, semantic) in reserved.iter().enumerate() {
         class_type_parameters.insert(semantic.clone(), TypeParameterRef::Id(index as u64));
     }
+    // A parameter reserved from the declaration this class is generated for (a serializer's `T`)
+    // does not carry that declaration's bounds, so the class has no evidence to tighten it.
+    let own_nullability = |parameter: &crate::ir::IrTypeParameter| {
+        if reserved.contains(&parameter.semantic_name) {
+            DeclaredNullability::NonNull
+        } else {
+            ir_declared_nullability(&parameter.bounds)
+        }
+    };
     for (index, (source, parameter)) in tail
         .type_params
         .iter()
         .zip(tail.type_param_bounds)
         .enumerate()
     {
-        let admits_null = ir_bounds_admit_null(&parameter.bounds);
+        let admits_null = own_nullability(parameter);
         let id = TypeParameterRef::Id((captured_count + index) as u64);
         class_type_parameters.insert_with_nullability(source.clone(), id.clone(), admits_null);
         class_type_parameters.insert_with_nullability(
@@ -452,7 +462,7 @@ pub(crate) fn class_message<'a>(
                 (
                     source.as_str(),
                     parameter.semantic_name.as_str(),
-                    ir_bounds_admit_null(&parameter.bounds),
+                    own_nullability(parameter),
                 )
             }),
     );
@@ -610,7 +620,7 @@ pub(crate) fn class_message<'a>(
                 (
                     parameter.name.as_str(),
                     parameter.semantic_name.as_str(),
-                    ir_bounds_admit_null(&parameter.bounds),
+                    ir_declared_nullability(&parameter.bounds),
                 )
             },
         ));
@@ -627,7 +637,7 @@ pub(crate) fn class_message<'a>(
         // so its value parameter addresses them by table id.
         let (mut setter_type_parameters, _) = property_type_parameters.member(0);
         for (index, parameter) in p.type_params.iter().enumerate() {
-            let admits_null = ir_bounds_admit_null(&parameter.bounds);
+            let admits_null = ir_declared_nullability(&parameter.bounds);
             let id = TypeParameterRef::Id(first_own + index as u64);
             setter_type_parameters.insert_with_nullability(
                 parameter.name.clone(),
@@ -865,9 +875,7 @@ pub(crate) fn class_message<'a>(
                     (
                         name,
                         semantic,
-                        bounds_admit_null(
-                            m.type_param_bounds.get(index).map_or(&[], Vec::as_slice),
-                        ),
+                        declared_nullability_of_recorded(m.type_param_bounds.get(index)),
                     )
                 }),
         );

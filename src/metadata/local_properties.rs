@@ -46,7 +46,8 @@ pub(crate) fn local_property_pb(
     // enclosing class parameter. Keep unrelated enclosing parameters available for bounds.
     let mut property_type_parameters = type_parameters.clone();
     for parameter in &property.type_parameters {
-        let admits_null = parameter.upper_bound.upper_bound_admits_null();
+        let admits_null =
+            crate::metadata::type_encoder::declared_nullability(&[parameter.upper_bound]);
         let reference = TypeParameterRef::Named(parameter.source_name.clone());
         property_type_parameters.insert_with_nullability(
             parameter.source_name.clone(),

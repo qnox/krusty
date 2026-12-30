@@ -800,7 +800,7 @@ impl fmt::Display for TypeEncodeError {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TypeParameters {
     references: HashMap<String, TypeParameterRef>,
-    admits_null: HashMap<String, bool>,
+    admits_null: HashMap<String, DeclaredNullability>,
     captured: Rc<CapturedScope>,
 }
 
@@ -899,7 +899,7 @@ impl TypeParameters {
         &mut self,
         name: String,
         reference: TypeParameterRef,
-        admits_null: bool,
+        admits_null: DeclaredNullability,
     ) {
         self.admits_null.insert(name.clone(), admits_null);
         self.references.insert(name, reference);
@@ -907,7 +907,7 @@ impl TypeParameters {
 
     pub(crate) fn extend_named_with_nullability<'a>(
         &mut self,
-        entries: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
+        entries: impl IntoIterator<Item = (&'a str, &'a str, DeclaredNullability)>,
     ) {
         for (source, semantic, admits_null) in entries {
             let reference = TypeParameterRef::Named(source.to_owned());
@@ -916,8 +916,16 @@ impl TypeParameters {
         }
     }
 
-    pub(crate) fn admits_null(&self, name: &str) -> bool {
-        self.admits_null.get(name).copied().unwrap_or(false)
+    /// Whether the compact `TyParam` occurrence `name` with `bound` is the definitely-non-null
+    /// form of its declaration's parameter: the declaration admits `null`, and the occurrence's
+    /// bound is what tightening that declaration yields (`Any` for an unbounded parameter), not a
+    /// class bound the declaration does not record.
+    pub(crate) fn tightens_declared_parameter(&self, name: &str, bound: Ty) -> bool {
+        match self.admits_null.get(name).copied() {
+            Some(DeclaredNullability::Unbounded) => bound == Ty::obj("kotlin/Any"),
+            Some(DeclaredNullability::NullableBound) => true,
+            Some(DeclaredNullability::NonNull) | None => false,
+        }
     }
 
     fn get(&self, name: &str) -> Option<&TypeParameterRef> {
@@ -961,15 +969,38 @@ pub struct MetadataTypeParameter {
     pub upper_bound_spellings: Vec<Spelled>,
 }
 
-pub(crate) fn bounds_admit_null(bounds: &[Ty]) -> bool {
-    bounds.is_empty() || bounds.iter().all(|bound| bound.upper_bound_admits_null())
+/// What a declaration records about the nullability of one of its type parameters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DeclaredNullability {
+    /// A bound that excludes `null`.
+    NonNull,
+    /// No bound: the implicit `Any?`.
+    Unbounded,
+    /// Explicit bounds, all of which admit `null` (`T : CharSequence?`).
+    NullableBound,
 }
 
-pub(crate) fn ir_bounds_admit_null(bounds: &[(Ty, bool)]) -> bool {
-    bounds.is_empty()
-        || bounds
-            .iter()
-            .all(|(bound, _)| bound.upper_bound_admits_null())
+pub(crate) fn declared_nullability(bounds: &[Ty]) -> DeclaredNullability {
+    if bounds.is_empty() {
+        DeclaredNullability::Unbounded
+    } else if bounds.iter().all(|bound| bound.upper_bound_admits_null()) {
+        DeclaredNullability::NullableBound
+    } else {
+        DeclaredNullability::NonNull
+    }
+}
+
+/// A parameter whose bounds the declaration does not record has no declaration evidence, so it
+/// never licenses the compact flag.
+pub(crate) fn declared_nullability_of_recorded(bounds: Option<&Vec<Ty>>) -> DeclaredNullability {
+    bounds.map_or(DeclaredNullability::NonNull, |bounds| {
+        declared_nullability(bounds)
+    })
+}
+
+pub(crate) fn ir_declared_nullability(bounds: &[(Ty, bool)]) -> DeclaredNullability {
+    let bounds: Vec<Ty> = bounds.iter().map(|(bound, _)| *bound).collect();
+    declared_nullability(&bounds)
 }
 
 /// Whether `ty` encodes a definitely-non-null type-parameter occurrence whose compact `TyParam`
@@ -988,7 +1019,8 @@ pub(crate) fn ty_contains_definitely_non_null(ty: Ty, type_parameters: &TypePara
         | TyKind::StarProjection(inner)
         | TyKind::RawProjection(inner) => ty_contains_definitely_non_null(inner, type_parameters),
         TyKind::TyParam(name, bound) => {
-            !bound.upper_bound_admits_null() && type_parameters.admits_null(name.as_str())
+            !bound.upper_bound_admits_null()
+                && type_parameters.tightens_declared_parameter(name.as_str(), bound)
         }
         TyKind::Obj(_, args) => args
             .iter()
@@ -1259,7 +1291,7 @@ fn encode_type_with_parameter(
             }
             let compact_definitely_non_null = !nullable
                 && !bound.upper_bound_admits_null()
-                && type_parameters.admits_null(name.as_str());
+                && type_parameters.tightens_declared_parameter(name.as_str(), bound);
             if spelled.definitely_non_null || compact_definitely_non_null {
                 message.field_varint(1, 2); // Type.flags: DEFINITELY_NOT_NULL_TYPE
             }
