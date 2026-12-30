@@ -123,6 +123,52 @@ fn required_unbox_accessor(ty: Ty) -> ScalarUnboxAccessor {
     })
 }
 
+/// The signed numeric scalar a platform-typed reference of semantic type `logical` holds, when it
+/// is not the `target` the coercion produces (`Long!` read as an `Int`). A generic value that
+/// reaches a template or a concatenation unboxes straight to the consumer's scalar instead.
+pub(super) fn numeric_unbox_source(logical: Ty, target: Ty) -> Option<Ty> {
+    let numeric = |ty: Ty| {
+        matches!(
+            ty,
+            Ty::Byte | Ty::Short | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+        )
+    };
+    let source = logical.non_null().canonical_semantic();
+    (logical.is_platform_nullable() && numeric(source) && numeric(target) && source != target)
+        .then_some(source)
+}
+
+/// Unbox a `Number` reference through the accessor of the scalar it holds, then convert to
+/// `target`, as kotlinc does for a numeric conversion of a boxed receiver (`Long!.toInt()` is
+/// `longValue` then `l2i`).
+pub(super) fn unbox_number_then_convert(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    from: Ty,
+    source: Ty,
+    target: Ty,
+) {
+    // A value already held as its own wrapper answers its own accessor (`Integer.intValue`).
+    let descriptor = type_descriptor(from);
+    let held_wrapper = descriptor
+        .strip_prefix('L')
+        .and_then(|name| name.strip_suffix(';'))
+        .and_then(wrapper_owner_primitive);
+    if held_wrapper == Some(source) {
+        unbox_prim_from(cw, code, from, source);
+        emit_num_conv(source, target, code);
+        return;
+    }
+    let accessor = required_unbox_accessor(source);
+    if descriptor != "Ljava/lang/Number;" {
+        let class = cw.class_ref("java/lang/Number");
+        code.checkcast(class);
+    }
+    let method = cw.methodref("java/lang/Number", accessor.method, accessor.descriptor);
+    code.invokevirtual(method, 0, slot_words(source) as i32);
+    emit_num_conv(source, target, code);
+}
+
 /// Unbox a reference with static JVM type `from` to scalar `target`.
 pub(super) fn unbox_prim_from(cw: &mut ClassWriter, code: &mut CodeBuilder, from: Ty, target: Ty) {
     if from == Ty::Null {

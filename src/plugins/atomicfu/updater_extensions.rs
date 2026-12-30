@@ -39,13 +39,16 @@ pub(super) fn lower(
     updaters: &[LoweredUpdater],
 ) {
     let mut updates = Vec::new();
+    let mut forwards = Vec::new();
     let replacements = extensions
         .iter()
         .map(|extension| {
             let functions = EXTENSION_HANDLERS
                 .into_iter()
                 .enumerate()
-                .map(|(index, handler)| specialize(ir, extension, index, handler, &mut updates))
+                .map(|(index, handler)| {
+                    specialize(ir, extension, index, handler, &mut updates, &mut forwards)
+                })
                 .collect::<Vec<_>>();
             // Only the specializations are compiled; the declaration keeps its metadata record.
             ir.inline_only_fns.insert(extension.function);
@@ -53,6 +56,31 @@ pub(super) fn lower(
         })
         .collect::<Vec<_>>();
     declare_update_functions(ir, updates);
+    for forward in forwards {
+        let IrExpr::Call { callee, args, .. } = &mut ir.exprs[forward.expression as usize] else {
+            unreachable!("a recorded forwarded extension call is a call");
+        };
+        let replacement = replacements[forward.callee][forward.handler];
+        let type_arguments = match &mut **callee {
+            Callee::Local { type_arguments, .. }
+            | Callee::LocalWithDefaults { type_arguments, .. } => std::mem::take(type_arguments),
+            _ => Box::default(),
+        };
+        **callee = Callee::Local {
+            function: replacement,
+            type_arguments,
+        };
+        args.remove(0);
+        for (place, value) in std::iter::once(forward.handler_value)
+            .chain(forward.selector)
+            .enumerate()
+        {
+            args.insert(place, value);
+        }
+        if ir.compiled_inline_call(forward.expression).is_some() {
+            ir.record_compiled_inline_call(forward.expression, replacement);
+        }
+    }
     for extension_call in calls {
         let updater = &updaters[extension_call.updater];
         let selector = updater.read_handler(
@@ -95,6 +123,7 @@ fn specialize(
     index: usize,
     handler: ExtensionHandler,
     updates: &mut Vec<UpdateOfCopy>,
+    forwards: &mut Vec<ForwardOfCopy>,
 ) -> FunId {
     let source = extension.function;
     let declaration = ir.functions[source as usize].clone();
@@ -112,12 +141,17 @@ fn specialize(
     let selector = handler.selector();
     let shift = u32::from(selector.is_some());
     // kotlinc's copy reads each declared value parameter through a new reference at the
-    // declaration's start, so a read of one maps to the declaration's line, in an inlined lambda
-    // that captures it too. It builds an expression body's return without offsets.
-    let header_line = ir.function_position(source).header_line();
+    // parameter's own declaration line, in an inlined lambda that captures it too. It builds every
+    // return of the copy without offsets.
+    let position = ir.function_position(source);
     let declared = declaration.params.len() as u32;
-    for copy in parameter_reads(ir, body, &|value| (1..declared).contains(&value)) {
-        if let Some(line) = header_line {
+    for (value, copy) in parameter_value_reads(ir, body, 1..declared) {
+        let line = position
+            .parameter_lines
+            .get(value as usize - 1)
+            .copied()
+            .or(position.header_line());
+        if let Some(line) = line {
             ir.clear_position(copy);
             ir.set_source_line(copy, line);
             ir.set_start_line_if_absent(copy, line);
@@ -125,11 +159,11 @@ fn specialize(
         }
     }
     for copy in crate::ir::value_namespace_expressions(ir, body) {
-        if matches!(ir.exprs[copy as usize], IrExpr::Return(_))
-            && ir.implicit_return_end_line(copy).is_some()
-        {
+        if matches!(ir.exprs[copy as usize], IrExpr::Return(_)) {
             ir.clear_implicit_return_end_line(copy);
+            ir.clear_fallthrough_return_line(copy);
             ir.clear_position(copy);
+            ir.take_statement_line(copy);
         }
     }
     crate::ir::shift_value_indices(ir, body, 1, shift);
@@ -179,6 +213,23 @@ fn specialize(
                 .collect(),
         });
     }
+    for forward in &extension.forwards {
+        let (handler_value, selected) = reads(
+            ir,
+            copies[&forward.receiver],
+            &forward.lambdas,
+            &copies,
+            selector,
+            &mut threaded,
+        );
+        forwards.push(ForwardOfCopy {
+            expression: copies[&forward.expression],
+            callee: forward.callee,
+            handler: index,
+            handler_value,
+            selector: selected,
+        });
+    }
     let handler_ty = Ty::obj_name(handler.class(extension.value));
     retype_handler_captures(ir, body, &|value| value == 0, handler_ty);
     let params = std::iter::once(handler_ty)
@@ -198,6 +249,8 @@ fn specialize(
     // The copy is inlined like the declaration, and follows the file's declarations.
     ir.inline_fns.insert(function);
     ir.facts_mut(function).source_order.take();
+    // Nor does the copy have a closing brace for a `Unit` body's appended return to mark.
+    ir.function_position_mut(function).close_line = None;
     if let Some(signature) = ir.signatures.get_mut(&function) {
         signature.params = std::iter::once(handler_ty)
             .chain(selector.map(|(_, ty)| ty))
@@ -205,6 +258,8 @@ fn specialize(
             .collect();
     }
     ir.extension_receiver_fns.remove(&function);
+    // kotlinc's copy returns without the closing brace's line.
+    ir.function_position_mut(function).close_line = None;
     ir.synthetic_methods.insert(function);
     if let Some(parameters) = ir.facts_mut(function).params.as_mut() {
         let declared = parameters
@@ -236,11 +291,27 @@ fn specialize(
 
 /// The reads in `body` of a value `read` selects, and in each lambda inlined there the reads of a
 /// capture that is such a read.
-fn parameter_reads(ir: &IrFile, body: ExprId, read: &dyn Fn(u32) -> bool) -> Vec<ExprId> {
+fn parameter_value_reads(
+    ir: &IrFile,
+    body: ExprId,
+    values: std::ops::Range<u32>,
+) -> Vec<(u32, ExprId)> {
+    parameter_reads(ir, body, &|value| values.contains(&value).then_some(value))
+}
+
+fn parameter_reads(
+    ir: &IrFile,
+    body: ExprId,
+    read: &dyn Fn(u32) -> Option<u32>,
+) -> Vec<(u32, ExprId)> {
     let mut reads = Vec::new();
     for expression in crate::ir::value_namespace_expressions(ir, body) {
         match &ir.exprs[expression as usize] {
-            IrExpr::GetValue(value) if read(*value) => reads.push(expression),
+            IrExpr::GetValue(value) => {
+                if let Some(parameter) = read(*value) {
+                    reads.push((parameter, expression));
+                }
+            }
             IrExpr::Lambda {
                 captures,
                 inline_body: Some(inline_body),
@@ -248,10 +319,13 @@ fn parameter_reads(ir: &IrFile, body: ExprId, read: &dyn Fn(u32) -> bool) -> Vec
             } => {
                 let captured = captures
                     .iter()
-                    .map(|&capture| matches!(ir.exprs[capture as usize], IrExpr::GetValue(value) if read(value)))
+                    .map(|&capture| match ir.exprs[capture as usize] {
+                        IrExpr::GetValue(value) => read(value),
+                        _ => None,
+                    })
                     .collect::<Vec<_>>();
                 reads.extend(parameter_reads(ir, *inline_body, &|value| {
-                    captured.get(value as usize).copied().unwrap_or(false)
+                    captured.get(value as usize).copied().flatten()
                 }));
             }
             _ => {}
@@ -270,6 +344,16 @@ fn replace(ir: &mut IrFile, expression: ExprId, lowered: ExprId) {
         stmts: vec![],
         value: Some(lowered),
     };
+}
+
+/// A call a specialization makes of another extension's specialization for the same handler,
+/// passing its own handler and selector.
+pub(super) struct ForwardOfCopy {
+    expression: ExprId,
+    callee: usize,
+    handler: usize,
+    handler_value: ExprId,
+    selector: Option<ExprId>,
 }
 
 /// An update function a specialization applies to its handler: the call is made of the function

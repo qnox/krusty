@@ -6,11 +6,11 @@ use krusty::types::{InlineParameterModifier, Ty};
 use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands};
 
 mod arguments;
-pub(super) use arguments::ExternalRealizationError;
 use arguments::{
     copy_call_facts, materialize_constructor_defaults, materialize_omitted_arguments,
     zero_placeholders_for_descriptor, ExternalDependencyTarget,
 };
+pub(super) use arguments::{ExternalRealizationError, KOTLINC_COMPANION_EXTENSION_FAILURE};
 
 pub(super) fn realize(
     ir: &mut IrFile,
@@ -543,6 +543,14 @@ fn realize_expressions(
             );
             target
         })?;
+        // kotlinc 2.4's JVM backend fails lowering any use of a dependency's companion extension.
+        if callable.companion_extension
+            && ir.reference.has(
+                krusty::kotlin_version::Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower,
+            )
+        {
+            return Err(ExternalRealizationError::KotlincCannotLower);
+        }
         let physical_name = callable.physical_name().to_string();
         let kind = callable.kind;
         publish_inline_substitutions(ir, expression, target, &callable, &substitutions);
@@ -1287,6 +1295,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
+                | krusty::libraries::CompilerIntrinsic::StringReplaceChar
                 | krusty::libraries::CompilerIntrinsic::ArrayCopy { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArrayGet { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArraySet { .. }
@@ -2699,6 +2708,7 @@ mod tests {
                 annotations: Box::new([]),
                 own_type_parameter_count: 0,
                 type_param_variances: Box::new([]),
+                own_type_parameter_names: Box::default(),
                 value_underlying: Some(Ty::obj("kotlin/IntArray")),
                 value_declaration: None,
                 role: None,
@@ -2716,6 +2726,7 @@ mod tests {
             name: "clone".into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner,
             visibility: krusty::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Classifier(krusty::types::type_name(
@@ -2763,11 +2774,13 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
             klib_compiled_function_parameters: None,
+            collection_barrier: None,
         };
 
         assert!(super::is_array_clone(

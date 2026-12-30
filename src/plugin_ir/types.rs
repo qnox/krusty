@@ -9,30 +9,35 @@ use crate::libraries::{
 };
 use crate::types::{builtin_semantic, type_name_child, Ty, TyKind, TypeName};
 
-/// The type parameters a type may name, by their declared names: a dependency callable's own, in
-/// declaration order, plus an enclosing class's own type parameters when encoding its member. A
-/// module function's body names none.
+/// The type parameters a type may name, by their declared names: a callable's own, in declaration
+/// order, plus those of each enclosing class, innermost first, when encoding its member. A module
+/// function's body names none.
 #[derive(Clone, Copy)]
-pub(super) struct TypeParameters<'a> {
-    pub(super) callable: &'a [crate::types::TyParamName],
-    pub(super) class: Option<(TypeName, &'a [String])>,
+pub(crate) struct TypeParameters<'a> {
+    pub(crate) callable: &'a [crate::types::TyParamName],
+    pub(crate) classes: &'a [(TypeName, &'a [String])],
+    /// Those of them whose declared bound admits null. A use of one with a non-null bound is
+    /// written `T & Any`.
+    pub(crate) admitting_null: &'a [String],
 }
 
 impl TypeParameters<'_> {
-    pub(super) const NONE: TypeParameters<'static> = TypeParameters {
+    pub(crate) const NONE: TypeParameters<'static> = TypeParameters {
         callable: &[],
-        class: None,
+        classes: &[],
+        admitting_null: &[],
     };
 }
 
 /// `ty` as a [`TypeIdentity`], or what it is when the plugin IR cannot spell it yet.
-pub(super) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIdentity, String> {
+pub(crate) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIdentity, String> {
     let (ty, nullable) = match ty.kind() {
         TyKind::Nullable(inner) => (inner, true),
         // The type of the `null` literal is `Nothing?`.
         TyKind::Null => (Ty::Nothing, true),
         _ => (ty, false),
     };
+    let mut annotations = Vec::new();
     let classifier = match ty.kind() {
         TyKind::Unit => kotlin_class("Unit"),
         TyKind::Nothing => kotlin_class("Nothing"),
@@ -43,34 +48,26 @@ pub(super) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
                 .map(|argument| type_argument(*argument, parameters))
                 .collect::<Result<_, _>>()?,
         },
-        TyKind::TyParam(name, _) => {
-            if let Some(index) = parameters.callable.iter().position(|formal| formal == name) {
-                Classifier::TypeParameter {
-                    owner: TypeParameterOwner::Callable,
-                    index: index as u32,
-                }
-            } else if let Some((owner, index)) =
-                parameters.class.and_then(|(owner, class_formals)| {
-                    class_formals
-                        .iter()
-                        .position(|formal| formal.as_str() == name.as_str())
-                        .map(|index| (owner, index))
-                })
-            {
-                Classifier::TypeParameter {
-                    owner: TypeParameterOwner::Class(class_name(owner)),
-                    index: index as u32,
-                }
-            } else {
-                return Err(format!("the type parameter `{name}` of a class"));
-            }
+        TyKind::TyParam(name, bound) => {
+            let definitely_non_null = !bound.upper_bound_admits_null()
+                && parameters
+                    .admitting_null
+                    .iter()
+                    .any(|formal| formal.as_str() == name.as_str());
+            type_parameter(name, parameters, definitely_non_null)?
         }
         TyKind::PlatformNullable(_) | TyKind::MutabilityFlexible(_) => {
             return Err("a platform type".into())
         }
         TyKind::Fun(signature) => {
-            if signature.has_receiver || signature.context_count != 0 {
-                return Err("a function type with receivers".into());
+            if signature.context_count != 0 {
+                return Err("a function type with context parameters".into());
+            }
+            if signature.has_receiver {
+                annotations.push(ClassName {
+                    package: "kotlin".into(),
+                    classes: vec!["ExtensionFunctionType".into()],
+                });
             }
             let name = crate::libraries::function_classifiers::function_classifier_identity(
                 signature.params.len(),
@@ -87,7 +84,10 @@ pub(super) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
                 arguments,
             }
         }
-        TyKind::DefinitelyNotNull(_) => return Err("a definitely non-null type".into()),
+        TyKind::DefinitelyNotNull(inner) => match inner.kind() {
+            TyKind::TyParam(name, _) => type_parameter(name, parameters, true)?,
+            _ => return Err("a definitely non-null type".into()),
+        },
         TyKind::Intersection(_) => return Err("an intersection type".into()),
         TyKind::Captured(..) => return Err("a captured type".into()),
         TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => {
@@ -101,7 +101,38 @@ pub(super) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
     Ok(TypeIdentity {
         classifier,
         nullable,
-        annotations: Vec::new(),
+        annotations,
+    })
+}
+
+/// The declaration `name` refers to among `parameters`.
+fn type_parameter(
+    name: crate::types::TyParamName,
+    parameters: TypeParameters<'_>,
+    definitely_non_null: bool,
+) -> Result<Classifier, String> {
+    let (owner, index) = if let Some(index) = parameters
+        .callable
+        .iter()
+        .position(|formal| *formal == name)
+    {
+        (TypeParameterOwner::Callable, index)
+    } else {
+        parameters
+            .classes
+            .iter()
+            .find_map(|(owner, formals)| {
+                let index = formals
+                    .iter()
+                    .position(|formal| formal.as_str() == name.as_str())?;
+                Some((TypeParameterOwner::Class(class_name(*owner)), index))
+            })
+            .ok_or_else(|| format!("the type parameter `{name}` of a class"))?
+    };
+    Ok(Classifier::TypeParameter {
+        owner,
+        index: index as u32,
+        definitely_non_null,
     })
 }
 

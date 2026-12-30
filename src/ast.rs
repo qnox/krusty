@@ -43,8 +43,8 @@ pub use binary_reference_tokens::BinaryReferenceTokens;
 pub(crate) use call_shape::explicit_call_receiver;
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
 pub use constructors::{
-    CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers, PrimaryCtorLines,
-    SecondaryCtor,
+    parenless_base_supertype, CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers,
+    PrimaryCtorLines, SecondaryCtor,
 };
 pub use declaration_prefixes::{
     DeclarationPrefix, DeclarationPrefixes, ModifierKeyword, WrittenModifiers,
@@ -246,6 +246,11 @@ pub enum Expr {
         cond: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
+        /// The then-branch is absent in the source (`if (c) else x`, `if (c);`) and
+        /// `then_branch` is an empty block standing for it.
+        then_is_missing: bool,
+        /// kotlinc's syntactic `usedAsExpression`, from the position alone.
+        used_as_expression: bool,
     },
     /// `{ stmts; trailing? }` — block as an expression; trailing expr is its value.
     Block {
@@ -260,6 +265,8 @@ pub enum Expr {
         arms: Vec<WhenArm>,
         /// Span of the `when` token, independent of the expression range.
         keyword_span: Span,
+        /// kotlinc's syntactic `usedAsExpression`, as on [`Expr::If`].
+        used_as_expression: bool,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -786,6 +793,9 @@ pub struct FunDecl {
     /// a `$default` stub's entry pc to this line, which differs from [`Self::decl_line`] exactly when
     /// an expression body starts on a later line than the signature. Filled by the same post-pass.
     pub sig_line: u32,
+    /// The 1-based source line each declared parameter stands on, in `params` order. Filled by the
+    /// same parser post-pass as `sig_line`.
+    pub param_lines: Vec<u32>,
     /// The lines the body ENDS on. Filled by the same parser post-pass as `decl_line`.
     pub body_lines: FunBodyLines,
     /// Bit-packed `is_inline`/`is_final`/`is_open`/`is_override`/`is_abstract`/`is_suspend`/`is_tailrec`/
@@ -958,6 +968,8 @@ pub struct PropParam {
     /// Source span of the parameter name (zero when synthesized, e.g. an inner class's captured
     /// outer). Filled by the parser; the post-pass derives `decl_line` from it.
     pub span: Span,
+    /// Where `val` or `var` starts, or the declaration without one.
+    pub binding_start: u32,
     /// The whole parameter declaration: its modifiers and annotations through its type or default.
     /// A diagnostic about the declaration as a whole starts here, which is where kotlinc puts it.
     pub declaration_span: Span,
@@ -1281,35 +1293,6 @@ impl ClassDecl {
     }
 }
 
-/// A class with NO primary constructor names its base class WITHOUT parentheses — `class D : Base {
-/// constructor(): super(…) }` — because the base arguments come from each secondary `super(…)`. The
-/// parser parks every parenless supertype in `supertypes` and promotes only the ones naming a class
-/// declared in the SAME FILE (`fixup_parenless_base_classes`); it cannot see another source file or
-/// a classpath, where a base class and an interface look identical. Semantic callers pass one
-/// origin-neutral `is_base_class` query and get back the supertype that is really the base.
-pub fn parenless_base_supertype(
-    class: &ClassDecl,
-    mut is_base_class: impl FnMut(&str) -> bool,
-) -> Option<&str> {
-    if class.primary_ctor_annotations.is_some() || class.base_class.is_some() {
-        return None;
-    }
-    let delegates_to_super = class.secondary_ctors.iter().any(|constructor| {
-        matches!(
-            constructor.delegation,
-            CtorDelegation::Super(_) | CtorDelegation::None
-        )
-    });
-    if !delegates_to_super {
-        return None;
-    }
-    class
-        .supertypes
-        .iter()
-        .map(|supertype| supertype.name.as_str())
-        .find(|name| is_base_class(name))
-}
-
 /// A primary-constructor init step (source-ordered): a body-property initializer or an `init` block.
 #[derive(Clone, Debug)]
 pub enum ClassInit {
@@ -1330,6 +1313,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 
@@ -2400,6 +2385,7 @@ impl File {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => fe(*cond) || fe(*then_branch) || else_branch.is_some_and(&mut *fe),
             Expr::Block { stmts, trailing } => {
                 stmts.iter().any(|&s| fs(s)) || trailing.is_some_and(&mut *fe)

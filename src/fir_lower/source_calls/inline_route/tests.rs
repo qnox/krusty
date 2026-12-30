@@ -107,13 +107,31 @@ suspend inline fun outer(prefix: String): String = applied { prefix }
 suspend fun run(seed: String): String = outer(seed)
 "#;
 
-// A suspend inline function's template is expanded at its call sites in IR, so the call to
-// `applied` it holds is expanded with it rather than kept for the compiled-body inliner.
+// A suspend inline function's template is expanded at its call sites in IR. The inline call it
+// holds keeps its compiled body, as kotlinc's inliner writes it into the function itself, and the
+// expansion copies that call into the caller.
 #[test]
-fn calls_in_a_suspend_inline_function_stay_expanded() {
+fn calls_in_a_suspend_inline_function_take_compiled_bodies() {
     let ir = lowered_for_compiled_bodies(SUSPEND_INLINE_CALLER);
     let (compiled, expanded) = routed_bodies(&ir);
-    assert_eq!((compiled, expanded), (vec![], vec!["outer", "run"]));
+    assert_eq!((compiled, expanded), (vec!["outer", "run"], vec!["run"]));
+}
+
+const SUSPEND_INLINE_FORWARDER: &str = r#"inline fun <R> answer(block: () -> R): R = block()
+
+suspend inline fun read(crossinline block: suspend () -> Int): Int = answer { block() }
+
+suspend fun copy(): Int = read { 3 }
+"#;
+
+// Callers expand a suspend inline function in IR, which puts their literal where the parameter is
+// read. A compiled body would keep it as a function object, so the call that captures the
+// parameter is expanded with the function.
+#[test]
+fn a_literal_reading_an_inline_parameter_of_a_suspend_inline_function_stays_expanded() {
+    let ir = lowered_for_compiled_bodies(SUSPEND_INLINE_FORWARDER);
+    let (compiled, _) = routed_bodies(&ir);
+    assert_eq!(compiled, Vec::<&str>::new());
 }
 
 const INLINE_PARAMETER_LITERALS: &str = r#"inline fun inner(g: () -> Unit) { g() }

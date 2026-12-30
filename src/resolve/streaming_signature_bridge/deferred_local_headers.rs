@@ -196,9 +196,11 @@ fn written_spelling_roles(
             receiver,
             parameters,
             result,
+            bounds,
             ..
         } => {
             roles.extend(receiver);
+            roles.extend(headers.syntax.bounds(bounds).iter().map(|bound| bound.ty));
             roles.extend(
                 headers
                     .syntax
@@ -215,9 +217,11 @@ fn written_spelling_roles(
             context_parameters,
             declared_type,
             getter_type,
+            bounds,
             ..
         } => {
             roles.extend(receiver);
+            roles.extend(headers.syntax.bounds(bounds).iter().map(|bound| bound.ty));
             roles.extend(
                 headers
                     .syntax

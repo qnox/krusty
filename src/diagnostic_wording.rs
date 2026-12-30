@@ -89,6 +89,22 @@ pub(crate) fn expect_actual_ir_incompatibility(
 /// `expect` member without an implementation.
 pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'actual' ones";
 
+/// The name and the reason text of a pair that differs only in a way kotlinc checks after pairing.
+pub(crate) fn weak_incompatibility(
+    reason: crate::fir::WeakIncompatibility,
+) -> (crate::diag::DiagnosticName, &'static str) {
+    match reason {
+        crate::fir::WeakIncompatibility::ParameterNames => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PARAMETER_NAMES,
+            "the parameter names are different",
+        ),
+        crate::fir::WeakIncompatibility::ReturnType => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
+            "the return types are different",
+        ),
+    }
+}
+
 /// `EXPECT_ACTUAL_IR_MISMATCH`, which kotlinc's IR actualizer reports for an `expect` callable whose
 /// same-named `actual` cannot be its counterpart at all. The text follows the actualizer's own
 /// template, with each declaration rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.
@@ -260,6 +276,14 @@ pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_CONTEXT_ARGUMENT,
         message: format!("No context argument for '{parameter}' found."),
+    }
+}
+
+/// `NOT_YET_SUPPORTED_IN_INLINE` for a function declared inside an `inline` body.
+pub(crate) fn local_function_in_inline() -> NamedMessage {
+    NamedMessage {
+        name: names::NOT_YET_SUPPORTED_IN_INLINE,
+        message: "Local functions are not yet supported in inline functions.".to_owned(),
     }
 }
 
