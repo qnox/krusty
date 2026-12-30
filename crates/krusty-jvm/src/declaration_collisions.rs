@@ -9,6 +9,7 @@ use krusty::diag::{DiagSink, Span};
 use krusty::ir::{FunId, IrFile};
 use krusty::types::TyKind;
 
+pub(crate) mod duplicate_class_names;
 pub(crate) mod inherited_signature_diagnostics;
 mod local_function_diagnostics;
 mod package_method_diagnostics;

@@ -1601,6 +1601,9 @@ impl Backend for JvmBackend {
             crate::module_calls::facade_for(source, &facades)
                 .expect("a local classifier's declaring source has a file stem")
         });
+        if crate::declaration_collisions::duplicate_class_names::report(&file.ir, diags).is_err() {
+            return Vec::new();
+        }
         if let Err(error) = crate::ranges::realize(
             &mut file.ir,
             &file.callables,
