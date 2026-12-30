@@ -262,11 +262,13 @@ pub(crate) fn specialized_member_types(
     // A substituted value class takes its carrier whichever module declares the member; the
     // carrier of a boxed representation (`Z?` over a primitive) is the box itself, which crosses
     // the erased slot as it is.
+    // An unsigned integer names its own scalar carrier, which crosses that slot as its class.
     let carried = |declared: &Ty, applied: Ty| {
         let value_class = substituted_value_class(ir, declared, &applied)?;
         let carrier = module_member_carrier(ir, applied);
-        let adapter = (carrier.non_null().obj_internal() != Some(value_class))
-            .then(|| ValueClassAdapter::new(value_class, applied.is_nullable()));
+        let adapter = (carrier.is_jvm_scalar()
+            || carrier.non_null().obj_internal() != Some(value_class))
+        .then(|| ValueClassAdapter::new(value_class, applied.is_nullable()));
         Some((carrier, adapter))
     };
     let mut types = ForwardedMemberTypes {
