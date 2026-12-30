@@ -366,3 +366,30 @@ fn arrays_classes() -> std::path::PathBuf {
         .expect("pooled javac compiles the Java fixture")
         .0
 }
+
+const RAW_SUPERTYPE_INTERFACE: &str = "public interface Echo<T> {\n\
+    \x20   default T echo(T value) { return value; }\n\
+    }\n";
+
+/// A class that names a generic supertype raw: what it inherits reads through the erasure.
+const RAW_SUPERTYPE_CLASS: &str = "@SuppressWarnings(\"rawtypes\")\n\
+    public class RawEcho implements Echo {}\n";
+
+/// The reads of an inherited raw member that kotlinc rejects, through a Kotlin subclass and
+/// through the Java class itself.
+const RAW_SUPERTYPE_REJECTED: &str = "class Leaf : RawEcho()\n\
+    fun below(leaf: Leaf): String = leaf.echo(\"a\")\n\
+    fun member(leaf: Leaf) = leaf.echo(\"a\").length\n\
+    fun direct(echo: RawEcho): String = echo.echo(\"a\")\n";
+
+#[test]
+fn a_member_inherited_through_a_java_raw_supertype_is_erased_like_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[
+            ("Echo.java", RAW_SUPERTYPE_INTERFACE),
+            ("RawEcho.java", RAW_SUPERTYPE_CLASS),
+            ("main.kt", RAW_SUPERTYPE_REJECTED),
+        ],
+        &[],
+    );
+}

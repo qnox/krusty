@@ -1977,6 +1977,15 @@ impl JvmLibraries {
                     }
                     Ty::obj_name(semantic)
                 })
+                // A Java class that names a generic supertype without arguments inherits its
+                // members through the raw view, as for any other raw occurrence.
+                .map(|template| {
+                    if ci.meta.is_present() {
+                        template
+                    } else {
+                        self.java_raw_occurrences(template)
+                    }
+                })
                 .collect();
             // An enum entry is a `static` field of the enum's OWN type (`descriptor == L<internal>;`).
             const ACC_STATIC: u16 = 0x0008;
