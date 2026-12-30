@@ -22784,7 +22784,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         call_site_lexical_formals: HashMap::default(),
         local_method_dependencies: HashMap::default(),
         checking_local_method_dependencies: crate::fx_hash::HashSet::default(),
-        checked_local_method_dependencies: crate::fx_hash::HashSet::default(),
+        checked_local_method_dependencies: Default::default(),
         rechecks_completed_local_methods: false,
         resolved_body_local_supertypes: HashMap::default(),
         body_local_type_aliases: Default::default(),
@@ -24648,7 +24648,7 @@ struct Checker<'a> {
     local_method_dependencies:
         HashMap<crate::fir::DeclarationId, local_method_dependencies::LocalMethodDependency>,
     checking_local_method_dependencies: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    checked_local_method_dependencies: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    checked_local_method_dependencies: local_method_dependencies::CompletedLocalMethods,
     /// Set while an anonymous object's construction-site scratch check decides which enclosing
     /// receivers the object captures. That decision counts the receiver uses its member bodies make
     /// inside the check, so a member an earlier visit already completed is read again rather than
