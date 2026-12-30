@@ -37,6 +37,14 @@ fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {
     });
 }
 
+fn put_modality(payload: &mut Vec<u8>, modality: Modality) {
+    payload.push(match modality {
+        Modality::Final => 0,
+        Modality::Open => 1,
+        Modality::Abstract => 2,
+    });
+}
+
 fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
     put_span(payload, class.span);
     put_str(payload, &class.name);
@@ -49,11 +57,7 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
         ClassKind::Object => 2,
     });
     put_visibility(payload, class.visibility);
-    payload.push(match class.modality {
-        Modality::Final => 0,
-        Modality::Open => 1,
-        Modality::Abstract => 2,
-    });
+    put_modality(payload, class.modality);
     put_list(payload, &class.super_types, put_type);
     put_list(payload, &class.annotations, put_annotation);
     payload.push(u8::from(class.constructor.is_some()));
@@ -82,10 +86,16 @@ fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_span(payload, function.span);
     put_str(payload, &function.name);
     put_visibility(payload, function.visibility);
+    put_modality(payload, function.modality);
+    payload.push(u8::from(function.is_operator));
+    payload.push(u8::from(function.is_infix));
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
     put_list(payload, &function.annotations, put_annotation);
-    put_body(payload, &function.body);
+    payload.push(u8::from(function.body.is_some()));
+    if let Some(body) = &function.body {
+        put_body(payload, body);
+    }
 }
 
 fn put_annotation(payload: &mut Vec<u8>, annotation: &AnnotationIr) {
@@ -384,6 +394,15 @@ fn read_visibility(payload: &mut Payload) -> io::Result<Visibility> {
     })
 }
 
+fn read_modality(payload: &mut Payload) -> io::Result<Modality> {
+    Ok(match payload.byte()? {
+        0 => Modality::Final,
+        1 => Modality::Open,
+        2 => Modality::Abstract,
+        tag => return Err(malformed(format!("unknown modality {tag}"))),
+    })
+}
+
 fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
     Ok(ClassIr {
         span: read_span(payload)?,
@@ -397,12 +416,7 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
             tag => return Err(malformed(format!("unknown class kind {tag}"))),
         },
         visibility: read_visibility(payload)?,
-        modality: match payload.byte()? {
-            0 => Modality::Final,
-            1 => Modality::Open,
-            2 => Modality::Abstract,
-            tag => return Err(malformed(format!("unknown modality {tag}"))),
-        },
+        modality: read_modality(payload)?,
         super_types: payload.list(read_type)?,
         annotations: payload.list(read_annotation)?,
         constructor: match payload.byte()? {
@@ -466,10 +480,16 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
         span: read_span(payload)?,
         name: payload.string()?,
         visibility: read_visibility(payload)?,
+        modality: read_modality(payload)?,
+        is_operator: payload.byte()? != 0,
+        is_infix: payload.byte()? != 0,
         parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
         annotations: payload.list(read_annotation)?,
-        body: read_body(payload)?,
+        body: match payload.byte()? {
+            0 => None,
+            _ => Some(read_body(payload)?),
+        },
     })
 }
 
@@ -679,10 +699,13 @@ mod tests {
                     span: Span { start: 0, end: 11 },
                     name: "f".into(),
                     visibility: Visibility::Private,
+                    modality: Modality::Final,
+                    is_operator: false,
+                    is_infix: false,
                     parameters: Vec::new(),
                     return_type: int(),
                     annotations: Vec::new(),
-                    body: BodyIr {
+                    body: Some(BodyIr {
                         span: Span { start: 10, end: 11 },
                         statements: vec![StatementIr::Expression(ExpressionIr {
                             span: Span { start: 11, end: 11 },
@@ -691,7 +714,7 @@ mod tests {
                                 kind: ExpressionKind::Constant(Constant::Int(7)),
                             })),
                         })],
-                    },
+                    }),
                 }],
                 classes: Vec::new(),
             }],
@@ -707,15 +730,16 @@ mod tests {
         put_str(&mut expected, "/a.kt");
         put_str(&mut expected, "");
         put_str(&mut expected, "fun f() = 7");
-        // One function, its offsets, its name, private, no parameters.
+        // One function, its offsets, its name, private, final, neither operator nor infix, no
+        // parameters.
         expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 11]);
         put_str(&mut expected, "f");
-        expected.extend_from_slice(&[2, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]);
         put_type(&mut expected, &int);
         // No annotations.
         expected.extend_from_slice(&[0, 0, 0, 0]);
-        // The body's offsets and one statement: an expression returning the constant 7.
-        expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
+        // A body, its offsets and one statement: an expression returning the constant 7.
+        expected.extend_from_slice(&[1, 0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
         expected.extend_from_slice(&[1, 0, 0, 0, 11, 0, 0, 0, 11, 3]);
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 1, 0, 0, 0, 7]);
         // No properties.
@@ -731,7 +755,7 @@ mod tests {
     fn a_framed_module_reads_back_with_offsets_kotlinc_leaves_undefined() {
         let mut module = module();
         let function = &mut module.files[0].functions[0];
-        function.body.statements.insert(
+        function.body.as_mut().unwrap().statements.insert(
             0,
             StatementIr::Variable(VariableIr {
                 span: Span::UNDEFINED,
@@ -746,6 +770,8 @@ mod tests {
         );
         function
             .body
+            .as_mut()
+            .unwrap()
             .statements
             .push(StatementIr::Expression(ExpressionIr {
                 span: Span::UNDEFINED,
@@ -766,7 +792,7 @@ mod tests {
                     ],
                 })),
             }));
-        function.body.statements.extend([
+        function.body.as_mut().unwrap().statements.extend([
             StatementIr::Expression(ExpressionIr {
                 span: Span::UNDEFINED,
                 kind: ExpressionKind::Block(Box::new(BlockIr {
@@ -947,10 +973,13 @@ mod tests {
                 span: Span { start: 2, end: 18 },
                 name: "helper".into(),
                 visibility: Visibility::Protected,
+                modality: Modality::Final,
+                is_operator: false,
+                is_infix: false,
                 parameters: Vec::new(),
                 return_type: int.clone(),
                 annotations: Vec::new(),
-                body: BodyIr {
+                body: Some(BodyIr {
                     span: Span { start: 10, end: 18 },
                     statements: vec![
                         StatementIr::Expression(ExpressionIr {
@@ -978,7 +1007,7 @@ mod tests {
                             })),
                         }),
                     ],
-                },
+                }),
             }],
         });
         module.files[0].classes.push(ClassIr {

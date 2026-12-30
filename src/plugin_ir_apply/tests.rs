@@ -408,6 +408,9 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         span: IrSpan::UNDEFINED,
         name: "f".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: Vec::new(),
         return_type: TypeIdentity {
             classifier: Classifier::Class {
@@ -421,10 +424,10 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
             annotations: Vec::new(),
         },
         annotations: Vec::new(),
-        body: BodyIr {
+        body: Some(BodyIr {
             span: IrSpan::UNDEFINED,
             statements: Vec::new(),
-        },
+        }),
     });
     assert_eq!(
         verify_class_header(source, &base, &extra_method),

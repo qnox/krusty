@@ -142,11 +142,15 @@ pub struct FunctionIr {
     pub span: Span,
     pub name: String,
     pub visibility: Visibility,
+    pub modality: Modality,
+    pub is_operator: bool,
+    pub is_infix: bool,
     pub parameters: Vec<ParameterIr>,
     pub return_type: TypeIdentity,
     /// In source order.
     pub annotations: Vec<AnnotationIr>,
-    pub body: BodyIr,
+    /// `None` for an abstract function.
+    pub body: Option<BodyIr>,
 }
 
 /// A regular value parameter.

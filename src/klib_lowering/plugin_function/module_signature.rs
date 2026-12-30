@@ -125,7 +125,7 @@ pub fn module_function_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krusty_plugin_api::ir::{BodyIr, ParameterIr, Span};
+    use krusty_plugin_api::ir::{BodyIr, Modality, ParameterIr, Span};
 
     fn class(package: &str, name: &str) -> TypeIdentity {
         TypeIdentity {
@@ -148,6 +148,9 @@ mod tests {
             span,
             name: "check".to_string(),
             visibility: Visibility::Public,
+            modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: vec![ParameterIr {
                 span,
                 name: "ok".to_string(),
@@ -156,10 +159,10 @@ mod tests {
             }],
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: Vec::new(),
-            },
+            }),
         };
         let signature = module_function_signature("app.core", &function).unwrap();
         assert_eq!(signature.package().segments(), ["app", "core"]);
@@ -179,13 +182,16 @@ mod tests {
             span,
             name: "helper".to_string(),
             visibility: Visibility::Private,
+            modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: Vec::new(),
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: Vec::new(),
-            },
+            }),
         };
         assert_eq!(
             module_function_signature("app.core", &function).unwrap_err(),
@@ -205,6 +211,9 @@ mod tests {
             span,
             name: "take".to_string(),
             visibility: Visibility::Public,
+            modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: vec![ParameterIr {
                 span,
                 name: "text".to_string(),
@@ -213,10 +222,10 @@ mod tests {
             }],
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: Vec::new(),
-            },
+            }),
         };
         assert_eq!(
             module_function_signature("app.core", &function)

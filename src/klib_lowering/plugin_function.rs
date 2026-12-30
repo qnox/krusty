@@ -109,7 +109,13 @@ pub fn klib_function(
         });
     }
     let mut statements = Vec::new();
-    for statement in &function.body.statements {
+    if function.is_operator || function.is_infix {
+        return Err("an operator or infix function".to_string());
+    }
+    let Some(body) = &function.body else {
+        return Err("an abstract function".to_string());
+    };
+    for statement in &body.statements {
         statements.push(builder.statement(statement, &symbol)?);
     }
     let Builder { arena, .. } = builder;
@@ -432,8 +438,8 @@ mod tests {
     use crate::plugin_callee_binding::{bind_external_callees, ClasspathPackages, PackageFragment};
     use krusty_plugin_api::ir::{
         AnnotationIr, BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName,
-        Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr, ParameterIr, Span,
-        StatementIr, TypeIdentity, TypeParameterOwner, ValueId, VariableIr, Visibility,
+        Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr, Modality, ParameterIr,
+        Span, StatementIr, TypeIdentity, TypeParameterOwner, ValueId, VariableIr, Visibility,
     };
 
     struct NoClasspath;
@@ -480,6 +486,9 @@ mod tests {
             span,
             name: "f".to_string(),
             visibility: Visibility::Public,
+            modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: vec![ParameterIr {
                 span,
                 name: "a".to_string(),
@@ -488,7 +497,7 @@ mod tests {
             }],
             return_type: kotlin("Int"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: vec![
                     StatementIr::Variable(VariableIr {
@@ -506,7 +515,7 @@ mod tests {
                         ExpressionKind::GetValue(ValueId(1)),
                     ))))),
                 ],
-            },
+            }),
         }
     }
 
@@ -582,10 +591,13 @@ mod tests {
             span,
             name: "g".to_string(),
             visibility: Visibility::Public,
+            modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: Vec::new(),
             return_type: kotlin("Int"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: vec![StatementIr::Expression(at(ExpressionKind::Return(
                     Box::new(at(ExpressionKind::Call(Box::new(CallIr {
@@ -596,7 +608,7 @@ mod tests {
                         arguments,
                     })))),
                 )))],
-            },
+            }),
         }
     }
 

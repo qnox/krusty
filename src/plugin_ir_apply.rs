@@ -455,6 +455,10 @@ fn verify_signature(
     output: &FunctionIr,
 ) -> Result<(), (SourceFileId, String)> {
     if output.name != input.name
+        || output.modality != input.modality
+        || output.is_operator != input.is_operator
+        || output.is_infix != input.is_infix
+        || output.body.is_some() != input.body.is_some()
         || output.visibility != input.visibility
         || output.parameters != input.parameters
         || output.return_type != input.return_type
@@ -534,7 +538,11 @@ fn decode_function_body(
         values,
         next_ir_slot,
     };
-    let block = decoder.body(&function.body)?;
+    let body = function
+        .body
+        .as_ref()
+        .ok_or_else(|| format!("`{}` has no body to apply", function.name))?;
+    let block = decoder.body(body)?;
     files[file_idx].ir.functions[fun_id as usize].body = Some(block);
     Ok(())
 }

@@ -91,6 +91,17 @@ fn nested_classes_path() -> &'static str {
     &PATH
 }
 
+fn modalities_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Modalities.kt"
+        )
+    });
+    &PATH
+}
+
 fn annotations_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -382,10 +393,13 @@ fn sample() -> ModuleIr {
         span: span(16, 77),
         name: "twice".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: vec![parameter(26, 32, "x", kotlin("Int", false))],
         return_type: kotlin("Int", false),
         annotations: Vec::new(),
-        body: BodyIr {
+        body: Some(BodyIr {
             span: span(39, 77),
             statements: vec![
                 StatementIr::Variable(VariableIr {
@@ -414,12 +428,15 @@ fn sample() -> ModuleIr {
                     ))),
                 )),
             ],
-        },
+        }),
     };
     let add = FunctionIr {
         span: span(79, 111),
         name: "add".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: vec![
             parameter(87, 93, "a", kotlin("Int", false)),
             parameter(95, 101, "b", kotlin("Int", false)),
@@ -427,14 +444,14 @@ fn sample() -> ModuleIr {
         return_type: kotlin("Int", false),
         // An expression body: kotlinc returns its expression from a block body at its end.
         annotations: Vec::new(),
-        body: BodyIr {
+        body: Some(BodyIr {
             span: span(110, 111),
             statements: vec![StatementIr::Expression(expression(
                 111,
                 111,
                 ExpressionKind::Return(Box::new(get(110, 111, 0).unwrap())),
             ))],
-        },
+        }),
     };
     let println = CallableIdentity {
         kind: CallableKind::Function {
@@ -451,10 +468,13 @@ fn sample() -> ModuleIr {
         span: span(113, 182),
         name: "greet".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: vec![parameter(123, 135, "name", kotlin("String", false))],
         return_type: kotlin("Unit", false),
         annotations: Vec::new(),
-        body: BodyIr {
+        body: Some(BodyIr {
             span: span(137, 182),
             statements: vec![
                 StatementIr::Expression(expression(
@@ -484,7 +504,7 @@ fn sample() -> ModuleIr {
                     },
                 )),
             ],
-        },
+        }),
     };
     ModuleIr {
         files: vec![FileIr {
@@ -666,7 +686,7 @@ fn rewritten_sample() -> ModuleIr {
             span: Span::UNDEFINED,
             kind: ExpressionKind::Constant(Constant::String(function.name.clone())),
         };
-        function.body.statements.insert(
+        function.body.as_mut().unwrap().statements.insert(
             0,
             StatementIr::Expression(ExpressionIr {
                 span: Span::UNDEFINED,
@@ -681,11 +701,11 @@ fn rewritten_sample() -> ModuleIr {
         );
     }
     let greet = &mut module.files[0].functions[2];
-    let StatementIr::Variable(n) = &mut greet.body.statements[2] else {
+    let StatementIr::Variable(n) = &mut greet.body.as_mut().unwrap().statements[2] else {
         unreachable!()
     };
     n.initializer = Some(int(169, 170, 2));
-    let StatementIr::Expression(set) = &mut greet.body.statements[3] else {
+    let StatementIr::Expression(set) = &mut greet.body.as_mut().unwrap().statements[3] else {
         unreachable!()
     };
     set.kind = ExpressionKind::SetValue {
@@ -753,7 +773,12 @@ fn a_property_getter_call_a_plugin_adds_comes_back_naming_the_property() {
     let returned = host
         .generate(&sample())
         .unwrap_or_else(|error| panic!("{error}"));
-    let StatementIr::Expression(read) = &returned.files[0].functions[0].body.statements[0] else {
+    let StatementIr::Expression(read) = &returned.files[0].functions[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .statements[0]
+    else {
         panic!("the plugin's read comes first");
     };
     let ExpressionKind::Call(call) = &read.kind else {
@@ -790,7 +815,11 @@ fn property_accessor_and_branch_rewrites_round_trip_through_the_host() {
     let returned_accessor = accessor_host
         .generate(&sample())
         .unwrap_or_else(|error| panic!("{error}"));
-    let StatementIr::Expression(expr) = &returned_accessor.files[0].functions[0].body.statements[0]
+    let StatementIr::Expression(expr) = &returned_accessor.files[0].functions[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .statements[0]
     else {
         panic!("expected rewritten property read statement");
     };
@@ -815,8 +844,11 @@ fn property_accessor_and_branch_rewrites_round_trip_through_the_host() {
     let returned_branch = branch_host
         .generate(&sample())
         .unwrap_or_else(|error| panic!("{error}"));
-    let StatementIr::Expression(ret_stmt) =
-        &returned_branch.files[0].functions[0].body.statements[2]
+    let StatementIr::Expression(ret_stmt) = &returned_branch.files[0].functions[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .statements[2]
     else {
         panic!("expected rewritten return statement");
     };
@@ -1045,6 +1077,23 @@ fn krusty_builds_the_ir_of_nested_classes_and_companions_as_kotlinc_does() {
     assert_eq!(returned, module);
 }
 
+/// Open and abstract functions of classes and interfaces, the abstract ones without a body, as
+/// kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_open_and_abstract_functions_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, modalities_path());
+    let expected = kotlinc_dump(&runtime, modalities_path());
+    let out = temporary("krusty-modalities-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
 /// A constructor parameter's default is not in the plugin IR, so it is refused.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
@@ -1264,7 +1313,11 @@ fn ir_the_host_cannot_build_is_refused_and_leaves_the_session_able_to_build_its_
     let mut host = host_with_dump(&runtime, &out);
     // `twice` calls `add` with one argument too few.
     let mut wrong = sample();
-    let StatementIr::Expression(statement) = &mut wrong.files[0].functions[0].body.statements[1]
+    let StatementIr::Expression(statement) = &mut wrong.files[0].functions[0]
+        .body
+        .as_mut()
+        .unwrap()
+        .statements[1]
     else {
         unreachable!()
     };
