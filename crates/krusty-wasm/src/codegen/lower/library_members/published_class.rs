@@ -58,7 +58,7 @@ pub(in crate::codegen) fn select(
     if !modifiers.is_overridable() {
         return None;
     }
-    let layout = match layouts.published_layout(&identity) {
+    let layout = match layouts.planned_layout(&identity) {
         Ok(Some(layout)) => layout,
         Ok(None) => {
             return Some(Err(format!(

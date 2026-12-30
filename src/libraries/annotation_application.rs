@@ -4,7 +4,7 @@
 use super::{LibraryType, ParamList};
 use crate::types::Ty;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AnnotationParameterPolicy {
     /// Whether positional arguments use ordinary constructor order, are unavailable, or feed the
     /// array-typed `value` element as individual values.
@@ -14,7 +14,7 @@ pub struct AnnotationParameterPolicy {
     pub materialize_omitted_vararg: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotationPositionalPolicy {
     Constructor,
     NamedOnly,
@@ -32,7 +32,7 @@ pub struct AnnotationApplication {
 /// The default an annotation element declares. A Java source header declares a default it does
 /// not evaluate (kotlinc's `JavaMethod.hasAnnotationParameterDefaultValue` with no value): the
 /// element may be omitted where it is applied, but no value is known for a construction to take.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub enum AnnotationElementDefault {
     Evaluated(crate::types::AnnotationValue),
     Unevaluated,

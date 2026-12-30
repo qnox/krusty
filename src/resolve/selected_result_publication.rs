@@ -3,6 +3,8 @@
 //! Publication sidecars consume this boundary after overload selection. They do not match call
 //! origins independently or reopen a declaration to recover its generic result.
 
+mod operand_abbreviations;
+
 use super::ResolvedCall;
 use crate::fx_hash::HashMap;
 use crate::libraries::{
@@ -437,6 +439,38 @@ impl CompactSelectedResultPublication {
             explicit_type_arguments,
         );
         (member, publication)
+    }
+
+    /// The publication of a call `selected` through a receiver: a member or constructor as the
+    /// selection instantiated it, else an extension with its instantiated `parameters`.
+    pub(super) fn selected_call(
+        selected: &FunctionInfo,
+        result: Ty,
+        parameters: Vec<Ty>,
+        parameter_by_argument: Box<[Option<u32>]>,
+        whole_array_arguments: Box<[bool]>,
+        explicit_type_arguments: Box<[Ty]>,
+    ) -> (Option<LibraryMember>, Option<Vec<Ty>>, Self) {
+        if selected.kind == crate::libraries::FnKind::Member || selected.constructor.is_some() {
+            let (member, publication) = Self::member_call(
+                selected,
+                result,
+                parameters,
+                parameter_by_argument,
+                whole_array_arguments,
+                explicit_type_arguments,
+            );
+            return (Some(member), None, publication);
+        }
+        let publication = Self::extension(
+            selected,
+            result,
+            &parameters,
+            parameter_by_argument,
+            whole_array_arguments,
+            explicit_type_arguments,
+        );
+        (None, Some(parameters), publication)
     }
 
     pub(super) fn member(

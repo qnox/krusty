@@ -14,6 +14,8 @@ done < <(git rev-parse --local-env-vars)
 while IFS= read -r variable; do
     unset "$variable"
 done < <(compgen -e | grep '^KRUSTY_SMOKE_' || true)
+# Nor by a job count the caller exported: the cases below set their own.
+unset CARGO_BUILD_JOBS
 
 source_scripts="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)
@@ -26,6 +28,7 @@ mkdir -p scripts tests/box_expected_failures/wasm-js-klib tests/box_expected_fai
     tests/box_expected_failures/jvm crates/krusty-wasm/src docs src/plugins/compose src/plugins/parcelize \
     tests/grouped_e2e
 cp "$source_scripts/smoke.sh" "$source_scripts/memory-workers.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" "$source_scripts/build-lock.sh" \
+    "$source_scripts/smoke-preflight.sh" "$source_scripts/require-jdk.sh" \
     "$source_scripts/rustc-memory-budget.sh" scripts/
 echo a >tests/box_expected_failures/wasm-js-klib/2.4.21.txt
 echo b >tests/box_expected_failures/native-klib/2.4.21.txt
