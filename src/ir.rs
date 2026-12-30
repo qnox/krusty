@@ -103,7 +103,7 @@ pub use suspension_points::*;
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
-pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
+pub use klib_checks::{IrKlibChecks, IrTypeCheck, KotlincCrashFacts, NullablePrimitiveUnbox};
 mod interface_delegation;
 pub use interface_delegation::IrInterfaceDelegationOrigin;
 mod jvm_accessor_names;
@@ -1576,11 +1576,8 @@ pub struct IrFile {
     /// instead of comparing `null` safely as the JVM does. Recorded with
     /// [`Self::null_receiver_is_unchecked`].
     pub equality_receiver_is_unchecked: IrKlibChecks<bool>,
-    /// Where the KLIB kotlinc fails compiling a call of a function whose type parameter has a
-    /// primitive class bound after an interface bound
-    /// ([`crate::kotlin_version::Quirk::PrimitiveBoundAfterInterfaceBoundCrashes`]); the backends
-    /// reproduce that failure.
-    pub primitive_bound_crashes: IrKlibChecks<bool>,
+    /// What makes the reference kotlinc fail on this file; the backends reproduce the failure.
+    pub kotlinc_crashes: KotlincCrashFacts,
     /// Checked file-level annotation applications. These are declaration metadata, not syntax;
     /// backend plugins consume their folded values without retaining or reopening the source AST.
     pub file_annotations: DeclarationAnnotations,

@@ -537,6 +537,15 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// A loop over a decreasing or reversed progression whose `step` argument has a type
+    /// parameter's type (`T : Int`) does not compile: the loop lowering negates the step through
+    /// its class, which the type does not have, and fails with an internal error.
+    NegatedTypeParameterStepCrashes {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// A JVM SAM lambda whose type parameter has several bounds instantiates the interface method at
     /// the parameter's erasure, its first bound, so the metafactory cannot convert the slot to a
     /// lambda parameter written as another bound, and the program dies at its first call. From 2.5

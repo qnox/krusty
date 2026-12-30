@@ -125,6 +125,7 @@ pub fn realize(
             inlined_call_start_line,
             represented: Vec::new(),
             derived_constants: Vec::new(),
+            type_parameter_steps: Vec::new(),
         };
         let replacement = realizer.progression_loop(CountedLoop {
             variable,
@@ -285,6 +286,7 @@ fn realize_memberships(
                 inlined_call_start_line,
                 represented: Vec::new(),
                 derived_constants: Vec::new(),
+                type_parameter_steps: Vec::new(),
             };
             let contains = match &call.test {
                 membership_calls::MembershipTest::Scalar(membership) => {
@@ -392,6 +394,8 @@ struct Realizer<'a> {
     represented: Vec<ExprId>,
     /// Constants built from a written constant, which keep its source offsets.
     derived_constants: Vec<DerivedConstant>,
+    /// Step values of built headers whose written argument has a type parameter's type.
+    type_parameter_steps: Vec<ExprId>,
 }
 
 /// A constant a lowering built from a written one: an inclusive bound moved to its exclusive

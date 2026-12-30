@@ -74,6 +74,19 @@ fn has_primitive_bound_after_interface<'a>(
     })
 }
 
+/// The message of the loop lowering failure.
+const STEP_NEGATION_FAILURE: &str = "Backend Internal error: Exception during IR lowering of a \
+                                     loop that negates a step of a type parameter's type";
+
+/// The failure the JVM kotlinc reports for a loop of `ir`, when the compilation reproduces it:
+/// its loop lowering negates the step of a decreasing or reversed progression through the step's
+/// class, which a type parameter does not have (`for (i in 9 downTo 0 step x)` with `x: T`,
+/// `T : Int`).
+pub fn failed_jvm_loop_lowering(ir: &IrFile) -> Option<&'static str> {
+    (ir.kotlinc_crashes.negated_type_parameter_step && ir.kotlinc_crashes.jvm_step_negation)
+        .then_some(STEP_NEGATION_FAILURE)
+}
+
 /// The failure `compiler` reports for `ir`, when the compilation reproduces it: a call of a
 /// function with a type parameter whose first bound is an interface and a later bound a primitive
 /// class (`<X> where X : Comparable<Int>, X : Int`), passed or returned by value as itself.
@@ -81,9 +94,16 @@ fn has_primitive_bound_after_interface<'a>(
 /// which its LLVM lowering rejects. A value class over it, or an unsigned bound, compiles. The
 /// function may be declared in this file or in another source unit of the module.
 pub fn failed_lowering(ir: &IrFile, compiler: KlibCompiler) -> Option<&'static str> {
+    let step_negation = match compiler {
+        KlibCompiler::Native => ir.kotlinc_crashes.klib_step_negation.native,
+        KlibCompiler::Wasm => ir.kotlinc_crashes.klib_step_negation.wasm,
+    };
+    if ir.kotlinc_crashes.negated_type_parameter_step && step_negation {
+        return Some(STEP_NEGATION_FAILURE);
+    }
     let reproduced = match compiler {
-        KlibCompiler::Native => ir.primitive_bound_crashes.native,
-        KlibCompiler::Wasm => ir.primitive_bound_crashes.wasm,
+        KlibCompiler::Native => ir.kotlinc_crashes.primitive_bound.native,
+        KlibCompiler::Wasm => ir.kotlinc_crashes.primitive_bound.wasm,
     };
     if !reproduced {
         return None;
