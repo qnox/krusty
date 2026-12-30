@@ -154,3 +154,22 @@ fn a_launcher_is_numbered_after_the_continuations_of_every_overload() {
         "OK\n"
     );
 }
+
+/// The launcher class is listed ahead of the classes the functions named `main` write, though the
+/// facade's code meets them first, and behind their continuation classes.
+const LISTED: &str = r#"suspend fun helper() {}
+fun take(f: (Any) -> Unit) = f("K")
+
+suspend fun main() {
+    val first: suspend () -> Unit = { helper() }
+    helper()
+    first()
+    take(::println)
+}
+"#;
+
+#[test]
+fn the_launcher_is_listed_after_continuations_and_ahead_of_mains_other_classes() {
+    common::assert_classes_identical_to_kotlinc("Listed", LISTED, &["ListedKt"]);
+    assert_eq!(launch("Listed", LISTED, "ListedKt", &[]), "K\n");
+}

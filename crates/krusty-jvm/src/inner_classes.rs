@@ -8,7 +8,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 use krusty::ir::{IrClass, IrFile};
-use krusty::jvm::classfile::{ClassWriter, DeclarationPaths, InnerClassSpec, TableOrders};
+use krusty::jvm::classfile::{
+    ClassWriter, DeclarationPaths, InnerClassSpec, LauncherRow, TableOrders,
+};
 use krusty::types::{type_name, ClassifierDeclarationName, TypeName};
 
 /// The complete ordered candidate list for one IR file. Every class writer receives the same list;
@@ -26,6 +28,7 @@ pub(super) struct InnerClasses {
     /// one computation.
     enclosures: HashMap<TypeName, crate::ir_emit::RealizedEnclosure>,
     /// Source declaration visitation order, independent of emitted constructor evaluation.
+    launcher_row: Option<Rc<LauncherRow>>,
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized lambdas regenerated at a call site. kotlinc's inliner copies the
     /// `new` into the caller without giving that caller an `InnerClasses` row.
@@ -328,6 +331,16 @@ impl InnerClasses {
                 format!("{}.main.<no name provided>", facade.replace('/', ".")),
             );
         }
+        let launcher_row = launcher.as_ref().map(|launcher| {
+            Rc::new(LauncherRow {
+                class: launcher.class.clone(),
+                continuations: ir
+                    .jvm_continuation_functions
+                    .keys()
+                    .map(|&class| ir.classes[class as usize].fq_name())
+                    .collect(),
+            })
+        });
         let mut declaring = HashMap::default();
         if let Some(launcher) = launcher {
             declaring.insert(launcher.class, facade.to_string());
@@ -368,6 +381,7 @@ impl InnerClasses {
             reference_only_declared: Rc::new(reference_only_declared),
             enclosures,
             source_orders: Rc::new(source_orders),
+            launcher_row,
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
             independent_capture_holders: Rc::new(independent_capture_holders(
@@ -394,6 +408,7 @@ impl InnerClasses {
         writer.set_declaring_classes(self.declaring.clone());
         writer.set_reference_only_declared(self.reference_only_declared.clone());
         writer.set_declaration_source_orders(self.source_orders.clone());
+        writer.set_launcher_row(self.launcher_row.clone());
         writer.set_call_site_classes(self.call_sites.clone());
         writer.set_copied_inline_capture_holders(
             self.copied_inline_holders.clone(),
