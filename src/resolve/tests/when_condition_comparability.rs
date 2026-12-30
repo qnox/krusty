@@ -23,3 +23,12 @@ fn a_condition_outside_a_type_parameters_bounds_is_not_comparable() {
         ]
     );
 }
+
+/// Context-sensitive resolution reads a bare entry name against the parameter's enum bound, in a
+/// `when` condition as in `==`.
+#[test]
+fn a_bare_entry_name_resolves_against_a_type_parameters_enum_bound() {
+    ok("// LANGUAGE: +ContextSensitiveResolutionUsingExpectedType\n\
+        enum class E { A, B }\n\
+        fun <T : E> f(x: T) = when (x) { A -> 1; else -> 0 }");
+}

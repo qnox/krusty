@@ -47,15 +47,16 @@ impl Checker<'_> {
         match (subject, condition.is_predicate()) {
             // A call's result is typed as an `==` operand is: the subject's type binds it only
             // where the call can take that expectation, so a generic `run { "yes" }` stays
-            // `String`. Literals and names keep the expectation the plans are recorded against.
-            (Some(subject), false) if matches!(self.file.expr(cnd), Expr::Call { .. }) => {
+            // `String`. So is every condition of a type parameter subject, which no literal is
+            // made a value of by being compared with it. Other literals and names keep the
+            // expectation the plans are recorded against.
+            (Some(subject), false)
+                if matches!(self.file.expr(cnd), Expr::Call { .. })
+                    || subject.non_null().is_ty_param() =>
+            {
                 self.equality_operand_type(scope, subject, cnd)
             }
-            // No literal or name is made a type parameter's value by being compared with it, so it
-            // is typed by itself, as an `==` operand is.
-            (Some(subject), false) if !subject.non_null().is_ty_param() => {
-                self.expr_expected(scope, cnd, subject)
-            }
+            (Some(subject), false) => self.expr_expected(scope, cnd, subject),
             _ => self.expr(scope, cnd),
         }
     }
