@@ -114,7 +114,7 @@ pub fn reference_classes_on(
     }
     let jdk = producing_jdk_modules()?;
     reference_compile(
-        src,
+        &super::box_jvm_compile::without_hosted_plugins(src),
         stem,
         classpath,
         BoxJdk::Full { root: Some(&jdk) },
