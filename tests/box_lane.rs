@@ -351,7 +351,11 @@ fn directive_plugins(
         codegen_host: false,
         // The Power-Assert cases are krusty's rewrite's; its plugin jar's own run under a host is
         // `plugin_host_compiler_e2e`'s.
-        module_ir_host: !config.configures(POWER_ASSERT_PLUGIN_ID),
+        module_ir_host: if config.configures(POWER_ASSERT_PLUGIN_ID) {
+            krusty::plugins::registry::ModuleIrHost::Absent
+        } else {
+            krusty::plugins::registry::ModuleIrHost::Unsubstituted
+        },
         reproduced_releases: &reproduced_releases,
     });
     let errors = resolved

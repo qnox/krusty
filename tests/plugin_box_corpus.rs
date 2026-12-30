@@ -11,6 +11,9 @@
 //! case that is not included is an error, so the list only ever catches up.
 //! Both lists live beside the descriptor.
 //!
+//! Every applicable case then runs once more with the plugin's own jar in krusty's plugin host,
+//! for the summary's `host` line only: nothing records which cases pass there.
+//!
 //! Env vars:
 //!   KRUSTY_PLUGIN_CORPUS_DIR   root holding `<plugin>/<kotlin version>/` checkouts
 //!                              (default `target/cache/plugin-corpus`; `just plugin-corpus <plugin>`)
@@ -24,12 +27,12 @@ use std::path::{Path, PathBuf};
 use krusty::conformance::plugin_corpus::{self, CaseCheck, PluginCorpus};
 use rayon::prelude::*;
 
-use super::box_jvm_compile::compile_box_case;
+use super::box_jvm_compile::{compile_box_case, HOSTED_PLUGINS};
 use super::box_ratchet::{self, Outcome};
 use super::kotlin_box_ir_jvm_conformance::{
     krusty_classes_against_reference, krusty_classes_matching_reference,
 };
-use super::{box_reference_classes, common};
+use super::{box_plugin_host, box_reference_classes, common};
 
 const INCLUDED: &str = "included";
 const NOT_APPLICABLE: &str = "expected_not_applicable";
@@ -245,9 +248,95 @@ fn blessing_adds_only_byte_identical_cases_and_no_non_identical_row() {
 
 /// One corpus's line of the summary the metrics page reads (`site/scripts/metrics.mjs`):
 /// `<plugin> <lane> <passed> <applicable> <identical>`. The lane says what compiled the cases:
-/// `rewrite` is krusty's own implementation of the plugin.
-fn summary_line(plugin: &str, passed: usize, applicable: usize, identical: usize) -> String {
-    format!("{plugin} rewrite {passed} {applicable} {identical}\n")
+/// `rewrite` is krusty's own implementation of the plugin, `host` the plugin's own jar running in
+/// krusty's plugin host.
+fn summary_line(
+    plugin: &str,
+    lane: &str,
+    passed: usize,
+    applicable: usize,
+    identical: usize,
+) -> String {
+    format!("{plugin} {lane} {passed} {applicable} {identical}\n")
+}
+
+/// The `host` line of a corpus: every applicable case again, with the plugin's jar in the host.
+/// It is a measurement, so no inventory lists the cases that pass.
+fn host_summary_line(
+    corpus: &PluginCorpus,
+    cases: &[Case],
+    stubs: &[PathBuf],
+    not_applicable: &BTreeSet<String>,
+) -> String {
+    box_plugin_host::provision_runtime(krusty::kotlin_version::environment_release())
+        .unwrap_or_else(|error| panic!("cannot provision the plugin host: {error}"));
+    let applicable: Vec<Case> = cases
+        .iter()
+        .filter(|case| !not_applicable.contains(&case.key))
+        .map(|case| Case {
+            key: case.key.clone(),
+            source: format!("{HOSTED_PLUGINS}\n{}", case.source),
+            stem: case.stem.clone(),
+        })
+        .collect();
+    let results = run_cases(&applicable, corpus, stubs);
+    for line in not_passing_report(
+        &format!("{} host", corpus.plugin),
+        &failure_reasons(&results),
+        std::env::var_os("KRUSTY_PLUGIN_CORPUS_REPORT").is_some(),
+    ) {
+        eprintln!("{line}");
+    }
+    let passed = results
+        .iter()
+        .filter(|(_, result)| matches!(result, Ok((Outcome::Pass, _))))
+        .count();
+    let identical = results
+        .iter()
+        .filter(|(_, result)| matches!(result, Ok((Outcome::Pass, true))))
+        .count();
+    summary_line(&corpus.plugin, "host", passed, applicable.len(), identical)
+}
+
+/// Run every case; a compiler panic fails the run.
+fn run_cases(
+    cases: &[Case],
+    corpus: &PluginCorpus,
+    stubs: &[PathBuf],
+) -> Vec<(String, CaseResult)> {
+    let results: Vec<(String, CaseResult)> = cases
+        .par_iter()
+        .map(|case| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_case(case, corpus, stubs)
+            }))
+            .unwrap_or_else(|_| Err("compiler panic".to_string()));
+            (case.key.clone(), result)
+        })
+        .collect();
+    let panics: Vec<&str> = results
+        .iter()
+        .filter(|(_, result)| {
+            result
+                .as_ref()
+                .is_err_and(|reason| reason == "compiler panic")
+        })
+        .map(|(key, _)| key.as_str())
+        .collect();
+    assert!(panics.is_empty(), "the compiler panicked on: {panics:?}");
+    results
+}
+
+fn failure_reasons(results: &[(String, CaseResult)]) -> BTreeMap<&str, &str> {
+    results
+        .iter()
+        .filter_map(|(key, result)| {
+            result
+                .as_ref()
+                .err()
+                .map(|reason| (key.as_str(), reason.as_str()))
+        })
+        .collect()
 }
 
 /// Returns the corpus's summary line, or `None` when it does not cover this run's Kotlin release.
@@ -323,26 +412,7 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         root.display()
     );
     let stubs = compile_stubs(corpus);
-    let results: Vec<(String, CaseResult)> = cases
-        .par_iter()
-        .map(|case| {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_case(case, corpus, &stubs)
-            }))
-            .unwrap_or_else(|_| Err("compiler panic".to_string()));
-            (case.key.clone(), result)
-        })
-        .collect();
-    let panics: Vec<&str> = results
-        .iter()
-        .filter(|(_, result)| {
-            result
-                .as_ref()
-                .is_err_and(|reason| reason == "compiler panic")
-        })
-        .map(|(key, _)| key.as_str())
-        .collect();
-    assert!(panics.is_empty(), "the compiler panicked on: {panics:?}");
+    let results = run_cases(&cases, corpus, &stubs);
     let outcomes: BTreeMap<String, Outcome> = results
         .iter()
         .map(|(key, result)| {
@@ -354,15 +424,7 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
             )
         })
         .collect();
-    let reasons: BTreeMap<&str, &str> = results
-        .iter()
-        .filter_map(|(key, result)| {
-            result
-                .as_ref()
-                .err()
-                .map(|reason| (key.as_str(), reason.as_str()))
-        })
-        .collect();
+    let reasons = failure_reasons(&results);
     let passing: BTreeSet<String> = outcomes
         .iter()
         .filter(|(_, outcome)| **outcome == Outcome::Pass)
@@ -378,8 +440,9 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         .filter(|(_, outcome)| **outcome == Outcome::NotApplicable)
         .map(|(key, _)| key.clone())
         .collect();
-    let summary = summary_line(
+    let mut summary = summary_line(
         &corpus.plugin,
+        "rewrite",
         passing.len(),
         outcomes.len() - not_applicable.len(),
         passing.len() - non_identical.len(),
@@ -451,6 +514,7 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         );
         return (Some(summary), Ok(()));
     }
+    summary.push_str(&host_summary_line(corpus, &cases, &stubs, &not_applicable));
     for line in not_passing_report(
         &corpus.plugin,
         &reasons,
@@ -593,7 +657,7 @@ fn plugin_box_corpora_match_their_inventories() {
 
 #[test]
 fn a_summary_line_carries_the_counts_the_metrics_page_reads() {
-    assert_eq!(summary_line("demo", 3, 8, 2), "demo rewrite 3 8 2\n");
+    assert_eq!(summary_line("demo", "host", 3, 8, 2), "demo host 3 8 2\n");
 }
 
 #[test]

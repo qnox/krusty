@@ -1117,7 +1117,7 @@ fn krusty_classes(
         classpath: &[],
         module_name: "main",
         codegen_host: false,
-        module_ir_host: false,
+        module_ir_host: krusty::plugins::registry::ModuleIrHost::Absent,
         reproduced_releases: &reproduced_releases,
     });
     assert!(
