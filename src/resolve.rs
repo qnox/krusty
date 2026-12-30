@@ -33572,26 +33572,9 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            let contextual = match (self.file.expr(argument), expected.non_null().kind()) {
-                (Expr::Lambda { .. }, TyKind::Fun(signature)) => Some(
-                    self.check_lambda_with_fixed_function_type_and_params_labeled(
-                        scope,
-                        argument,
-                        signature,
-                        &signature.params,
-                        signature.has_receiver,
-                        None,
-                    ),
-                ),
-                (Expr::CallableRef { .. }, _) => {
-                    Some(self.expr_expected(scope, argument, expected))
-                }
-                _ if self.call_result_can_bind_expected(argument, expected) => {
-                    Some(self.expr_expected(scope, argument, expected))
-                }
-                _ => None,
-            };
-            if let Some(actual) = contextual {
+            if let Some(actual) =
+                self.check_seeded_source_constructor_argument(scope, argument, expected)
+            {
                 contextual_actuals.insert(argument, actual);
             }
         }

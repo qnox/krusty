@@ -26,6 +26,14 @@ class Defaulted(val label: String = "d", f: Function1<String, Int> = { 0 }) {
     val result = f(label)
 }
 
+class ExplicitGeneric<T, R>(val t: T, val f: Function1<T, R>) {
+    fun r() = f(t)
+}
+
+class ExplicitFirstLambda<T>(val f: Function1<T, T>, val t: T) {
+    fun r() = f(t)
+}
+
 fun function(f: Function1<String, Int>) = f("xy")
 
 fun box(): String {
@@ -33,6 +41,8 @@ fun box(): String {
     if (Property { it.length }.f("four") != 4) return "Property"
     if (Secondary { it.length }.result != 5) return "Secondary"
     if (Generic(7) { "v$it" }.result != "v7") return "Generic"
+    if (ExplicitGeneric<Int, Any>(1) { it }.r() != 1) return "ExplicitGeneric"
+    if (ExplicitFirstLambda<Int>({ it + 1 }, 2).r() != 3) return "ExplicitFirstLambda"
     if (Receiver { s, n -> s.repeat(n) }.result != "xxx") return "Receiver"
     if (Defaulted(f = { it.length * 2 }).result != 2) return "Defaulted"
     if (Defaulted("zz") { it.length }.result != 2) return "Defaulted trailing"
