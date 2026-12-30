@@ -1224,3 +1224,31 @@ fn an_inline_member_must_declare_its_function_typed_context_parameters_noinline(
         &["-Xrender-internal-diagnostic-names".to_string()],
     );
 }
+
+#[test]
+fn an_inline_local_class_or_anonymous_object_member_must_declare_context_parameters_noinline() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "test.kt",
+            "// LANGUAGE: +ContextParameters\n\
+             class B { context(c: () -> Unit) inline fun m() { } }\n\
+             fun f() { class L { context(c: () -> Unit) inline fun m() { } } }\n\
+             fun g() { val x = object { context(c: () -> Unit) inline fun m() { } } }\n",
+        )],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+}
+
+#[test]
+fn an_inline_local_class_or_anonymous_object_property_must_declare_context_parameters_noinline() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "test.kt",
+            "// LANGUAGE: +ContextParameters\n\
+             class B { context(c: () -> String) val p: String inline get() = \"\" }\n\
+             fun f() { class L { context(c: () -> String) val p: String inline get() = \"\" } }\n\
+             fun g() { val x = object { context(c: () -> String) val p: String inline get() = \"\" } }\n",
+        )],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+}

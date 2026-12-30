@@ -29,7 +29,8 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         function: &FunDecl,
     ) {
-        if !function.is_inline() || self.signature_defaults_only {
+        if !function.is_inline() || self.signature_defaults_only || self.discover_anonymous_captures
+        {
             return;
         }
         self.check_inline_function_context_parameters(scope, function);
@@ -188,7 +189,10 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         property: &PropDecl,
     ) {
-        if !property.getter_inline {
+        if !property.getter_inline
+            || self.signature_defaults_only
+            || self.discover_anonymous_captures
+        {
             return;
         }
         let offenders = self.inlined_context_parameters(
