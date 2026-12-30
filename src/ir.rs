@@ -40,6 +40,7 @@ mod bindings;
 mod bottom_values;
 mod bridges;
 mod callee;
+mod captured_invocations;
 mod cast_targets;
 mod catches;
 mod checked_types;

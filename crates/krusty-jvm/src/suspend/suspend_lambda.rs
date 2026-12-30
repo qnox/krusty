@@ -163,7 +163,7 @@ pub(super) fn route(
             (!shared && !capture.crossinline).then_some(capture.ty)
         })
         .collect();
-    captured_copies::unmark_own_invocations(ir, body);
+    ir.unmark_captured_invocations(body);
     captured_copies::copy_captures_for_inline_expansions(
         ir,
         body,

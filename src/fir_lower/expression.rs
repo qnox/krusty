@@ -1974,6 +1974,17 @@ impl BodyLowering<'_> {
                 {
                     let class_realization = conversion.intersection_argument
                         || self.ir.sam_projection_is_class(&conversion);
+                    let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[expression as usize] else {
+                        unreachable!("the operand was just matched as a lambda");
+                    };
+                    // A functional interface method is never inlined, so its captures are not
+                    // values an inlined lambda took.
+                    if let Some(body) = self.ir.functions[impl_fn as usize]
+                        .body
+                        .filter(|_| conversion.suspend)
+                    {
+                        self.ir.unmark_captured_invocations(body);
+                    }
                     let IrExpr::Lambda { impl_fn, sam, .. } =
                         &mut self.ir.exprs[expression as usize]
                     else {
