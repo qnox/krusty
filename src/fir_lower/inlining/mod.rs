@@ -1279,12 +1279,31 @@ impl BodyLowering<'_> {
             operand_declarations.push(declaration);
         }
         // kotlinc opens the expansion's frame once its operands are bound.
-        operand_declarations.push(self.inline_marker(
+        let marker = self.inline_marker(
             callee,
             IrDebugLocalProvenance::FunctionFrameMarker {
                 callee: Some(function),
             },
-        ));
+        );
+        // The frame carries the call's checked type arguments, which a JVM target maps as kotlinc's
+        // inliner does.
+        let type_arguments = substitutions
+            .iter()
+            .filter_map(|substitution| {
+                let crate::fir::FirTypeParameterRef::Module(parameter) = substitution.parameter
+                else {
+                    return None;
+                };
+                let name = self.index.type_parameter_semantic_name(parameter)?;
+                Some((name.to_string(), substitution.value.get()))
+            })
+            .collect::<Vec<_>>();
+        if !type_arguments.is_empty() {
+            self.ir
+                .inline_call_type_arguments
+                .insert(marker, type_arguments);
+        }
+        operand_declarations.push(marker);
 
         // An expansion whose ONLY return is its tail needs neither a result local nor the loop that
         // carries a non-local return out: the value is simply the body's value, which is what kotlinc
