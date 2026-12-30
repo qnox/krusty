@@ -2813,7 +2813,11 @@ fun inOrderTop(x: Int, y: Int): Int = f(a = nextA(x), b = nextB(y))
                     ..
                 }),
             ..
-        })] = function.body.statements.as_slice()
+        })] = function
+            .body
+            .as_ref()
+            .map(|body| body.statements.as_slice())
+            .unwrap_or_default()
         else {
             panic!("expected one lambda local, got {:?}", function.body);
         };
