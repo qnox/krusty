@@ -17,6 +17,9 @@ pub struct IrLiftingSequence {
 pub struct IrLiftingRoot {
     pub sequence: IrLiftingSequence,
     pub position: u32,
+    /// The number a callable reference an inline call takes was given in this sequence, when
+    /// its name was already taken. The backend's numbering pass records it.
+    pub inlined_ordinal: Option<u32>,
 }
 
 /// One position of an [`IrLiftingSequence`].

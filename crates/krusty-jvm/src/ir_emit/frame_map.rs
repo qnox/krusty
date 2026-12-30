@@ -41,6 +41,8 @@ pub(super) enum FrameKey {
     CallOperand(u32),
     /// An inline-expansion frame boundary, keyed by its declaration. It is not a semantic value.
     InlineFrameMarker(u32),
+    /// The frame of a reference adapter expanded under the lambda marker declared here.
+    ReferenceFrameMarker(u32),
 }
 
 /// What an unkeyed temporary holds. It only labels trace reports: a temporary's identity is its

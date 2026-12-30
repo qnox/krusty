@@ -721,43 +721,13 @@ impl Emitter<'_> {
     }
 
     /// The name of the frame kotlinc 2.5 opens for the adapter of the callable reference
-    /// `argument` when its target is an inline function: the adapter's inline body opens that
-    /// function's own frame, which common lowering recorded as a frame marker.
+    /// `argument` when its target is an inline function.
     fn inline_reference_frame_name(&self, argument: u32, inline_body: u32) -> Option<String> {
-        if !self
-            .ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::InlineReferenceTargetOpensItsOwnFrame)
-        {
-            return None;
-        }
         callable_reference_template(self.ir, argument)?;
-        let enclosing = self.function?;
-        let (callee, name) = self.inline_reference_target(inline_body)?;
-        Some(crate::debug_local_names::inline_reference_frame_name(
-            self.ir, enclosing, callee, &name,
-        ))
-    }
-
-    /// The inline function the adapter body calls: its declaration when it is a source function,
-    /// and the name it is called by. Looks through the lifted local functions an expansion calls.
-    fn inline_reference_target(&self, expression: u32) -> Option<(Option<u32>, String)> {
-        let mut pending = vec![expression];
-        while let Some(id) = pending.pop() {
-            if let IrExpr::Call { callee, .. } = self.ir.expr(id) {
-                match &**callee {
-                    Callee::Local { function, .. } if self.ir.inline_fns.contains(function) => {
-                        return Some((Some(*function), String::new()));
-                    }
-                    Callee::Static { name, inline, .. } if inline.can_inline() => {
-                        return Some((None, name.to_string()));
-                    }
-                    _ => {}
-                }
-            }
-            krusty::ir::for_each_child(&self.ir.exprs, id, &mut |child| pending.push(child));
-        }
-        None
+        let IrExpr::CallableReference(reference) = self.ir.expr(argument) else {
+            return None;
+        };
+        crate::reference_frames::name(self.ir, self.function?, reference, inline_body)
     }
 
     /// Whether the callee declares the function-typed parameter `parameter` of `call` with a

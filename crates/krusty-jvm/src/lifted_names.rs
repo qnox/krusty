@@ -172,6 +172,7 @@ pub(super) fn number(
         .collect::<HashSet<_>>();
     let mut segments = HashMap::<(&IrLiftingSequence, u32), String>::default();
     let mut containers = HashMap::<(&IrLiftingSequence, u32), String>::default();
+    let mut reference_numbers = HashMap::<(&IrLiftingSequence, u32), u32>::default();
     // Distinct declarations whose JVM container names sanitize to one identifier (`fun `a @`()`
     // and `fun `a #`()` -> `a__`) share one top-level numbering scope in declaration source
     // order, matching kotlinc's `LocalDeclarationsLowering`. Callables nested inside a lambda keep
@@ -223,7 +224,7 @@ pub(super) fn number(
             if let Some(name) = reference {
                 // The inlined reference leaves no method, only the name or number it took.
                 if !name.as_deref().is_some_and(|name| used.insert(name)) {
-                    take(next);
+                    reference_numbers.insert((sequence, position), take(next));
                 }
                 continue;
             }
@@ -262,6 +263,15 @@ pub(super) fn number(
                 }
             };
             segments.insert((sequence, position), segment);
+        }
+    }
+    for expression in &mut ir.exprs {
+        if let IrExpr::CallableReference(reference) = expression {
+            if let Some(place) = reference.lifting.as_deref_mut() {
+                place.inlined_ordinal = reference_numbers
+                    .get(&(&place.sequence, place.position))
+                    .copied();
+            }
         }
     }
     let mut names = HashMap::default();
@@ -492,6 +502,7 @@ pub(super) fn lifting_root(ir: &IrFile, function: krusty::ir::FunId) -> Option<I
     Some(IrLiftingRoot {
         sequence: sequence.clone(),
         position: site.path.first()?.position,
+        inlined_ordinal: None,
     })
 }
 
@@ -501,6 +512,7 @@ pub(super) fn lifting_scope(ir: &IrFile, function: krusty::ir::FunId) -> Option<
     Some(IrLiftingRoot {
         sequence: sequence.clone(),
         position: site.path.last()?.position,
+        inlined_ordinal: None,
     })
 }
 

@@ -94,6 +94,7 @@ mod ranges;
 mod read_only_collection_stubs;
 #[cfg(test)]
 pub(crate) mod realization_test_support;
+mod reference_frames;
 mod reified_anonymous;
 mod reified_operations;
 mod result_null_checks;

@@ -532,7 +532,7 @@ impl Emitter<'_> {
         }
         if !dead && !optimized_postfix && !anchored_lambda_result {
             if let Some(value) = value.filter(|_| self.opens_spliced_lambda_frame(stmts)) {
-                self.mark_lambda_result_return(value, code);
+                self.mark_lambda_result_return(stmts, value, code);
             }
         }
         // A callable's own scope is its body. A value-returning lambda keeps those locals
@@ -844,9 +844,9 @@ impl Emitter<'_> {
     /// into a `nop`. The mark repeats the line in effect, so it writes nothing, unless the value
     /// ended on another line or an inline call inside it reset the line
     /// (`markLineNumberAfterInlineIfNeeded`): then the `nop` is that line's only instruction and
-    /// the cleanup keeps it.
-    fn mark_lambda_result_return(&mut self, value: u32, code: &mut CodeBuilder) {
-        if code.is_dead() {
+    /// the cleanup keeps it. A callable reference's adapter has no source `return` to mark.
+    fn mark_lambda_result_return(&mut self, stmts: &[u32], value: u32, code: &mut CodeBuilder) {
+        if code.is_dead() || crate::reference_frames::expands_adapter(self.ir, stmts) {
             return;
         }
         let Some(LambdaReturn {
@@ -2001,7 +2001,7 @@ impl Emitter<'_> {
                     // call has returned to its own line; the statement discards it there.
                     let before = code.stack_height();
                     self.emit_spliced_lambda_value(block, &stmts, value, code);
-                    self.mark_lambda_result_return(value, code);
+                    self.mark_lambda_result_return(&stmts, value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);
