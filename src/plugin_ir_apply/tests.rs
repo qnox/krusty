@@ -150,7 +150,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 &empty_call(vec![None]),
                 Ty::Int,
                 member,
-                Some(singleton),
+                Some((singleton, singleton)),
                 -1
             ),
             Err("plugin IR omitted dispatch receiver on module method `member`".into())
@@ -164,7 +164,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 &empty_call(vec![wrong_recv]),
                 Ty::Int,
                 member,
-                Some(singleton),
+                Some((singleton, singleton)),
                 -1,
             ),
             Err("plugin IR passed receiver to module method `member`: `Int` is not assignable to `demo/Singleton`".into())
@@ -180,7 +180,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 })]),
                 Ty::Int,
                 member,
-                Some(other_class),
+                Some((other_class, other_class)),
                 -1,
             ),
             Err(

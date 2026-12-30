@@ -91,6 +91,17 @@ fn nested_classes_path() -> &'static str {
     &PATH
 }
 
+fn supertypes_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Supertypes.kt"
+        )
+    });
+    &PATH
+}
+
 fn modalities_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -181,6 +192,16 @@ fn power_assert_class_source_path() -> &'static str {
             "{}{}",
             krusty::toolchain::checkout_root(),
             "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertClass.kt"
+        )
+    });
+    &PATH
+}
+fn power_assert_supertypes_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertSupertypes.kt"
         )
     });
     &PATH
@@ -1094,6 +1115,40 @@ fn krusty_builds_the_ir_of_open_and_abstract_functions_as_kotlinc_does() {
     assert_eq!(returned, module);
 }
 
+/// Interfaces of the module and of its classpath, and the members that override theirs: krusty sends
+/// the supertypes, and the host adds the fake overrides kotlinc's IR has.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_interface_supertypes_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, supertypes_path());
+    let expected = kotlinc_dump(&runtime, supertypes_path());
+    let out = temporary("krusty-supertypes-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A superclass's constructor is called by the class's own, which the plugin IR does not carry.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_superclass() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-superclass.kt");
+    std::fs::write(&source, "open class Base\n\nclass Derived : Base()\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the superclass of `Derived`"]
+    );
+}
+
 /// A constructor parameter's default is not in the plugin IR, so it is refused.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
@@ -1604,6 +1659,21 @@ fn the_real_power_assert_plugin_rewrites_class_and_object_members_on_jvm_and_was
             "\nrequire(this.helper(a) == b)\n",
         ],
         normalize_suite_identity,
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_calls_of_inherited_members_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        power_assert_supertypes_source_path(),
+        "PowerAssertSupertypes",
+        "powerassert.PowerAssertSupertypesKt",
+        &[
+            "\nmyAssert(person.greeting() == expected)\n",
+            "\nmyAssert(loud.name() == expected)\n",
+        ],
+        str::to_string,
     );
 }
 

@@ -200,11 +200,17 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                     file,
                     class,
                     function,
+                    inherited_by,
                 } => {
                     payload.push(2);
                     put_u32(payload, *file);
                     put_u32(payload, *class);
                     put_u32(payload, *function);
+                    payload.push(u8::from(inherited_by.is_some()));
+                    if let Some((file, class)) = inherited_by {
+                        put_u32(payload, *file);
+                        put_u32(payload, *class);
+                    }
                 }
                 Callee::ModuleAccessor {
                     file,
@@ -541,6 +547,10 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                     file: payload.u32()?,
                     class: payload.u32()?,
                     function: payload.u32()?,
+                    inherited_by: match payload.byte()? {
+                        0 => None,
+                        _ => Some((payload.u32()?, payload.u32()?)),
+                    },
                 },
                 3 => Callee::ModuleAccessor {
                     file: payload.u32()?,
@@ -996,6 +1006,7 @@ mod tests {
                                     file: 0,
                                     class: 0,
                                     function: 0,
+                                    inherited_by: None,
                                 },
                                 origin: CallOrigin::None,
                                 ty: int,

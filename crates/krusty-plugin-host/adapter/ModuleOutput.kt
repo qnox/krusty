@@ -87,6 +87,7 @@ internal class ModuleWriter(
     /** Each function of the module as it is now, by its file (and class) and position. */
     private val functions = HashMap<IrSimpleFunction, ModuleCallee>()
     private val constructors = HashMap<IrConstructor, ModuleCallee.Constructor>()
+    private val classPositions = HashMap<IrDeclarationParent, Pair<Int, Int>>()
     private val fileTopLevelFunctions = HashMap<IrFile, List<IrSimpleFunction>>()
     private val fileClasses = HashMap<IrFile, List<OutputClass>>()
     private val fileProperties = HashMap<IrFile, List<IrProperty>>()
@@ -135,6 +136,7 @@ internal class ModuleWriter(
         val memberFunctions = classFunctions(irClass)
         val classIndex = classes.size
         classes += OutputClass(irClass, outer, memberFunctions)
+        classPositions[irClass] = file to classIndex
         memberFunctions.forEachIndexed { fnIndex, fn ->
             functions[fn] = ModuleCallee.Member(file, classIndex, fnIndex)
         }
@@ -383,7 +385,10 @@ internal class ModuleWriter(
         writeBoolean(function.isOperator)
         writeBoolean(function.isInfix)
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
-        if (function.overriddenSymbols.isNotEmpty()) throw uncovered(function, "an overriding function")
+        // What a member overrides follows from its class's supertypes and is not sent.
+        if (ownerClass == null && function.overriddenSymbols.isNotEmpty()) {
+            throw uncovered(function, "an overriding function")
+        }
         checkFunctionShape(function, ownerClass)
         val regular = writeParameters(function)
         writeType(function.returnType, function)
@@ -710,6 +715,14 @@ internal class ModuleWriter(
         }
     }
 
+    /** The module's member function that [fake] inherits, if it inherits one. */
+    private fun moduleDeclaration(fake: IrSimpleFunction): IrSimpleFunction? =
+        fake.overriddenSymbols.firstNotNullOfOrNull { symbol ->
+            val overridden = symbol.owner
+            if (overridden.isFakeOverride) moduleDeclaration(overridden)
+            else overridden.takeIf { functions[it] is ModuleCallee.Member }
+        }
+
     private fun DataOutputStream.writeCall(
         call: IrCall,
         function: IrSimpleFunction,
@@ -717,7 +730,10 @@ internal class ModuleWriter(
     ) {
         if (call.superQualifierSymbol != null) throw uncovered(call, "a super call")
         val callee = call.symbol.owner
-        when (val module = functions[callee]) {
+        // A call of an inherited member names a declaration it inherits and the class inheriting it.
+        val declared = if (callee.isFakeOverride) moduleDeclaration(callee) else null
+        val inheritedBy = declared?.let { classPositions[callee.parent] }
+        when (val module = functions[declared ?: callee]) {
             is ModuleCallee.TopLevel -> {
                 writeByte(0)
                 writeInt(module.file)
@@ -728,6 +744,11 @@ internal class ModuleWriter(
                 writeInt(module.file)
                 writeInt(module.classIndex)
                 writeInt(module.function)
+                writeBoolean(inheritedBy != null)
+                inheritedBy?.let { (file, classIndex) ->
+                    writeInt(file)
+                    writeInt(classIndex)
+                }
             }
             is ModuleCallee.Accessor -> {
                 writeByte(3)

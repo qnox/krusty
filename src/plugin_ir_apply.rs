@@ -1109,6 +1109,7 @@ impl BodyDecoder<'_, '_> {
                 file,
                 class,
                 function,
+                inherited_by,
             } => {
                 if !call.type_arguments.is_empty() {
                     return Err("plugin IR passed type arguments to a module method".into());
@@ -1130,11 +1131,27 @@ impl BodyDecoder<'_, '_> {
                             "plugin IR called unknown module method ({file}, {class}, {function})"
                         )
                         })?;
+                let declaring = encoded_class.classifier;
+                let receiver = match inherited_by {
+                    None => declaring,
+                    Some((file, class)) => {
+                        self.encoded
+                            .files
+                            .get(*file as usize)
+                            .and_then(|f| f.classes.get(*class as usize))
+                            .ok_or_else(|| {
+                                format!(
+                                    "plugin IR called a member of unknown module class ({file}, {class})"
+                                )
+                            })?
+                            .classifier
+                    }
+                };
                 self.module_call(
                     call,
                     call_ty,
                     target_callable,
-                    Some(encoded_class.classifier),
+                    Some((declaring, receiver)),
                     call_start,
                 )
             }
@@ -1311,7 +1328,8 @@ impl BodyDecoder<'_, '_> {
         call: &CallIr,
         call_ty: Ty,
         target_callable: CallableId,
-        expected_owner: Option<TypeName>,
+        // The class that declares a member, and the one its receiver has.
+        expected_owner: Option<(TypeName, TypeName)>,
         call_start: i32,
     ) -> Result<(ExprId, Ty), String> {
         let callable = self.index.callable(target_callable).ok_or_else(|| {
@@ -1365,8 +1383,8 @@ impl BodyDecoder<'_, '_> {
             ));
         }
         let mut arg_iter = call.arguments.iter();
-        let dispatch = if let Some(owner_tn) = expected_owner {
-            if record.owner != Some(owner_tn) {
+        let dispatch = if let Some((declaring, owner_tn)) = expected_owner {
+            if record.owner != Some(declaring) {
                 return Err(format!(
                     "plugin IR called module method `{}` whose owner does not match its class",
                     record.name
@@ -1383,6 +1401,11 @@ impl BodyDecoder<'_, '_> {
                 recv_ty,
                 Ty::obj_name(owner_tn),
                 &format!("passed receiver to module method `{}`", record.name),
+            )?;
+            self.require_assignable(
+                Ty::obj_name(owner_tn),
+                Ty::obj_name(declaring),
+                &format!("called inherited module method `{}`", record.name),
             )?;
             if self.index.classifier_declaration(owner_tn).is_some() {
                 publish_module_classifier(self.index, self.ir, owner_tn).map_err(|failure| {
