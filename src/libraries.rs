@@ -31,6 +31,9 @@ mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
 mod dependency_callable_signature;
+mod floating_point_text;
+pub use floating_point_text::FloatingPointText;
+pub mod forward_declarations;
 pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
@@ -1278,6 +1281,9 @@ pub struct CallSig {
     pub vararg_index: Option<usize>,
     /// A callable-reference specialization's note that the result is the callable's own type parameter.
     pub result_is_own_type_parameter: bool,
+    /// A callable-reference specialization's note of which declaration parameters are the
+    /// callable's own type parameter specialized to a flexible type.
+    pub flexible_formal_params: Box<[bool]>,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
     /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
     /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
@@ -1289,7 +1295,7 @@ pub struct CallSig {
     pub non_stable_parameter_names: bool,
 }
 
-#[derive(Clone, Default, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Default, Debug, PartialEq, Eq)]
 pub struct ParamList {
     pub visibility: Visibility,
     pub names: Vec<String>,
@@ -1769,7 +1775,7 @@ impl Default for PropertyAccessorAvailability {
 /// Whether repeated reads of a selected property are semantically guaranteed to observe the same
 /// value. Providers derive this from declaration facts; the checker combines an overridable read
 /// with the receiver's finality instead of reopening provider-specific declarations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PropertyReadStability {
     /// A context-dependent read or a dependency property with no usable stability facts.
     #[default]

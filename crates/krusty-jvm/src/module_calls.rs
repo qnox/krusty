@@ -1144,6 +1144,13 @@ pub(super) fn realize_super_calls(
                 args: bridge_call_arguments,
             };
         } else {
+            // The `invokespecial` leaves what its descriptor returns, the reference slot that a
+            // checked result is asserted at before it is unboxed.
+            let left = krusty::jvm::physical_type::method_return_operand_ty(&descriptor)
+                .filter(|left| left.is_reference());
+            if let Some(left) = left {
+                ir.set_physical_type(raw as ExprId, left);
+            }
             ir.exprs[raw] = match realization {
                 krusty::libraries::MemberRealization::Dispatch => IrExpr::Call {
                     callee: Box::new(Callee::Special {

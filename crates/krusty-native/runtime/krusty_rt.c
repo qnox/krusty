@@ -4,7 +4,7 @@
 
 /* ---- kernel interface ---------------------------------------------------------------------- */
 
-void kt_exit(kt_int status) { kt_sys_exit(status); }
+void kt_exit(kt_int status) { kt_exit_process((int)status); }
 
 /* ---- freestanding C support --------------------------------------------------------------- */
 
@@ -213,6 +213,10 @@ KT_ARRAY_TYPE(kt_type_char_array, "kotlin.", "CharArray", 2, 0)
 KT_ARRAY_TYPE(kt_type_boolean_array, "kotlin.", "BooleanArray", 1, 0)
 KT_ARRAY_TYPE(kt_type_float_array, "kotlin.", "FloatArray", 4, 0)
 KT_ARRAY_TYPE(kt_type_double_array, "kotlin.", "DoubleArray", 8, 0)
+/* `kotlin.native.internal.NativePtrArray`: raw machine words the collector never looks inside. The
+   runtime allocates it for a throwable's stack; Kotlin code only reads and writes its slots. */
+KT_ARRAY_TYPE(kt_type_native_ptr_array, "kotlin.native.internal.", "NativePtrArray", sizeof(void *),
+              0)
 
 /* A NEGATIVE length is `IllegalArgumentException`, which a program may catch, with the JVM's
    message, the length; no array is made and the NULL answered is never read, the caller checking
@@ -1908,24 +1912,36 @@ KRef kt_box_double(kt_double value) {
 /* Unboxing a `null` is Kotlin's `NullPointerException` — the one `!!` raises, so with no message.
    `kt_throw` records it and COMES BACK, so the raise is followed by a return of its own: falling
    through would read the field of the very null just rejected, and crash before the caller could
-   find the exception. The zero returned is never read: the caller checks the pending slot first. */
-#define KT_UNBOX(suffix, field, type)                                                              \
-    type kt_unbox_##suffix(KRef value) {                                                           \
+   find the exception. The zero returned is never read: the caller checks the pending slot first.
+
+   A box of another type is a `ClassCastException`, which kotlinc-native raises at the unboxing too:
+   an unchecked cast like `list as List<Int>` leaves a String where the site expects an Int, and
+   reading its payload would answer garbage. Both failures leave through one cold function, so the
+   hot path is one compare and a tail call it does not take, with no frame. */
+#define KT_UNBOX(suffix, descriptor, field, ctype)                                                 \
+    __attribute__((noinline, cold)) static ctype kt_unbox_##suffix##_fails(KRef value) {           \
         if (value == NULL) {                                                                       \
             kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));                     \
-            return 0;                                                                              \
+        } else {                                                                                   \
+            kt_fail_cast(value, &descriptor);                                                      \
+        }                                                                                          \
+        return 0;                                                                                  \
+    }                                                                                              \
+    ctype kt_unbox_##suffix(KRef value) {                                                          \
+        if (__builtin_expect(value == NULL || value->header.type != &descriptor, 0)) {             \
+            return kt_unbox_##suffix##_fails(value);                                               \
         }                                                                                          \
         return value->as.field;                                                                    \
     }
 
-KT_UNBOX(byte, byte_value, kt_byte)
-KT_UNBOX(short, short_value, kt_short)
-KT_UNBOX(int, int_value, kt_int)
-KT_UNBOX(long, long_value, kt_long)
-KT_UNBOX(char, char_value, kt_char)
-KT_UNBOX(boolean, boolean_value, kt_boolean)
-KT_UNBOX(float, float_value, kt_float)
-KT_UNBOX(double, double_value, kt_double)
+KT_UNBOX(byte, kt_type_byte, byte_value, kt_byte)
+KT_UNBOX(short, kt_type_short, short_value, kt_short)
+KT_UNBOX(int, kt_type_int, int_value, kt_int)
+KT_UNBOX(long, kt_type_long, long_value, kt_long)
+KT_UNBOX(char, kt_type_char, char_value, kt_char)
+KT_UNBOX(boolean, kt_type_boolean, boolean_value, kt_boolean)
+KT_UNBOX(float, kt_type_float, float_value, kt_float)
+KT_UNBOX(double, kt_type_double, double_value, kt_double)
 
 #undef KT_UNBOX
 
@@ -2945,13 +2961,13 @@ kt_long kt_range_iterator_next(KRef iterator) {
             }
             const KType *boxed = element->header.type;
             if (boxed == &kt_type_char) {
-                return kt_unbox_char(element);
+                return element->as.char_value;
             }
             if (boxed == &kt_type_long) {
-                return kt_unbox_long(element);
+                return element->as.long_value;
             }
             if (boxed == &kt_type_int) {
-                return kt_unbox_int(element);
+                return element->as.int_value;
             }
         }
         KT_FAIL("krusty: this value is no iterator\n");

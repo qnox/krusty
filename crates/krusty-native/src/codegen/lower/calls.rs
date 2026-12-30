@@ -797,7 +797,7 @@ impl BodyLowering<'_, '_, '_> {
                                     signature,
                                 )
                             {
-                                self.frame_iterator_site = self.keeps_loop_iterator_in_frame(site);
+                                self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
                                 let realized = self.implemented_member(
                                     internal,
                                     *target,
@@ -816,7 +816,7 @@ impl BodyLowering<'_, '_, '_> {
                                         })
                                         .map(|identity| (identity, params.as_slice())),
                                 );
-                                self.frame_iterator_site = false;
+                                self.frame.iterator_site = false;
                                 if let Some(realized) = realized {
                                     return realized;
                                 }
@@ -1122,6 +1122,12 @@ impl BodyLowering<'_, '_, '_> {
                         if let Some((symbol, carried, answer)) =
                             super::super::super::intrinsics::scalar_member(owner, &name, params)
                         {
+                            if let Some(read) = self.number_conversion(symbol, answer, receiver) {
+                                let Some(read) = read? else {
+                                    return Ok(None);
+                                };
+                                return self.convert(read, Some(answer), *ret);
+                            }
                             let mut arguments = vec![self.reference(receiver)?];
                             for (argument, ty) in args.iter().zip(&carried[1..]) {
                                 let Some(value) = self.coerce(*argument, *ty)? else {
