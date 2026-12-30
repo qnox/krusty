@@ -152,16 +152,10 @@ pub(super) fn route(
             };
         }
     }
-    // A shared holder or a `crossinline` capture is read through its own value, not copied.
+    // A `crossinline` capture is read through its own value, not copied.
     let captured_types: Vec<Option<Ty>> = captures
         .iter()
-        .enumerate()
-        .map(|(index, capture)| {
-            let shared = ir
-                .shared_capture_parameters
-                .contains_key(&(fid, index as u32));
-            (!shared && !capture.crossinline).then_some(capture.ty)
-        })
+        .map(|capture| (!capture.crossinline).then_some(capture.ty))
         .collect();
     captured_copies::copy_captures_for_inline_expansions(
         ir,
