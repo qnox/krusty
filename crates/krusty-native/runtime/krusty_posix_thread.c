@@ -20,44 +20,111 @@ void kt_os_thread_set(KOsThread *block) {
 /* The program's first thread's block. */
 __attribute__((used)) static KOsThread kt_main_os_thread = {.running = 1};
 
-KOsThread *kt_os_thread_self(void) {
-    KOsThread *block;
-    if (kt_loader_started) {
-        /* The pointer is glibc's thread control block, not a block of ours. The program's threads
-           share the first thread's block: they run Kotlin one at a time, and each saves the
-           exception in flight when it gives up the lock. */
-        return &kt_main_os_thread;
-    }
+/* ---- the blocks of a dynamic image ----------------------------------------------------------- */
+
+/* The C library owns a dynamic image's thread pointer, so a thread's block there is found by that
+   pointer's value, which is the thread's own for as long as it runs. A thread has an entry from the
+   time it begins or binds a record; a later thread the C library gives the same pointer takes the
+   entry over. Entries are only ever added, so a reader needs no lock. */
+typedef struct KLibraryThread {
+    uintptr_t pointer;
+    struct KLibraryThread *next;
+    KOsThread block;
+} KLibraryThread;
+
+#define KT_LIBRARY_THREAD_BUCKETS 1024
+#define KT_LIBRARY_THREAD_HASH 0x61C88647
+#define KT_TEXT(value) #value
+#define KT_EXPANDED_TEXT(value) KT_TEXT(value)
+
+_Static_assert(offsetof(KLibraryThread, pointer) == 0 && offsetof(KLibraryThread, next) == 8 &&
+                   offsetof(KLibraryThread, block) == 16,
+               "kt_thread_block_preserved reads an entry at these offsets");
+
+__attribute__((used)) static KLibraryThread *kt_library_threads[KT_LIBRARY_THREAD_BUCKETS];
+
+/* The word at the thread pointer's own address: on a thread of the runtime's, its block. */
+static uintptr_t kt_thread_pointer_word(void) {
+    uintptr_t word;
 #if defined(__x86_64__)
-    /* Every thread the layer knows has `%fs` set before it runs a line of the program, the first
-       one in `_start`; the word there is the block's own address. */
-    __asm__("movq %%fs:0, %0" : "=r"(block));
+    __asm__("movq %%fs:0, %0" : "=r"(word));
 #elif defined(__aarch64__)
-    __asm__("mrs %0, tpidr_el0" : "=r"(block));
+    __asm__("mrs %0, tpidr_el0" : "=r"(word));
 #else
-    __asm__("mv %0, tp" : "=r"(block));
+    __asm__("mv %0, tp" : "=r"(word));
 #endif
-    return block;
+    return word;
+}
+
+static size_t kt_library_thread_bucket(uintptr_t pointer) {
+    return (size_t)(((uint64_t)pointer * KT_LIBRARY_THREAD_HASH) >> 32) %
+           KT_LIBRARY_THREAD_BUCKETS;
+}
+
+static KOsThread *kt_library_thread_find(uintptr_t pointer) {
+    KLibraryThread *entry = __atomic_load_n(&kt_library_threads[kt_library_thread_bucket(pointer)],
+                                            __ATOMIC_ACQUIRE);
+    while (entry != NULL && entry->pointer != pointer) {
+        entry = entry->next;
+    }
+    return entry != NULL ? &entry->block : NULL;
+}
+
+/* The calling thread's block in a dynamic image, added on first use. */
+static KOsThread *kt_library_thread_block(void) {
+    uintptr_t pointer = kt_thread_pointer_word();
+    KOsThread *block = kt_library_thread_find(pointer);
+    if (block != NULL) {
+        return block;
+    }
+    KLibraryThread *entry = (KLibraryThread *)kt_map(sizeof(KLibraryThread));
+    entry->pointer = pointer;
+    entry->block.running = 1;
+    KLibraryThread **bucket = &kt_library_threads[kt_library_thread_bucket(pointer)];
+    entry->next = __atomic_load_n(bucket, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(bucket, &entry->next, entry, true, __ATOMIC_RELEASE,
+                                        __ATOMIC_RELAXED)) {
+    }
+    return &entry->block;
+}
+
+KOsThread *kt_os_thread_self(void) {
+    /* Every thread of a static image has its thread pointer on a block of the runtime's before it
+       runs a line of the program, the first one in `_start`; the word there is that block. */
+    uintptr_t word = kt_thread_pointer_word();
+    return kt_loader_started ? kt_library_thread_find(word) : (KOsThread *)word;
 }
 
 #if defined(__x86_64__)
 /* Stores the running thread's block at `*%rdi`, for compiled code under `-Xnative-parallel`. It is
    called with `preserve_all`, which allows no result, so it leaves every register as it found it
-   (the flags excepted). A program a dynamic loader started has the C library's thread control block
-   at `%fs:0`, not a block of ours, so it gets the first thread's block, as `kt_os_thread_self`
-   answers. */
+   (the flags excepted). In a dynamic image it walks the entries as `kt_library_thread_find` does;
+   a thread that runs Kotlin code has one. */
 __asm__(".text\n"
         ".globl kt_thread_block_preserved\n"
         ".type kt_thread_block_preserved, @function\n"
         "kt_thread_block_preserved:\n"
         "  pushq %rax\n"
-        "  cmpb $0, kt_loader_started(%rip)\n"
-        "  jne 1f\n"
         "  movq %fs:0, %rax\n"
-        "  jmp 2f\n"
+        "  cmpb $0, kt_loader_started(%rip)\n"
+        "  je 3f\n"
+        "  pushq %rcx\n"
+        "  pushq %rdx\n"
+        "  imulq $" KT_EXPANDED_TEXT(KT_LIBRARY_THREAD_HASH) ", %rax, %rcx\n"
+        "  shrq $32, %rcx\n"
+        "  andl $(" KT_EXPANDED_TEXT(KT_LIBRARY_THREAD_BUCKETS) " - 1), %ecx\n"
+        "  leaq kt_library_threads(%rip), %rdx\n"
+        "  movq (%rdx,%rcx,8), %rcx\n"
         "1:\n"
-        "  leaq kt_main_os_thread(%rip), %rax\n"
+        "  cmpq %rax, (%rcx)\n"
+        "  je 2f\n"
+        "  movq 8(%rcx), %rcx\n"
+        "  jmp 1b\n"
         "2:\n"
+        "  leaq 16(%rcx), %rax\n"
+        "  popq %rdx\n"
+        "  popq %rcx\n"
+        "3:\n"
         "  movq %rax, (%rdi)\n"
         "  popq %rax\n"
         "  ret\n"
@@ -76,9 +143,10 @@ __attribute__((weak)) int *__errno_location(void) {
 
 /* The runtime's hooks: the program's first thread and every thread `kt_thread_start` makes get a
    block of their own. These replace the runtime's do-nothing defaults. In a dynamic image the C
-   library owns the thread pointer and starts the threads, so there is no block to set. */
+   library owns the thread pointer and starts the threads, so the block is found by it. */
 void kt_os_thread_begin(void) {
     if (kt_loader_started) {
+        kt_library_thread_block();
         return;
     }
     static bool main_thread_set;
@@ -94,7 +162,7 @@ void kt_os_thread_begin(void) {
 }
 
 void kt_os_thread_bind(KThread *thread) {
-    KOsThread *block = kt_os_thread_self();
+    KOsThread *block = kt_loader_started ? kt_library_thread_block() : kt_os_thread_self();
     if (block != NULL) {
         block->record = thread;
     }
@@ -107,6 +175,12 @@ KThread *kt_os_thread_record(void) {
 
 void kt_os_thread_end(void) {
     KOsThread *self = kt_os_thread_self();
+    if (kt_loader_started) {
+        /* The entry stays for the next thread with this pointer. */
+        self->record = NULL;
+        self->pending = NULL;
+        return;
+    }
     if (self != &kt_main_os_thread && self->mapping == NULL) {
         /* Nothing reads the thread pointer between here and the thread's end. */
         kt_unmap(self, sizeof(KOsThread));
