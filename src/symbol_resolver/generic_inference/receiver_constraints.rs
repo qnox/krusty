@@ -9,26 +9,38 @@ use crate::types::TypeVariance;
 /// Bind each formal a classifier-shaped receiver reads at itself: a member called on `this` inside
 /// its own generic class has the receiver `Box<T>` for the declared `Box<T>`, and the unifier
 /// records no `T = T` (an unconstrained formal is absence of evidence there). The receiver fixes
-/// the class's own parameter, so a value argument must not reopen it.
+/// the class's own parameter, so a value argument must not reopen it. Only a parameter the
+/// receiver's classifier declares is such a formal: another declaration's parameter that a
+/// substituted receiver merely names (`it: Option<T>` inside `fun <T> ...`) is that declaration's.
 pub(crate) fn fix_receiver_identity_arguments(
+    source: &dyn SymbolSource,
     declared: Ty,
     receiver: Ty,
     bindings: &mut GSigBinds,
 ) {
-    let (TyKind::Obj(_, declared_arguments), TyKind::Obj(_, receiver_arguments)) =
+    let (TyKind::Obj(owner, declared_arguments), TyKind::Obj(_, receiver_arguments)) =
         (declared.non_null().kind(), receiver.non_null().kind())
     else {
         return;
     };
+    let owner_formals = source
+        .classifier(owner)
+        .map(|classifier| classifier.type_params.clone())
+        .unwrap_or_default();
     for (&declared, &receiver) in declared_arguments.iter().zip(receiver_arguments.iter()) {
         match (declared.kind(), receiver.kind()) {
             (
                 TyKind::TyParam(name, _) | TyKind::Var(name, _),
                 TyKind::TyParam(actual, _) | TyKind::Var(actual, _),
             ) if name == actual => {
-                bindings.entry(name).or_insert(receiver);
+                if owner_formals
+                    .iter()
+                    .any(|formal| formal.as_str() == name.as_str())
+                {
+                    bindings.entry(name).or_insert(receiver);
+                }
             }
-            _ => fix_receiver_identity_arguments(declared, receiver, bindings),
+            _ => fix_receiver_identity_arguments(source, declared, receiver, bindings),
         }
     }
 }

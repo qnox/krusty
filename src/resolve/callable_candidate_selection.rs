@@ -266,6 +266,7 @@ impl Checker<'_> {
                     &mut bindings,
                 );
                 crate::symbol_resolver::fix_receiver_identity_arguments(
+                    &source,
                     declared,
                     actual,
                     &mut bindings,
