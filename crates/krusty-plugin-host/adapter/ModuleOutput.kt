@@ -733,24 +733,46 @@ internal class ModuleWriter(
         for (argument in call.arguments) writeOptionalExpression(argument, function, values)
     }
 
-    /** A call of one of the module's primary constructors; a dependency's is not covered. */
+    /** A call of one of the module's primary constructors, or of a dependency's constructor. */
     private fun DataOutputStream.writeConstructorCall(
         call: IrConstructorCall,
         function: IrSimpleFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         val callee = call.symbol.owner
-        val module = constructors[callee]
-            ?: throw uncovered(call, "a call of the constructor of ${callee.parentClassOrNull?.name}")
         if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic constructor call")
-        writeByte(4)
-        writeInt(module.file)
-        writeInt(module.classIndex)
+        val module = constructors[callee]
+        if (module != null) {
+            writeByte(4)
+            writeInt(module.file)
+            writeInt(module.classIndex)
+        } else {
+            writeConstructor(callee, call)
+        }
         writeByte(callOriginTag(call.origin))
         writeType(call.type, function)
         writeInt(0)
         writeInt(call.arguments.size)
         for (argument in call.arguments) writeOptionalExpression(argument, function, values)
+    }
+
+    /** A dependency's constructor, named by its class and signature as [readCallable] reads it. */
+    private fun DataOutputStream.writeConstructor(callee: IrConstructor, at: IrElement) {
+        val declaring = callee.parentClassOrNull
+        if (declaring == null || declaring.isInner || callee.parameters.any { it.kind != IrParameterKind.Regular }) {
+            throw uncovered(at, "a call of the constructor of ${declaring?.name}")
+        }
+        writeByte(1)
+        writeByte(2)
+        val (packageName, classes) = owner(declaring, at)
+        writeString(packageName)
+        writeInt(classes.size)
+        for (name in classes) writeString(name)
+        writeInt(0)
+        writeInt(0)
+        writeBoolean(false)
+        writeInt(callee.parameters.size)
+        for (parameter in callee.parameters) writeType(parameter.type, null)
     }
 
     /** [callee] named by its owner and signature, as [readCallable] reads it. */
