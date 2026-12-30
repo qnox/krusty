@@ -17,7 +17,7 @@ use super::{MetaValueParam, ParsedFunction};
 /// `suspend`/`operator`, and the extension-receiver class. For an `inline` function the bytecode is
 /// `private`/synthetic, so these flags differ from the access flags — metadata is primary, bytecode is
 /// fallback.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct MetaFn {
     pub kotlin_name: String,
     pub jvm_name: String,
@@ -59,7 +59,7 @@ pub struct MetaFn {
 }
 
 /// Bit-packed boolean flags for a [`MetaFn`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MfnFlags(u16);
 
 impl MfnFlags {
@@ -154,7 +154,7 @@ impl MfnFlags {
 }
 
 /// Facts present on a small minority of metadata functions.
-#[derive(Clone, Debug, Default)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default)]
 struct FunctionExtras {
     /// Leading context parameters. Named context parameters retain the same metadata shape as ordinary
     /// value parameters; legacy unnamed context receivers have an empty name.
