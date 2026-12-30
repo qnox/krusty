@@ -134,12 +134,23 @@ impl Checker<'_> {
                     let selection =
                         c.select_source_constructor(header_scope, &arguments, &candidates, true);
                     if let SourceConstructorSelection::NoMatch { rejected, .. } = &selection {
-                        c.report_single_constructor_argument_mismatches(
+                        let reported = c.report_single_constructor_argument_mismatches(
                             header_scope,
                             &arguments,
                             &candidates,
                             rejected,
                         );
+                        if !reported && cl.primary_ctor_annotations.is_some() {
+                            if let Some(keyword) = cl.base_class_span {
+                                c.report_delegation_mapping_error(
+                                    keyword,
+                                    &cl.name,
+                                    &arguments,
+                                    &[],
+                                    &candidates,
+                                );
+                            }
+                        }
                     }
                     if let SourceConstructorSelection::Selected {
                         resolved: selected, ..

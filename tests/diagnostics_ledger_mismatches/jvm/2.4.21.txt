@@ -1866,7 +1866,6 @@ compiler/testData/diagnostics/tests/expressions/UnusedExpressionByLocation.kt
 compiler/testData/diagnostics/tests/expressions/UnusedExpressionByType.kt
 compiler/testData/diagnostics/tests/expressionsInQaSelectorsCornerCases.kt
 compiler/testData/diagnostics/tests/expressionsInQaSelectorsReceiverConversion.kt
-compiler/testData/diagnostics/tests/expresssions/CallBasedInExpressionGenerator.kt
 compiler/testData/diagnostics/tests/expresssions/access.kt
 compiler/testData/diagnostics/tests/expresssions/annotationWithReturn.kt
 compiler/testData/diagnostics/tests/expresssions/genericDecorator.kt
