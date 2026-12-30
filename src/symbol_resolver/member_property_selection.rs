@@ -1,9 +1,9 @@
 //! Selection of one semantic member-property declaration through an applied receiver hierarchy.
 
 use super::{
-    direct_supertypes, hierarchy_projection, member_hierarchy::declared_callables,
-    member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo,
-    SelectedMemberProperty, SymbolResolver, Ty,
+    direct_supertypes, hierarchy_projection, hierarchy_projection::override_ordered_hierarchy,
+    member_hierarchy::declared_callables, member_is_inheritable, Callables, PropKind,
+    PropertyAccess, PropertyInfo, SelectedMemberProperty, SymbolResolver, Ty,
 };
 use crate::symbol_source::SymbolSource;
 use crate::types::TyKind;
@@ -107,24 +107,18 @@ impl SymbolResolver<'_> {
         access: PropertyAccess,
         property_applicable: &dyn Fn(&crate::libraries::PropertyInfo) -> Option<(bool, usize)>,
     ) -> Option<SelectedMemberProperty> {
-        let mut queue = std::collections::VecDeque::from([(recv, 0u32)]);
-        let mut seen = crate::fx_hash::HashSet::default();
         let mut nearer: Vec<(std::sync::Arc<crate::libraries::LibraryType>, Ty)> = Vec::new();
         let mut synthetic_fallback: Option<(SelectedMemberProperty, bool)> = None;
         let mut inaccessible_declaration: Option<SelectedMemberProperty> = None;
         let mut hiding_kotlin_property: Option<ShadowingKotlinProperty> = None;
-        while let Some((current, depth)) = queue.pop_front() {
-            if let Some(parts) = hierarchy_projection::intersection_components(current) {
-                queue.extend(parts.iter().copied().map(|part| (part, depth)));
-                continue;
-            }
-            let Some(internal) = current.kotlin_class_internal() else {
-                continue;
-            };
-            if !seen.insert(current) {
-                continue;
-            }
-            let Some(shape) = self.src.classifier_for_hierarchy(internal) else {
+        let hierarchy = override_ordered_hierarchy(recv, |ty| {
+            let shape = ty
+                .kotlin_class_internal()
+                .and_then(|internal| self.src.classifier_for_hierarchy(internal));
+            (shape, direct_supertypes(&self.src, ty))
+        });
+        for (current, depth, shape) in hierarchy {
+            let (Some(internal), Some(shape)) = (current.kotlin_class_internal(), shape) else {
                 continue;
             };
             let (_, mut local_properties) =
@@ -312,11 +306,6 @@ impl SymbolResolver<'_> {
                     .or(inaccessible_declaration);
             }
             nearer.push((shape, current));
-            queue.extend(
-                direct_supertypes(&self.src, current)
-                    .into_iter()
-                    .map(|supertype| (supertype, depth + 1)),
-            );
         }
         synthetic_fallback
             .filter(|(_, accessible)| *accessible)

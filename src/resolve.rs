@@ -28419,7 +28419,17 @@ impl<'a> Checker<'a> {
             &mut crate::fx_hash::HashSet::default(),
             &mut properties,
         );
-        properties
+        // One entry per name. The walk visits supertypes before the classifier that declares or
+        // overrides, so the last entry is the effective one; a consumer that binds names in order
+        // and keeps the first binding must not see the declarations it overrides.
+        let mut names = crate::fx_hash::HashSet::default();
+        let mut effective = properties
+            .into_iter()
+            .rev()
+            .filter(|property| names.insert(property.name.clone()))
+            .collect::<Vec<_>>();
+        effective.reverse();
+        effective
     }
 
     fn receiver_is_assignable(&self, actual: Ty, expected: Ty) -> bool {

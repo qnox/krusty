@@ -86,6 +86,64 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
     source.project_nominal_supertypes(ty).unwrap_or_default()
 }
 
+/// `root` and its applied supertypes in override order: every type comes before all of its
+/// supertypes, and its rung is the longest chain that reaches it from `root`. A member lookup that
+/// takes the nearest rung therefore never prefers a declaration over one that overrides it, however
+/// short the other path to the overridden declaration is (`class C : I, Base()` where `Base`'s
+/// superclass overrides a property of `I`'s superinterface). The components of an intersection all
+/// stand at its own rung.
+///
+/// `declaration_of` is asked once per type, for what the caller reads there and the type's direct
+/// supertypes; the answer comes back beside the type.
+pub(crate) fn override_ordered_hierarchy<D>(
+    root: Ty,
+    mut declaration_of: impl FnMut(Ty) -> (D, Vec<Ty>),
+) -> Vec<(Ty, u32, D)> {
+    fn components(ty: Ty) -> Vec<Ty> {
+        match intersection_components(ty) {
+            Some(parts) => parts.iter().copied().flat_map(components).collect(),
+            None => vec![ty],
+        }
+    }
+    let roots = components(root);
+    // Reverse postorder of a depth-first walk is a topological order. Parents are walked last to
+    // first so that the reversal leaves unrelated supertypes in declaration order.
+    let mut postorder = Vec::new();
+    let mut declarations = crate::fx_hash::HashMap::default();
+    let mut pending = roots.iter().map(|&root| (root, false)).collect::<Vec<_>>();
+    while let Some((current, expanded)) = pending.pop() {
+        if expanded {
+            postorder.push(current);
+        } else if let std::collections::hash_map::Entry::Vacant(entry) = declarations.entry(current)
+        {
+            let (declaration, direct) = declaration_of(current);
+            let direct = direct.into_iter().flat_map(components).collect::<Vec<_>>();
+            pending.push((current, true));
+            pending.extend(direct.iter().map(|&parent| (parent, false)));
+            entry.insert((declaration, direct));
+        }
+    }
+    let mut rungs = roots
+        .iter()
+        .map(|&root| (root, 0u32))
+        .collect::<crate::fx_hash::HashMap<_, _>>();
+    let mut ordered = postorder
+        .into_iter()
+        .rev()
+        .filter_map(|current| {
+            let (declaration, direct) = declarations.remove(&current)?;
+            let rung = rungs.get(&current).copied().unwrap_or(0);
+            for parent in direct {
+                let parent_rung = rungs.entry(parent).or_insert(0);
+                *parent_rung = (*parent_rung).max(rung + 1);
+            }
+            Some((current, rung, declaration))
+        })
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|&(_, rung, _)| rung);
+    ordered
+}
+
 /// Applied semantic hierarchy in breadth-first order. Providers expose only direct declarations;
 /// core owns the transitive walk and generic substitution for every declaration origin.
 pub(crate) fn applied_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeName, Ty, usize)> {

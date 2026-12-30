@@ -819,23 +819,22 @@ fn members_in_hierarchy_for(
     let mut properties = PropertySet::default();
     let root_internal = receiver.non_null().kotlin_class_internal();
     let mut root_hides_property = false;
-    let mut queue = std::collections::VecDeque::from([(receiver, 0)]);
-    let mut seen = crate::fx_hash::HashSet::default();
-    while let Some((current, depth)) = queue.pop_front() {
-        if let Some(parts) = super::hierarchy_projection::intersection_components(current) {
-            queue.extend(parts.iter().copied().map(|part| (part, depth)));
-            continue;
-        }
-        let Some(internal) = current.kotlin_class_internal() else {
-            continue;
-        };
-        // The same classifier reached through distinct applied supertypes is a distinct hierarchy
-        // rung: its substituted parameter and result types can differ. Declaration-aware
-        // normalization below decides whether those members override each other.
-        if !seen.insert(current) {
-            continue;
-        }
-        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
+    // The same classifier reached through distinct applied supertypes is a distinct hierarchy
+    // rung: its substituted parameter and result types can differ. Declaration-aware
+    // normalization below decides whether those members override each other.
+    let hierarchy = super::hierarchy_projection::override_ordered_hierarchy(receiver, |current| {
+        let classifier = current
+            .kotlin_class_internal()
+            .and_then(|internal| source.classifier_for_hierarchy(internal));
+        let parents = classifier
+            .as_ref()
+            .map(|classifier| projected_supertypes(source, classifier, current))
+            .unwrap_or_default();
+        (classifier, parents)
+    });
+    for (current, depth, classifier) in hierarchy {
+        let (Some(internal), Some(classifier)) = (current.kotlin_class_internal(), classifier)
+        else {
             continue;
         };
         // This is the classifier the walk just loaded. Whether the root hides `name` is read
@@ -949,11 +948,6 @@ fn members_in_hierarchy_for(
         // visibility, annotations, and realization; shape-based dedupe would silently pick one.
         functions.overloads.extend(current_functions.overloads);
         properties.overloads.extend(current_properties.overloads);
-        queue.extend(
-            projected_supertypes(source, &classifier, current)
-                .into_iter()
-                .map(|supertype| (supertype, depth + 1)),
-        );
     }
 
     normalize_inherited_member_functions_with_family(source, &mut functions, intersection_parts);
