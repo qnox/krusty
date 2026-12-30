@@ -40,7 +40,7 @@ impl Hosted<'_> {
         );
         // Both compilers read the same file: the directives are comments to kotlinc, and they count
         // in the line numbers.
-        let source = format!("{HOSTED_PLUGINS}\n{PLUGIN_ARGS} {arguments}\n{program}");
+        let source = format!("//{HOSTED_PLUGINS}\n{PLUGIN_ARGS} {arguments}\n{program}");
         let library: Vec<PathBuf> = library.into_iter().collect();
         let reference = PluginFixture::new(fixture).kotlinc(
             "main",
