@@ -39,6 +39,7 @@ mod method_rewrite;
 mod pool_layout;
 mod pool_noting;
 mod record_attribute;
+mod returns;
 mod source_map_annotation;
 mod stack_maps;
 mod stack_widths;
@@ -2066,6 +2067,9 @@ pub struct CodeBuilder {
     /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
     /// of the temporaries pass sees them, before it removes the unused labels.
     unnamed_labels: Vec<usize>,
+    /// The offsets right after a return an inlined body wrote into this code (see
+    /// [`Self::mark_inlined_return`]).
+    inlined_return_ends: Vec<usize>,
     /// Whether each open `beforeInlineCall` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
@@ -2106,6 +2110,7 @@ impl CodeBuilder {
             inlined_bytecode: false,
             marker_ends: Vec::new(),
             unnamed_labels: Vec::new(),
+            inlined_return_ends: Vec::new(),
             inline_bracket_live: Vec::new(),
         }
     }
@@ -2465,32 +2470,6 @@ impl CodeBuilder {
     }
     pub fn i2s(&mut self) {
         self.op(0x93, 0);
-    }
-
-    // returns — every one ends the path, so what follows is unreachable (see `dead`).
-    pub fn ireturn(&mut self) {
-        self.op(0xac, -1);
-        self.dead = true;
-    }
-    pub fn lreturn(&mut self) {
-        self.op(0xad, -2);
-        self.dead = true;
-    }
-    pub fn freturn(&mut self) {
-        self.op(0xae, -1);
-        self.dead = true;
-    }
-    pub fn dreturn(&mut self) {
-        self.op(0xaf, -2);
-        self.dead = true;
-    }
-    pub fn areturn(&mut self) {
-        self.op(0xb0, -1);
-        self.dead = true;
-    }
-    pub fn ret_void(&mut self) {
-        self.op(0xb1, 0);
-        self.dead = true;
     }
 
     pub fn implicit_ret_void(&mut self) {
