@@ -403,7 +403,7 @@ struct LanePluginContext<'a> {
 
 fn start_box_lane_host(
     context: LanePluginContext<'_>,
-) -> Result<krusty_plugin_host::Host, Outcome> {
+) -> Result<krusty_cli::plugin_host::HostedModuleIr, Outcome> {
     let language = context.features.language_version().to_string();
     let api = context.features.api_version().to_string();
     box_plugin_host::start_host(
@@ -418,6 +418,7 @@ fn start_box_lane_host(
             jvm_target: "1.8",
         },
     )
+    .map(krusty_cli::plugin_host::HostedModuleIr)
     .map_err(Outcome::Harness)
 }
 

@@ -119,7 +119,7 @@ pub fn reference_classes_with(
     let mut classpath = common::classpath_jars_for(src);
     classpath.extend_from_slice(extra);
     reference_compile(
-        src,
+        &super::box_jvm_compile::without_hosted_plugins(src),
         stem,
         &classpath,
         BoxJdk::Full { root: Some(&jdk) },
