@@ -602,6 +602,14 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 let argument = self.expression(value)?;
                 self.implicit_cast(argument, to.get(), span)
             }
+            // An enhanced Java value also carries `EnhancedNullability` on its type, which the
+            // encoder does not write yet.
+            Some(FirConversionKind::PlatformNarrowing { to, .. })
+                if !self.observed.body.is_enhanced_result(value) =>
+            {
+                let argument = self.expression(value)?;
+                self.implicit_not_null(argument, to.get(), span)
+            }
             Some(
                 conv @ (FirConversionKind::NumericWidening { to }
                 | FirConversionKind::NumericConversion { to }),
@@ -696,7 +704,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             .is_some_and(|expr| matches!(expr.ty.get(), Ty::Unit | Ty::Nothing))
     }
 
-    fn converted_ty(
+    pub(super) fn converted_ty(
         &self,
         value: FirExprId,
         conversion: Option<FirConversion>,
@@ -718,6 +726,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 FirConversionKind::NumericWidening { to }
                 | FirConversionKind::NumericConversion { to },
             ) => Ok(self.actualized_scalar_ty(to.get())),
+            Some(FirConversionKind::PlatformNarrowing { to, .. }) => Ok(to.get()),
             Some(FirConversionKind::SmartCast {
                 to, upcast: false, ..
             }) => Ok(to.get()),
@@ -1456,8 +1465,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             let mut tmp_index = 0usize;
             match (layout.dispatch, &call.dispatch_receiver) {
                 (true, Some(receiver)) => {
-                    let recv_ir = self.converted(receiver.value, receiver.conversion, span)?;
-                    let recv_ty = self.converted_ty(receiver.value, receiver.conversion, span)?;
+                    let (recv_ir, recv_ty) = self.dispatch_value(receiver, span)?;
                     let name = format!("tmp{tmp_index}_dispatch");
                     tmp_index += 1;
                     let ref_ir =
@@ -1550,7 +1558,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let mut arguments: Vec<Option<ExpressionIr>> = Vec::new();
         match (layout.dispatch, &call.dispatch_receiver) {
             (true, Some(receiver)) => {
-                let mut dispatch = self.converted(receiver.value, receiver.conversion, span)?;
+                let (mut dispatch, _) = self.dispatch_value(receiver, span)?;
                 // With an extension receiver, that one is what is written before the name.
                 if !layout.extension {
                     self.place_qualifier(&mut dispatch, span);
@@ -1859,7 +1867,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         span: Span,
     ) -> Result<Option<ExpressionIr>, Refusal> {
         let mut receiver = receiver
-            .map(|receiver| self.converted(receiver.value, receiver.conversion, span))
+            .map(|receiver| self.dispatch_value(receiver, span).map(|(value, _)| value))
             .transpose()?;
         if let Some(receiver) = &mut receiver {
             self.place_qualifier(receiver, span);
@@ -1956,15 +1964,14 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let Some(expression) = self.observed.body.expr(receiver) else {
             return Err(self.refuse(span, "a receiver missing from its body"));
         };
-        {
-            let other = expression.ty.get();
-            match other.kind() {
-                TyKind::Obj(class, _) => Ok(class),
-                _ => Err(self.refuse(
-                    span,
-                    format!("a member call on a receiver of type {other:?}"),
-                )),
-            }
+        let ty = expression.ty.get();
+        let inner = match ty.kind() {
+            TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => inner,
+            _ => ty,
+        };
+        match inner.kind() {
+            TyKind::Obj(class, _) => Ok(class),
+            _ => Err(self.refuse(span, format!("a member call on a receiver of type {ty:?}"))),
         }
     }
 

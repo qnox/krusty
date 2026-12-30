@@ -313,6 +313,7 @@ pub enum TypeOperator {
     Cast,
     SafeCast,
     ImplicitCast,
+    ImplicitNotNull,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

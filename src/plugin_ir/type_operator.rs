@@ -5,8 +5,8 @@ use krusty_plugin_api::ir::{ExpressionIr, ExpressionKind, TypeOperator, TypeOper
 use super::function::BodyEncoder;
 use super::Refusal;
 use crate::diag::Span;
-use crate::fir::{FirExprId, FirTypeOperation};
-use crate::types::Ty;
+use crate::fir::{FirExprId, FirReceiver, FirTypeOperation};
+use crate::types::{Ty, TyKind};
 
 impl BodyEncoder<'_, '_> {
     pub(super) fn type_operation(
@@ -50,11 +50,48 @@ impl BodyEncoder<'_, '_> {
         to: Ty,
         span: Span,
     ) -> Result<ExpressionIr, Refusal> {
+        self.implicit_operator(TypeOperator::ImplicitCast, argument, to, span)
+    }
+
+    /// The assertion kotlinc commits a Java value of unknown nullability to a non-null type with.
+    pub(super) fn implicit_not_null(
+        &self,
+        argument: ExpressionIr,
+        to: Ty,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        self.implicit_operator(TypeOperator::ImplicitNotNull, argument, to, span)
+    }
+
+    /// A member access's dispatch receiver and its type. A receiver of unknown nullability is
+    /// asserted not to be `null`.
+    pub(super) fn dispatch_value(
+        &mut self,
+        receiver: &FirReceiver,
+        span: Span,
+    ) -> Result<(ExpressionIr, Ty), Refusal> {
+        let value = self.converted(receiver.value, receiver.conversion, span)?;
+        let ty = self.converted_ty(receiver.value, receiver.conversion, span)?;
+        match ty.kind() {
+            TyKind::PlatformNullable(inner) => {
+                Ok((self.implicit_not_null(value, inner, span)?, inner))
+            }
+            _ => Ok((value, ty)),
+        }
+    }
+
+    fn implicit_operator(
+        &self,
+        operator: TypeOperator,
+        argument: ExpressionIr,
+        to: Ty,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
         let ty = self.ty(to, span)?;
         Ok(ExpressionIr {
             span: argument.span,
             kind: ExpressionKind::TypeOperator(Box::new(TypeOperatorIr {
-                operator: TypeOperator::ImplicitCast,
+                operator,
                 type_operand: ty.clone(),
                 ty,
                 argument,

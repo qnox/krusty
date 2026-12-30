@@ -1082,6 +1082,10 @@ impl BodyDecoder<'_, '_> {
                 argument,
                 type_operand,
             )),
+            // The check names the value it guards, which only the checked body records.
+            TypeOperator::ImplicitNotNull => {
+                return Err("compiler plugin rewrote an implicit not-null assertion, which krusty cannot apply yet".into());
+            }
         };
         self.ir.set_logical_type(expr, ty);
         Ok((expr, ty))
