@@ -842,6 +842,9 @@ impl BodyDecoder<'_, '_> {
             ExpressionKind::Try(try_ir) => self.try_expr(try_ir),
             ExpressionKind::GetObject(class_name) => self.get_object(class_name),
             ExpressionKind::GetEnumValue { class, entry } => self.enum_value(class, entry),
+            ExpressionKind::SetField(_) => {
+                Err("compiler plugin wrote a backing field, which krusty cannot apply yet".into())
+            }
             ExpressionKind::TypeOperator(operation) => self.type_operator(operation),
         }?;
         if let Some(line) = self.line_of(expression.span.start) {

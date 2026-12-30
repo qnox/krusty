@@ -420,11 +420,7 @@ impl ModuleIrEncoder<'_> {
             let Some(header) = &class.header else {
                 continue;
             };
-            if syntax.init.is_some()
-                || syntax.delegate.is_some()
-                || syntax.getter.is_some()
-                || !(syntax.is_abstract || header.kind == ClassKind::Interface)
-            {
+            if syntax.init.is_some() || syntax.delegate.is_some() || syntax.getter.is_some() {
                 continue;
             }
             match encode_declared_property(PropertyDeclaration {

@@ -11,10 +11,10 @@ use super::{
 use krusty_plugin_api::ir::{
     AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, BlockIr,
     BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind,
-    Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
-    FunctionIr, InitializerIr, Modality, ModuleIr, ParameterIr, PropertyIr, SecondaryConstructorIr,
-    Span, StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility,
-    WhenIr, WhenOrigin,
+    Constant, ConstructorIr, ExpressionIr, ExpressionKind, FieldWriteIr, FileIr,
+    FunctionExpressionIr, FunctionIr, InitializerIr, Modality, ModuleIr, ParameterIr, PropertyIr,
+    SecondaryConstructorIr, Span, StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId,
+    VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -80,6 +80,21 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
     });
     put_list(payload, &class.functions, put_function);
     put_list(payload, &class.properties, put_property);
+}
+
+fn put_field_write(payload: &mut Vec<u8>, write: &FieldWriteIr) {
+    payload.extend_from_slice(&write.file.to_be_bytes());
+    payload.push(u8::from(write.class.is_some()));
+    if let Some(class) = write.class {
+        payload.extend_from_slice(&class.to_be_bytes());
+    }
+    payload.extend_from_slice(&write.property.to_be_bytes());
+    payload.push(u8::from(write.receiver.is_some()));
+    if let Some(receiver) = &write.receiver {
+        put_expression(payload, receiver);
+    }
+    put_expression(payload, &write.value);
+    payload.push(u8::from(write.qualified));
 }
 
 fn put_property(payload: &mut Vec<u8>, property: &PropertyIr) {
@@ -311,6 +326,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
             payload.push(17);
             put_class_name(payload, class);
             put_str(payload, entry);
+        }
+        ExpressionKind::SetField(write) => {
+            payload.push(18);
+            put_field_write(payload, write);
         }
         ExpressionKind::Block(block) => {
             payload.push(5);
@@ -783,6 +802,17 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
             finally: read_optional_expression(payload)?.map(Box::new),
         })),
         11 => ExpressionKind::GetObject(read_class_name(payload)?),
+        18 => ExpressionKind::SetField(Box::new(FieldWriteIr {
+            file: payload.u32()?,
+            class: match payload.byte()? {
+                0 => None,
+                _ => Some(payload.u32()?),
+            },
+            property: payload.u32()?,
+            receiver: read_optional_expression(payload)?,
+            value: read_expression(payload)?,
+            qualified: payload.byte()? != 0,
+        })),
         14 => ExpressionKind::TypeOperator(Box::new(TypeOperatorIr {
             operator: match payload.byte()? {
                 0 => TypeOperator::InstanceOf,

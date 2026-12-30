@@ -259,6 +259,7 @@ pub(super) fn encode_secondary_constructor(
     }
 
     let mut encoder = BodyEncoder::for_initializer(scope);
+    encoder.in_secondary_constructor = true;
     let body = observed.body;
     let mut statements = Vec::new();
     let mut delegated = false;

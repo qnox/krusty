@@ -321,6 +321,7 @@ impl Builder<'_> {
             | ExpressionKind::Try(_)
             | ExpressionKind::GetObject(_)
             | ExpressionKind::GetEnumValue { .. }
+            | ExpressionKind::SetField(_)
             | ExpressionKind::TypeOperator(_) => Err(
                 "krusty's KLIB plugin function lowering does not cover this expression yet".into(),
             ),

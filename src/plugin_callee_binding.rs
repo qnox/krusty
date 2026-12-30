@@ -255,6 +255,12 @@ fn bind_expression(
             bind_expression(table, &operation.argument, packages)
         }
         ExpressionKind::InstanceInitializerCall | ExpressionKind::GetEnumValue { .. } => Ok(()),
+        ExpressionKind::SetField(write) => {
+            if let Some(receiver) = &write.receiver {
+                bind_expression(table, receiver, packages)?;
+            }
+            bind_expression(table, &write.value, packages)
+        }
         ExpressionKind::Call(call) | ExpressionKind::DelegatingConstructorCall(call) => {
             if let Callee::External(callee) = &call.callee {
                 if table.symbol(callee).is_none() {

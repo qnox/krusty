@@ -223,6 +223,17 @@ fn initializer_blocks_path() -> &'static str {
     &PATH
 }
 
+fn field_writes_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/FieldWrites.kt"
+        )
+    });
+    &PATH
+}
+
 fn enum_entries_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -1455,6 +1466,22 @@ fn krusty_builds_the_ir_of_initializer_blocks_as_kotlinc_does() {
     let module = krusty_ir(&runtime, initializer_blocks_path());
     let expected = kotlinc_dump(&runtime, initializer_blocks_path());
     let out = temporary("krusty-initializer-blocks-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A `val` assigned in an `init` block or a constructor is a write to its backing field.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_backing_field_writes_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, field_writes_path());
+    let expected = kotlinc_dump(&runtime, field_writes_path());
+    let out = temporary("krusty-field-writes-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

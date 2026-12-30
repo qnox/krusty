@@ -372,7 +372,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             setter.annotations = pending.setterAnnotations.map { it() }
             property.setter = setter
         }
-        val initializer = pending.initializer ?: return property
+        // Every other property has a field, which without an initializer a constructor assigns.
+        if (pending.modality == Modality.ABSTRACT) return property
         val field = factory.buildField {
             startOffset = pending.start
             endOffset = pending.end
@@ -411,7 +412,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 )
             }
         }
-        initializers += PendingInitializer(field, getter, scope, initializer)
+        pending.initializer?.let { initializers += PendingInitializer(field, getter, scope, it) }
         return property
     }
 
@@ -877,6 +878,27 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 val entry = readString()
                 Node { _, _ -> enumValue(start, end, className, entry) }
             }
+            18 -> {
+                val file = readInt()
+                val classIdx = if (readBoolean()) readInt() else null
+                val index = readInt()
+                val receiver = if (readBoolean()) readExpression() else null
+                val value = readExpression()
+                val qualified = readBoolean()
+                Node { function, values ->
+                    val field = property(file, classIdx, index).backingField
+                        ?: throw Refused("the module's property $index in file $file has no backing field")
+                    IrSetFieldImpl(
+                        start,
+                        end,
+                        field.symbol,
+                        receiver?.expression(function, values),
+                        value.expression(function, values),
+                        builtIns.unitType,
+                        superQualifierSymbol = if (qualified) field.parentAsClass.symbol else null,
+                    )
+                }
+            }
             11 -> {
                 val className = readClassName()
                 Node { _, _ ->
@@ -1157,12 +1179,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 val setter = readBoolean()
                 val inheritedBy = if (readBoolean()) readInt() to readInt() else null
                 ({
-                    val declared = if (classIdx == null) {
-                        properties.getOrNull(file)
-                    } else {
-                        memberProperties.getOrNull(file)?.getOrNull(classIdx)
-                    }
-                    val property = declared?.getOrNull(index) ?: throw Refused("the module has no property $index in file $file")
+                    val property = property(file, classIdx, index)
                     val accessor = if (setter) property.setter else property.getter
                     if (accessor == null) throw Refused("the module's property ${property.name} has no setter")
                     if (inheritedBy == null) accessor.symbol else inherited(accessor, inheritedBy)
@@ -1302,6 +1319,16 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         17 -> IrStatementOrigin.RANGE
         18 -> IrStatementOrigin.RANGE_UNTIL
         else -> throw Refused("unknown call origin $tag")
+    }
+
+    /** The module's [index]th property of the [file]th file, or of its [classIdx]th class. */
+    private fun property(file: Int, classIdx: Int?, index: Int): IrProperty {
+        val declared = if (classIdx == null) {
+            properties.getOrNull(file)
+        } else {
+            memberProperties.getOrNull(file)?.getOrNull(classIdx)
+        }
+        return declared?.getOrNull(index) ?: throw Refused("the module has no property $index in file $file")
     }
 
     /** A type read before the function whose type parameters it may name is known. */

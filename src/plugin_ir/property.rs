@@ -11,7 +11,7 @@ use crate::ast::{File, PropDecl};
 use crate::diag::kotlinc_offsets::Utf16Offsets;
 use crate::diag::Span;
 use crate::fir::{DeclarationId, FirStatementKind, ResolvedModuleIndex};
-use krusty_plugin_api::ir::{ClassKind, ExpressionKind, PropertyIr, Visibility};
+use krusty_plugin_api::ir::{ExpressionKind, PropertyIr, Visibility};
 
 /// What a property's declaration says, without its initializer.
 pub(super) struct PropertyDeclaration<'a> {
@@ -98,17 +98,10 @@ pub(super) fn encode_declared_property(
         .unwrap_or("")
         .to_string();
     let refuse = |span: Span, what: String| Refusal { source, span, what };
+    // Only an interface's member has no body; a class's still has its field.
     let bodiless = syntax.init.is_none();
-    let may_be_bodiless =
-        syntax.is_abstract || owner_class.is_some_and(|owner| owner.kind == ClassKind::Interface);
     if let Some(what) = property_shape(syntax) {
         return Err(refuse(syntax.span, format!("{what} of `{name}`")));
-    }
-    if bodiless && !may_be_bodiless {
-        return Err(refuse(
-            syntax.span,
-            format!("the missing initializer of `{name}`"),
-        ));
     }
     if type_annotation(file, syntax.declaration_span).is_some() {
         return Err(refuse(
