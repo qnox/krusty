@@ -154,6 +154,23 @@ fn an_enclosing_type_parameter_input_is_not_a_variable_of_the_call() {
     assert_eq!(krusty, kotlinc, "krusty output:\n{krusty_output}");
 }
 
+/// A captured array input (`CapturedType(out Array<…>)`) is not unwrapped to an array for whole-
+/// array vararg adaptation: kotlinc rejects `holder.apply(::count)` with `INAPPLICABLE_CANDIDATE`,
+/// and krusty matches that diagnostic on every release.
+#[test]
+fn a_captured_array_input_does_not_supply_a_whole_vararg_array() {
+    const PROGRAM: &str = "\
+class Holder<T>(val value: T) {
+    fun apply(ifValue: (T) -> Int): Int = ifValue(value)
+}
+
+fun count(vararg names: String): Int = names.size
+
+fun check(holder: Holder<out Array<String>>): Int = holder.apply(::count)
+";
+    common::assert_error_blocks_match_kotlinc(&[("CapturedVararg.kt", PROGRAM)], &[]);
+}
+
 fn assert_reference_binding(program: &str, nullable: bool) {
     let element = krusty::kotlin_version::ReferenceProfile::of_release(
         krusty::kotlin_version::environment_release(),

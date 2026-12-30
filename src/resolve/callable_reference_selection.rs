@@ -318,13 +318,13 @@ fn receiver_validated_projected_formals(
 }
 
 /// The array classifier an input is, looking through the bound of a type parameter or variable:
-/// `None` for an input no array can stand in for, such as an unbounded `T`.
+/// `None` for an input no array can stand in for, such as an unbounded `T` or a captured type
+/// (`CapturedType(out Array<…>)`, which kotlinc does not map whole onto a vararg parameter).
 fn array_classifier(ty: Ty) -> Option<Ty> {
     match ty.non_null().kind() {
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) | TyKind::PlatformNullable(bound) => {
             array_classifier(bound)
         }
-        TyKind::Captured(_, bounds) => array_classifier(bounds.upper),
         TyKind::Obj(..) if ty.non_null().is_array() => Some(ty.non_null()),
         _ => None,
     }
@@ -1738,5 +1738,60 @@ mod tests {
             true,
             |actual, target| actual == target || (actual == animal && target == enum_animal),
         ));
+    }
+
+    #[test]
+    fn a_captured_array_input_does_not_supply_a_whole_vararg_array() {
+        let strings = Ty::array(Ty::String);
+        let captured = Ty::captured_argument(
+            crate::types::CaptureId(1),
+            Ty::out_projection(strings),
+            Ty::nullable(Ty::obj("kotlin/Any")),
+            crate::types::CaptureOrigin {
+                classifier: crate::types::TypeName::from("Holder"),
+                argument: 0,
+            },
+        );
+        assert_eq!(array_classifier(strings), Some(strings));
+        assert_eq!(array_classifier(formal("outer:T")), None);
+        assert_eq!(array_classifier(captured), None);
+
+        let string_vararg = CallSig {
+            vararg: true,
+            vararg_index: Some(0),
+            ..CallSig::default()
+        };
+        let same_type = |actual, target| actual == target;
+        assert_eq!(
+            plain_parameter_plan(&[strings], &string_vararg, &[strings], same_type),
+            Some(vec![AdaptedRefArgument::Vararg {
+                values: vec![0],
+                whole_array: true,
+                mapped_whole: false,
+                default_at_or_before: false,
+                array: strings,
+            }])
+        );
+        assert_eq!(
+            plain_parameter_plan(&[strings], &string_vararg, &[captured], same_type),
+            None
+        );
+
+        let any_vararg_array = Ty::array(Ty::obj("kotlin/Any"));
+        assert_eq!(
+            plain_parameter_plan(
+                &[any_vararg_array],
+                &string_vararg,
+                &[captured],
+                |_, target| { target == Ty::obj("kotlin/Any") }
+            ),
+            Some(vec![AdaptedRefArgument::Vararg {
+                values: vec![0],
+                whole_array: false,
+                mapped_whole: false,
+                default_at_or_before: false,
+                array: any_vararg_array,
+            }])
+        );
     }
 }
