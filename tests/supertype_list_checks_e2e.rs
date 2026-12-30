@@ -49,6 +49,26 @@ interface ExtendingInterface : A.(Int) -> Int
 abstract class Generic<T> : T.() -> T
 ";
 
+/// A function type called as a superclass through a typealias, and the result of an anonymous
+/// object whose only supertype is erroneous.
+const CALLED_AND_ERRONEOUS: &str = "\
+typealias Fn = () -> Unit
+typealias Later = suspend () -> Unit
+typealias Same<T> = (T) -> T
+
+class Called : Fn()
+class CalledSuspend : Later()
+class CalledGeneric : Same<Int>()
+interface CalledByInterface : Fn()
+
+fun <T> calledParameter() = object : T() {}
+fun <T> listedParameter() = object : T {}
+class Owner<T> {
+    fun f() = object : T() {}
+}
+fun unresolved() = object : Unres() {}
+";
+
 fn check_like_kotlinc(source: &str, release: KotlinVersion) {
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let text = |name: &str| work.join(name).to_string_lossy().into_owned();
@@ -86,4 +106,14 @@ fn a_2_4_extension_function_supertype_is_rejected_like_kotlinc() {
 #[test]
 fn a_2_5_extension_function_supertype_is_rejected_like_kotlinc() {
     check_like_kotlinc(EXTENSION_FUNCTIONS, KotlinVersion::V2_5_0);
+}
+
+#[test]
+fn a_2_4_called_function_alias_and_erroneous_supertype_are_checked_like_kotlinc() {
+    check_like_kotlinc(CALLED_AND_ERRONEOUS, KotlinVersion::V2_4_21);
+}
+
+#[test]
+fn a_2_5_called_function_alias_and_erroneous_supertype_are_checked_like_kotlinc() {
+    check_like_kotlinc(CALLED_AND_ERRONEOUS, KotlinVersion::V2_5_0);
 }

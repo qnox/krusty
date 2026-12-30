@@ -58,7 +58,9 @@ impl<'a> WrittenSupertypes<'a> {
             .filter(|function| !**function)
             .count();
         Self {
-            superclass: self.superclass,
+            // A function type called as a superclass names no class either; the checker reports
+            // the call.
+            superclass: self.superclass.filter(|written| !is_function(written)),
             interfaces: self
                 .interfaces
                 .into_iter()

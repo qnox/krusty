@@ -573,8 +573,10 @@ impl Checker<'_> {
                 );
             }
             let Some(parent) = superclass.or_else(|| {
-                ty.filter(|ty| !ty.mentions_error())
-                    .and_then(|ty| ty.non_null().kotlin_class_internal())
+                ty.filter(|ty| !ty.mentions_error()).and_then(|ty| {
+                    crate::libraries::function_classifiers::supertype_classifier(ty.non_null())
+                        .kotlin_class_internal()
+                })
             }) else {
                 continue;
             };
