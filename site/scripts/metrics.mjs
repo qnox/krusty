@@ -77,8 +77,11 @@ export const PLUGINS = [
   ["parcelize", "Parcelize"],
 ];
 
-/** What compiled a corpus's cases: krusty's own implementation of the plugin. */
-const PLUGIN_LANES = ["rewrite"];
+/**
+ * What compiled a corpus's cases: krusty's own implementation of the plugin, or the plugin's jar
+ * running in krusty's plugin host.
+ */
+const PLUGIN_LANES = ["rewrite", "host"];
 
 /** The plugin corpus report: per plugin and lane, its passing and byte-identical cases. */
 export function parsePluginReport(text, path) {
