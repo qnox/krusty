@@ -15,7 +15,14 @@ fn a_local_comparable_bounded_function_rejects_unrelated_arguments() {
     let observed = |output: &str| {
         errors(output)
             .iter()
-            .map(|error| (error.file.clone(), error.line, error.column, error.message.clone()))
+            .map(|error| {
+                (
+                    error.file.clone(),
+                    error.line,
+                    error.column,
+                    error.message.clone(),
+                )
+            })
             .collect::<Vec<_>>()
     };
     // kotlinc reports the mismatched argument; krusty's wording for a failed local call is the
