@@ -33,6 +33,44 @@ impl SuppressionAccessor {
     }
 }
 
+/// The private storage of the Kotlin/Native stdlib's `Throwable` that holds the stack captured when
+/// it was constructed: the native array of return addresses, and the frame descriptions the array
+/// decodes to on first use. A target that lays out `Throwable` itself realizes both getters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StackAccessor {
+    /// `private val stackTrace: NativePtrArray`.
+    Addresses,
+    /// `private val stackTraceStrings: Array<String> by lazy { … }`.
+    Frames,
+}
+
+impl StackAccessor {
+    /// The selected member must be the serialized getter of the exact property and have its
+    /// declared receiver, parameters and result. Dependency planning also authenticates its raw
+    /// KLIB header.
+    pub fn from_declaration(signature: DependencyCallableSignature<'_>) -> Option<Self> {
+        if !signature.parameters.is_empty() {
+            return None;
+        }
+        if throwable_accessor_name(signature, "stackTrace") == Some("<get-stackTrace>")
+            && signature.result == stack_addresses_type()
+        {
+            return Some(Self::Addresses);
+        }
+        (throwable_accessor_name(signature, "stackTraceStrings") == Some("<get-stackTraceStrings>")
+            && signature.result == stack_frames_type())
+        .then_some(Self::Frames)
+    }
+}
+
+pub fn stack_addresses_type() -> Ty {
+    Ty::obj("kotlin/native/internal/NativePtrArray")
+}
+
+pub fn stack_frames_type() -> Ty {
+    Ty::array(Ty::String)
+}
+
 /// The Wasm stdlib's internal getter of the host stack captured with a Throwable.
 pub fn is_stack_getter(signature: DependencyCallableSignature<'_>) -> bool {
     throwable_accessor_name(signature, "stack") == Some("<get-stack>")

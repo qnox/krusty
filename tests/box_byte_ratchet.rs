@@ -97,8 +97,7 @@ impl Drift {
     /// the release's own list: an inherited list is read by every later release without a file of
     /// its own, so one release's result cannot say the row is stale for all of them.
     fn report_for(&self, list: &std::path::Path, lane: &str, version: KotlinVersion) -> String {
-        let own =
-            list.file_name().and_then(|name| name.to_str()) == Some(&format!("{version}.txt"));
+        let own = owns(list, version);
         let mut text = format!(
             "{lane} byte identity disagrees with {} (Kotlin {version}):\n",
             list.display()
@@ -121,6 +120,11 @@ impl Drift {
         }
         text
     }
+}
+
+/// Whether `list` is the file `version` keeps of its own, not one it inherits.
+fn owns(list: &std::path::Path, version: KotlinVersion) -> bool {
+    list.file_name().and_then(|name| name.to_str()) == Some(&format!("{version}.txt"))
 }
 
 /// Enforce the committed inventory against a full run's non-identical cases, or rewrite it when
@@ -153,6 +157,8 @@ pub fn enforce(
         // A narrowed run saw only part of the corpus: an unseen listed case is not stale.
         drift.now_identical.clear();
     }
+    let list = path(lane, version);
+    super::box_junit::report_bytes(lane, &drift, &list, owns(&list, version));
     assert!(drift.is_empty(), "{}", drift.report(lane, version));
     eprintln!(
         "{lane} byte identity matches {} ({} non-identical cases)",
