@@ -11,15 +11,14 @@ use krusty::ir::{
 fn inline_target(ir: &IrFile, body: ExprId) -> Option<(Option<FunId>, String)> {
     let mut pending = vec![body];
     while let Some(id) = pending.pop() {
+        if let Some(function) = ir.compiled_inline_call(id) {
+            return Some((Some(function), String::new()));
+        }
         if let IrExpr::Call { callee, .. } = ir.expr(id) {
-            match &**callee {
-                Callee::Local { function, .. } if ir.inline_fns.contains(function) => {
-                    return Some((Some(*function), String::new()));
-                }
-                Callee::Static { name, inline, .. } if inline.can_inline() => {
+            if let Callee::Static { name, inline, .. } = &**callee {
+                if inline.can_inline() {
                     return Some((None, name.to_string()));
                 }
-                _ => {}
             }
         }
         krusty::ir::for_each_child(&ir.exprs, id, &mut |child| pending.push(child));
