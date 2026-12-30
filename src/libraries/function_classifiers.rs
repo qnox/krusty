@@ -146,6 +146,17 @@ pub fn supertype_classifier(supertype: Ty) -> Ty {
     Ty::obj_args_name(classifier, &arguments)
 }
 
+/// The classifier a class literal (`T::class`) names for `ty`: a function type stands for the
+/// function classifier of its arity (`(A) -> R` → `kotlin/Function1<A, R>`), while every other
+/// type keeps its own identity.
+pub fn class_literal_classifier(ty: Ty) -> Ty {
+    if ty.non_null().is_fun() {
+        supertype_classifier(ty.non_null())
+    } else {
+        ty
+    }
+}
+
 /// The function classifier a function type of `arity` parameters (an extension receiver and context
 /// parameters included) is an instance of: `kotlin/FunctionN` or `kotlin/coroutines/SuspendFunctionN`.
 pub fn function_classifier_identity(arity: usize, suspend: bool) -> TypeName {

@@ -500,6 +500,12 @@ impl<'t> Parser<'t> {
                 existing.has_body |= has_body;
                 existing.inline |= specifiers.inline;
                 existing.noreturn |= noreturn;
+                // `int f(int); extern inline int f(int x) { … }` is one externally linked function:
+                // a later `extern` states what an earlier declaration without a storage class left
+                // implicit, while `static` keeps its internal linkage over any later `extern`.
+                if existing.storage == Storage::None {
+                    existing.storage = storage;
+                }
                 if existing.asm_name.is_none() {
                     existing.asm_name = asm_name;
                 }

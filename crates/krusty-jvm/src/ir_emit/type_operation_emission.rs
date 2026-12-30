@@ -13,6 +13,7 @@ use krusty::jvm::type_intrinsics::{
 use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
+use super::method_defaults::is_value_class_box_result;
 use super::scalar_coercion::{numeric_unbox_source, unbox_number_then_convert};
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
@@ -545,16 +546,49 @@ impl Emitter<'_> {
         arg: ExprId,
         physical_arg: Ty,
     ) -> NonNullCastCheck {
-        if physical_arg.is_jvm_scalar() || self.semantic_non_null(arg) {
+        // kotlinc's `TypeOperatorLowering` checks a written cast of a primitive operand as well:
+        // it boxes the value it tests. A compiler-inserted conversion of a primitive has no null
+        // to find.
+        let cannot_be_null = if physical_arg.is_jvm_scalar() {
+            !self.ir.written_casts.contains(&cast)
+                || self.definitely_non_null(arg)
+                || self.value_class_upcast(cast, arg)
+        } else {
+            self.semantic_non_null(arg)
+        };
+        if cannot_be_null {
             NonNullCastCheck::Unchecked
-        } else if self.ir.binding_read_stability.get(&arg) == Some(&IrBindingStability::Stable)
-            && matches!(self.ir.expr(arg), IrExpr::GetValue(_))
+        } else if self.rereadable_operand(arg)
             && !self.operand_narrowing_changes_class(cast, physical_arg)
         {
             NonNullCastCheck::Reread
         } else {
             NonNullCastCheck::Temporary
         }
+    }
+
+    /// Whether `arg` reads a stable binding, so that the cast can read it again after the check.
+    /// Boxing that read for the cast is repeated with it.
+    fn rereadable_operand(&self, arg: ExprId) -> bool {
+        let read = match self.ir.expr(arg) {
+            IrExpr::Call { args, .. } if is_value_class_box_result(self.ir, arg) => args[0],
+            _ => arg,
+        };
+        // Value-class lowering rewrites the read into its box in place, so the stability of the
+        // read may be recorded on either node.
+        [arg, read].iter().any(|node| {
+            self.ir.binding_read_stability.get(node) == Some(&IrBindingStability::Stable)
+        }) && matches!(self.ir.expr(read), IrExpr::GetValue(_))
+    }
+
+    /// Whether `cast` widens a value class to a type it already has, which kotlinc answers with
+    /// the operand itself.
+    fn value_class_upcast(&self, cast: ExprId, arg: ExprId) -> bool {
+        matches!(self.ir.expr(cast), IrExpr::TypeOp { upcast: true, .. })
+            && self
+                .ir
+                .logical_type(arg)
+                .is_some_and(|ty| ty.is_unsigned() || self.is_value_class_ty(&ty))
     }
 
     /// Whether flow narrowed the operand of the written cast `cast` to a type of another run-time
@@ -628,7 +662,10 @@ impl Emitter<'_> {
         let identical_scalar = physical_arg.is_jvm_scalar()
             && jvm_ty.is_jvm_scalar()
             && semantic_arg.non_null() == target_semantic;
-        if identical_scalar {
+        if identical_scalar
+            && (!self.ir.written_casts.contains(&expression)
+                || self.value_class_upcast(expression, arg))
+        {
             return;
         }
 
@@ -661,14 +698,29 @@ impl Emitter<'_> {
             // operand's, it sits between the temporary's store and its first load, which keeps
             // the pair from folding.
             let cast_line = self.ir.source_line(expression).filter(|&line| {
-                line != 0
+                check == NonNullCastCheck::Temporary
+                    && line != 0
                     && code
                         .current_line()
                         .is_some_and(|current| current != line as u16)
             });
+            // Otherwise the check is kotlinc's `checkNotNull` call over the operand: it marks the
+            // cast's line where it starts, which an inlined operand's body ahead of it has left
+            // behind.
+            if cast_line.is_none() {
+                self.mark_line_before_operands(expression, code);
+            }
             let kept_temporary = (check == NonNullCastCheck::Temporary
                 && (self.keeps_marked_body || cast_line.is_some()))
-            .then(|| self.spill_operand(arg, physical_arg, code));
+            .then(|| {
+                // A primitive operand has been boxed by now, so the temporary holds the box.
+                let stacked = physical_arg
+                    .is_jvm_scalar()
+                    .then(|| semantic_scalar_adapter(semantic_arg, physical_arg).boxed_ref())
+                    .flatten()
+                    .unwrap_or(physical_arg);
+                self.spill_operand(arg, stacked, code)
+            });
             if let Some((slot, ty, _)) = kept_temporary {
                 if let Some(line) = cast_line {
                     self.mark_expression_line(expression, line, code);
@@ -695,6 +747,13 @@ impl Emitter<'_> {
             code.invokestatic(check, 2, 0);
             if reread {
                 self.emit_type_op_operand(arg, code);
+                if physical_arg.is_jvm_scalar() {
+                    box_prim_free(
+                        self.cw,
+                        code,
+                        semantic_scalar_adapter(semantic_arg, physical_arg),
+                    );
+                }
             }
             if let Some((slot, ty, lease)) = kept_temporary {
                 load(ty, slot, code);
@@ -1305,6 +1364,19 @@ impl Emitter<'_> {
             current = operand;
         }
         uncast
+    }
+
+    /// The operand a store into a slot of type `target` evaluates for `value`. A smart cast is
+    /// kotlinc's implicit cast, which the stored slot materializes at its own declared type, so a
+    /// reference slot of another type takes the operand beneath it.
+    pub(super) fn stored_operand(&self, value: ExprId, target: Ty) -> ExprId {
+        let source = self.value_ty(value);
+        (target.is_reference()
+            && source.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(source, target))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        .unwrap_or(value)
     }
 
     /// The value a consumer that casts at its own declared type reads in place of a smart cast of
