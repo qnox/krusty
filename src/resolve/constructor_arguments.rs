@@ -575,6 +575,26 @@ impl Checker<'_> {
         );
     }
 
+    /// A selected delegation that cannot stand: a `this(...)` that selects its own constructor
+    /// is a cycle, and a `super(...)` that selects a constructor the site cannot see is an access
+    /// error. Returns whether one was reported.
+    pub(super) fn report_rejected_selected_delegation(
+        &mut self,
+        (class, secondary, span): (DeclId, usize, Span),
+        selected: &CtorDelegationCandidate,
+        delegating: Option<usize>,
+    ) -> bool {
+        let keyword = self
+            .delegation_keyword_span(class, secondary)
+            .unwrap_or(span);
+        if Self::selected_constructor_is_delegating(std::slice::from_ref(selected), 0, delegating) {
+            self.diags
+                .error(keyword, "there's a cycle in the delegation calls chain.");
+            return true;
+        }
+        delegating.is_none() && self.report_invisible_super_constructor(keyword, selected)
+    }
+
     /// The delegating constructor, when `delegating` is that secondary's index.
     pub(super) fn selected_constructor_is_delegating(
         candidates: &[CtorDelegationCandidate],
