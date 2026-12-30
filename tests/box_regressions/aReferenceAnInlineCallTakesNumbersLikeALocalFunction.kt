@@ -38,10 +38,12 @@ fun nested(): Int {
 
 fun scoped(): Int {
     val word = "ab"
-    val values = word.let(::length) + word.run(::length) + with(word, ::length)
+    val first = word.let(::length)
+    val second = word.run(::length)
+    val third = with(word, ::length)
     word.also(::length)
     word.apply(::length)
-    return values + (::length)("abc") + keep { it.length }
+    return first + second + third + (::length)("abc") + keep { it.length }
 }
 
 fun box(): String {
