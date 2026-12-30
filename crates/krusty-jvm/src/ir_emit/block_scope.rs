@@ -25,6 +25,8 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        // A folded chain of safe calls writes its innermost selector's line first.
+        self.mark_safe_call_chain_start(block, code);
         if crate::line_numbers::marks_line_at_start(self.ir, block) {
             self.mark_expression_start(block, code);
         }
@@ -2032,6 +2034,8 @@ impl Emitter<'_> {
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
             self.mark_statement_line(statement, code);
+            // A folded chain of safe calls writes its innermost selector's line first.
+            self.mark_safe_call_chain_start(statement, code);
             // A statement that states its own line before its operands (a safe call, an
             // intrinsic call) keeps that entry where an operand marks another line.
             if crate::line_numbers::marks_line_before_operands(
