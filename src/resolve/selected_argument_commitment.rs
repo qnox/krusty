@@ -14,7 +14,7 @@ const SELECTED_INDEXED_ARGUMENT_MISMATCH: &str =
 ///
 /// The two travel together: a slot vector without its flags, or flags of a different length, is
 /// not a commitment checked FIR can read.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SelectedArgumentCommitment {
     pub slots: Vec<Option<ExprId>>,
     pub declares_default: Vec<bool>,

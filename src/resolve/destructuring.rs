@@ -121,7 +121,10 @@ impl Checker<'_> {
                         self.resolved_destructure_components
                             .insert((s, idx), target);
                         if !entry.ignored {
-                            self.declare_local_property(scope, entry, t);
+                            let local = self.declare_local_property(scope, entry, t);
+                            if t == component {
+                                self.record_enhanced_component(local, init, s, idx, t);
+                            }
                             self.record_lexical_declaration(
                                 scope,
                                 name,
@@ -201,7 +204,10 @@ impl Checker<'_> {
                         .unwrap_or(component);
                     self.resolved_destructure_components
                         .insert((s, idx), target);
-                    self.declare_local_property(scope, entry, t);
+                    let local = self.declare_local_property(scope, entry, t);
+                    if t == component {
+                        self.record_enhanced_component(local, init, s, idx, t);
+                    }
                     self.record_lexical_declaration(
                         scope,
                         name,
@@ -244,7 +250,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         entry: &crate::ast::DestructureEntry,
         ty: Ty,
-    ) {
+    ) -> u32 {
         let flow_identity = self.declare(scope, &entry.name, ty, entry.mutable);
         self.local_properties.record(flow_identity, entry.mutable);
         self.record_local_variable_declaration(
@@ -254,6 +260,7 @@ impl Checker<'_> {
             ty,
             entry.mutable,
         );
+        flow_identity
     }
 
     fn destructure_component_target(

@@ -622,15 +622,18 @@ impl Checker<'_> {
             return Ok(None);
         };
         let iterable_marks = self.value_enhancement(iterable);
+        // Neither convention takes arguments: an extension's type parameters, as of
+        // `Map<K, V>.iterator()`, are inferred from the receiver alone.
+        let none = super::SelectedArgumentCommitment::default();
         let iterator = self.call_result_enhancement(
             &target.iterator,
             Some((iterable_ty, iterable_marks)),
-            None,
+            Some(&none),
         );
         let element = self.call_result_enhancement(
             &target.next,
             Some((target.iter_ty, iterator.clone())),
-            None,
+            Some(&none),
         );
         if iterator_protocol_indexes_char_sequence(&target) {
             self.record_char_sequence_indexing(Ty::obj_name(wk::char_sequence()));
