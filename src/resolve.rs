@@ -40038,7 +40038,8 @@ impl<'a> Checker<'a> {
                 // and must not be reconstructed as `FunctionN`; select that one semantic operation
                 // directly and retain both the target and exposed reference shapes.
                 if name == "invoke" {
-                    if let Some(selected) = self.function_invoke_reference(e, rty, expected) {
+                    if let Some(selected) = self.function_invoke_reference(scope, e, rty, expected)
+                    {
                         return self.set(e, selected);
                     }
                 }

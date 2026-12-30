@@ -14,9 +14,19 @@ fun length(q: (Int) -> String): Int = ap(2, q::invoke).length
 
 fun chained(q: (Int) -> Int): Int = twice(3, q::invoke, q::invoke)
 
+// An expectation fixed by the enclosing declaration still decides the reference's Unit coercion.
+fun <T> discards(q: (T) -> Int): (T) -> Unit {
+    val r: (T) -> Unit = q::invoke
+    return r
+}
+
+fun discardsResult(q: () -> Int): () -> Unit = q::invoke
+
 fun box(): String {
     if (plusOne { it * 10 } != 11) return "plusOne"
     if (length { "x".repeat(it) } != 2) return "length"
     if (chained { it + 1 } != 5) return "chained"
+    if (discards<Int> { it + 1 }(1) != Unit) return "discards"
+    if (discardsResult { 1 }() != Unit) return "adapted"
     return "OK"
 }

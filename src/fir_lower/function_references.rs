@@ -221,7 +221,18 @@ impl BodyLowering<'_> {
                     .collect(),
                 declaration_result: target_result.get(),
                 declaration_suspend: target_suspend,
-                adaptation: None,
+                adaptation: (suspend && !target_suspend
+                    || reference_result.get() == Ty::Unit && target_result.get() != Ty::Unit)
+                    .then(|| {
+                        Box::new(crate::fir::FirReferenceAdaptation {
+                            arguments: (0..reference_parameters.len() as u32)
+                                .map(crate::fir::FirAdaptedReferenceArgument::Value)
+                                .collect(),
+                            parameter_types: reference_parameters.into(),
+                            result_type: reference_result,
+                            suspend_conversion: suspend && !target_suspend,
+                        })
+                    }),
                 adapter_input_types,
                 reflection_owner: None,
                 reflective_classifiers: None,

@@ -7,6 +7,7 @@ impl Checker<'_> {
     /// `None` when `receiver` is no function type or `expected` does not admit it.
     pub(super) fn function_invoke_reference(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         receiver: Ty,
         expected: Option<Ty>,
@@ -26,8 +27,9 @@ impl Checker<'_> {
             {
                 // An expectation that still names the enclosing call's open type variables fixes
                 // nothing: the reference keeps its own shape and the call solves its variables
-                // from it.
-                if Ty::from(TyKind::Fun(expected)).mentions_ty_param() {
+                // from it. A type parameter of the enclosing declaration is a fixed type, and the
+                // expectation then also decides the reference's Unit coercion and suspension.
+                if !Self::type_is_lexically_fixed(scope, Ty::from(TyKind::Fun(expected))) {
                     Ty::from(TyKind::Fun(function))
                 } else {
                     Ty::from(TyKind::Fun(expected))
