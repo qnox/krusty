@@ -33273,98 +33273,14 @@ impl<'a> Checker<'a> {
             ))
         );
         if let Some(sam) = sam {
-            // An anonymous function's declared result is its own Kotlin type: the check against it
-            // is not the interface's.
-            if sam.java_result_variable_enhanced
-                && matches!(self.file.expr(argument), Expr::Lambda { .. })
-                && !self.file.anon_fun_ret.contains_key(&argument.0)
-            {
-                self.record_java_variable_result_lambda(argument);
-            }
-            let sam_function = Ty::fun_with_shape(
-                sam.params.clone(),
-                sam.ret,
-                sam.context_count,
-                sam.has_receiver,
-                sam.suspend,
-            );
-            if self.callable_reference_types.get(&argument).copied() == Some(sam_function) {
-                if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
-                    self.resolved_sam_conversions.insert(argument, conversion);
-                }
-                return;
-            }
-            if self.callable_reference_adapts_to(scope, argument, sam_function) {
-                let recorded = self.sam_conversion_record(scope, argument, actual, sam);
-                self.expr_expected(scope, argument, sam_function);
-                if let Some(recorded) = recorded {
-                    self.resolved_sam_conversions.insert(argument, recorded);
-                }
-                return;
-            }
-            let function = self
-                .expression_function_type_for_sam(
-                    scope,
-                    argument,
-                    actual.non_null(),
-                    sam.params.len(),
-                    sam.suspend,
-                )
-                .unwrap_or(actual.non_null());
-            if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
-                if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
-                    return;
-                }
-                // Recheck the body if it has not been bound to the selected SAM inputs.
-                let parameters = sam.argument_parameters();
-                let checked = self.expr_types[argument.0 as usize].non_null();
-                let has_selected_inputs = matches!(checked.kind(), TyKind::Fun(signature)
-                    if signature.params == parameters
-                        && signature.context_count == sam.context_count
-                        && signature.has_receiver == sam.has_receiver
-                        && signature.suspend == sam.suspend);
-                let accepts_shape = matches!(sam_function.kind(), TyKind::Fun(signature)
-                    if self.contextual_lambda_accepts_function_shape(argument, signature));
-                if !has_selected_inputs && accepts_shape {
-                    self.check_lambda_with_sam_signature_labeled(
-                        scope,
-                        argument,
-                        &sam,
-                        implicit_lambda_label,
-                    );
-                    if let Some(conversion) =
-                        self.sam_conversion_record(scope, argument, actual, sam)
-                    {
-                        self.resolved_sam_conversions.insert(argument, conversion);
-                    }
-                    return;
-                }
-                let return_matches = function.fun_ret().is_some_and(|actual_return| {
-                    crate::symbol_resolver::sam_return_matches(
-                        &self.fed_source(),
-                        sam.ret,
-                        actual_return,
-                        true,
-                    )
-                });
-                if return_matches {
-                    if let Some(conversion) =
-                        self.sam_conversion_record(scope, argument, actual, sam)
-                    {
-                        self.resolved_sam_conversions.insert(argument, conversion);
-                    }
-                    return;
-                }
-                if self.report_open_sam_lambda_result_mismatch(scope, argument, function, &sam) {
-                    return;
-                }
-            } else if (!actual.is_nullable() || expected.admits_null())
-                && self.function_value_fits_selected_sam(argument, function, sam_function)
-                && !self.sam_argument_already_implements(argument, actual, expected)
-            {
-                if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
-                    self.resolved_sam_conversions.insert(argument, conversion);
-                }
+            if self.commit_selected_sam_argument(
+                scope,
+                argument,
+                expected,
+                actual,
+                sam,
+                implicit_lambda_label,
+            ) {
                 return;
             }
         }

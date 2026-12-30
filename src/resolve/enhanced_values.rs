@@ -181,7 +181,19 @@ impl Checker<'_> {
 
     /// Note that `lambda` is converted to a Java functional interface whose result is a type
     /// variable bound to a non-null type.
-    pub(super) fn record_java_variable_result_lambda(&mut self, lambda: ExprId) {
+    pub(super) fn record_java_variable_result_lambda(
+        &mut self,
+        lambda: ExprId,
+        java_result_variable_enhanced: bool,
+    ) {
+        // An anonymous function's declared result is its own Kotlin type: the check against it
+        // is not the interface's.
+        if !java_result_variable_enhanced
+            || !matches!(self.file.expr(lambda), Expr::Lambda { .. })
+            || self.file.anon_fun_ret.contains_key(&lambda.0)
+        {
+            return;
+        }
         self.enhanced_locals
             .java_variable_result_lambdas
             .insert(lambda);
