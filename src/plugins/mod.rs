@@ -645,8 +645,7 @@ impl PluginContext {
         annotation: TypeName,
     ) -> Option<TypeName> {
         let value = self
-            .ir_property_annotations(ir, class, property)
-            .and_then(|annotations| Self::annotation_named(annotations, annotation))
+            .property_annotation(ir, class, property, annotation)
             .and_then(|annotation| annotation.values.first())
             .map(|(_, value)| value)?;
         match value {
@@ -663,8 +662,7 @@ impl PluginContext {
         annotation: TypeName,
     ) -> Option<crate::kt_string::KtString> {
         let value = self
-            .ir_property_annotations(ir, class, property)
-            .and_then(|annotations| Self::annotation_named(annotations, annotation))
+            .property_annotation(ir, class, property, annotation)
             .and_then(|annotation| annotation.values.first())
             .map(|(_, value)| value)?;
         match value {
@@ -680,8 +678,20 @@ impl PluginContext {
         property: &str,
         annotation: TypeName,
     ) -> bool {
+        self.property_annotation(ir, class, property, annotation)
+            .is_some()
+    }
+
+    /// The checked application of `annotation` on `class`'s property `property`.
+    pub fn property_annotation<'ir>(
+        &self,
+        ir: &'ir IrFile,
+        class: ClassId,
+        property: &str,
+        annotation: TypeName,
+    ) -> Option<&'ir crate::ir::AppliedAnnotation> {
         self.ir_property_annotations(ir, class, property)
-            .is_some_and(|annotations| Self::annotation_named(annotations, annotation).is_some())
+            .and_then(|annotations| Self::annotation_named(annotations, annotation))
     }
 
     /// The checked declared spelling of `class`'s ordinary property `property`: the same tree, with

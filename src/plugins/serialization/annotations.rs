@@ -13,6 +13,7 @@ use super::SERIALIZABLE_FQ;
 
 pub(super) const SERIAL_NAME_FQ: &str = "kotlinx/serialization/SerialName";
 pub(super) const CONTEXTUAL_FQ: &str = "kotlinx/serialization/Contextual";
+const ENCODE_DEFAULT_FQ: &str = "kotlinx/serialization/EncodeDefault";
 const USE_CONTEXTUAL_SERIALIZATION_FQ: &str = "kotlinx/serialization/UseContextualSerialization";
 
 /// `write$Self` is a Kotlin static helper, not merely a static JVM realization.
@@ -86,6 +87,38 @@ pub(super) fn serial_name_of(
     property: &str,
 ) -> Option<KtString> {
     ctx.property_annotation_const_string(ir, class_id, property, type_name(SERIAL_NAME_FQ))
+}
+
+/// When `write$Self` writes an element whose value equals its default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DefaultEncoding {
+    /// The encoder is asked (`shouldEncodeElementDefault`).
+    EncoderDecides,
+    /// `@EncodeDefault(ALWAYS)`, the annotation's own default.
+    Always,
+    /// `@EncodeDefault(NEVER)`.
+    Never,
+}
+
+/// The mode a property's `@EncodeDefault` states. An argument that is not one of the two entries is
+/// a frontend defect.
+pub(super) fn default_encoding_of(
+    ctx: &PluginContext,
+    ir: &IrFile,
+    class_id: ClassId,
+    property: &str,
+) -> DefaultEncoding {
+    let Some(application) =
+        ctx.property_annotation(ir, class_id, property, type_name(ENCODE_DEFAULT_FQ))
+    else {
+        return DefaultEncoding::EncoderDecides;
+    };
+    match application.values.first() {
+        None => DefaultEncoding::Always,
+        Some((_, AnnoValue::Enum { name, .. })) if name == "ALWAYS" => DefaultEncoding::Always,
+        Some((_, AnnoValue::Enum { name, .. })) if name == "NEVER" => DefaultEncoding::Never,
+        other => panic!("`@EncodeDefault` carries a `Mode` entry, not {other:?}"),
+    }
 }
 
 /// The class name used in the serial form: a declared `@SerialName("…")`, or the stable qualified

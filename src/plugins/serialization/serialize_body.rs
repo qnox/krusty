@@ -1,5 +1,6 @@
 //! Generation of a serializer method and its serialized-class write helper.
 
+use super::annotations::{default_encoding_of, DefaultEncoding};
 use super::constructed_standard_serializers::constructed_standard_serializer;
 use super::synthesized_accessor::GetterReference;
 use super::{
@@ -466,21 +467,17 @@ impl SerializeBody<'_> {
             // A constant default is compared as that constant. Any other default is the property's
             // checked initializer, evaluated again here with an earlier property read off the
             // object being written, which is what kotlinc's `write$Self` does.
+            // `@EncodeDefault` takes the encoder out of the decision: ALWAYS keeps the call
+            // unguarded, NEVER guards it with the comparison alone.
+            let encoding = default_encoding_of(ctx, ir, class_id, pname);
             let constant_default = field_defaults.get(field).cloned().flatten();
             let computed_default = constant_default.is_none()
                 && super::property_default::checked_default(ir, foo_id, field).is_some();
-            if (constant_default.is_some() || computed_default) && stmts.len() == n_before + 1 {
+            if encoding != DefaultEncoding::Always
+                && (constant_default.is_some() || computed_default)
+                && stmts.len() == n_before + 1
+            {
                 let enc_stmt = stmts.pop().unwrap();
-                let cd = ir.add_expr(IrExpr::GetValue(2));
-                let ci = ir.add_expr(IrExpr::Const(IrConst::Int(i as i32)));
-                let cc = ir.add_expr(IrExpr::GetValue(encoder_slot));
-                let should = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
-                    ir,
-                    "kotlinx/serialization/encoding/CompositeEncoder",
-                    "shouldEncodeElementDefault",
-                    cc,
-                    vec![cd, ci],
-                );
                 // Re-read the property because one IR expression cannot occupy two tree nodes.
                 let cur = read_property(ir, field, ty);
                 let def = match &constant_default {
@@ -574,16 +571,30 @@ impl SerializeBody<'_> {
                         rhs: def,
                     })
                 };
-                // SHORT-CIRCUIT, as kotlinc shapes it: ask the encoder first and answer
-                // `true` without reading the property at all, otherwise fall through to the
-                // comparison. `IrBinOp::Or` here is the EAGER form — it holds the left operand
-                // in a temp and combines with `ior`, which is a different method body from
-                // kotlinc's for every defaulted property in the class.
-                let encode_anyway = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
-                let cond = ir.add_when(
-                    vec![(Some(should), encode_anyway), (None, neq)],
-                    Ty::Boolean,
-                );
+                let cond = if encoding == DefaultEncoding::Never {
+                    neq
+                } else {
+                    let cd = ir.add_expr(IrExpr::GetValue(2));
+                    let ci = ir.add_expr(IrExpr::Const(IrConst::Int(i as i32)));
+                    let cc = ir.add_expr(IrExpr::GetValue(encoder_slot));
+                    let should = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
+                        ir,
+                        "kotlinx/serialization/encoding/CompositeEncoder",
+                        "shouldEncodeElementDefault",
+                        cc,
+                        vec![cd, ci],
+                    );
+                    // SHORT-CIRCUIT, as kotlinc shapes it: ask the encoder first and answer
+                    // `true` without reading the property at all, otherwise fall through to the
+                    // comparison. `IrBinOp::Or` here is the EAGER form — it holds the left operand
+                    // in a temp and combines with `ior`, which is a different method body from
+                    // kotlinc's for every defaulted property in the class.
+                    let encode_anyway = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+                    ir.add_when(
+                        vec![(Some(should), encode_anyway), (None, neq)],
+                        Ty::Boolean,
+                    )
+                };
                 let guard = ir.add_expr(IrExpr::When {
                     branches: vec![(Some(cond), enc_stmt)],
                     origin: crate::ir::IrWhenOrigin::Synthesized,
