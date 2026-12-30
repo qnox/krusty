@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use super::{CallSig, GenericSig, LibraryMember, PropKind, PropertyInfo, TypeKind};
 use crate::types::{
-    DeprecatedDeclaration, Deprecation, InlineParameterModifier, Ty, TypeName, TypeVariance,
+    type_parameter_source_name, DeprecatedDeclaration, Deprecation, InlineParameterModifier, Ty,
+    TypeName, TypeVariance,
 };
 
 /// The classifier facts a dependency classifier's rendering names.
@@ -207,7 +208,10 @@ fn type_parameters_display<F: std::ops::Deref<Target = str>>(
                 .filter(|bound| **bound != Ty::nullable(Ty::obj("kotlin/Any")))
                 .map(|bound| format!(" : {}", bound.source_name()))
                 .unwrap_or_default();
-            format!("{variance}{reified}{}{bound}", &**name)
+            format!(
+                "{variance}{reified}{}{bound}",
+                type_parameter_source_name(name)
+            )
         })
         .collect::<Vec<_>>();
     format!("<{}>", parameters.join(", "))
@@ -253,7 +257,12 @@ fn property_symbol(property: &PropertyInfo, declaration: PropertyDeclaration) ->
     let type_parameters = if property.formals.is_empty() {
         String::new()
     } else {
-        format!("<{}> ", property.formals.join(", "))
+        let names = property
+            .formals
+            .iter()
+            .map(|formal| type_parameter_source_name(formal))
+            .collect::<Vec<_>>();
+        format!("<{}> ", names.join(", "))
     };
     format!(
         "{keyword} {type_parameters}{}{}: {}",
