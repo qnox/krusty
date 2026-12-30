@@ -518,11 +518,21 @@ impl Emitter<'_> {
         if let Some(erased) = self.erased_dispatch_receiver(receiver) {
             ops[0] = erased;
         }
+        // A member the JVM names on `java/lang/Object` takes its receiver in an `Object` slot,
+        // which a smart cast is never materialized for.
+        let smart_cast = matches!(
+            self.ir.expr(ops[0]),
+            krusty::ir::IrExpr::TypeOp {
+                flow_proven: true,
+                ..
+            }
+        );
+        let leading = usize::from(!(smart_cast && owner == "java/lang/Object"));
         let ops = self.slot_operands(
             &ops,
             KeptSmartCasts::CallReceivers {
                 call: call_expression,
-                leading: 1,
+                leading,
             },
         );
         let ops = self.boxed_scalar_arguments(&ops, 1);
