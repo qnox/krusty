@@ -153,7 +153,6 @@ coroutines/controlFlow_finally1.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
-coroutines/delegatedSuspendMember.kt
 coroutines/dispatchResume.kt
 coroutines/emptyCommonConstraintSystemForCoroutineInferenceCall.kt
 coroutines/featureIntersection/callableReference/bigArity.kt
@@ -237,7 +236,6 @@ coroutines/tryCatchWithHandleResult.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/unitTypeReturn/coroutineNonLocalReturn.kt
 coroutines/unitTypeReturn/inlineUnitFunction.kt
-coroutines/unitTypeReturn/interfaceDelegation.kt
 coroutines/unitTypeReturn/unitSafeCall.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
