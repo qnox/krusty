@@ -135,6 +135,7 @@ pub(super) fn declared_symbols(
                         &Default::default(),
                     )
                 })
+                .filter(is_source_candidate)
                 .collect(),
             inventory
                 .properties(package, name)
@@ -174,6 +175,13 @@ pub(super) fn declared_symbols(
     }
 }
 
+/// Whether a package's function is a candidate for a source reference. A HIDDEN one is none, as
+/// kotlinc drops it: a library's own bodies reach it by its identity, not by name. A HIDDEN member
+/// stays in its class's record, whose override edges need it, and selection skips it there.
+fn is_source_candidate(function: &FunctionInfo) -> bool {
+    !function.flags.deprecated_hidden
+}
+
 /// The written `companion fun/val C.name` declarations `package` declares under `name`, each a
 /// receiver-less candidate named through its classifier.
 fn package_companion_extensions(
@@ -193,6 +201,7 @@ fn package_companion_extensions(
                 &Default::default(),
             )
         })
+        .filter(is_source_candidate)
         .collect();
     let properties = inventory
         .companion_properties(package, name)
@@ -274,6 +283,7 @@ pub(super) fn published_function(
     function.flags.deprecated_hidden = crate::metadata::semantic::declares_hidden_deprecation(
         &loaded.declaration.annotation_applications,
     );
+    super::deprecation::publish_function(identities, &loaded.declaration, &mut function);
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
     let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);
@@ -383,6 +393,7 @@ pub(super) fn published_property(
         loaded.declaration.hidden_since,
         loaded.declaration.since_kotlin,
     );
+    super::deprecation::publish_property_accessors(identities, &loaded.declaration, &mut property);
     let kind = realization_kind(placement, property.receiver.is_some());
     identities.assign_property(loaded, kind, enclosing, &mut property);
     property

@@ -631,6 +631,7 @@ pub(super) fn fixture_property(name: &str, mutable: bool) -> KotlinProperty {
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        annotation_applications: Vec::new(),
         since_kotlin: None,
         hidden_since: None,
         return_value_status: Default::default(),
@@ -784,6 +785,7 @@ fn loaded_constructors_and_implicit_enum_callables_are_inventory_entries() {
     let package = ["fixture"];
     let constructor = KotlinConstructor {
         deprecated_hidden: false,
+        annotation_applications: Vec::new(),
         is_primary: true,
         params: vec![class("kotlin/Int", false)],
         param_names: vec!["value".to_owned()],

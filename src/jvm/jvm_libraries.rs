@@ -38,7 +38,8 @@ use collection_canonicalization::overlay_metadata_collection_names;
 mod contract_dsl_tests;
 mod dependency_access_policy;
 mod dependency_deprecation;
-use dependency_deprecation::{ClassifierShape, PropertyDeclaration, PropertyDeprecations};
+use crate::libraries::declaration_rendering::{ClassifierShape, PropertyDeclaration};
+use dependency_deprecation::PropertyDeprecations;
 #[cfg(test)]
 mod builtin_declaration_name_tests;
 mod dependency_registration;
