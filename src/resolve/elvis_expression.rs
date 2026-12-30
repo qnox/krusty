@@ -43,12 +43,13 @@ impl Checker<'_> {
             // expectation of the elvis constrains each of them the way a declaration's own type
             // constrains a lone call (`val r: Wide = a?.let { if (c) A() else B() } ?: B()` types
             // `let`'s result as `Wide`).
-            let declared = conditional_expected.is_some()
+            let declared_by_frame = conditional_expected.is_some()
                 && self
                     .expectation_frames
                     .last()
-                    .is_some_and(|frame| frame.expression() == e && frame.is_declared())
-                || self.is_fixed_formal_argument(scope, e, conditional_expected);
+                    .is_some_and(|frame| frame.expression() == e && frame.is_declared());
+            let declared =
+                declared_by_frame || self.is_fixed_formal_argument(scope, e, conditional_expected);
             let lt0 = match conditional_expected.or(hint) {
                 // The left branch is observed only after an implicit null test. Its NON-null value
                 // must fit the enclosing expectation, but the expression itself may return null;
@@ -201,6 +202,10 @@ impl Checker<'_> {
                 Some(wide)
                     if direct
                         && declared
+                        // A parameter's type reaches the elvis as a bound on its type variable; an
+                        // operand that is already closed leaves the join its own type, and only
+                        // an open call (`emptyList()`) is solved at the parameter's type.
+                        && (declared_by_frame || self.argument_uses_context_only_result(scope, rhs))
                         && rt != Ty::Nothing
                         && result != wide
                         && !result.is_platform_nullable()

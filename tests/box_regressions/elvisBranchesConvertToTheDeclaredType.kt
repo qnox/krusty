@@ -100,6 +100,15 @@ fun collected(sink: MutableCollection<String>, source: Set<String>?): Int {
     return sink.size
 }
 
+fun joined(first: Set<String>?, second: Set<String>?): Int =
+    ((first?.toList() ?: emptyList()) + (second?.toList() ?: emptyList())).size
+
+fun closedFallback(sink: MutableList<String>, source: Iterable<String>?, other: List<String>): Int {
+    sink.addAll(source?.toList() ?: other)
+    sink.addAll(source?.toList() ?: listOf("none"))
+    return sink.size
+}
+
 fun appended(sink: MutableCollection<String>, source: Set<String>?): Int {
     sink += source?.toList() ?: emptyList()
     return sink.size
@@ -137,5 +146,7 @@ fun box(): String {
     if (argument(null) != 0 || argument(listOf("a", "b")) != 2) return "fail argument"
     if (collected(mutableListOf(), null) != 0 || collected(mutableListOf("x"), setOf("a", "b")) != 3) return "fail collected"
     if (appended(mutableListOf(), null) != 0 || appended(mutableListOf("x"), setOf("a")) != 2) return "fail appended"
+    if (joined(null, null) != 0 || joined(setOf("a"), setOf("b", "c")) != 3) return "fail joined"
+    if (closedFallback(mutableListOf(), null, listOf("o")) != 2 || closedFallback(mutableListOf(), listOf("a"), listOf("o")) != 2) return "fail closed fallback"
     return "OK"
 }

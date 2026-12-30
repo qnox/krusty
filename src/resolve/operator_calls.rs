@@ -397,6 +397,8 @@ impl<'a> Checker<'a> {
         operand: OperatorOperand,
         expected_result: Option<Ty>,
     ) -> Option<(Ty, ResolvedCall)> {
+        // The operator's operand is a call argument: the selected parameter's fixed type types it.
+        let outer_argument = self.checked_call_argument.replace(operand.expression);
         let selected = self.select_operator(
             OperatorCall {
                 scope,
@@ -413,7 +415,9 @@ impl<'a> Checker<'a> {
                 expected_result,
             },
             None,
-        )?;
+        );
+        self.checked_call_argument = outer_argument;
+        let selected = selected?;
         self.publish_operator_type_arguments(expression, Some(selected.type_arguments));
         Some((selected.ret, selected.call))
     }
