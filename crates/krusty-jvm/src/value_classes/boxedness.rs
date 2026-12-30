@@ -48,6 +48,12 @@ impl ReprCtx<'_> {
         if physical.physical(id).as_ref().is_some_and(is_x) {
             return true;
         }
+        // A suspend call that hands its class over does so as the box, until it has been unboxed.
+        if let Some(class) = types.handed_over_class(id) {
+            if !self.carrier_unboxes.contains_key(&id) {
+                return class == x;
+            }
+        }
         // A callee declared to return `x` itself hands back `x`'s carrier, whatever its descriptor.
         if types.declared_result(id, under).is_some_and(
             |declared| matches!(repr_of_ty(&declared, under), Repr::Unboxed(c) if c == x),
@@ -64,6 +70,10 @@ impl ReprCtx<'_> {
             if matches!(target(type_operand, under), Target::UnboxedX(target) if target == x) {
                 return false;
             }
+        }
+        // A merge of carriers is unboxed, even where the carrier is itself `Object`.
+        if super::value_boundaries::merges_carriers(self, id, x) {
+            return false;
         }
         // An erased-top physical slot holds the box only for a generic result. A carrier that is itself
         // `Object` (`value class Box(val item: Any)`) records the same physical type once this pass has
@@ -168,7 +178,12 @@ impl ReprCtx<'_> {
             IrExpr::NotNullAssert { operand, .. } => self.is_boxed_vc(*operand, x),
             // A `when` whose non-null branch yields a boxed `x` (a nullable safe-call: `box-impl` vs `null`) is
             // a boxed `x`.
-            IrExpr::When { branches, .. } => branches.iter().any(|(_, r)| self.is_boxed_vc(*r, x)),
+            // A branch the merge takes as the carrier (a suspend call's box is unboxed there) does
+            // not make the merged value a box.
+            IrExpr::When { branches, .. } => branches.iter().any(|(_, r)| {
+                super::value_boundaries::carried_class(self, *r) != Some(x)
+                    && self.is_boxed_vc(*r, x)
+            }),
             // A sole-field access of a value class whose underlying is itself a boxed value class
             // (`ZN(val z: Z1?)`) reads as `ImplicitCoercion(ZN.unbox-impl(): LZ1;)` — transparently a boxed
             // `Z1`. Recurse into the coerced value so a further `.x` on it `unbox-impl`s.

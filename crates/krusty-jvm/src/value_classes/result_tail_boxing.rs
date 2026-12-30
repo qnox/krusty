@@ -51,6 +51,8 @@ pub(super) fn box_vc_tail(
             let arg = *arg;
             box_vc_tail(ir, arg, under, rets, prim_only);
         }
+        // A suspend call that hands over its box already is what the slot takes.
+        _ if super::call_results::handed_over_class(ir, id).is_some() => {}
         _ => {
             if let Some(x) = unboxed_vc_class(&ir.exprs, rets, under, id, !prim_only)
                 .or_else(|| carrier_field_value_class(ir, under, id))

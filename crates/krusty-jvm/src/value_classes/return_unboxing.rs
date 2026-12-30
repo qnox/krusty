@@ -52,8 +52,7 @@ pub(super) fn unbox_returns(
     inputs: ReprInputs<'_>,
     null_slot: Option<u32>,
 ) {
-    let mut returned = non_local_inline_return_values(ir, body);
-    super::reference_returns::collect_returned_values(&ir.exprs, body, &mut returned);
+    let returned = returned_values(ir, body);
     // A value one `return` handed back is also the tail when that `return` ends the body, and an
     // unboxed `kotlin.Result` still reads as one, so each value is adapted once.
     let mut adapted = HashSet::default();
@@ -62,6 +61,13 @@ pub(super) fn unbox_returns(
         adapted.insert(value);
     }
     unbox_tail(ir, body, x, inputs, null_slot, &adapted);
+}
+
+/// Every value a `return` in `body` hands back from the function that owns it.
+pub(super) fn returned_values(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
+    let mut returned = non_local_inline_return_values(ir, body);
+    super::reference_returns::collect_returned_values(&ir.exprs, body, &mut returned);
+    returned
 }
 
 /// At a function's return tail (recursing `return`/block tails), `unbox-impl` a BOXED `x` so it

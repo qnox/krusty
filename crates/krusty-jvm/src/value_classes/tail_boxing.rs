@@ -60,15 +60,23 @@ pub(super) fn box_tail(ir: &mut IrFile, id: ExprId, x: TypeName) {
     }
 }
 
+/// Hand every boxed suspension result `body` returns back as it is.
+pub(super) fn restore_boxed_suspension_results(
+    ir: &mut IrFile,
+    body: ExprId,
+    unboxes: &HashSet<ExprId>,
+) {
+    for value in super::return_unboxing::returned_values(ir, body) {
+        restore_boxed_suspension_tails(ir, value, unboxes);
+    }
+    restore_boxed_suspension_tails(ir, body, unboxes);
+}
+
 /// In a suspend function whose CPS result is the box of its value class, return a tail that unboxes
 /// a suspend call with that same boxed result (`= delegate.parcel()`) as the box it already is,
 /// before [`box_ref_tail`] would box it again: kotlinc returns the callee's `Object` untouched, so
 /// the call stays a tail call. `unboxes` holds the exact `unbox-impl` nodes realized over such calls.
-pub(super) fn restore_boxed_suspension_tails(
-    ir: &mut IrFile,
-    id: ExprId,
-    unboxes: &HashSet<ExprId>,
-) {
+fn restore_boxed_suspension_tails(ir: &mut IrFile, id: ExprId, unboxes: &HashSet<ExprId>) {
     match &ir.exprs[id as usize] {
         IrExpr::When { branches, .. } => {
             let tails: Vec<ExprId> = branches.iter().map(|(_, tail)| *tail).collect();
@@ -93,31 +101,39 @@ pub(super) fn restore_boxed_suspension_tails(
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
             ..
-        } if unboxes.contains(arg) => {
-            let IrExpr::Call {
-                dispatch_receiver: Some(boxed),
-                ..
-            } = ir.exprs[*arg as usize]
-            else {
-                return;
-            };
-            // The CPS result is already the box, so it needs no cast to it either. The call keeps
-            // its own identity, which its suspension and representation facts are keyed by.
-            let value = match ir.exprs[boxed as usize] {
-                IrExpr::TypeOp {
-                    op: krusty::ir::IrTypeOp::Cast,
-                    arg,
-                    ..
-                } => arg,
-                _ => boxed,
-            };
-            ir.exprs[id as usize] = IrExpr::Block {
-                stmts: Vec::new(),
-                value: Some(value),
-            };
+        } if unboxes.contains(arg) => hand_back_box(ir, id, *arg),
+        // The unbox a merge in this position recorded on the call itself.
+        IrExpr::Call { .. } if unboxes.contains(&id) => {
+            super::type_operation_roles::retire_unbox_type_operation_edge(ir, id);
+            hand_back_box(ir, id, id);
         }
         _ => {}
     }
+}
+
+/// Replace `id` with the box the `unbox-impl` call at `unbox` reads.
+fn hand_back_box(ir: &mut IrFile, id: ExprId, unbox: ExprId) {
+    let IrExpr::Call {
+        dispatch_receiver: Some(boxed),
+        ..
+    } = ir.exprs[unbox as usize]
+    else {
+        return;
+    };
+    // The CPS result is already the box, so it needs no cast to it either. The call keeps its own
+    // identity, which its suspension and representation facts are keyed by.
+    let value = match ir.exprs[boxed as usize] {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::Cast,
+            arg,
+            ..
+        } => arg,
+        _ => boxed,
+    };
+    ir.exprs[id as usize] = IrExpr::Block {
+        stmts: Vec::new(),
+        value: Some(value),
+    };
 }
 
 /// The expressions a `when` in tail position can complete with: the values it merges, and the
@@ -228,6 +244,15 @@ pub(super) fn box_ref_tail(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: Rep
     }
 }
 
+/// Box everything a body with a boxed result hands back: each `return`ed value, wherever the
+/// `return` stands, and the body's own tail.
+pub(super) fn box_ref_results(ir: &mut IrFile, body: ExprId, x: TypeName, inputs: ReprInputs<'_>) {
+    for value in super::return_unboxing::returned_values(ir, body) {
+        box_ref_tail(ir, value, x, inputs);
+    }
+    box_ref_tail(ir, body, x, inputs);
+}
+
 /// A suspend producer's checked logical result still names the value class after lowering.
 /// Its recorded transport decides what the tail holds, including a coercion to that carrier.
 fn reference_tail_carrier(ir: &IrFile, id: ExprId, target: TypeName) -> Option<Ty> {
@@ -295,7 +320,7 @@ pub(super) fn box_lambda_tail(
             box_nullable_vc_tail(ir, body, x, inputs, fresh, true);
         } else {
             ir.functions[impl_fn as usize].ret = boxed;
-            box_ref_tail(ir, body, x, inputs);
+            box_ref_results(ir, body, x, inputs);
         }
     } else {
         super::result_tail_boxing::box_vc_tail(ir, body, inputs.under, inputs.rets, false);
