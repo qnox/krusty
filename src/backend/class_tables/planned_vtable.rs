@@ -172,15 +172,27 @@ pub(super) fn planned_class_table(
                 result,
                 target_slot,
                 target,
-            } => match lowered(target) {
-                None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
-                _ => Slot::DeclaredBridge {
-                    parameters: parameters.clone(),
-                    result,
-                    target_slot: Some(target_slot),
-                    target: function(target)?,
-                },
-            },
+            } => {
+                let target = match target {
+                    PlanKey::Callable(callable) => lowered(callable),
+                    PlanKey::Forwarder { class, ordinal } => forwarder(ir, class, ordinal),
+                    _ => None,
+                };
+                match target {
+                    Some(target) => Slot::DeclaredBridge {
+                        parameters: parameters.clone(),
+                        result,
+                        target_slot: Some(target_slot),
+                        target,
+                    },
+                    None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
+                    None => {
+                        return Err(format!(
+                            "a planned bridge to a member this file did not lower (`{qualified}`)"
+                        ))
+                    }
+                }
+            }
             PlannedSlot::FunctionBridge {
                 arity,
                 target_slot,

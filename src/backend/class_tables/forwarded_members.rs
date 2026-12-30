@@ -50,12 +50,29 @@ pub(crate) fn replaced_forwarders(
     representation: &dyn Representation,
     forwarded: &ForwardedSlots,
     overridden: impl Iterator<Item = PlanKey>,
+    carriers: (&[Ty], Ty),
+    own: Option<u32>,
+    settled: &dyn Fn(u32) -> bool,
+) -> ReplacedForwarders {
+    replaced_slots(
+        representation,
+        overridden.filter_map(|member| forwarded.get(&member)),
+        carriers,
+        own,
+        settled,
+    )
+}
+
+/// As [`replaced_forwarders`], for the slots an override replaces.
+pub(crate) fn replaced_slots<'s>(
+    representation: &dyn Representation,
+    overridden: impl Iterator<Item = &'s ForwardedSlot>,
     (parameters, result): (&[Ty], Ty),
     own: Option<u32>,
     settled: &dyn Fn(u32) -> bool,
 ) -> ReplacedForwarders {
     let mut answer = ReplacedForwarders::default();
-    for forwarder in overridden.filter_map(|member| forwarded.get(&member)) {
+    for forwarder in overridden {
         if settled(forwarder.slot)
             || own == Some(forwarder.slot)
             || answer.replaced == Some(forwarder.slot)

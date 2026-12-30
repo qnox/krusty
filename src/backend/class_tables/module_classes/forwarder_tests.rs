@@ -125,20 +125,46 @@ fn a_suspend_forwarder_is_compared_by_its_continuation_carried_signature() {
     assert_eq!(derived.slots[&key], base.slots[&PlanKey::function(target)]);
 }
 
+/// The bridge at the slot of `Base`'s member `base`, wearing its signature and forwarding to the
+/// forwarder numbered `ordinal` of `Derived`, which has a slot of its own.
+fn assert_bridged(
+    plan: &ModuleSlotPlan,
+    base: PlanKey,
+    ordinal: u32,
+    (parameters, result): (Vec<Ty>, Ty),
+) {
+    let inherited = plan.table(TypeName::from("Base")).unwrap().unwrap().slots[&base];
+    let derived = plan.table(TypeName::from("Derived")).unwrap().unwrap();
+    let key = PlanKey::Forwarder {
+        class: TypeName::from("Derived"),
+        ordinal,
+    };
+    let own = derived.slots[&key];
+    assert_ne!(own, inherited);
+    assert_eq!(derived.entries[own as usize], PlannedSlot::Member(key));
+    assert_eq!(
+        derived.entries[inherited as usize],
+        PlannedSlot::DeclaredBridge {
+            parameters: parameters.into_boxed_slice(),
+            result,
+            target_slot: own,
+            target: key,
+        }
+    );
+}
+
 #[test]
-fn a_dependency_function_forwarder_cannot_change_parameter_or_result_carriers() {
+fn a_dependency_function_forwarder_with_other_carriers_leaves_a_bridge() {
+    let target = ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(42));
+    let any = Ty::obj("kotlin/Any");
     for (parameters, result) in [(vec![Ty::Int], Ty::String), (vec![Ty::String], Ty::Int)] {
         let plan = function_plan(parameters, result);
-        assert!(plan
-            .table(TypeName::from("Derived"))
-            .unwrap()
-            .unwrap_err()
-            .contains("carried differently"));
+        assert_bridged(&plan, PlanKey::function(target), 0, (vec![any], any));
     }
 }
 
 #[test]
-fn a_forwarder_cannot_choose_between_distinct_inherited_class_slots() {
+fn a_forwarder_takes_the_first_of_two_inherited_class_slots_and_bridges_the_other() {
     let targets = [42, 43]
         .map(|raw| ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(raw)));
     let plan = plan(
@@ -160,11 +186,24 @@ fn a_forwarder_cannot_choose_between_distinct_inherited_class_slots() {
             any_member: None,
         }],
     );
-    assert!(plan
-        .table(TypeName::from("Derived"))
-        .unwrap()
-        .unwrap_err()
-        .contains("different slots"));
+    let base = plan.table(TypeName::from("Base")).unwrap().unwrap();
+    let derived = plan.table(TypeName::from("Derived")).unwrap().unwrap();
+    let [first, second] = targets.map(|target| base.slots[&PlanKey::function(target)]);
+    let key = PlanKey::Forwarder {
+        class: TypeName::from("Derived"),
+        ordinal: 0,
+    };
+    assert_eq!(derived.slots[&key], first);
+    assert_eq!(derived.entries[first as usize], PlannedSlot::Member(key));
+    assert_eq!(
+        derived.entries[second as usize],
+        PlannedSlot::DeclaredBridge {
+            parameters: Box::default(),
+            result: Ty::String,
+            target_slot: first,
+            target: key,
+        }
+    );
 }
 
 fn property_plan(receiver: Ty, getter: Ty, setter: Ty) -> ModuleSlotPlan {
@@ -211,18 +250,27 @@ fn property_forwarders_reuse_both_dependency_accessor_slots() {
 }
 
 #[test]
-fn dependency_property_forwarders_check_receiver_getter_and_setter_carriers() {
-    for (receiver, getter, setter) in [
-        (Ty::Int, Ty::String, Ty::String),
-        (Ty::String, Ty::Int, Ty::String),
-        (Ty::String, Ty::String, Ty::Int),
+fn dependency_property_forwarders_with_other_carriers_leave_a_bridge() {
+    let target = ResolvedPropertyOverrideTarget::External(ExternalCallableId::from_raw(57));
+    let any = Ty::obj("kotlin/Any");
+    for (receiver, getter, setter, bridged) in [
+        (Ty::Int, Ty::String, Ty::String, [true, true]),
+        (Ty::String, Ty::Int, Ty::String, [true, false]),
+        (Ty::String, Ty::String, Ty::Int, [false, true]),
     ] {
         let plan = property_plan(receiver, getter, setter);
-        assert!(plan
-            .table(TypeName::from("Derived"))
-            .unwrap()
-            .unwrap_err()
-            .contains("carried differently"));
+        if bridged[0] {
+            let declared = (vec![Ty::String], any);
+            assert_bridged(&plan, PlanKey::accessor(target, false), 0, declared);
+        }
+        if bridged[1] {
+            let declared = (vec![Ty::String, any], Ty::Unit);
+            assert_bridged(&plan, PlanKey::accessor(target, true), 1, declared);
+        }
+        let base = plan.table(TypeName::from("Base")).unwrap().unwrap();
+        let derived = plan.table(TypeName::from("Derived")).unwrap().unwrap();
+        let added = bridged.into_iter().filter(|&bridged| bridged).count() as u32;
+        assert_eq!(derived.len(), base.len() + added);
     }
 }
 

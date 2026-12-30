@@ -21,8 +21,8 @@ pub use published_slots::PublishedClassSlots;
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::forwarded_members::{
-    replaced_accessor_forwarders, replaced_forwarders, ForwardedSlot, ForwardedSlots,
-    ImplementedAccessor,
+    replaced_accessor_forwarders, replaced_forwarders, replaced_slots, ForwardedSlot,
+    ForwardedSlots, ImplementedAccessor,
 };
 use super::module_classes::{ForwardedMember, ModuleClass, ModuleClasses, ModuleMember};
 use super::module_interfaces::ModuleInterfaces;
@@ -100,7 +100,8 @@ pub(crate) enum PlannedSlot {
         parameters: Box<[Ty]>,
         result: Ty,
         target_slot: u32,
-        target: CallableId,
+        /// The function of the class it forwards to: a declared one, or a delegation's forwarder.
+        target: PlanKey,
     },
     /// See [`super::Slot::FunctionBridge`].
     FunctionBridge {
@@ -565,9 +566,9 @@ impl Planner<'_> {
                 ordinal: u32::try_from(ordinal).expect("too many forwarders"),
             };
             // A forwarder that also realizes a class member it inherits (`class E : B(), C by
-            // D()` where both declare `x`) takes that member's number, as an override would;
-            // one realizing interface members alone takes a new one.
-            let mut replaces = None;
+            // D()` where both declare `x`), or what a forwarder of a class it extends realizes,
+            // takes that member's number, as an override would; one realizing interface members
+            // alone takes a new one.
             let realized = forwarder
                 .realizes
                 .iter()
@@ -579,41 +580,45 @@ impl Planner<'_> {
                 .collect::<Vec<_>>();
             let (own, own_result) =
                 carried(&forwarder.parameters, forwarder.result, forwarder.suspend);
+            let mut overridden = Vec::new();
             for member in &realized {
-                // The class member it realizes, or the forwarder of a class it extends.
-                let (slot, parameters, result) = match (slots.get(member), forwarded.get(member)) {
-                    (Some(&slot), _) => {
+                match slots.get(member) {
+                    Some(&slot) => {
                         let (parameters, result) = self
                             .carriers
                             .get(member)
                             .ok_or("a delegated class member with no module-wide signature")?;
-                        (slot, parameters, *result)
+                        overridden.push(ForwardedSlot {
+                            slot,
+                            parameters: parameters.clone(),
+                            result: *result,
+                        });
                     }
-                    (None, Some(inherited)) => {
-                        (inherited.slot, &inherited.parameters, inherited.result)
-                    }
-                    (None, None) => continue,
-                };
-                if !self.same((&own, own_result), (parameters, result)) {
-                    return Err(format!(
-                        "a delegated member carried differently from the class member it \
-                         overrides (`{}`)",
-                        qualified()
-                    ));
-                }
-                if replaces
-                    .replace(slot)
-                    .is_some_and(|previous| previous != slot)
-                {
-                    return Err(format!(
-                        "a delegated member overriding class members at different slots (`{}`)",
-                        qualified()
-                    ));
+                    None => overridden.extend(forwarded.get(member).cloned()),
                 }
             }
             // One realizing a redeclared `kotlin.Any` member answers at that member's fixed slot.
             let fixed = forwarder.any_member.map(AnyMember::slot);
-            let slot = place(&mut entries, fixed.or(replaces), PlannedSlot::Member(key));
+            let replaced = replaced_slots(
+                self.representation,
+                overridden.iter(),
+                (&own, own_result),
+                fixed,
+                &|_| false,
+            );
+            let slot = place(
+                &mut entries,
+                fixed.or(replaced.replaced),
+                PlannedSlot::Member(key),
+            );
+            for bridge in replaced.bridged {
+                entries[bridge.slot as usize] = PlannedSlot::DeclaredBridge {
+                    parameters: bridge.parameters,
+                    result: bridge.result,
+                    target_slot: slot,
+                    target: key,
+                };
+            }
             forwarded.extend(realized.into_iter().map(|member| {
                 let at = ForwardedSlot {
                     slot,
@@ -745,7 +750,7 @@ impl Planner<'_> {
                 parameters,
                 result,
                 target_slot: slot,
-                target,
+                target: PlanKey::Callable(target),
             };
         }
         Ok(())
