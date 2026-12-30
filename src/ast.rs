@@ -968,6 +968,8 @@ pub struct PropParam {
     /// Source span of the parameter name (zero when synthesized, e.g. an inner class's captured
     /// outer). Filled by the parser; the post-pass derives `decl_line` from it.
     pub span: Span,
+    /// Where `val` or `var` starts, or the declaration without one.
+    pub binding_start: u32,
     /// The whole parameter declaration: its modifiers and annotations through its type or default.
     /// A diagnostic about the declaration as a whole starts here, which is where kotlinc puts it.
     pub declaration_span: Span,
@@ -1311,6 +1313,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 
@@ -1950,6 +1954,9 @@ pub struct File {
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
     pub base_class_callee_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The parenthesized arguments of each supertype written as a constructor call, by the
+    /// supertype's span start.
+    pub supertype_call_spans: crate::fx_hash::HashMap<u32, Span>,
     /// Declared return type of an anonymous function (`fun (…): T = …`), keyed by the desugared
     /// lambda's `ExprId.0`. A block body that ends in `return` has body type `Nothing`, so the checker
     /// must take the function's type from this annotation, not from the (diverging) body value.
