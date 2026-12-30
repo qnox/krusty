@@ -4280,7 +4280,6 @@ compiler/testData/diagnostics/tests/regressions/kt9620.kt
 compiler/testData/diagnostics/tests/regressions/kt9633.kt
 compiler/testData/diagnostics/tests/regressions/noThis.kt
 compiler/testData/diagnostics/tests/regressions/resolveSubclassOfList.kt
-compiler/testData/diagnostics/tests/regressions/testNestedSpecialCalls.kt
 compiler/testData/diagnostics/tests/renderingOfGenericInnerTypes.kt
 compiler/testData/diagnostics/tests/renderingOfTypesWithSameName.kt
 compiler/testData/diagnostics/tests/reportErrorsForImpossibleTypeChecks.kt
@@ -4365,7 +4364,6 @@ compiler/testData/diagnostics/tests/resolve/resolveTypeArgsForUnresolvedCall.kt
 compiler/testData/diagnostics/tests/resolve/resolvingToClassMembersInHeader.kt
 compiler/testData/diagnostics/tests/resolve/specialConstructions/elvisAsCall.kt
 compiler/testData/diagnostics/tests/resolve/specialConstructions/exclExclAsCall.kt
-compiler/testData/diagnostics/tests/resolve/specialConstructions/reportTypeMismatchDeeplyOnBranches.kt
 compiler/testData/diagnostics/tests/resolve/starProjectionAndFunctionType.kt
 compiler/testData/diagnostics/tests/resolve/superInvoke.kt
 compiler/testData/diagnostics/tests/resolve/underscoreInCatchBlockWithEnabledFeature.kt
