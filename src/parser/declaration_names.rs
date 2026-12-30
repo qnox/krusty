@@ -7,6 +7,12 @@
 use super::*;
 
 impl Parser<'_> {
+    /// The span of the token just consumed as written: a node that ends with a back-ticked name
+    /// ends at the closing back-tick, as kotlinc's does.
+    pub(super) fn last_written_span(&self) -> Span {
+        self.syntactic_ident_span(self.t[self.i.saturating_sub(1)])
+    }
+
     pub(super) fn ident_or_error(&mut self, what: &str) -> String {
         // A back-ticked name is positioned at its back-ticks too, as kotlinc reports it.
         self.declaration_name_span = self.tok().syntactic_span(self.src);

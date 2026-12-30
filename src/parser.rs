@@ -855,11 +855,6 @@ impl<'a> Parser<'a> {
     fn syntactic_ident_span(&self, token: Token) -> Span {
         token.syntactic_span(self.src)
     }
-    /// The span of the token just consumed as written: a node that ends with a back-ticked name
-    /// ends at the closing back-tick, as kotlinc's does.
-    fn last_written_span(&self) -> Span {
-        self.syntactic_ident_span(self.t[self.i.saturating_sub(1)])
-    }
 
     fn expect(&mut self, k: TokenKind, what: &str) -> bool {
         if self.eat(k) {
