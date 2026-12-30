@@ -91,6 +91,49 @@ pub(super) fn stamp_synthesized(ir: &mut IrFile, under: &Under) {
             ir.set_jvm_property_accessor_name(class, index, JvmAccessorSide::Setter, setter);
         }
     }
+    retarget_inherited_getter_bridges(ir);
+}
+
+/// A getter bridge whose implementation is another class's member (a superclass property, or an
+/// interface's default) calls the name that declaration's getter was realized under.
+fn retarget_inherited_getter_bridges(ir: &mut IrFile) {
+    let mut targets = Vec::new();
+    for (class_index, class) in ir.classes.iter().enumerate() {
+        for (bridge_index, bridge) in class.bridges.iter().enumerate() {
+            if bridge.kind != BridgeKind::PropertyGetter {
+                continue;
+            }
+            let Some(implementation) = bridge.property_implementation else {
+                continue;
+            };
+            let Some(IrLocalPropertyLayout::Member {
+                class: declaring,
+                property,
+                getter,
+                ..
+            }) = ir.local_property_layouts.get(&implementation.property)
+            else {
+                continue;
+            };
+            if *declaring as usize == class_index {
+                continue;
+            }
+            let realized = match getter {
+                Some(getter) => Some(ir.functions[*getter as usize].name.as_str()),
+                None => ir.jvm_property_accessor_name(
+                    ir.classes[*declaring as usize].fq_name,
+                    *property,
+                    JvmAccessorSide::Getter,
+                ),
+            };
+            if let Some(realized) = realized {
+                targets.push((class_index, bridge_index, realized.to_owned()));
+            }
+        }
+    }
+    for (class, bridge, target) in targets {
+        ir.classes[class].bridges[bridge].target_name = Some(target);
+    }
 }
 
 fn rename_bound_calls(ir: &mut IrFile, class: u32, property: u32, getter: &str) {
