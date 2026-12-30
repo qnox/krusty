@@ -71,6 +71,8 @@ pub(super) fn checked_ir_file<'a>(
         }
     }
     let classifiers = CheckedBackendClassifiers::new(module_facts, symbols.semantic_platform());
+    // Before the plugins read the file, which record fields by position.
+    super::capture_storage::retire(&mut ir, &completed.local_storage_owners);
     // Plugin-generated declarations are part of the file every target receives.
     crate::plugins::declare_enabled(
         &mut ir,
@@ -197,11 +199,6 @@ pub(super) fn checked_ir_file<'a>(
         );
         return None;
     }
-    super::capture_storage::retire(
-        &mut ir,
-        symbols.native_plugins(),
-        &completed.local_storage_owners,
-    );
     // Each class's declarations are recorded here, before any target lowers them.
     crate::metadata::class_declarations::record_all(&mut ir);
     // Common code typed an `expect` classifier as its own; every target realizes the classifier

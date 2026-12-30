@@ -53,23 +53,10 @@ pub(super) fn source_owners(
         .collect()
 }
 
-/// Only the completed-source handoff calls this after plugin source/runtime publication.
-pub(super) fn retire(
-    ir: &mut IrFile,
-    plugins: &crate::plugins::registry::NativePlugins,
-    source_owners: &HashSet<ClassId>,
-) {
-    // Enabled extensions still synthesize consumers in complete_enabled at target lowering.
-    // Opaque operations cannot certify a closed field-use graph either.
-    if !plugins.is_empty()
-        || ir.compose.is_some()
-        || ir
-            .exprs
-            .iter()
-            .any(|e| matches!(e, IrExpr::PluginPlaceholder { .. }))
-    {
-        return;
-    }
+/// Only the completed-source handoff calls this, before any compiler plugin reads the file: a
+/// plugin records the fields it rewrites by position, so it has to see the final layout. A plugin
+/// never reads a capture the source did not, so what the source leaves unread stays unread.
+pub(super) fn retire(ir: &mut IrFile, source_owners: &HashSet<ClassId>) {
     let removed = candidates(ir, source_owners);
     if removed.is_empty() {
         return;

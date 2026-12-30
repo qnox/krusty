@@ -6,11 +6,7 @@ use crate::types::Ty;
 // These owning transformation fixtures supply closed ownership explicitly. The whole-source
 // tests below exercise the actual compiler authority and declaration/source derivation.
 fn retire_fixture(ir: &mut IrFile) {
-    retire(
-        ir,
-        &crate::plugins::registry::NativePlugins::none(),
-        &HashSet::from_iter([0]),
-    )
+    retire(ir, &HashSet::from_iter([0]))
 }
 
 fn captured_class() -> IrFile {
@@ -319,11 +315,7 @@ fn incomplete_owner_proof_does_not_prevent_an_independent_owner_retiring() {
         class: 0,
         index: 9,
     });
-    retire(
-        &mut ir,
-        &crate::plugins::registry::NativePlugins::none(),
-        &HashSet::from_iter([0, 2]),
-    );
+    retire(&mut ir, &HashSet::from_iter([0, 2]));
     assert_eq!(ir.classes[0].fields.len(), 1);
     assert_eq!(ir.classes[0].ctor_args[0].field_index, Some(0));
     assert!(ir.classes[2].fields.is_empty());
@@ -385,17 +377,18 @@ fn receiver_owner_must_be_the_exact_declared_classifier() {
 }
 
 #[test]
-fn deferred_plugin_and_opaque_consumers_keep_storage() {
+fn a_field_a_planned_plugin_expression_reads_keeps_storage() {
     let mut ir = captured_class();
-    let plugins =
-        crate::plugins::registry::PluginRegistry::with_builtins().every_native_extension();
-    assert!(!plugins.is_empty());
-    retire(&mut ir, &plugins, &HashSet::from_iter([0]));
-    assert_eq!(ir.classes[0].fields.len(), 1);
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let read = ir.add_expr(IrExpr::GetField {
+        receiver,
+        class: 0,
+        index: 0,
+    });
     ir.add_expr(IrExpr::PluginPlaceholder {
         plugin: "fixture",
         kind: "deferred",
-        exprs: Vec::new(),
+        exprs: vec![read],
         data: Vec::new(),
         types: Vec::new(),
     });
@@ -406,11 +399,7 @@ fn deferred_plugin_and_opaque_consumers_keep_storage() {
 #[test]
 fn missing_closed_source_authority_and_synthetic_roles_keep_storage() {
     let mut ir = captured_class();
-    retire(
-        &mut ir,
-        &crate::plugins::registry::NativePlugins::none(),
-        &HashSet::default(),
-    );
+    retire(&mut ir, &HashSet::default());
     assert_eq!(ir.classes[0].fields.len(), 1);
     for role in 0..3 {
         let mut ir = captured_class();
