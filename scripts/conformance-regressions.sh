@@ -14,6 +14,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 source "$script_dir/test-gate-defaults.sh"
 source "$script_dir/test-deadline.sh"
+source "$script_dir/phase-timing.sh"
+source "$script_dir/quiet-test-binary.sh"
+phase_log_prefix=conformance-regressions
 
 bin="$1"
 v="$2"
@@ -51,7 +54,7 @@ threads="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl 
 [ "$threads" -gt 4 ] && threads=4
 
 set +e
-run_with_deadline "$KRUSTY_CONFORMANCE_TIMEOUT_SECONDS" \
+run_focused_test_binary conformance-regressions "$KRUSTY_CONFORMANCE_TIMEOUT_SECONDS" \
   "$bin" \
   --skip kotlin_codegen_box_conformance \
   --skip kotlin_box_native_conformance:: \
@@ -71,7 +74,7 @@ fi
 # A cold archive takes minutes, so ordinary test runs ignore the test and this gate runs it.
 set +e
 KRUSTY_CLASS_DUMP_COMPILE_MISSING="${KRUSTY_CLASS_DUMP_COMPILE_MISSING:-1}" \
-run_with_deadline "$KRUSTY_CLI_REFERENCE_TIMEOUT_SECONDS" \
+run_focused_test_binary cli-reference "$KRUSTY_CLI_REFERENCE_TIMEOUT_SECONDS" \
   "$bin" \
   --ignored \
   --exact kotlin_cli_jvm_conformance::the_reference_compiler_reproduces_every_applicable_cli_case
@@ -86,7 +89,7 @@ fi
 # runner and must reproduce every case its not-applicable list does not excuse, and no listed one.
 for lane in text listing; do
   set +e
-  run_with_deadline "$KRUSTY_BYTECODE_REFERENCE_TIMEOUT_SECONDS" \
+  run_focused_test_binary "bytecode-$lane-reference" "$KRUSTY_BYTECODE_REFERENCE_TIMEOUT_SECONDS" \
     "$bin" \
     --ignored \
     --exact "kotlin_bytecode_${lane}_conformance::the_reference_compiler_reproduces_every_applicable_bytecode_${lane}_case"
