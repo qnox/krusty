@@ -269,6 +269,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ExplicitContextArguments",
     "ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier",
     "ForbidArrayOfNothingInLhsOfClassLiteral",
+    "ForbidExposingLessVisibleTypesInInline",
     "ForbidExternalEnumEntriesAndPrimaryConstructorProperties",
     "ForbidJavaClassPropertyReferences",
     "ForbidNonLiteralStringArgumentsForCompilerRequiredAnnotationParameters",

@@ -240,6 +240,12 @@ pub struct FileLanguagePolicy {
     /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
     /// parameters whose declared upper bounds contain a cycle.
     pub recursive_type_of: bool,
+    /// `+ForbidExposingLessVisibleTypesInInline`: a private class reaching a non-private inline
+    /// body through a private inline one is an error rather than a warning.
+    pub forbid_private_type_exposed_by_inline: bool,
+    /// The release's formatting for that warning.
+    pub private_type_exposed_by_inline_warning_format:
+        Option<crate::features::DeprecationWarningFormat>,
     /// `-api-version`: a declaration whose `@SinceKotlin` is newer is reported at each use.
     pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.

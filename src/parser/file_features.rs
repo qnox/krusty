@@ -216,6 +216,10 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
             .deprecation_warning_format("ProhibitIntersectionReifiedTypeParameter"),
         nullable_nothing: features.has("NullableNothingInReifiedPosition"),
     };
+    file.language.forbid_private_type_exposed_by_inline =
+        features.has("ForbidExposingLessVisibleTypesInInline");
+    file.language.private_type_exposed_by_inline_warning_format =
+        features.deprecation_warning_format("ForbidExposingLessVisibleTypesInInline");
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
     file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();

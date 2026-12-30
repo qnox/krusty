@@ -29,6 +29,8 @@ pub(super) struct InlineAccessState {
     reported_super_qualifiers: HashSet<ExprId>,
     /// Calls already reported for the public-API access rule.
     reported_public_api_calls: HashSet<ExprId>,
+    /// What private inline bodies reach, and the calls that publish them.
+    pub(super) exposure: super::private_inline_exposure::PrivateInlineExposure,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
     /// Enclosing inline body depths set aside while checking a nested or anonymous class body.
