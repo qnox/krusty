@@ -388,11 +388,10 @@ return if (c.java.name.endsWith(\"C\")) \"OK\" else c.java.name\n\
     common::expect_box_ok_with_stdlib(SRC, "ClassLiteralShape");
 }
 
-/// A callable reference / class literal on a NULLABLE receiver type (`A?::foo`, `A?::class`). The `?`
-/// only marks the receiver type nullable; the reference is the same callable. Previously the parser
-/// emitted "expected an expression" at `?::`.
+/// `A?::foo` and `A?::class` parse, and both are rejected as kotlinc rejects them: a member needs a
+/// non-null receiver, and a class literal's type cannot be nullable.
 #[test]
-fn nullable_receiver_callable_ref_runs() {
+fn a_nullable_qualifier_on_a_member_or_class_literal_is_an_error() {
     const SRC: &str = "class A { fun foo(): String = \"OK\" }\n\
 fun box(): String {\n\
     val r: (A) -> String = A?::foo\n\
@@ -401,7 +400,7 @@ fun box(): String {\n\
     if (A?::class.simpleName != \"A\") return \"f2\"\n\
     return \"OK\"\n\
 }\n";
-    common::expect_box_ok_with_stdlib(SRC, "CR");
+    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[]);
 }
 
 /// An unbound member reference on a GENERIC class with explicit type arguments (`A<String>::foo`).
