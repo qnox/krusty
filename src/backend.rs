@@ -49,6 +49,7 @@ pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
 
 pub use crate::fir::{BuiltinImplementation, BuiltinOverrideDeclaration};
+pub use crate::libraries::FloatingPointText;
 pub use constructor_selection::selected_constructor;
 pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, DependencyExportCall};
 #[cfg(any(test, feature = "test-support"))]
@@ -79,11 +80,11 @@ pub use crate::ir::MainEntryParameters;
 pub use entry::ProgramEntry;
 pub use entry::{Entry, BOX_RESULT_FRAME};
 
-pub use module_facts::{
+pub use crate::classifier_facts::{
     AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
-    BackendModuleFacts, CStructValueLayout, CheckedBackendClassifiers, DependencyImplementor,
-    EnumEntriesAccessor, UndeterminedType,
+    CStructValueLayout, EnumEntriesAccessor, UndeterminedType,
 };
+pub use module_facts::{BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor};
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
     SourcePropertyReceivers,
@@ -221,13 +222,6 @@ pub struct TestSupportUnit<'a> {
 
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
 pub type Artifact = (String, Vec<u8>);
-
-/// Exact declarations the selected standard library uses to format floating-point values.
-pub struct FloatingPointText {
-    pub companion: DependencyClassifier,
-    pub float: KlibDependencyCallable,
-    pub double: KlibDependencyCallable,
-}
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
 #[derive(Clone, Copy)]
@@ -478,6 +472,18 @@ pub trait Backend: Sync {
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
+
+    /// Plan a dependency support unit's classes (layouts, slots, interface numbers) before the
+    /// support units its bodies select are lowered, so those units read the plan instead of
+    /// waiting for this unit's object. The plan is made once: [`Backend::lower_ir_file`] of the
+    /// same unit consumes it. A backend whose units do not read each other's layouts plans nothing.
+    fn plan_dependency_unit(
+        &self,
+        _file: &mut CheckedIrFile<'_>,
+        _state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) {
+    }
 
     /// The state one source file lowers against on its own, for a backend whose files are
     /// independent: lowering a file reads what the module fixed before its first file and never
