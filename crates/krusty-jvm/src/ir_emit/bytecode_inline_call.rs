@@ -163,12 +163,26 @@ impl Emitter<'_> {
             .map(|(_, argument)| *argument)
             .collect::<Vec<_>>();
         while let Some(ty) = pending.pop() {
-            let Some((_, nested)) = ty.non_null().obj_parts() else {
-                continue;
-            };
-            let descriptor = krusty::jvm::names::type_descriptor(ty.non_null());
-            self.cw.map_inline_callee_signature(&descriptor);
-            pending.extend(nested.iter().rev().copied());
+            match ty.kind() {
+                krusty::types::TyKind::Obj(_, nested) => {
+                    let descriptor = krusty::jvm::names::type_descriptor(ty);
+                    self.cw.map_inline_callee_signature(&descriptor);
+                    pending.extend(nested.as_slice().iter().rev().copied());
+                }
+                // A wrapper names no class itself: its bound is what a signature spells.
+                krusty::types::TyKind::Nullable(inner)
+                | krusty::types::TyKind::PlatformNullable(inner)
+                | krusty::types::TyKind::MutabilityFlexible(inner)
+                | krusty::types::TyKind::InProjection(inner)
+                | krusty::types::TyKind::OutProjection(inner)
+                | krusty::types::TyKind::RawProjection(inner) => pending.push(inner),
+                // A function type is spelled by its parameters and result.
+                krusty::types::TyKind::Fun(function) => {
+                    pending.push(function.ret);
+                    pending.extend(function.params.iter().rev().copied());
+                }
+                _ => {}
+            }
         }
     }
 
