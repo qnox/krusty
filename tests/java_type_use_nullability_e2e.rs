@@ -699,8 +699,7 @@ fun keepBoxed(other: Other) { other.useBoxed(other.boxedValue()) }
     );
 }
 
-#[test]
-fn jspecify_marked_type_variable_result_stays_flexible_like_kotlinc() {
+fn marked_type_variable_fixture_java() -> std::path::PathBuf {
     let java = [
         (
             "NullMarked.java",
@@ -708,6 +707,13 @@ fn jspecify_marked_type_variable_result_stays_flexible_like_kotlinc() {
              import java.lang.annotation.*;\n\
              @Target(ElementType.TYPE) @Retention(RetentionPolicy.RUNTIME)\n\
              public @interface NullMarked {}\n",
+        ),
+        (
+            "Nullable.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface Nullable {}\n",
         ),
         (
             "Checks.java",
@@ -719,16 +725,53 @@ fn jspecify_marked_type_variable_result_stays_flexible_like_kotlinc() {
                  public static String name() { return \"n\"; }\n\
              }\n",
         ),
+        (
+            "M.java",
+            "package sample;\n\
+             import org.jspecify.annotations.Nullable;\n\
+             @org.jspecify.annotations.NullMarked public class M<E, N extends @Nullable Object, B extends CharSequence> {\n\
+                 public M() {}\n\
+                 public E getE() { return null; }\n\
+                 public N getN() { return null; }\n\
+                 public B getB() { return null; }\n\
+                 public static <T> T id(T t) { return t; }\n\
+             }\n",
+        ),
     ];
     let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
-    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    common::javac_compile(&sources, &[])
+        .expect("compile the Java fixture")
+        .0
+}
+
+#[test]
+fn jspecify_marked_type_variable_result_keeps_enhanced_nullability_like_kotlinc() {
+    let library = marked_type_variable_fixture_java();
     let source = r#"import sample.Checks
+import sample.M
 
 fun thrown(): RuntimeException = Checks.thrown(RuntimeException::class.java) { }
 
 fun thrownByBlock(body: Runnable): RuntimeException = Checks.thrown(RuntimeException::class.java, body)
 
 fun name(): String = Checks.name()
+
+fun f1() = M.id("q")
+
+fun inferredLocal(): String {
+    val x = M.id("q")
+    return x
+}
+
+fun elvisInt(): Int = M.id(3) ?: 5
+
+fun getNonNull(m: M<String, String, String>): String = m.getE() + m.getN() + m.getB()
+
+fun getNullable(m: M<String, String?, String>): String? = m.getN()
+
+class SubOk : M<String, String?, String>() {
+    override fun getN(): String? = null
+}
 "#;
     let compared = common::compare_with_kotlinc_plugin_jdk_cp(
         "MarkedVariable",
@@ -744,5 +787,39 @@ fun name(): String = Checks.name()
         "a null-marked variable result must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
         compared.krusty,
         compared.reference,
+    );
+}
+
+#[test]
+fn jspecify_marked_type_variable_result_keeps_rigid_non_null_diagnostics_like_kotlinc() {
+    let library = marked_type_variable_fixture_java();
+    let source = r#"import sample.M
+
+fun badVar() {
+    var x = M.id("q")
+    x = null
+}
+
+fun badList() {
+    val l = mutableListOf(M.id("a"))
+    l.add(null)
+}
+
+class SubBad : M<String, String, String>() {
+    override fun getE(): String? = "k"
+    override fun getN(): String? = "k"
+    override fun getB(): String? = "k"
+}
+"#;
+    let classpath = [library, common::stdlib_jar(), common::jdk_modules()];
+    let diagnostics = common::compiler_diagnostics(&[("BadMarkedVariable.kt", source)], &classpath);
+    assert_eq!(
+        (diagnostics.reference_code, diagnostics.krusty_code),
+        (1, 1)
+    );
+    assert_eq!(
+        common::rendered_error_blocks(&diagnostics.krusty_stderr, true),
+        common::rendered_error_blocks(&diagnostics.reference_stderr, true),
+        "a null-marked type-variable result stays rigid non-null"
     );
 }

@@ -462,19 +462,29 @@ impl Emitter<'_> {
                     self.emit_value(source, code);
                     slot
                 }
-                None => match *self.ir.expr(o) {
-                    IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {
-                        self.emit_shared_cell_read(holder, elem, false, code)
+                None => {
+                    if let Some(boxed) = self.emit_boxed_scalar_read(o, code) {
+                        boxed
+                    } else {
+                        match *self.ir.expr(o) {
+                            IrExpr::RefGet { holder, elem }
+                                if ir_ty_to_jvm(&elem).is_reference() =>
+                            {
+                                self.emit_shared_cell_read(holder, elem, false, code)
+                            }
+                            // A wide function's `invoke` result is compared as the wrapper it returned.
+                            IrExpr::InvokeFunction { .. }
+                                if self.wide_function_invocation_result(o) =>
+                            {
+                                self.erased_results.insert(o);
+                                self.emit_value(o, code);
+                                self.erased_results.remove(&o);
+                                Ty::obj("java/lang/Object")
+                            }
+                            _ => self.emit_consumed_operand(o, code),
+                        }
                     }
-                    // A wide function's `invoke` result is compared as the wrapper it returned.
-                    IrExpr::InvokeFunction { .. } if self.wide_function_invocation_result(o) => {
-                        self.erased_results.insert(o);
-                        self.emit_value(o, code);
-                        self.erased_results.remove(&o);
-                        Ty::obj("java/lang/Object")
-                    }
-                    _ => self.emit_consumed_operand(o, code),
-                },
+                }
             },
             OperandUse::AsEmitted => {
                 self.emit_value(o, code);

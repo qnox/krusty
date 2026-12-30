@@ -273,7 +273,12 @@ impl Checker<'_> {
         let arguments = (!explicit_type_arguments)
             .then(|| self.resolved_call_arg_slots.get(&e))
             .flatten();
-        self.call_result_enhancement(call, receiver, arguments)
+        let marks = self.call_result_enhancement(call, receiver, arguments);
+        if self.expr_types[e.0 as usize].is_nullable() {
+            marks.declared()
+        } else {
+            marks
+        }
     }
 
     /// The marks of `array[...]`: those of the selected `get` on `array`, or of the element where
