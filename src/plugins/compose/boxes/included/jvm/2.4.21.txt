@@ -10,6 +10,7 @@ interfaceDelegation.kt
 interfaceWithFakeOverride.kt
 sourceLibModuleInlineClass.kt
 sourceLibModuleInlineFunc.kt
+sourceLibModuleInlineFunc2.kt
 sourceLibModuleInlineFuncJvmName.kt
 sourceLibModuleInlineFuncOfInnerClass.kt
 sourceLibModuleInlinePropertyGetter.kt

@@ -608,7 +608,7 @@ pub(super) fn record(
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        let inlined = scope.inlined_lambdas(ir, &direct, &lambda_arguments);
+        let inlined = scope.inlined_lambdas(ir, body.block, &lambda_arguments);
         if declaration.member.is_some() && !(lambda_arguments.is_empty() && inlined.is_empty()) {
             rejections.push(PluginRejection {
                 refusal: true,
