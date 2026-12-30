@@ -418,6 +418,23 @@ impl IrFile {
         reference_result: crate::types::Ty,
     ) -> ExprId {
         let mut statements = Vec::with_capacity(2);
+        // A generic declaration's call leaves a reference the adapter reads at the selected
+        // substitution. An inline consumer takes the returned expression without the adapter's
+        // return, so the read is part of the expression.
+        let value = match self.declared_call_result(value) {
+            Some(declared)
+                if declared != selected_result && reference_result != crate::types::Ty::Unit =>
+            {
+                let suspends = self.suspend_calls.contains_key(&value);
+                let read = self.add_expr(
+                    IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, selected_result)
+                        .with_leaves_number_read(suspends),
+                );
+                self.declaration_result_coercions.insert(read);
+                read
+            }
+            _ => value,
+        };
         // A `Unit` function type discards the selected result, but the invocation still runs.
         // Publish that call as an effect of the returned value: the splice emits only this value,
         // so a bare `Unit` singleton would drop the call.
