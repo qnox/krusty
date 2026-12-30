@@ -28,3 +28,30 @@ fun <T : Boolean?> missingFalse(x: T): Int = when (x) { true -> 1; null -> 2 }\n
         ]
     );
 }
+
+#[test]
+fn a_missing_branch_over_several_bounds_names_the_first_bounds() {
+    const SRC: &str = "sealed interface S\n\
+object A : S\n\
+object B : S\n\
+sealed interface Q\n\
+object X : Q, S\n\
+object Y : Q\n\
+interface M\n\
+fun <T> sealedFirst(x: T): Int where T : S, T : Any = when (x) { A -> 1; is B -> 2 }\n\
+fun <T> otherFirst(x: T): Int where T : Q, T : S = when (x) { X -> 1 }\n\
+fun <T> openFirst(x: T): Int where T : M, T : S = when (x) { A -> 1 }\n\
+fun <T> nullBoundFirst(x: T): Int where T : S?, T : M = when (x) { A -> 1; B -> 2; X -> 3 }\n";
+    let jdk = common::jdk_modules();
+    let diagnostics =
+        common::front_end_diagnostics(SRC, &[common::stdlib_jar()], Some(jdk.as_path()));
+    assert_eq!(
+        diagnostics,
+        [
+            "'when' expression must be exhaustive. Add the 'X' branch or an 'else' branch.",
+            "'when' expression must be exhaustive. Add the 'Y' branch or an 'else' branch.",
+            "'when' expression must be exhaustive. Add an 'else' branch.",
+            "'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
+        ]
+    );
+}
