@@ -6,6 +6,7 @@ use super::{ClassWriter, CodeBuilder, LvtEntry};
 #[derive(Clone, Copy)]
 pub(super) enum LocalEntryPlacement {
     Plain,
+    Dead,
     FrameMarker(u64),
     FrameBeforeMarker(u64),
     FrameLocal(u64, FrameLocalRole),
@@ -56,6 +57,14 @@ fn gap_is_only_local_loads(bytes: &[u8]) -> bool {
 }
 
 impl CodeBuilder {
+    /// Record a zero-length local from unreachable code whose slot stays reserved through slot
+    /// compaction without anchoring onto an unrelated live instruction (such as a catch handler).
+    pub fn add_dead_local_entry(&mut self, slot: u16, name: &str, desc: &str) {
+        self.local_entries
+            .push((0, Some(0), slot, name.to_string(), desc.to_string()));
+        self.local_entry_placements.push(LocalEntryPlacement::Dead);
+    }
+
     /// Record a local owned by an inline frame. Its marker may close later and insert immediately
     /// ahead of the frame's first already-recorded local.
     /// Keep inline-frame locals live across a `checkcast` of the inlined result. The cast is the
@@ -76,6 +85,42 @@ impl CodeBuilder {
             if inline_frame && entry.0.saturating_add(length) == end {
                 entry.1 = Some(length.saturating_add(extra));
             }
+        }
+    }
+
+    /// Repeat the inline-frame locals that ended in `ends` over the `length` bytes starting at
+    /// `start`: a result stored ahead of that range (the frame's own `Unit` object) is then what
+    /// the repeated local initializes, so the optimizer keeps its store. Both ranges are empty
+    /// once the `nop`s go, and leave the table.
+    pub fn repeat_inline_frame_locals(
+        &mut self,
+        ends: std::ops::RangeInclusive<u16>,
+        start: u16,
+        length: u16,
+    ) {
+        let mut repeated = Vec::new();
+        for (entry, placement) in self
+            .local_entries
+            .iter()
+            .zip(self.local_entry_placements.iter())
+        {
+            let inline_frame = matches!(
+                placement,
+                LocalEntryPlacement::FrameLocal(..) | LocalEntryPlacement::FrameMarker(_)
+            );
+            let Some(old) = entry.1 else {
+                continue;
+            };
+            if inline_frame && ends.contains(&entry.0.saturating_add(old)) {
+                let mut copy = entry.clone();
+                copy.0 = start;
+                copy.1 = Some(length);
+                repeated.push((copy, *placement));
+            }
+        }
+        for (entry, placement) in repeated {
+            self.local_entries.push(entry);
+            self.local_entry_placements.push(placement);
         }
     }
 
@@ -490,5 +535,26 @@ mod tests {
         code.add_inline_frame_local(FRAME, InlineLocalScope::Block(0), local(26, 8, "r"));
         code.insert_inline_frame_marker(FRAME, 0, true, local(29, 5, "$i$a$-consumeAndClose"));
         assert_eq!(names(&code), ["$i$a$-consumeAndClose", "r"]);
+    }
+
+    #[test]
+    fn dead_local_entry_resolves_to_method_end_instead_of_an_interior_offset() {
+        let mut code = CodeBuilder::new(0);
+        code.nop();
+        code.add_dead_local_entry(2, "dead$iv", "Ljava/lang/Object;");
+        code.aload(0);
+        code.pop();
+        let method_end = u16::try_from(code.bytes.len()).expect("short test body");
+        assert!(method_end > 1);
+        assert_eq!(
+            code.named_local_entries().as_ref(),
+            [(
+                method_end,
+                Some(0),
+                2,
+                "dead$iv".to_string(),
+                "Ljava/lang/Object;".to_string(),
+            )]
+        );
     }
 }

@@ -765,6 +765,50 @@ impl SignatureConstraintExtractor {
         }))
     }
 
+    /// The type written on the right of `as`. A type written without arguments may be a bare
+    /// generic classifier whose arguments the operand proves; one with arguments, a function
+    /// type or a star is an ordinary written type.
+    fn runtime_type_operand(
+        &mut self,
+        file: &File,
+        operand: ExprId,
+        ty: &crate::ast::TypeRef,
+        scope: SignatureScopeId,
+        origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
+    ) -> Result<SigExprId, ExpressionForm> {
+        let written = self
+            .source_type_alias_spellings
+            .get(&ty.span)
+            .cloned()
+            .unwrap_or_else(|| ty.clone());
+        if !written.targs.is_empty()
+            || written.arg.is_some()
+            || !written.fun_params.is_empty()
+            || written.name == "<fun>"
+            || written.is_star_projection()
+        {
+            return Ok(self.compact_type(ty, scope, origin));
+        }
+        let compact = self.compact_type(ty, scope, origin);
+        // Only a plainly written classifier or alias can be bare; anything compact capture
+        // expanded into a template keeps its own expression.
+        let Some(SigExpr::Type {
+            syntax,
+            scope: type_scope,
+            origin: type_origin,
+        }) = self.graph.expr(compact)
+        else {
+            return Ok(compact);
+        };
+        let operand = self.expression(file, operand, scope, origin)?;
+        Ok(self.graph.add_expr(SigExpr::RuntimeTypeOperand {
+            operand,
+            syntax,
+            scope: type_scope,
+            origin: type_origin,
+        }))
+    }
+
     fn expression_frame(
         &mut self,
         file: &File,
@@ -828,8 +872,12 @@ impl SignatureConstraintExtractor {
             | Expr::Break { .. }
             | Expr::Continue { .. } => self.known(Ty::Nothing),
             Expr::Is { .. } | Expr::InRange { .. } => self.known(Ty::Boolean),
-            Expr::As { ty, nullable, .. } => {
-                let ty = self.compact_type(ty, scope, origin);
+            Expr::As {
+                operand,
+                ty,
+                nullable,
+            } => {
+                let ty = self.runtime_type_operand(file, *operand, ty, scope, origin)?;
                 if *nullable {
                     self.graph.add_expr(SigExpr::Nullable(ty))
                 } else {
@@ -873,7 +921,20 @@ impl SignatureConstraintExtractor {
             Expr::Elvis { lhs, rhs } => {
                 let lhs = self.expression(file, *lhs, scope, origin)?;
                 let lhs = self.graph.add_expr(Self::not_null_operator(file, lhs));
-                let rhs = self.expression(file, *rhs, scope, origin)?;
+                // A fallback lambda takes its function type, suspend flag included, from the left
+                // operand's: it is contextual even when it writes every parameter.
+                let rhs = match file.expr(*rhs) {
+                    Expr::Lambda { .. } => self.lambda(file, *rhs, scope, origin, true, None)?,
+                    _ => self.expression(file, *rhs, scope, origin)?,
+                };
+                // A callable reference has no type of its own: it takes the left side's type as
+                // its expectation, as kotlinc's synthetic `ELVIS(K?, K)` call does.
+                if matches!(
+                    self.graph.expr(rhs),
+                    Some(SigExpr::CallableReference(_) | SigExpr::BoundCallableReference { .. })
+                ) {
+                    self.graph.apply_result_expectation(rhs, lhs);
+                }
                 let operands = self.graph.add_operands([lhs, rhs]);
                 self.graph.add_expr(SigExpr::Join {
                     operands,
@@ -1368,6 +1429,7 @@ impl SignatureConstraintExtractor {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 let _ = self.expression(file, *cond, scope, origin);
                 let positive = self.positive_smartcasts(file, *cond, scope, origin)?;

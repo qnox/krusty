@@ -509,16 +509,15 @@ fn toplevel_default_stub_safe_value_class_param_pre_mangling() {
 }
 
 #[test]
-fn default_stub_trusts_value_construction_provenance_not_helper_spelling() {
-    // A generated-looking JVM name is not proof that a call came from value-class lowering: source
-    // and dependency declarations can use escaped identifiers. Keep the call rejected until the
-    // value-class pass explicitly records that this expression replaced a semantic construction.
+fn default_stub_re_emits_a_call_whatever_its_callee_is_named() {
+    // A dependency function with a value-class parameter has a mangled JVM name. kotlinc writes the
+    // `$default` wrapper of a default calling it like any other, so the spelling gates nothing.
     let mut f = IrFile::default();
     let fid = add_toplevel_fn(&mut f, "consume", Ty::Int);
     let call = f.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Static {
-            owner: crate::types::type_name("example/Wrapper"),
-            name: "constructor-impl".to_string(),
+            owner: crate::types::type_name("example/LibKt"),
+            name: "make-abc123".to_string(),
             descriptor: "(I)I".to_string(),
             inline: InlineKind::None,
         }),
@@ -527,9 +526,6 @@ fn default_stub_trusts_value_construction_provenance_not_helper_spelling() {
     });
     f.facts_mut(fid).params = Some(FnParamInfo::source_defaults(Vec::new(), vec![Some(call)]));
 
-    assert!(!toplevel_default_stub_safe(&f, fid));
-
-    f.record_erased_value_construction(call, crate::types::type_name("example/Wrapper"), Ty::Int);
     assert!(toplevel_default_stub_safe(&f, fid));
 }
 
@@ -622,4 +618,109 @@ fn a_checked_range_declaration_reserves_its_value_slot() {
 #[test]
 fn expression_node_does_not_carry_its_largest_payloads_inline() {
     assert_eq!(std::mem::size_of::<IrExpr>(), 112);
+}
+
+/// A class named `name` with one member that has a body and one that has none.
+fn class_with_a_bodied_and_a_bodiless_member(
+    ir: &mut IrFile,
+    name: &str,
+) -> (ClassId, FunId, FunId) {
+    let class = ir.classes.len() as ClassId;
+    ir.classes.push(blank_class(name));
+    let body = ir.add_expr(IrExpr::UnitInstance);
+    let member = |ir: &mut IrFile, name: &str, body: Option<ExprId>| {
+        let function = ir.add_fun(IrFunction {
+            name: name.to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body,
+            is_static: false,
+            dispatch_receiver: Some(crate::types::type_name(name)),
+            param_checks: Vec::new(),
+        });
+        ir.classes[class as usize].methods.push(function);
+        function
+    };
+    let bodied = member(ir, "bodied", Some(body));
+    let bodiless = member(ir, "bodiless", None);
+    (class, bodied, bodiless)
+}
+
+#[test]
+fn only_a_bodied_member_of_a_class_that_admits_no_subclass_is_final() {
+    let mut ir = IrFile::default();
+    let (class, bodied, bodiless) = class_with_a_bodied_and_a_bodiless_member(&mut ir, "p/Final");
+    let (other, foreign, _) = class_with_a_bodied_and_a_bodiless_member(&mut ir, "p/Other");
+
+    assert!(ir.class_admits_no_subclass(class));
+    assert!(ir.is_final_class_member(class, bodied));
+    // A member with no body has nothing a direct call could run.
+    assert!(!ir.is_final_class_member(class, bodiless));
+    // A member another class declares is reached through the receiver's own table.
+    assert!(!ir.is_final_class_member(class, foreign));
+    assert!(ir.is_final_class_member(other, foreign));
+
+    type Mark = fn(&mut IrClass);
+    let subclassable: [(&str, Mark); 4] = [
+        ("open", |class| class.is_open = true),
+        ("abstract", |class| class.is_abstract = true),
+        ("sealed", |class| class.is_sealed = true),
+        ("interface", |class| class.is_interface = true),
+    ];
+    for (kind, mark) in subclassable {
+        let unmarked = ir.classes[class as usize].clone();
+        mark(&mut ir.classes[class as usize]);
+        assert!(!ir.class_admits_no_subclass(class), "{kind}");
+        assert!(!ir.is_final_class_member(class, bodied), "{kind}");
+        ir.classes[class as usize] = unmarked;
+    }
+
+    // An enum is final until one of its entries has a body, which is a subclass of it.
+    ir.classes[class as usize].is_enum = true;
+    assert!(ir.is_final_class_member(class, bodied));
+    ir.classes[other as usize].is_enum_entry = true;
+    assert!(ir.is_final_class_member(class, bodied));
+    ir.classes[other as usize].superclass = ir.classes[class as usize].fq_name;
+    assert!(!ir.class_admits_no_subclass(class));
+    assert!(!ir.is_final_class_member(class, bodied));
+    // The entry itself is final.
+    assert!(ir.is_final_class_member(other, foreign));
+    ir.classes[other as usize] = blank_class("p/Other");
+    ir.classes[other as usize].methods.push(foreign);
+    ir.classes[class as usize].is_enum = false;
+
+    // An object, a companion and an enum entry are final classes.
+    for mark in [
+        (|class| class.is_object = true) as Mark,
+        |class| class.is_companion = true,
+        |class| class.is_enum_entry = true,
+    ] {
+        mark(&mut ir.classes[class as usize]);
+        assert!(ir.is_final_class_member(class, bodied));
+    }
+}
+
+#[test]
+fn a_value_namespace_walk_visits_a_shared_child_once_and_leaves_no_trace() {
+    let mut file = IrFile::default();
+    let shared = file.add_expr(IrExpr::Const(IrConst::Int(1)));
+    let first = file.add_expr(IrExpr::Return(Some(shared)));
+    let second = file.add_expr(IrExpr::Return(Some(shared)));
+    let body = file.add_expr(IrExpr::Block {
+        stmts: vec![first, second],
+        value: None,
+    });
+    let other = file.add_expr(IrExpr::Return(Some(shared)));
+
+    let mut walked = value_namespace_expressions(&file, body);
+    walked.sort_unstable();
+    assert_eq!(walked, vec![shared, first, second, body]);
+    // The same walk again, and a walk of another body reaching the same child, see no leftover
+    // mark of the one before.
+    let mut again = value_namespace_expressions(&file, body);
+    again.sort_unstable();
+    assert_eq!(again, walked);
+    let mut beside = value_namespace_expressions(&file, other);
+    beside.sort_unstable();
+    assert_eq!(beside, vec![shared, other]);
 }

@@ -29,6 +29,8 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 const TEMPLATE_CONSTANTS: &str =
     include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
+const DEFAULT_LAMBDA_TWICE: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyExpandsADefaultLambdaTwice.kt");
 const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
@@ -43,6 +45,8 @@ const WHEN_SUBJECT_PROOF: &str =
     include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
 const CAPTURED_POSTFIX: &str =
     include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
+const STAR_INTERSECTION: &str =
+    include_str!("box_regressions/multimodule/DependencyCallsThroughAStarOfIntersectionBounds.kt");
 const PRIVATE_BOUND: &str =
     include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
 const FUNCTION_REFERENCE_NAME: &str =
@@ -59,10 +63,15 @@ const PRIVATE_CLASS_PARAMETER: &str = include_str!(
 );
 const RANGE_VALUE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
+
+const LITERAL_RETURNS: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReturns.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const DELEGATED: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
+const CALLBACKS: &str =
+    include_str!("box_regressions/multimodule/DependencyReadsStarProjectedCallbackList.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
 const PRIVATE_CLASS_INLINE: &str =
@@ -115,6 +124,13 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+/// A library body reads the callback list of a star-projected generic holder and casts it to the
+/// pipeline's own callback type, the library built by kotlinc-native like ktor's.
+#[test]
+fn a_dependency_reads_a_star_projected_callback_list() {
+    unplugged_consumer_runs(CALLBACKS, &[]);
 }
 
 /// A library body builds an object literal with an `init` block, the library built by
@@ -176,6 +192,18 @@ fn a_dependency_post_increments_a_captured_variable() {
     atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
 }
 
+/// A library member calls through a star whose type parameter has several upper bounds.
+#[test]
+fn a_dependency_calls_through_a_star_of_intersection_bounds() {
+    atomicfu_consumer_runs(STAR_INTERSECTION, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_calls_through_a_star_of_intersection_bounds() {
+    atomicfu_consumer_runs(STAR_INTERSECTION, &["-Xklib-ir-inliner=disabled"]);
+}
+
 /// A library inline member bounded by a nested interface of a private sealed interface.
 #[test]
 fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
@@ -185,6 +213,17 @@ fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
 #[test]
 fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
     atomicfu_consumer_runs(ANONYMOUS_SET, &[]);
+}
+
+#[test]
+fn a_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined, as ktor's are.
+#[test]
+fn an_uninlined_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &["-Xklib-ir-inliner=disabled"]);
 }
 
 #[test]
@@ -224,6 +263,11 @@ fn a_dependency_property_delegated_to_an_atomic_runs() {
 #[test]
 fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
     unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_constructor_literal_returns_early() {
+    atomicfu_consumer_runs(LITERAL_RETURNS, &[]);
 }
 
 #[test]
@@ -573,6 +617,25 @@ fn a_dependency_references_a_private_nested_class_constructor() {
 fn an_uninlined_dependency_references_a_private_nested_class_constructor() {
     atomicfu_consumer_runs(
         PRIVATE_CONSTRUCTOR_REFERENCE,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}
+
+const GENERIC_INHERITED_THROUGH_PRIVATE: &str = include_str!(
+    "box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
+);
+
+/// A library call of a generic member that a file-private class inherits from a public class.
+#[test]
+fn a_dependency_calls_a_generic_member_inherited_through_a_private_class() {
+    atomicfu_consumer_runs(GENERIC_INHERITED_THROUGH_PRIVATE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_calls_a_generic_member_inherited_through_a_private_class() {
+    atomicfu_consumer_runs(
+        GENERIC_INHERITED_THROUGH_PRIVATE,
         &["-Xklib-ir-inliner=disabled"],
     );
 }

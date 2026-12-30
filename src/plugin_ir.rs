@@ -6,11 +6,16 @@
 //! beside common lowering. Code the plugin IR cannot spell yet is refused by what it is and where,
 //! never approximated.
 
+mod annotations;
 mod call_spans;
+mod constructor;
 mod encoder;
 mod function;
 mod operators;
-mod types;
+mod property;
+mod type_operator;
+pub(crate) mod types;
+mod when;
 
 pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};
 pub(crate) use function::{external_callable_identity, Layout};

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::resolve::implicit_rungs::ImplicitRung;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 
 /// The value a name selected, with the enum entry it denotes when the selected candidate is one.
 #[derive(Clone, Debug)]
@@ -139,7 +140,7 @@ impl ProductionSignatureSemantics<'_> {
                     .strip_prefix("this@")
                     .is_some_and(|label| self.enclosing_enum_entry_receiver(scope, label).is_some())
                 {
-                    if let Some(declaration) = self.enclosing_enum_entry_property(scope, name) {
+                    if let Some(declaration) = enum_entries::entry_property(self, scope, name) {
                         return demand(declaration).map(SelectedValue::declared);
                     }
                 }
@@ -151,17 +152,17 @@ impl ProductionSignatureSemantics<'_> {
                         .selected_super_member_property_result(scope, qualifier, name, demand)
                         .map(SelectedValue::plain);
                 }
-                if let Some(classifier) =
-                    self.qualified_classifier_or_source_alias(scope, qualifier)
-                {
+                if let Some(classifier) = self.qualified_classifier_or_source_alias(
+                    scope,
+                    qualifier,
+                    ClassifierRootMode::ExpressionQualifier,
+                ) {
                     // The enum qualifier's value is its companion, but `Enum.entries` is still the
                     // classifier property. `Enum.Companion.entries` names the companion member.
                     if let Some(result) =
                         self.prioritized_enum_entries_on_qualifier(scope, qualifier, name)
                     {
-                        return crate::fir::ResolvedTy::new(result)
-                            .map_err(|_| Self::failure())
-                            .map(SelectedValue::plain);
+                        return Self::resolved(result).map(SelectedValue::plain);
                     }
                     if let Some(selected) =
                         self.select_qualified_associated_property(scope, classifier, name, demand)?
@@ -256,9 +257,7 @@ impl ProductionSignatureSemantics<'_> {
                 let internal = self
                     .qualified_classifier(scope, qualifier)
                     .ok_or_else(Self::failure)?;
-                return crate::fir::ResolvedTy::new(Ty::obj_name(internal))
-                    .map_err(|_| Self::failure())
-                    .map(SelectedValue::plain);
+                return Self::resolved(Ty::obj_name(internal)).map(SelectedValue::plain);
             }
             let module =
                 crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
@@ -281,15 +280,11 @@ impl ProductionSignatureSemantics<'_> {
                         .or_else(|| supertypes.first().copied())
                 })
                 .ok_or_else(Self::failure)?;
-            return crate::fir::ResolvedTy::new(selected)
-                .map_err(|_| Self::failure())
-                .map(SelectedValue::plain);
+            return Self::resolved(selected).map(SelectedValue::plain);
         }
         if let Some(label) = spelling.strip_prefix("this@") {
             if let Some(receiver) = self.enclosing_enum_entry_receiver(scope, label) {
-                return crate::fir::ResolvedTy::new(receiver)
-                    .map_err(|_| Self::failure())
-                    .map(SelectedValue::plain);
+                return Self::resolved(receiver).map(SelectedValue::plain);
             }
             let labels_current_extension = self.headers.stub(scope.owner).is_some_and(|stub| {
                 stub.lookup_name
@@ -298,9 +293,7 @@ impl ProductionSignatureSemantics<'_> {
             });
             if labels_current_extension {
                 if let Some(receiver) = self.declaration_extension_receiver(scope.owner) {
-                    return crate::fir::ResolvedTy::new(receiver)
-                        .map_err(|_| Self::failure())
-                        .map(SelectedValue::plain);
+                    return Self::resolved(receiver).map(SelectedValue::plain);
                 }
             }
             return self
@@ -321,16 +314,12 @@ impl ProductionSignatureSemantics<'_> {
         if let Some(parameter) =
             self.demanded_enclosing_constructor_parameter(scope, spelling, demand)?
         {
-            return crate::fir::ResolvedTy::new(parameter)
-                .map_err(|_| Self::failure())
-                .map(SelectedValue::plain);
+            return Self::resolved(parameter).map(SelectedValue::plain);
         }
         if let Some(capture) = self.enclosing_capture_type(scope, spelling) {
-            return crate::fir::ResolvedTy::new(capture)
-                .map_err(|_| Self::failure())
-                .map(SelectedValue::plain);
+            return Self::resolved(capture).map(SelectedValue::plain);
         }
-        if let Some(declaration) = self.enclosing_enum_entry_property(scope, spelling) {
+        if let Some(declaration) = enum_entries::entry_property(self, scope, spelling) {
             return demand(declaration).map(SelectedValue::declared);
         }
         for rung in self.implicit_rungs(scope) {
@@ -339,9 +328,7 @@ impl ProductionSignatureSemantics<'_> {
                     if let Some(result) =
                         self.selected_implicit_classifier_property(scope, owner, spelling)
                     {
-                        return crate::fir::ResolvedTy::new(result)
-                            .map_err(|_| Self::failure())
-                            .map(SelectedValue::plain);
+                        return Self::resolved(result).map(SelectedValue::plain);
                     }
                     continue;
                 }
@@ -375,9 +362,7 @@ impl ProductionSignatureSemantics<'_> {
                     .classifier(internal)
                     .and_then(|declaration| declaration.constants.get(spelling).cloned())
                 {
-                    return crate::fir::ResolvedTy::new(constant.ty)
-                        .map_err(|_| Self::failure())
-                        .map(SelectedValue::plain);
+                    return Self::resolved(constant.ty).map(SelectedValue::plain);
                 }
             }
             if let Ok((result, member, extension)) = self.with_resolver(scope, |resolver| {
@@ -420,9 +405,7 @@ impl ProductionSignatureSemantics<'_> {
                     }
                     return SelectedValue::property(&extension);
                 }
-                return crate::fir::ResolvedTy::new(result)
-                    .map_err(|_| Self::failure())
-                    .map(SelectedValue::plain);
+                return Self::resolved(result).map(SelectedValue::plain);
             }
             for dispatch_receiver in self.signature_dispatch_receivers(scope) {
                 let selected = self.member_extension_property_for(
@@ -451,9 +434,7 @@ impl ProductionSignatureSemantics<'_> {
                         return demand(declaration).map(SelectedValue::declared);
                     }
                 }
-                return crate::fir::ResolvedTy::new(result)
-                    .map_err(|_| Self::failure())
-                    .map(SelectedValue::plain);
+                return Self::resolved(result).map(SelectedValue::plain);
             }
         }
         for classifier in self.lexical_class_names(scope) {
@@ -463,9 +444,7 @@ impl ProductionSignatureSemantics<'_> {
             if let Some(result) =
                 self.selected_implicit_classifier_property(scope, classifier, spelling)
             {
-                return crate::fir::ResolvedTy::new(result)
-                    .map_err(|_| Self::failure())
-                    .map(SelectedValue::plain);
+                return Self::resolved(result).map(SelectedValue::plain);
             }
         }
         // A provider may expose receiver-less properties through an inherited classifier namespace
@@ -564,14 +543,16 @@ impl ProductionSignatureSemantics<'_> {
                 if let Some(parameter) =
                     self.demanded_enclosing_constructor_parameter(scope, spelling, demand)?
                 {
-                    return crate::fir::ResolvedTy::new(parameter)
-                        .map(SelectedValue::plain)
-                        .map_err(|_| Self::failure());
+                    return Self::resolved(parameter).map(SelectedValue::plain);
                 }
                 // The authoritative classifier operation owns lexical declaration, inherited,
                 // and file/import scope priority, including enum-entry-owned nested declarations.
                 let classifier = self
-                    .qualified_classifier(scope, spelling)
+                    .qualified_classifier_or_source_alias(
+                        scope,
+                        spelling,
+                        ClassifierRootMode::ExpressionQualifier,
+                    )
                     .ok_or_else(Self::failure)?;
                 let Some(value) = self.classifier_value_type(classifier) else {
                     crate::trace_compiler!(
@@ -580,9 +561,7 @@ impl ProductionSignatureSemantics<'_> {
                     );
                     return Err(Self::failure());
                 };
-                return crate::fir::ResolvedTy::new(value)
-                    .map(SelectedValue::plain)
-                    .map_err(|_| Self::failure());
+                return Self::resolved(value).map(SelectedValue::plain);
             }
         };
         if let Some(signature) = self.demanded_eager_source_signature(

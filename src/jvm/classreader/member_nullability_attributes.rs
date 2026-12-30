@@ -6,8 +6,8 @@
 //! wildcard bound, and a type argument do not qualify the outer member type. A Java reference array
 //! is `kotlin.Array<E>`, so an array step is that array's type argument.
 
-use super::{read_element_value, ElementValueExtract, ReadError, Reader, C};
-use crate::jvm::java_nullability_qualifiers::descriptor_nullability;
+use super::{read_element_value_body, ElementValueExtract, ReadError, Reader, C};
+use crate::jvm::java_nullability_qualifiers::{descriptor_nullability, NullabilityQualifier};
 use crate::jvm::JavaNullability;
 use crate::types::TypeName;
 
@@ -19,7 +19,7 @@ const METHOD_FORMAL_PARAMETER: u8 = 0x16;
 /// One step of a `type_path` (JVMS 4.7.20.2) below a member type's outermost classifier. A Java
 /// reference array is `kotlin.Array<E>`, so an array step is argument 0 of the array reached so
 /// far. A nested-class step addresses a classifier segment, not a written type argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypePathStep {
     /// The bound of a wildcard type argument (`? extends @Nullable T`).
     WildcardBound,
@@ -29,7 +29,7 @@ pub enum TypePathStep {
 
 /// A nullability qualifier a `TYPE_USE` annotation places on a type written inside a member type:
 /// `Pair<@Nullable T, @NotNull String>` qualifies arguments `[Argument(0)]` and `[Argument(1)]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct TypeArgumentQualifier {
     pub path: Vec<TypePathStep>,
     pub nullability: JavaNullability,
@@ -37,7 +37,7 @@ pub struct TypeArgumentQualifier {
 
 /// A nullability qualification on one formal type parameter bound. JVMS bound index zero is
 /// reserved for the class bound, including when a signature omits it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct FormalBoundQualifier {
     pub formal: u8,
     pub bound: u8,
@@ -45,7 +45,7 @@ pub struct FormalBoundQualifier {
 }
 
 /// Qualifiers on types written in a Java class header.
-#[derive(Clone, Debug, Default)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default)]
 pub struct ClassTypeNullability {
     pub(super) formal_bounds: Vec<FormalBoundQualifier>,
     pub(super) supertype_arguments: Vec<(u16, TypeArgumentQualifier)>,
@@ -53,7 +53,7 @@ pub struct ClassTypeNullability {
 
 /// The qualifiers on the types written inside a method's result and parameter types, each below the
 /// member type's own classifier, which `return_nullability` and `parameter_nullability` qualify.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypeArgumentQualifiers {
     /// The method's return type, or a field's type.
     pub result: Vec<TypeArgumentQualifier>,
@@ -90,6 +90,32 @@ pub(super) struct TypeUseNullability {
     pub(super) inner_member_identities: Vec<TypeName>,
     /// The same identities, one list per formal parameter.
     pub(super) inner_parameter_identities: Vec<Vec<TypeName>>,
+}
+
+/// Consume one annotation's element-value pairs and answer the nullability it states. The reader
+/// stands after the annotation's type index.
+pub(super) fn read_nullability_pairs(
+    r: &mut Reader,
+    cp: &[C],
+    descriptor: &str,
+) -> Result<Option<(TypeName, NullabilityQualifier)>, ReadError> {
+    let utf8 = |index: u16| match cp.get(index as usize) {
+        Some(C::Utf8(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let mut when = None;
+    let pair_count = r.u2()?;
+    for _ in 0..pair_count {
+        let name = utf8(r.u2()?);
+        let tag = r.u1()? as char;
+        if tag == 'e' && name == Some("when") {
+            r.u2()?;
+            when = utf8(r.u2()?);
+        } else {
+            read_element_value_body(r, cp, tag, ElementValueExtract::Skip)?;
+        }
+    }
+    Ok(descriptor_nullability(descriptor, when))
 }
 
 pub(super) fn read_type_use_nullability(
@@ -141,12 +167,7 @@ pub(super) fn read_type_use_nullability(
             Some(C::Utf8(value)) => value.as_str(),
             _ => "",
         };
-        let pair_count = r.u2()?;
-        for _ in 0..pair_count {
-            r.u2()?;
-            read_element_value(&mut r, cp, ElementValueExtract::Skip)?;
-        }
-        let Some((identity, qualifier)) = descriptor_nullability(descriptor) else {
+        let Some((identity, qualifier)) = read_nullability_pairs(&mut r, cp, descriptor)? else {
             continue;
         };
         let nullability = qualifier.nullability;
@@ -246,6 +267,7 @@ pub(super) fn read_parameter_nullability(
     cp: &[C],
     out: &mut Vec<Option<JavaNullability>>,
     identities: &mut Vec<Option<TypeName>>,
+    others: &mut Vec<Vec<TypeName>>,
 ) -> Result<(), ReadError> {
     let utf8 = |index: u16| match cp.get(index as usize) {
         Some(C::Utf8(value)) => value.as_str(),
@@ -254,22 +276,20 @@ pub(super) fn read_parameter_nullability(
     let mut r = Reader { b: body, i: 0 };
     let parameter_count = r.u1()? as usize;
     out.resize(out.len().max(parameter_count), None);
+    others.resize(others.len().max(parameter_count), Vec::new());
     for (slot_index, slot) in out.iter_mut().take(parameter_count).enumerate() {
         let annotation_count = r.u2()?;
         for _ in 0..annotation_count {
             let descriptor = utf8(r.u2()?);
-            let recognized = descriptor_nullability(descriptor);
-            let pair_count = r.u2()?;
-            for _ in 0..pair_count {
-                r.u2()?;
-                read_element_value(&mut r, cp, ElementValueExtract::Skip)?;
-            }
+            let recognized = read_nullability_pairs(&mut r, cp, descriptor)?;
             if let Some((identity, qualifier)) = recognized {
                 *slot = Some(qualifier.nullability);
                 if identities.len() <= slot_index {
                     identities.resize(slot_index + 1, None);
                 }
                 identities[slot_index] = Some(identity);
+            } else {
+                others[slot_index].extend(super::descriptor_classifier(descriptor));
             }
         }
     }

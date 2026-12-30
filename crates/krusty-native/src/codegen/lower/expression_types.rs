@@ -103,6 +103,14 @@ impl BodyLowering<'_, '_, '_> {
             {
                 operation.result_type(super::arrays::stored_element(self.checked_type(*array)?)?)
             }
+            // A C call that moves a struct, and the entry C calls back through, answer the type the
+            // checker gave them: the value the lowering produced is that type's carrier.
+            IrExpr::Checked(checked_op)
+                if let IrCheckedOperation::ForeignStructCall { result, .. }
+                | IrCheckedOperation::StaticCStructEntry { result, .. } = &**checked_op =>
+            {
+                *result
+            }
             // The zero of the omitted parameter's own carrier.
             IrExpr::AbsentArgument { ty } => *ty,
             IrExpr::RefGet { elem, .. } | IrExpr::RefSet { elem, .. } => *elem,
@@ -124,6 +132,10 @@ impl BodyLowering<'_, '_, '_> {
                     true => self.module_property_ty(target)?,
                     false => ir.checked_properties.get(target)?.ty,
                 }
+            }
+            // A call asked for the scalar its erased result holds answers that scalar.
+            IrExpr::Call { .. } if self.scalar_reads.call(id).is_some() => {
+                self.scalar_reads.call(id)?
             }
             // A declaration's result, at the type the declaration gives it.
             IrExpr::Call { callee, .. } => match &**callee {
@@ -216,10 +228,14 @@ impl BodyLowering<'_, '_, '_> {
             IrExpr::Block { value: None, .. }
             | IrExpr::When { .. }
             | IrExpr::PrimitiveBinOp { .. } => self.checked_type(id)?,
+            // The result the selected property declares at this use: every realization of the
+            // read converts the declared answer to it, so a generic property whose checked type
+            // is still its type parameter is carried at the substituted type, which a value
+            // class a type argument names is already unboxed.
             IrExpr::Checked(checked_op)
-                if matches!(&**checked_op, IrCheckedOperation::ExternalPropertyRead { .. }) =>
+                if let IrCheckedOperation::ExternalPropertyRead { result, .. } = &**checked_op =>
             {
-                self.checked_type(id)?
+                *result
             }
             _ => return None,
         })

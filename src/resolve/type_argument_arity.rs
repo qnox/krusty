@@ -65,7 +65,7 @@ impl Checker<'_> {
     }
 
     /// Report the explicit type arguments of `call` against a callable that declares `expected`
-    /// type parameters and renders as `declaration`, one past the callee's name as kotlinc does.
+    /// type parameters and renders as `declaration`, on the written `<…>` list as kotlinc does.
     /// Which counts are wrong stays with the caller: a constructor of a local class also lists the
     /// enclosing parameters it captures, so a shorter list is not judged.
     pub(super) fn report_call_type_argument_count(
@@ -74,9 +74,17 @@ impl Checker<'_> {
         expected: usize,
         declaration: &str,
     ) {
-        let callee = self.call_callee_name_span(call);
+        // A call that wrote no list has too few arguments only in principle; its callee is the
+        // position left to report at.
+        let span = self.file.call_type_args.get(&call.0).map_or_else(
+            || {
+                let callee = self.call_callee_name_span(call);
+                Span::new(callee.hi, callee.hi.saturating_add(1))
+            },
+            |list| list.span,
+        );
         self.diags.report_error(
-            Span::new(callee.hi, callee.hi.saturating_add(1)),
+            span,
             wrong_type_argument_count_message(expected, declaration),
         );
     }

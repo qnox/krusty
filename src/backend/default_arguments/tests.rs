@@ -218,6 +218,64 @@ fn an_exported_dependency_declaration_publishes_its_entry_without_a_caller() {
 }
 
 #[test]
+fn an_entry_declares_the_type_parameters_of_its_declaration() {
+    let mut ir = IrFile::default();
+    let unit = ir.add_expr(IrExpr::Block {
+        stmts: Vec::new(),
+        value: None,
+    });
+    let function = declare(
+        &mut ir,
+        "generic",
+        vec![Ty::Int],
+        Ty::Unit,
+        Some(unit),
+        None,
+    );
+    let default = int(&mut ir, 7);
+    with_defaults(&mut ir, function, vec![Some(default)]);
+    ir.signatures.insert(
+        function,
+        crate::ir::IrGenericSig {
+            type_params: vec![crate::ir::IrTypeParameter {
+                name: "T".to_owned(),
+                semantic_name: "T".to_owned(),
+                bounds: Vec::new(),
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+                erased_upper_bound: None,
+            }],
+            params: vec![Ty::Int],
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        },
+    );
+    ir.checked_callable_functions
+        .insert(CallableId::from_raw(5), function);
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    let entry = ir.default_entries[&function];
+    let signature = &ir.signatures[&entry];
+    assert_eq!(
+        signature
+            .type_params
+            .iter()
+            .map(|parameter| parameter.semantic_name.as_str())
+            .collect::<Vec<_>>(),
+        ["T"]
+    );
+    assert_eq!(signature.params, ir.functions[entry as usize].params);
+}
+
+#[test]
 fn a_published_entry_takes_the_frame_and_one_mask_word_per_32_parameters() {
     let mut ir = IrFile::default();
     let unit = ir.add_expr(IrExpr::Block {
@@ -978,6 +1036,7 @@ fn an_actual_entry_is_keyed_by_its_expect_and_calls_the_actual() {
             params: vec![Ty::String],
             ret: Ty::String,
             dispatch_receiver_ty: None,
+            continuation: None,
         }
     );
 }
@@ -1090,6 +1149,7 @@ fn inherited_member_defaults_in_another_file_keep_receiver_out_of_masks() {
                 params: parameters,
                 ret: Ty::Unit,
                 dispatch_receiver_ty: Some(Ty::obj_name(owner)),
+                continuation: None,
             }
         );
         assert_eq!(*dispatch_receiver, None);
@@ -1204,6 +1264,7 @@ fn cross_file_member_defaults_use_the_provider_frame_before_coercing_the_result(
             params: vec![element, element],
             ret: element,
             dispatch_receiver_ty: Some(Ty::obj_name(owner)),
+            continuation: None,
         }
     );
     assert_eq!(*dispatch_receiver, None);
@@ -1364,6 +1425,7 @@ impl crate::symbol_source::SymbolSource for SingletonMember {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         })
     }
 }

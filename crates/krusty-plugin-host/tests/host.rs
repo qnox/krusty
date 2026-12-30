@@ -4,16 +4,26 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use krusty_plugin_api::ir::ClassName;
+use krusty_plugin_api::ir::{
+    ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
+};
 use krusty_plugin_host::{
-    provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment, Host,
-    HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind, MemberStatus, Modality,
+    provision_artifact, AnnotationHeader, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl,
+    Environment, Host, HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind,
+    MemberStatus, Modality, Modifiers, ModuleHeaders, ParameterHeader, TopLevelHeader,
+    TypeParameterHeader, Variance, Visibility,
 };
 use sha2::{Digest, Sha256};
 
+#[path = "support/compilation.rs"]
+mod compilation;
+#[path = "support/metro.rs"]
+mod metro;
 #[path = "support/power_assert.rs"]
 mod power_assert_support;
 mod support;
+use compilation::{session, stdlib};
+use metro::{metro, METRO_JAVA};
 use support::{kotlinc, runtime, runtime_running_java, start};
 
 fn pinned_plugin(artifact: &str, pins: &[(&str, &str, u64)]) -> ArtifactPin {
@@ -530,41 +540,6 @@ fn stopping_the_host_disposes_what_is_loaded() {
     assert_eq!(disposed(&marker), "second disposed\nfirst disposed\n");
 }
 
-/// Metro 1.4.5, the third-party plugin the host is built to run: release, SHA-256 and size.
-const METRO: (&str, &str, u64) = (
-    "1.4.5",
-    "e94246f0f3af1f7e8b34d4238f5c95187abf69cb940bf96d239d4a731ebb824e",
-    5_966_028,
-);
-
-/// The Java Metro's class files need: it is compiled for Java 21.
-const METRO_JAVA: u32 = 21;
-
-fn metro() -> String {
-    static JAR: OnceLock<String> = OnceLock::new();
-    JAR.get_or_init(|| {
-        let (_, env) = runtime_running_java(METRO_JAVA);
-        let pin = ArtifactPin {
-            group: "dev.zacsweers.metro".into(),
-            artifact: "compiler".into(),
-            version: METRO.0.into(),
-            sha256: METRO.1.into(),
-            size: METRO.2,
-        };
-        provision_artifact(
-            &pin,
-            "the plugin host test",
-            &env,
-            &Curl,
-            &mut std::io::stderr(),
-        )
-        .unwrap_or_else(|error| panic!("{error}"))
-        .to_string_lossy()
-        .into_owned()
-    })
-    .clone()
-}
-
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and Metro"]
 fn metro_reports_the_fir_extensions_its_registrar_configures() {
@@ -640,19 +615,34 @@ fn demo(name: &str) -> ClassName {
     }
 }
 
+fn class_type(class: ClassName, arguments: Vec<TypeArgument>) -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::Class { class, arguments },
+        nullable: false,
+        annotations: vec![],
+    }
+}
+
 fn function(name: &str) -> MemberHeader {
     MemberHeader {
         kind: MemberKind::Function,
         name: name.into(),
+        visibility: Visibility::Public,
         modality: None,
         is_override: false,
+        modifiers: Modifiers::default(),
         annotations: vec![],
+        type_parameters: vec![],
+        context_parameters: vec![],
+        receiver: None,
+        parameters: vec![],
+        ty: None,
     }
 }
 
 fn property(name: &str) -> MemberHeader {
     MemberHeader {
-        kind: MemberKind::Property,
+        kind: MemberKind::Val,
         ..function(name)
     }
 }
@@ -661,6 +651,13 @@ fn status(modality: Option<Modality>, is_override: bool) -> MemberStatus {
     MemberStatus {
         modality,
         is_override,
+    }
+}
+
+fn classes(classes: &[ClassHeader]) -> ModuleHeaders {
+    ModuleHeaders {
+        classes: classes.to_vec(),
+        callables: vec![],
     }
 }
 
@@ -673,10 +670,21 @@ fn header(
 ) -> ClassHeader {
     ClassHeader {
         name: demo(name),
+        local_name: None,
         kind,
+        visibility: Visibility::Public,
         modality: None,
-        annotations: annotations.iter().map(|name| demo(name)).collect(),
-        supertypes: supertypes.iter().map(|name| demo(name)).collect(),
+        modifiers: Modifiers::default(),
+        annotations: annotations
+            .iter()
+            .map(|name| AnnotationHeader::bare(demo(name)))
+            .collect(),
+        type_parameters: vec![],
+        captured_type_parameters: vec![],
+        supertypes: supertypes
+            .iter()
+            .map(|name| class_type(demo(name), vec![]))
+            .collect(),
         members: functions.iter().map(|name| function(name)).collect(),
     }
 }
@@ -691,6 +699,8 @@ fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mut opened = header("Service", ClassKind::Class, &["Open"], &[], &["run"]);
     opened.members.push(property("size"));
     let headers = [
@@ -701,7 +711,7 @@ fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
         header("OpenInterface", ClassKind::Interface, &["Open"], &[], &[]),
     ];
     let open = Some(Modality::Open);
-    let statuses = host.fir_statuses(&headers).unwrap();
+    let statuses = host.fir_statuses(&classes(&headers)).unwrap().classes;
     assert_eq!(
         statuses,
         [
@@ -731,6 +741,45 @@ fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
 
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_follows_a_meta_annotation_of_a_classpath_annotation() {
+    let (runtime, env) = runtime();
+    let scratch = ScratchCache::new("meta-library");
+    let library = scratch.0.join("classes");
+    std::fs::create_dir_all(&library).unwrap();
+    let source = scratch.0.join("Marked.kt");
+    std::fs::write(
+        &source,
+        "package lib\nannotation class Meta\n@Meta annotation class Marked\n",
+    )
+    .unwrap();
+    kotlinc(&runtime, &[stdlib(&runtime)], &library, &[&source], &[]);
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=lib.Meta".into()],
+    )
+    .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime), library]))
+        .unwrap();
+    let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
+    service.annotations = vec![AnnotationHeader::bare(ClassName {
+        package: "lib".into(),
+        classes: vec!["Marked".into()],
+    })];
+
+    let statuses = host.fir_statuses(&classes(&[service])).unwrap().classes;
+
+    assert_eq!(
+        statuses,
+        [ClassStatus {
+            modality: Some(Modality::Open),
+            members: vec![]
+        }]
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
 fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
     let (runtime, env) = runtime();
     let mut host = start(&runtime, &env);
@@ -739,6 +788,8 @@ fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mark = ClassName {
         package: "demo".into(),
         classes: vec!["Outer".into(), "Mark".into()],
@@ -746,14 +797,14 @@ fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
     let mut nested = header("Mark", ClassKind::Annotation, &["Open"], &[], &[]);
     nested.name = mark.clone();
     let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
-    service.annotations = vec![mark];
+    service.annotations = vec![AnnotationHeader::bare(mark)];
     let headers = [
         header("Open", ClassKind::Annotation, &[], &[], &[]),
         header("Outer", ClassKind::Class, &[], &[], &[]),
         nested,
         service,
     ];
-    let statuses = host.fir_statuses(&headers).unwrap();
+    let statuses = host.fir_statuses(&classes(&headers)).unwrap().classes;
     assert_eq!(statuses[3].modality, Some(Modality::Open));
 }
 
@@ -767,6 +818,8 @@ fn all_open_gets_the_outer_class_of_a_nested_class_as_its_containing_class() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &["run"]);
     inner.name = ClassName {
         package: "demo".into(),
@@ -778,7 +831,7 @@ fn all_open_gets_the_outer_class_of_a_nested_class_as_its_containing_class() {
         inner,
     ];
     let open = Some(Modality::Open);
-    let statuses = host.fir_statuses(&headers).unwrap();
+    let statuses = host.fir_statuses(&classes(&headers)).unwrap().classes;
     assert_eq!(statuses[2].modality, open);
     assert_eq!(statuses[2].members, vec![status(open, false)]);
 }
@@ -793,6 +846,8 @@ fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
     let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &[]);
     inner.name = ClassName {
         package: "demo".into(),
@@ -800,7 +855,7 @@ fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
     };
     let headers = [header("Open", ClassKind::Annotation, &[], &[], &[]), inner];
     assert_eq!(
-        host.fir_statuses(&headers).unwrap_err(),
+        host.fir_statuses(&classes(&headers)).unwrap_err(),
         HostError::Plugin {
             message:
                 "the class demo/Outer.Inner is nested in demo/Outer, which krusty did not send"
@@ -809,18 +864,27 @@ fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
     );
 }
 
-/// A plugin whose status transformer makes every member annotated `demo.Override` an `override`,
-/// reading only what the headers say about the member.
-const OVERRIDING_PLUGIN: &str = r#"@file:OptIn(org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class)
+/// A plugin whose status transformer makes every property and constructor annotated `demo.Override`
+/// an `override`, a function annotated `demo.Open` `open`, and one annotated `demo.Hide` private.
+const OVERRIDING_PLUGIN: &str = r#"@file:OptIn(
+    org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class,
+    org.jetbrains.kotlin.fir.symbols.SymbolInternals::class,
+)
 package fixture
 
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.declarations.FirConstructor
+import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
 import org.jetbrains.kotlin.fir.declarations.FirDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationStatus
 import org.jetbrains.kotlin.fir.declarations.FirProperty
 import org.jetbrains.kotlin.fir.declarations.FirRegularClass
+import org.jetbrains.kotlin.fir.declarations.FirTypeParameterRef
+import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.extensions.FirDeclarationPredicateRegistrar
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
@@ -829,17 +893,75 @@ import org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension
 import org.jetbrains.kotlin.fir.extensions.predicate.DeclarationPredicate
 import org.jetbrains.kotlin.fir.extensions.predicateBasedProvider
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.fir.types.FirResolvedTypeRef
+import org.jetbrains.kotlin.fir.types.FirTypeRef
+import org.jetbrains.kotlin.fir.types.classId
+import org.jetbrains.kotlin.fir.types.coneType
 import org.jetbrains.kotlin.name.FqName
 
 private val OVERRIDE = DeclarationPredicate.create { annotated(FqName("demo.Override")) }
+private val OPEN = DeclarationPredicate.create { annotated(FqName("demo.Open")) }
+private val HIDE = DeclarationPredicate.create { annotated(FqName("demo.Hide")) }
+private val DESCRIBE = DeclarationPredicate.create { annotated(FqName("demo.Describe")) }
+
+private fun show(type: FirTypeRef): String =
+    if (type is FirResolvedTypeRef) "${type.coneType}" else "implicit"
+
+private fun show(parameter: FirTypeParameterRef): String {
+    val declared = parameter.symbol.fir
+    return "${declared.variance.label}${declared.name} : ${declared.bounds.joinToString { show(it) }}"
+}
+
+private fun show(parameter: FirValueParameter): String = listOfNotNull(
+    "vararg".takeIf { parameter.isVararg },
+    "${parameter.name}: ${show(parameter.returnTypeRef)}",
+    "=".takeIf { parameter.defaultValue != null },
+    parameter.annotations.joinToString { "@${it.annotationTypeRef.coneType.classId}" }.takeIf { it.isNotEmpty() },
+).joinToString(" ")
+
+/** Everything the headers say about [function] and the class it is in. */
+private fun describe(function: FirNamedFunction, owner: FirClassLikeSymbol<*>?): String {
+    val declaring = owner?.fir as? FirRegularClass
+    return listOf(
+        "class <${declaring?.typeParameters?.joinToString { show(it) }}> : ${declaring?.superTypeRefs?.joinToString { show(it) }}",
+        "context(${function.contextParameters.joinToString { show(it) }})",
+        "fun <${function.typeParameters.joinToString { show(it) }}> ${function.receiverParameter?.typeRef?.let(::show)}.",
+        "(${function.valueParameters.joinToString { show(it) }}): ${show(function.returnTypeRef)}",
+    ).joinToString("\n")
+}
 
 class Overriding(session: FirSession) : FirStatusTransformerExtension(session) {
     override fun FirDeclarationPredicateRegistrar.registerPredicates() {
-        register(OVERRIDE)
+        register(OVERRIDE, OPEN, HIDE, DESCRIBE)
     }
 
     override fun needTransformStatus(declaration: FirDeclaration): Boolean =
-        declaration !is FirRegularClass && session.predicateBasedProvider.matches(OVERRIDE, declaration)
+        declaration !is FirRegularClass && listOf(OVERRIDE, OPEN, HIDE, DESCRIBE).any {
+            session.predicateBasedProvider.matches(it, declaration)
+        }
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        function: FirNamedFunction,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus = when {
+        // The host's refusal carries the message back, so the test reads what the plugin saw.
+        session.predicateBasedProvider.matches(DESCRIBE, function) ->
+            throw IllegalStateException(describe(function, containingClass))
+        session.predicateBasedProvider.matches(HIDE, function) ->
+            FirDeclarationStatusImpl(Visibilities.Private, status.modality)
+        session.predicateBasedProvider.matches(OPEN, function) ->
+            FirDeclarationStatusImpl(status.visibility, Modality.OPEN)
+        else -> status
+    }
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        constructor: FirConstructor,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus = (status as FirDeclarationStatusImpl).apply { isOverride = true }
 
     override fun transformStatus(
         status: FirDeclarationStatus,
@@ -864,11 +986,9 @@ class OverridingRegistrar : CompilerPluginRegistrar() {
 }
 "#;
 
-#[test]
-#[ignore = "downloads kotlin-compiler-embeddable"]
-fn a_status_transformer_matches_a_member_annotation_and_sets_override() {
+fn overriding_host(name: &str) -> (Host, ScratchCache) {
     let (runtime, env) = runtime();
-    let scratch = ScratchCache::new("overriding");
+    let scratch = ScratchCache::new(name);
     let classes = scratch.0.join("classes");
     let services = classes.join("META-INF/services");
     std::fs::create_dir_all(&services).unwrap();
@@ -890,18 +1010,206 @@ fn a_status_transformer_matches_a_member_annotation_and_sets_override() {
     let mut host = start(&runtime, &env);
     host.load(&[classes.to_string_lossy().into_owned()], &[])
         .unwrap();
-    let mut marked = property("size");
-    marked.annotations = vec![demo("Override")];
-    // The fixture transforms only properties, so a marked function keeps its status.
-    let mut marked_function = function("run");
-    marked_function.annotations = vec![demo("Override")];
-    let mut service = header("Service", ClassKind::Interface, &[], &[], &[]);
-    service.members = vec![marked, property("name"), marked_function];
+    host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
+        .unwrap();
+    (host, scratch)
+}
+
+/// The annotation classes the fixture reads, which a module that writes them declares.
+fn marks() -> Vec<ClassHeader> {
+    ["Override", "Open", "Hide", "Describe"]
+        .map(|name| header(name, ClassKind::Annotation, &[], &[], &[]))
+        .to_vec()
+}
+
+fn annotated(mut member: MemberHeader, annotation: &str) -> MemberHeader {
+    member.annotations = vec![AnnotationHeader::bare(demo(annotation))];
+    member
+}
+
+fn top_level(callable: MemberHeader) -> TopLevelHeader {
+    TopLevelHeader {
+        package: "demo".into(),
+        callable,
+    }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_status_transformer_reaches_members_constructors_and_top_level_callables() {
+    let (mut host, _scratch) = overriding_host("overriding");
+    let constructor = MemberHeader {
+        kind: MemberKind::PrimaryConstructor,
+        ..function("")
+    };
+    let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
+    service.members = vec![
+        annotated(property("size"), "Override"),
+        property("name"),
+        // The fixture leaves a function marked only `Override` alone.
+        annotated(function("run"), "Override"),
+        annotated(constructor, "Override"),
+    ];
+    let statuses = host
+        .fir_statuses(&ModuleHeaders {
+            classes: [vec![service], marks()].concat(),
+            callables: vec![
+                top_level(annotated(function("opened"), "Open")),
+                top_level(function("plain")),
+            ],
+        })
+        .unwrap();
     assert_eq!(
-        host.fir_statuses(&[service]).unwrap(),
+        statuses.classes[..1],
         [ClassStatus {
             modality: None,
-            members: vec![status(None, true), status(None, false), status(None, false)]
+            members: vec![
+                status(None, true),
+                status(None, false),
+                status(None, false),
+                status(None, true),
+            ]
         }]
+    );
+    assert_eq!(
+        statuses.callables,
+        [status(Some(Modality::Open), false), status(None, false)]
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_status_change_krusty_cannot_apply_is_refused_by_name() {
+    let (mut host, _scratch) = overriding_host("hiding");
+    let hidden = ModuleHeaders {
+        classes: marks(),
+        callables: vec![top_level(annotated(function("secret"), "Hide"))],
+    };
+    assert_eq!(
+        host.fir_statuses(&hidden).unwrap_err(),
+        HostError::Plugin {
+            message:
+                "the plugin changed `visibility` of demo.secret, which krusty does not apply yet"
+                    .into()
+        }
+    );
+}
+
+fn typed(classifier: &str, arguments: Vec<TypeArgument>) -> TypeIdentity {
+    let (package, name) = classifier.rsplit_once('.').unwrap();
+    class_type(
+        ClassName {
+            package: package.into(),
+            classes: vec![name.into()],
+        },
+        arguments,
+    )
+}
+
+fn type_parameter(owner: TypeParameterOwner) -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::TypeParameter {
+            owner,
+            index: 0,
+            definitely_non_null: false,
+        },
+        nullable: false,
+        annotations: vec![],
+    }
+}
+
+fn nullable(ty: TypeIdentity) -> TypeIdentity {
+    TypeIdentity {
+        nullable: true,
+        ..ty
+    }
+}
+
+fn parameter(name: &str, ty: TypeIdentity) -> ParameterHeader {
+    ParameterHeader {
+        name: name.into(),
+        ty,
+        vararg: false,
+        has_default: false,
+        annotations: vec![],
+    }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_status_transformer_reads_the_declared_types_of_a_header() {
+    let (mut host, _scratch) = overriding_host("describing");
+    let class_parameter = || type_parameter(TypeParameterOwner::Class(demo("Holder")));
+    let own = || type_parameter(TypeParameterOwner::Callable);
+    let mut holder = header("Holder", ClassKind::Class, &[], &[], &[]);
+    holder.type_parameters = vec![TypeParameterHeader {
+        name: "T".into(),
+        variance: Variance::Out,
+        reified: false,
+        bounds: vec![],
+    }];
+    holder.supertypes = vec![typed(
+        "demo.Base",
+        vec![TypeArgument::Invariant(class_parameter())],
+    )];
+    let mut probe = annotated(function("probe"), "Describe");
+    probe.type_parameters = vec![TypeParameterHeader {
+        name: "R".into(),
+        variance: Variance::Invariant,
+        reified: false,
+        bounds: vec![typed(
+            "kotlin.Comparable",
+            vec![TypeArgument::Invariant(own())],
+        )],
+    }];
+    probe.context_parameters = vec![parameter("scope", typed("kotlin.String", vec![]))];
+    probe.receiver = Some(nullable(typed(
+        "kotlin.collections.List",
+        vec![TypeArgument::Star],
+    )));
+    let mut rest = parameter("rest", typed("kotlin.IntArray", vec![]));
+    rest.vararg = true;
+    let mut block = parameter(
+        "block",
+        TypeIdentity {
+            annotations: vec![ClassName {
+                package: "kotlin".into(),
+                classes: vec!["ExtensionFunctionType".into()],
+            }],
+            ..typed(
+                "kotlin.Function1",
+                vec![
+                    TypeArgument::Invariant(class_parameter()),
+                    TypeArgument::Invariant(typed("kotlin.Unit", vec![])),
+                ],
+            )
+        },
+    );
+    block.has_default = true;
+    block.annotations = vec![AnnotationHeader::bare(demo("Mark"))];
+    probe.parameters = vec![parameter("value", own()), rest, block];
+    probe.ty = Some(nullable(typed(
+        "kotlin.collections.Map",
+        vec![
+            TypeArgument::In(own()),
+            TypeArgument::Out(class_parameter()),
+        ],
+    )));
+    holder.members = vec![probe];
+    let refusal = host
+        .fir_statuses(&classes(&[vec![holder], marks()].concat()))
+        .unwrap_err();
+    let HostError::Plugin { message } = refusal else {
+        panic!("{refusal:?}");
+    };
+    // The host appends where in the fixture the plugin threw.
+    let (seen, _location) = message.rsplit_once(" (at ").expect("a thrown location");
+    assert_eq!(
+        seen,
+        "java.lang.IllegalStateException: class <outT : kotlin/Any?> : demo/Base<T>\n\
+         context(scope: kotlin/String)\n\
+         fun <R : kotlin/Comparable<R>> kotlin/collections/List<*>?.\n\
+         (value: R, vararg rest: kotlin/IntArray, block: T.() -> kotlin/Unit = @demo/Mark): \
+         kotlin/collections/Map<in R, out T>?"
     );
 }

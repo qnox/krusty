@@ -1,16 +1,42 @@
 //! PLATFORM-SPECIFIC: the Native consumer imports an official KLIB. The producer calls interface
 //! defaults only through `super` calls that sit in an anonymous class and in a top-level property
 //! initializer, each of which overrides the default; the consumer calls the producer's functions.
-//! The portable program is `tests/box_regressions/librarySuperCallRoots.kt`.
+//! The portable programs are `tests/box_regressions/librarySuperCallRoots.kt` and
+//! `tests/box_regressions/libraryOpenMethodSuperCall.kt`. A source class that extends an open
+//! official library class whose delegated property overrides an interface's reads it through the
+//! class's own table (`tests/box_regressions/multimodule/OpenLibraryClassOverridesInterfacePropertyByDelegate.kt`).
 
 use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
 const PROGRAM: &str = include_str!("box_regressions/librarySuperCallRoots.kt");
+const DELEGATED_OVERRIDE_PROGRAM: &str = include_str!(
+    "box_regressions/multimodule/OpenLibraryClassOverridesInterfacePropertyByDelegate.kt"
+);
+const OPEN_METHOD_PROGRAM: &str = include_str!("box_regressions/libraryOpenMethodSuperCall.kt");
 
 #[test]
 fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_default() {
+    run_two_module_program(PROGRAM, "LibrarySuperCallRoots");
+}
+
+#[test]
+fn a_source_class_extends_an_official_library_class_that_overrides_an_interface_property_by_delegate(
+) {
+    run_two_module_program(
+        DELEGATED_OVERRIDE_PROGRAM,
+        "LibraryDelegatedPropertyOverride",
+    );
+}
+
+/// The members `super` reaches override no dependency member, so each call stays direct.
+#[test]
+fn a_super_call_of_a_library_open_method_that_implements_no_dependency_member_runs_it() {
+    run_two_module_program(OPEN_METHOD_PROGRAM, "LibraryOpenMethodSuperCall");
+}
+
+fn run_two_module_program(program: &str, name: &str) {
     let Some(_) = std::env::var_os("KRUSTY_KOTLIN_NATIVE") else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -20,14 +46,14 @@ fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_d
     };
     // The shared program is two modules: the producer library and the consumer that supplies
     // `box`. Its single-module form is the JVM oracle.
-    let (library_module, consumer_module) = PROGRAM
+    let (library_module, consumer_module) = program
         .split_once("// MODULE: main(lib)\n")
         .expect("the shared program declares a consumer module");
     let producer = library_module.trim_start_matches("// MODULE: lib\n");
     let consumer = format!("package fixture\n{consumer_module}");
     common::expect_box_ok_with_stdlib(
         &format!("{producer}\n{consumer_module}"),
-        "LibrarySuperCallRootsOracle",
+        &format!("{name}Oracle"),
     );
     let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
         .map(std::path::PathBuf::from)
@@ -83,9 +109,8 @@ fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_d
         target,
     )
     .unwrap();
-    let output =
-        common::native_backend::run_native_image(&image, "LibrarySuperCallRoots", &[], &[])
-            .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
+    let output = common::native_backend::run_native_image(&image, name, &[], &[])
+        .unwrap_or_else(|failure| panic!("Native consumer: {}", failure.as_failure()));
     assert!(
         output.status.success(),
         "Native consumer: {}",

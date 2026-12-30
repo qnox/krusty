@@ -235,8 +235,9 @@ pub struct ResolvedPropertySetter {
     pub stable_declaration: Option<crate::fir::DeclarationId>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AmbiguousExtensionProperty;
+/// Equally specific extension properties that no rule orders, in declaration order.
+#[derive(Clone, Debug)]
+pub struct AmbiguousExtensionProperty(pub Vec<PropertyInfo>);
 
 /// What equally specific extension properties of one name are: a conflict, or a choice of the
 /// first declared in the scope tower's order.

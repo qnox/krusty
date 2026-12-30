@@ -12,14 +12,14 @@ use krusty_plugin_api::ir::{
     TypeParameterOwner,
 };
 
-use crate::fir::{ClassHeader, ClassStatus};
+use crate::fir::{GeneratedDeclarations, ModuleHeaders, ModuleStatuses};
 use crate::script_template::{ScriptTemplateDefinition, ScriptType};
 use crate::session::SessionRequest;
 
 mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 11;
+pub(crate) const PROTOCOL: u32 = 32;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -40,6 +40,8 @@ const SCRIPT_DEFINITION: u8 = 15;
 const SCRIPT_DEFINED: u8 = 16;
 const FIR_STATUS: u8 = 17;
 const FIR_STATUSES: u8 = 18;
+const FIR_GENERATE: u8 = 19;
+const FIR_GENERATED: u8 = 20;
 
 /// A frame larger than this is a broken stream, not a message.
 const MAX_FRAME: u32 = 1 << 30;
@@ -72,7 +74,10 @@ pub(crate) enum Request<'a> {
     /// back the module they left.
     Generate(&'a ModuleIr),
     /// Run the loaded plugins' FIR status transformers over classes krusty resolved.
-    FirStatus(&'a [ClassHeader]),
+    FirStatus(&'a ModuleHeaders),
+    /// Run the loaded plugins' FIR declaration generators over the declarations krusty resolved,
+    /// against the open session's classpath.
+    FirGenerate(&'a ModuleHeaders),
     /// Read a script template's definition from its compilation configuration.
     ScriptDefinition {
         classpath: &'a [String],
@@ -90,8 +95,10 @@ pub(crate) enum Reply {
     Resolved(Vec<String>),
     /// The module the plugins' IR generation left.
     Generated(ModuleIr),
-    /// What each class and its members ended with, in the order the headers were sent.
-    FirStatuses(Vec<ClassStatus>),
+    /// What the headers sent ended with.
+    FirStatuses(ModuleStatuses),
+    /// Every declaration the plugins' FIR generators made.
+    FirGenerated(GeneratedDeclarations),
     ScriptDefined(ScriptTemplateDefinition),
     /// The request failed in the host; the message says why, as kotlinc would.
     Failed(String),
@@ -163,6 +170,10 @@ pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Resu
             payload.push(FIR_STATUS);
             fir::put_headers(&mut payload, headers);
         }
+        Request::FirGenerate(headers) => {
+            payload.push(FIR_GENERATE);
+            fir::put_headers(&mut payload, headers);
+        }
         Request::ScriptDefinition {
             classpath,
             template,
@@ -214,6 +225,7 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
         RESOLVED => Ok(Reply::Resolved(payload.list(|payload| payload.string())?)),
         GENERATED => Ok(Reply::Generated(module_ir::read_module(&mut payload)?)),
         FIR_STATUSES => Ok(Reply::FirStatuses(fir::read_statuses(&mut payload)?)),
+        FIR_GENERATED => Ok(Reply::FirGenerated(fir::read_generated(&mut payload)?)),
         SCRIPT_DEFINED => Ok(Reply::ScriptDefined(ScriptTemplateDefinition {
             file_extension: payload.string()?,
             base_class: if payload.byte()? != 0 {
@@ -316,7 +328,11 @@ fn put_type(payload: &mut Vec<u8>, ty: &TypeIdentity) {
             put_class_name(payload, class);
             put_list(payload, arguments, put_argument);
         }
-        Classifier::TypeParameter { owner, index } => {
+        Classifier::TypeParameter {
+            owner,
+            index,
+            definitely_non_null,
+        } => {
             payload.push(1);
             match owner {
                 TypeParameterOwner::Callable => payload.push(0),
@@ -326,6 +342,7 @@ fn put_type(payload: &mut Vec<u8>, ty: &TypeIdentity) {
                 }
             }
             payload.extend_from_slice(&index.to_be_bytes());
+            payload.push(u8::from(*definitely_non_null));
         }
     }
     payload.push(u8::from(ty.nullable));
@@ -398,6 +415,7 @@ fn read_type(payload: &mut Payload) -> io::Result<TypeIdentity> {
             Classifier::TypeParameter {
                 owner,
                 index: payload.u32()?,
+                definitely_non_null: payload.byte()? != 0,
             }
         }
         tag => return Err(malformed(format!("unknown type kind {tag}"))),
@@ -575,13 +593,17 @@ mod tests {
     #[test]
     fn a_type_parameter_is_framed_with_the_declaration_that_owns_it() {
         let parameter = |owner| TypeIdentity {
-            classifier: Classifier::TypeParameter { owner, index: 1 },
+            classifier: Classifier::TypeParameter {
+                owner,
+                index: 1,
+                definitely_non_null: true,
+            },
             nullable: false,
             annotations: Vec::new(),
         };
         let mut callable = Vec::new();
         put_type(&mut callable, &parameter(TypeParameterOwner::Callable));
-        assert_eq!(callable, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(callable, [1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0]);
         let mut class = Vec::new();
         put_type(
             &mut class,
@@ -594,8 +616,8 @@ mod tests {
         put_str(&mut expected, "a");
         expected.extend_from_slice(&[0, 0, 0, 1]);
         put_str(&mut expected, "Outer");
-        // The index, then not nullable, with no annotations.
-        expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        // The index, definitely non-null, then not nullable, with no annotations.
+        expected.extend_from_slice(&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0]);
         assert_eq!(class, expected);
     }
 
@@ -658,34 +680,87 @@ mod tests {
 
     #[test]
     fn a_fir_status_request_frames_each_header_in_field_order() {
-        use crate::fir::{ClassKind, MemberHeader, MemberKind, Modality};
+        use crate::fir::{
+            ClassHeader, ClassKind, MemberHeader, MemberKind, Modality, Modifiers, TopLevelHeader,
+            Visibility,
+        };
         let header = ClassHeader {
             name: ClassName {
                 package: "demo".into(),
                 classes: vec!["Service".into()],
             },
+            local_name: Some(vec!["Service".into()]),
             kind: ClassKind::Interface,
+            visibility: Visibility::Internal,
             modality: Some(Modality::Open),
+            modifiers: Modifiers {
+                companion: true,
+                lateinit: true,
+                ..Modifiers::default()
+            },
             annotations: vec![],
+            type_parameters: vec![],
+            captured_type_parameters: vec![],
             supertypes: vec![],
             members: vec![MemberHeader {
-                kind: MemberKind::Property,
+                kind: MemberKind::Var,
                 name: "run".into(),
+                visibility: Visibility::Private,
                 modality: None,
                 is_override: true,
+                modifiers: Modifiers::default(),
                 annotations: vec![],
+                type_parameters: vec![],
+                context_parameters: vec![],
+                receiver: None,
+                parameters: vec![],
+                ty: None,
             }],
         };
         let mut frame = Vec::new();
-        write_request(&mut frame, &Request::FirStatus(&[header])).unwrap();
+        let headers = ModuleHeaders {
+            classes: vec![header],
+            callables: vec![TopLevelHeader {
+                package: "demo".into(),
+                callable: MemberHeader {
+                    kind: MemberKind::Function,
+                    name: "top".into(),
+                    visibility: Visibility::Public,
+                    modality: None,
+                    is_override: false,
+                    modifiers: Modifiers::default(),
+                    annotations: vec![],
+                    type_parameters: vec![],
+                    context_parameters: vec![],
+                    receiver: None,
+                    parameters: vec![],
+                    ty: None,
+                },
+            }],
+        };
+        write_request(&mut frame, &Request::FirStatus(&headers)).unwrap();
         let mut expected = vec![FIR_STATUS, 0, 0, 0, 1];
         put_str(&mut expected, "demo");
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "Service");
-        expected.extend_from_slice(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         expected.push(1);
+        expected.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected, "Service");
+        // Interface, internal, open, then the first and eleventh modifier bits.
+        expected.extend_from_slice(&[1, 1, 2, 0b100, 0b1]);
+        // No annotations, type parameters, captured ones or supertypes, and one member.
+        expected.extend_from_slice(&[0; 16]);
+        expected.extend_from_slice(&[0, 0, 0, 1]);
+        expected.push(2);
         put_str(&mut expected, "run");
-        expected.extend_from_slice(&[0, 1, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[3, 0, 1, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected, "demo");
+        expected.push(0);
+        put_str(&mut expected, "top");
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let mut framed = (expected.len() as u32).to_be_bytes().to_vec();
         framed.extend(expected);
         assert_eq!(frame, framed);
@@ -693,25 +768,52 @@ mod tests {
 
     #[test]
     fn a_fir_statuses_reply_reads_each_class_and_its_members() {
-        use crate::fir::{MemberStatus, Modality};
-        let payload = [FIR_STATUSES, 0, 0, 0, 1, 2, 0, 0, 0, 2, 2, 0, 0, 1];
+        use crate::fir::{ClassStatus, MemberStatus, Modality};
+        let payload = [
+            FIR_STATUSES,
+            0,
+            0,
+            0,
+            1,
+            2,
+            0,
+            0,
+            0,
+            2,
+            2,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            1,
+            0,
+        ];
         let mut frame = Vec::new();
         write_frame(&mut frame, &payload).unwrap();
         assert_eq!(
             read_reply(&mut frame.as_slice()).unwrap(),
-            Reply::FirStatuses(vec![ClassStatus {
-                modality: Some(Modality::Open),
-                members: vec![
-                    MemberStatus {
-                        modality: Some(Modality::Open),
-                        is_override: false
-                    },
-                    MemberStatus {
-                        modality: None,
-                        is_override: true
-                    },
-                ],
-            }])
+            Reply::FirStatuses(ModuleStatuses {
+                classes: vec![ClassStatus {
+                    modality: Some(Modality::Open),
+                    members: vec![
+                        MemberStatus {
+                            modality: Some(Modality::Open),
+                            is_override: false
+                        },
+                        MemberStatus {
+                            modality: None,
+                            is_override: true
+                        },
+                    ],
+                }],
+                callables: vec![MemberStatus {
+                    modality: Some(Modality::Final),
+                    is_override: false
+                }],
+            })
         );
     }
 

@@ -5,8 +5,9 @@
 //! that form: `&&` and `||` as a two-branch `when` recorded as a short circuit, an `if` chain as
 //! one nested two-branch `when` per `if`, and a subjectless `when` as one flat `when`.
 
+use super::safe_calls::NullProvenRead;
 use super::{mismatch, unsupported, BodyLowering, Lowered};
-use crate::ir::{complete_bottom_value, ExprId, IrConst, IrExpr, IrShortCircuitKind};
+use crate::ir::{ExprId, IrConst, IrExpr, IrShortCircuitKind};
 use crate::metadata::klib_ir::tree::{KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement};
 use crate::metadata::klib_ir::KlibIrConstant;
 use crate::types::Ty;
@@ -30,7 +31,9 @@ impl BodyLowering<'_> {
             Some("WHEN") => self.subjectless_when(branches, ty, false),
             None => self.subjectless_when(branches, ty, true),
             Some("ANDAND") => self.short_circuit(branches, ty, IrShortCircuitKind::And),
-            Some("OROR") => self.short_circuit(branches, ty, IrShortCircuitKind::Or),
+            // The conditions a `when` branch lists with commas (`4, 6, 9, 11 ->`) join as `||`
+            // does: a compiler that serialized the origin writes the same two-branch `when`.
+            Some("OROR" | "WHEN_COMMA") => self.short_circuit(branches, ty, IrShortCircuitKind::Or),
             Some(_) => unsupported("a `when` of another origin than `if`, `when`, `&&` or `||`"),
         }
     }
@@ -92,6 +95,23 @@ impl BodyLowering<'_> {
         Ok(when)
     }
 
+    /// The reads `branch`'s failed condition proves non-null in the branches that follow it,
+    /// `later` and the `else` result `otherwise`: a `var` qualifies when none of them assigns it.
+    fn failed_condition_proofs(
+        &self,
+        branch: &KlibIrBranch,
+        later: &[KlibIrBranch],
+        otherwise: Option<KlibIrExprId>,
+    ) -> Vec<NullProvenRead> {
+        let region = later
+            .iter()
+            .flat_map(|branch| [branch.condition, branch.result])
+            .chain(otherwise)
+            .map(KlibIrStatement::Expression)
+            .collect::<Vec<_>>();
+        self.region_condition_proofs(branch.condition, false, &region)
+    }
+
     /// The branches of `branches` that have a condition, and the `else` result if the last
     /// branch is an `else`.
     fn split_else<'b>(
@@ -138,14 +158,14 @@ impl BodyLowering<'_> {
         let mut lowered = Vec::with_capacity(branches.len());
         // Each branch runs where its condition holds and every earlier one failed.
         let mut failed = Vec::new();
-        for branch in conditions {
+        for (index, branch) in conditions.iter().enumerate() {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
             let proofs = self.branch_condition_proofs(branch.condition, branch.result);
             let entered = self.enter_null_proofs(proofs);
             let result = self.when_result(branch.result, ty);
             self.leave_null_proofs(entered);
             lowered.push((Some(condition), result?));
-            let proofs = self.condition_proofs(branch.condition, false);
+            let proofs = self.failed_condition_proofs(branch, &conditions[index + 1..], otherwise);
             failed.extend(self.enter_null_proofs(proofs));
         }
         if let Some(otherwise) = otherwise {
@@ -200,29 +220,28 @@ impl BodyLowering<'_> {
         self.branch_result_value(result, lowered, ty)
     }
 
-    /// An `if`-`else if` chain. `if (a) x else if (b) y else z` is `if (a) x else (if (b) y else
-    /// z)`: checked FIR lowering nests one two-branch `when` per `if`, gives a missing final
-    /// `else` an empty `Unit` block, and records a `Unit` `if` as an exhaustive statement. Each
-    /// inner `if` is an expression of the chain's type, as the expression lowering of the
-    /// outermost one records it.
+    /// An `if`-`else if` chain. `if (a) x else if (b) y else z` is one `when` of an `if` origin
+    /// with a branch per condition: checked FIR lowering flattens an unbraced `else if` cascade,
+    /// gives a missing final `else` an empty `Unit` block, and records a `Unit` `if` as an
+    /// exhaustive statement.
     fn if_chain(&mut self, branches: &[KlibIrBranch], ty: Ty) -> Lowered<ExprId> {
         let (conditions, otherwise) = self.split_else(branches)?;
         let mut lowered = Vec::with_capacity(conditions.len());
         // Each branch runs where its condition holds and every earlier one failed.
         let mut failed = Vec::new();
-        for branch in conditions {
+        for (index, branch) in conditions.iter().enumerate() {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
             let proofs = self.branch_condition_proofs(branch.condition, branch.result);
             let entered = self.enter_null_proofs(proofs);
             let result = self.if_result(branch.result, ty);
             self.leave_null_proofs(entered);
             lowered.push((condition, result?));
-            let proofs = self.condition_proofs(branch.condition, false);
+            let proofs = self.failed_condition_proofs(branch, &conditions[index + 1..], otherwise);
             failed.extend(self.enter_null_proofs(proofs));
         }
         let otherwise = otherwise.map(|otherwise| self.if_result(otherwise, ty));
         self.leave_null_proofs(failed);
-        let mut otherwise = match otherwise.transpose()? {
+        let otherwise = match otherwise.transpose()? {
             Some(otherwise) => otherwise,
             None if ty == Ty::Unit => {
                 let empty = self.ir.add_expr(IrExpr::Block {
@@ -233,26 +252,22 @@ impl BodyLowering<'_> {
             }
             None => return Err(mismatch("an `if` without an `else` is not typed `Unit`")),
         };
-        for (index, (condition, result)) in lowered.into_iter().enumerate().rev() {
-            let conditional = self.ir.add_expr(IrExpr::When {
-                branches: vec![(Some(condition), result), (None, otherwise)],
-                origin: crate::ir::IrWhenOrigin::Synthesized,
-            });
-            // The checker records a `Unit` `if` as an exhaustive statement, whether or not it has
-            // an `else`.
-            if ty == Ty::Unit {
-                self.ir.whens.exhaustive.insert(conditional, Ty::Unit);
-            }
-            otherwise = if index == 0 {
-                conditional
-            } else {
-                self.ir.set_logical_type(conditional, ty);
-                let completed = complete_bottom_value(self.ir, conditional, ty);
-                self.ir.set_logical_type(completed, ty);
-                completed
-            };
+        // An `else if` cascade is one `when`, as checked FIR lowering builds it.
+        let mut flat = lowered
+            .into_iter()
+            .map(|(condition, result)| (Some(condition), result))
+            .collect::<Vec<_>>();
+        flat.push((None, otherwise));
+        let conditional = self.ir.add_expr(IrExpr::When {
+            branches: flat,
+            origin: crate::ir::IrWhenOrigin::If,
+        });
+        // The checker records a `Unit` `if` as an exhaustive statement, whether or not it has an
+        // `else`.
+        if ty == Ty::Unit {
+            self.ir.whens.exhaustive.insert(conditional, Ty::Unit);
         }
-        Ok(otherwise)
+        Ok(conditional)
     }
 
     /// An `if` branch converted to the `if`'s type `ty` as the checker converts it. A value of

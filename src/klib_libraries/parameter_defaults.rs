@@ -214,7 +214,13 @@ impl ParameterDefaults {
                 source: Some(Arc::new(DefaultsSource {
                     trees: Arc::clone(trees),
                     signature: signature.clone(),
-                    read: OnceLock::new(),
+                    // A function with no serialized default has nothing to read, which the
+                    // structure says without decoding the tree its body and members sit in.
+                    read: if trees.has_parameter_defaults(signature) == Some(false) {
+                        OnceLock::from(ReadDefaults::default())
+                    } else {
+                        OnceLock::new()
+                    },
                 })),
             }
         } else {
@@ -852,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_declarations_ir_is_read_when_its_defaults_are_asked_for() {
+    fn a_function_without_defaults_reads_no_ir_when_its_defaults_are_asked_for() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/klib_signatures/signatures.klib");
         let archive = crate::klib::KlibArchive::open(&path).expect("the fixture opens");
@@ -873,6 +879,43 @@ mod tests {
         let mut defaults = ParameterDefaults::default();
         defaults.add_function("fixture", &trees, &signature, &selection, false);
         let declared = defaults.of(Some("fixture"), &signature);
+        assert_eq!(trees.has_parameter_defaults(&signature), Some(false));
+        assert_eq!(trees.decoded_tree_count(), 0, "recording reads no IR");
+        assert!(declared.get().is_empty());
+        assert_eq!(trees.decoded_tree_count(), 0, "it has no default to read");
+    }
+
+    #[test]
+    fn a_stdlib_function_with_defaults_is_read_from_its_own_tree_once() {
+        let Some(path) = crate::toolchain::kotlin_stdlib_klib(
+            crate::compilation_target::CompilationTarget::Native,
+        ) else {
+            assert!(
+                std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+                "KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native stdlib KLIB is provisioned"
+            );
+            return;
+        };
+        let archive = crate::klib::KlibArchive::open(&path).expect("the stdlib opens");
+        let trees = Arc::new(
+            crate::metadata::klib_ir::open_declaration_trees(&archive).expect("the stdlib indexes"),
+        );
+        let signature = trees
+            .function_signatures()
+            .find(|signature| {
+                matches!(signature, KlibIrSignature::Public(_))
+                    && trees.has_parameter_defaults(signature) == Some(true)
+            })
+            .expect("the stdlib declares a function with a default")
+            .clone();
+        let KlibIrSignature::Public(public) = &signature else {
+            unreachable!("selected above");
+        };
+        let mut selection = DefaultSelection::default();
+        selection.insert(Some("stdlib"), public);
+        let mut defaults = ParameterDefaults::default();
+        defaults.add_function("stdlib", &trees, &signature, &selection, false);
+        let declared = defaults.of(Some("stdlib"), &signature);
         assert_eq!(trees.decoded_tree_count(), 0, "recording reads no IR");
         let _ = declared.get();
         assert_eq!(trees.decoded_tree_count(), 1, "asking decodes one tree");

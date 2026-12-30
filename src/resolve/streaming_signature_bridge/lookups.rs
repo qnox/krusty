@@ -4,9 +4,13 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
-use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
+use crate::symbol_resolver::qualified_classifiers::{ClassifierRootMode, UnresolvedSegment};
 
 impl ProductionSignatureSemantics<'_> {
+    pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure())
+    }
+
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
     /// file/import tower's own selection. Either carries the alias declaration that named it.
     pub(super) fn constructed_classifier(
@@ -34,7 +38,10 @@ impl ProductionSignatureSemantics<'_> {
                 self.bound_classifier_identity(declaration),
                 None,
             )),
-            None => self.qualified_scoped_classifier_binding(scope, spelling).0,
+            None => {
+                self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type)
+                    .0
+            }
         }
     }
 
@@ -100,6 +107,31 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {
+            // The tail is a lower bound of the variables the expectation names, so the builder
+            // frame solves them from the body and the tail together.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                // A variable of a call inside the tail that nothing has solved yet is not a type
+                // the builder can see; the tail is completed against the frame's solution.
+                let mut unsolved = crate::fx_hash::HashSet::default();
+                crate::types::collect_type_parameters(actual.get(), &mut unsolved);
+                let mut fixed = crate::fx_hash::HashSet::default();
+                self.extend_with_declared_type_parameters(declaration, &mut fixed);
+                let unsolved = unsolved
+                    .into_iter()
+                    .filter(|name| !fixed.contains(name))
+                    .map(crate::types::TyParamName::new)
+                    .collect::<Vec<_>>();
+                self.record_scoped_call_constraints(
+                    scope,
+                    &[expected.get()],
+                    &[actual.get()],
+                    &unsolved,
+                );
+            }
             return Ok(actual);
         }
         let source_file = self
@@ -514,6 +546,20 @@ impl ProductionSignatureSemantics<'_> {
                 },
             ));
         }
+        if reference.is_bare_runtime_operand() && reference.targs.is_empty() && !formals.is_empty()
+        {
+            // `value as Alias`: the alias denotes the classifier its expansion applies, and the
+            // operand supplies that classifier's arguments (`resolve_runtime_type_operand`).
+            let raw = expansion
+                .non_null()
+                .kotlin_class_internal()
+                .map(Ty::obj_name)?;
+            return Some(if expansion.is_nullable() || reference.nullable() {
+                Ty::nullable(raw)
+            } else {
+                raw
+            });
+        }
         if reference.is_class_literal_lhs() && !reference.targs.is_empty() {
             // The checker reports these arguments (`class_literal_type_arguments`) regardless of
             // whether their count fits. An exact-arity useless application still contributes its
@@ -654,7 +700,8 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> (Option<crate::types::TypeName>, Option<UnresolvedSegment>) {
-        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(scope, spelling);
+        let (selected, failed_segment) =
+            self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type);
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
@@ -692,6 +739,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> (
         Option<crate::symbol_resolver::ScopedClassifier>,
         Option<UnresolvedSegment>,
@@ -757,7 +805,7 @@ impl ProductionSignatureSemantics<'_> {
             }
             if current.is_none() {
                 let (selection, failed_segment) =
-                    resolver.qualified_scoped_classifier_binding_in_scope(spelling);
+                    resolver.qualified_scoped_classifier_binding_in_scope(spelling, mode);
                 match selection {
                     crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
                         return Some((Some(classifier), None));
@@ -961,15 +1009,22 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
+    /// The classifier a spelling roots at, or the class an applied source alias expands to. An
+    /// expression qualifier `qualifier.member` roots at a classifier even when several star
+    /// imports supply it, provided exactly one of them has a companion object.
     pub(super) fn qualified_classifier_or_source_alias(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> Option<crate::types::TypeName> {
-        self.qualified_classifier(scope, spelling).or_else(|| {
-            self.applied_source_alias_expansion(scope, spelling, &[])
-                .and_then(|alias| alias.expansion.non_null().obj_internal())
-        })
+        self.qualified_scoped_classifier_binding(scope, spelling, mode)
+            .0
+            .map(|selected| selected.classifier)
+            .or_else(|| {
+                self.applied_source_alias_expansion(scope, spelling, &[])
+                    .and_then(|alias| alias.expansion.non_null().obj_internal())
+            })
     }
 
     pub(super) fn qualified_receiver_ty(
@@ -1159,10 +1214,12 @@ impl ProductionSignatureSemantics<'_> {
                                 })
                                 .collect()
                         })
-                        .ok_or(super::super::MissingContextParameter {
-                            index: 0,
-                            ty: Ty::Error,
-                        })
+                        .ok_or(super::super::MissingContextParameters(vec![
+                            super::super::MissingContextParameter {
+                                index: 0,
+                                ty: Ty::Error,
+                            },
+                        ]))
                 },
                 is_spread_arg: &|argument| argument_kinds[argument].is_spread(),
                 unit_coerced_lambda: &|_, _, _| None,
