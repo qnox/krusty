@@ -33,6 +33,9 @@ where
 pub struct ProviderOverrideSlot {
     owner: TypeName,
     key: Arc<dyn OpaqueOverrideKey>,
+    /// The name the platform declares the slot's members under, where the provider publishes it.
+    /// A mapped builtin member is declared under another name than its own.
+    spelling: Option<Arc<str>>,
 }
 
 impl ProviderOverrideSlot {
@@ -43,7 +46,18 @@ impl ProviderOverrideSlot {
         Self {
             owner,
             key: Arc::new(key),
+            spelling: None,
         }
+    }
+
+    /// The slot with the name the platform declares its members under.
+    pub(crate) fn spelled(mut self, spelling: &str) -> Self {
+        self.spelling = Some(spelling.into());
+        self
+    }
+
+    pub(crate) fn spelling(&self) -> Option<&str> {
+        self.spelling.as_deref()
     }
 
     pub(crate) fn owner(&self) -> TypeName {

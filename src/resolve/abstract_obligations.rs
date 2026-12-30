@@ -652,6 +652,13 @@ fn unimplemented_abstract_members_in_source(
                         )
                 })
             }) || java_extension_accessors::property_implements_method(source, &families, function)
+                || implemented_under_another_spelling(
+                    source,
+                    libraries,
+                    &hierarchy_classifiers,
+                    root,
+                    function,
+                )
             {
                 continue;
             }
@@ -827,6 +834,38 @@ fn unimplemented_abstract_members_in_source(
     members.retain(|member| !unnamed.contains(&member.declaring_classifier()));
     members.sort_by_key(|member| member.order);
     members
+}
+
+/// Whether a concrete member of `root`'s hierarchy declared under the platform's name for
+/// `declaration` implements it: a Java superclass's `charAt` implements `CharSequence.get`.
+fn implemented_under_another_spelling(
+    source: &dyn SymbolSource,
+    platform: &dyn crate::libraries::SemanticPlatform,
+    hierarchy_classifiers: &[TypeName],
+    root: Ty,
+    declaration: &FunctionInfo,
+) -> bool {
+    let Some(spelling) = declaration
+        .provider_override_slot
+        .as_ref()
+        .and_then(|slot| slot.spelling())
+        .filter(|spelling| *spelling != declaration.callable.name)
+    else {
+        return false;
+    };
+    crate::symbol_resolver::member_declarations_in_hierarchy(source, root, spelling)
+        .functions()
+        .iter()
+        .any(|implementation| {
+            !implementation.flags.is_abstract
+                && provider_slot_implements(
+                    source,
+                    platform,
+                    hierarchy_classifiers,
+                    implementation,
+                    declaration,
+                )
+        })
 }
 
 /// Whether `class`, seen on its own, has a concrete member that implements `declaration`.
