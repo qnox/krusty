@@ -86,9 +86,9 @@ pub(crate) fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
     erase(&ty, &declarations)
 }
 
-/// The JVM name and descriptor of the forwarder a class writes for an interface member it supplies
-/// by delegation, from the forwarder's own declared signature.
-pub(crate) fn delegated_forwarder_entry(
+/// The JVM name and descriptor of the member a class declares with this signature: the forwarder of
+/// an interface member it supplies by delegation, or a property's accessor.
+pub(crate) fn member_entry(
     ir: &IrFile,
     name: &str,
     params: &[Ty],

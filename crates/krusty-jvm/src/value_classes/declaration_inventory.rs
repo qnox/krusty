@@ -23,10 +23,9 @@ pub(crate) fn record_referenced(
     merge_referenced(ir, classifiers, &mut declarations).is_some()
 }
 
-/// As [`record_referenced`], for the signatures of the interface-delegation forwarders `super`
-/// calls enter: those calls are named when module calls are realized, ahead of the file's own
-/// inventory.
-pub(crate) fn record_super_forwarder_signatures(
+/// As [`record_referenced`], for the signatures of the members `super` calls enter: those calls are
+/// named when module calls are realized, ahead of the file's own inventory.
+pub(crate) fn record_super_signatures(
     ir: &mut IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,
 ) -> bool {
@@ -35,13 +34,7 @@ pub(crate) fn record_super_forwarder_signatures(
         let krusty::ir::IrExpr::Call { callee, .. } = expression else {
             continue;
         };
-        if let krusty::ir::Callee::Super {
-            delegated_results: Some(_),
-            params,
-            ret,
-            ..
-        } = &**callee
-        {
+        if let krusty::ir::Callee::Super { params, ret, .. } = &**callee {
             for &ty in params.iter().chain([ret]) {
                 collect_classifier_names(ty, &mut pending);
             }
