@@ -40,6 +40,10 @@ use crate::kotlin_version::KotlinVersion;
 /// Every plugin's `boxes` directory, relative to the crate root, with its descriptor text.
 const DESCRIPTORS: &[(&str, &str)] = &[
     (
+        "src/plugins/allopen/boxes",
+        include_str!("../plugins/allopen/boxes/corpus.txt"),
+    ),
+    (
         "src/plugins/assignment/boxes",
         include_str!("../plugins/assignment/boxes/corpus.txt"),
     ),
@@ -687,6 +691,7 @@ mod tests {
         assert_eq!(
             all().iter().map(|c| c.plugin.as_str()).collect::<Vec<_>>(),
             [
+                "allopen",
                 "assignment",
                 "atomicfu",
                 "compose",
