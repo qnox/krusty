@@ -502,8 +502,37 @@ impl Checker<'_> {
             self.diags.error_named(
                 self.file.written_type_span(span),
                 crate::diag::names::NULLABLE_SUPERTYPE_THROUGH_TYPEALIAS_ERROR,
-                "supertypes through typealias cannot be nullable.",
+                "Supertypes through typealias cannot be nullable.",
             );
+        }
+    }
+
+    fn written_supertype_classifier(
+        &self,
+        span: Span,
+        superclass: Option<TypeName>,
+    ) -> Option<TypeName> {
+        superclass.or_else(|| {
+            self.resolved_type_tys
+                .get(&(span.lo, span.hi))
+                .copied()
+                .filter(|ty| !ty.mentions_error())
+                .and_then(|ty| {
+                    crate::libraries::function_classifiers::supertype_classifier(ty.non_null())
+                        .kotlin_class_internal()
+                })
+        })
+    }
+
+    fn check_repeated_supertype(&mut self, seen: &mut Vec<TypeName>, parent: TypeName, span: Span) {
+        if seen.contains(&parent) {
+            self.diags.error_named(
+                self.file.written_type_span(span),
+                crate::diag::names::SUPERTYPE_APPEARS_TWICE,
+                "A supertype appears twice.",
+            );
+        } else {
+            seen.push(parent);
         }
     }
 
@@ -517,8 +546,19 @@ impl Checker<'_> {
             return;
         }
         if class.is_enum() {
-            for reference in &class.supertypes {
-                self.check_nullable_supertype(reference.span);
+            let mut spans = class
+                .supertypes
+                .iter()
+                .map(|reference| reference.span)
+                .chain(class.base_class_span)
+                .collect::<Vec<_>>();
+            spans.sort_by_key(|span| span.lo);
+            let mut seen = Vec::new();
+            for span in spans {
+                self.check_nullable_supertype(span);
+                if let Some(parent) = self.written_supertype_classifier(span, None) {
+                    self.check_repeated_supertype(&mut seen, parent, span);
+                }
             }
             return;
         }
@@ -573,12 +613,7 @@ impl Checker<'_> {
                     "extension or contextual function type is not allowed as a supertype.",
                 );
             }
-            let Some(parent) = superclass.or_else(|| {
-                ty.filter(|ty| !ty.mentions_error()).and_then(|ty| {
-                    crate::libraries::function_classifiers::supertype_classifier(ty.non_null())
-                        .kotlin_class_internal()
-                })
-            }) else {
+            let Some(parent) = self.written_supertype_classifier(span, superclass) else {
                 continue;
             };
             let Some(kind) = self.resolver().classifier(parent).map(|shape| shape.kind) else {
@@ -594,21 +629,12 @@ impl Checker<'_> {
                     self.diags.error_named(
                         self.file.written_type_span(span),
                         crate::diag::names::MANY_CLASSES_IN_SUPERTYPE_LIST,
-                        "only one class can appear in a supertype list.",
+                        "Only one class can appear in a supertype list.",
                     );
                 }
-            }
-            if let Some(ty) = ty.filter(|ty| !ty.mentions_error()) {
-                if seen.contains(&ty) {
-                    self.diags.error_named(
-                        self.file.written_type_span(span),
-                        crate::diag::names::SUPERTYPE_APPEARS_TWICE,
-                        "a supertype appears twice.",
-                    );
-                }
-                seen.push(ty);
             }
             self.check_nullable_supertype(span);
+            self.check_repeated_supertype(&mut seen, parent, span);
             let arguments = self.file.supertype_call_spans.get(&span.lo).copied();
             if class.is_interface() && arguments.is_some() {
                 self.diags.error_named(
