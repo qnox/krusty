@@ -33,9 +33,9 @@ pub(crate) fn mark(marker: SuspendMarker) -> Vec<Node> {
         Node::Insn(int_constant_insn(marker as i32)),
         Node::Insn(Insn::Method {
             op: INVOKESTATIC,
-            owner: INLINE_MARKER_CLASS.to_string(),
-            name: "mark".to_string(),
-            desc: "(I)V".to_string(),
+            owner: INLINE_MARKER_CLASS.to_string().into(),
+            name: "mark".to_string().into(),
+            desc: "(I)V".to_string().into(),
             interface: false,
         }),
     ]
@@ -45,14 +45,15 @@ pub(crate) fn mark(marker: SuspendMarker) -> Vec<Node> {
 pub(crate) fn inline_call_marker(before: bool) -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: INLINE_MARKER_CLASS.to_string(),
+        owner: INLINE_MARKER_CLASS.to_string().into(),
         name: if before {
             "beforeInlineCall"
         } else {
             "afterInlineCall"
         }
-        .to_string(),
-        desc: "()V".to_string(),
+        .to_string()
+        .into(),
+        desc: "()V".to_string().into(),
         interface: false,
     })
 }
@@ -388,7 +389,7 @@ mod tests {
                 op,
                 owner: owner.clone(),
                 name: name.clone(),
-                desc: desc.to_string(),
+                desc: desc.to_string().into(),
                 interface,
             })
         };

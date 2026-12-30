@@ -18,6 +18,8 @@
 //! prebuilt runtime that target's link draws on, and the LINKER that draws on it. The code
 //! generator whose objects it links follows.
 
+mod associated_objects;
+pub mod bitcode;
 mod c_abi;
 mod captures;
 pub mod cinterop;
@@ -25,8 +27,10 @@ mod classes;
 mod codegen;
 mod compiler_tool;
 mod dependency_references;
+mod included_archives;
 mod interface_calls;
 mod interop_libraries;
+mod interop_stubs;
 mod intrinsics;
 mod laid_out_classes;
 mod linker;
@@ -34,6 +38,8 @@ mod platform_libraries;
 mod prebuilt;
 mod runtime;
 mod runtime_quirks;
+#[cfg(test)]
+mod runtime_state;
 mod symbols;
 
 #[cfg(feature = "test-support")]
@@ -44,6 +50,7 @@ pub use compiler_tool::{
     NativeSource,
 };
 pub use interop_libraries::{signature_link, NativeKlibInputs, NativeKlibInputsOpenError};
+pub use interop_stubs::BitcodeStubs;
 pub use linker::{
     can_link, link_program, link_program_with_libraries, runtime_symbols, runtime_weak_symbols,
     Export, ExportKind, ImportLibrary, ProgramLinkError,
