@@ -2804,7 +2804,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let is_fun = |t: &_| ty_of_ref_silent(t, &class_names, &symbolic_ctp).is_fun();
+                    let is_fun =
+                        |t: &_| ty_of_ref_silent(t, &header_class_names, &symbolic_ctp).is_fun();
                     let written = written.without_function_shaped(is_fun);
                     let mut interfaces = written.interface_names(&mut resolve_super);
                     interfaces.extend(implicit_source_supertypes(c).map(TypeName::render));
@@ -3202,7 +3203,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let callable_signatures = classifier_header
                         .supertypes
                         .iter()
-                        .map(|supertype| ty_of_ref_silent(supertype, &class_names, &symbolic_ctp))
+                        .map(|t| ty_of_ref_silent(t, &header_class_names, &symbolic_ctp))
                         .filter(|supertype| supertype.is_fun())
                         .collect::<Vec<_>>();
                     let callable_signature = callable_signatures.first().copied();
