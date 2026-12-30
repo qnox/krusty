@@ -81,6 +81,8 @@ fn fold(ir: &mut IrFile, equality: ExprId) {
         ir.set_statement_line(compared, line);
     }
     let absent = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+    // The answer belongs to the same inline expansion as the comparison it replaces.
+    ir.copy_inline_copy_mark(block, absent);
     // The answer stands on the line the whole comparison starts on.
     if let Some(line) = ir
         .start_line(block)
