@@ -787,7 +787,7 @@ impl BodyLowering<'_> {
         let dispatch_class = self.dispatch_class(call.dispatch_receiver);
         let dispatch_receiver = self.receiver(call.dispatch_receiver)?;
         let extension_receiver = self.receiver(call.extension_receiver)?;
-        if let Some(forwarder_id) = call.delegated_forwarder {
+        if let Some(forwarder_id) = call.dispatched_forwarder() {
             return self.checked_delegated_function_call(
                 forwarder_id,
                 call,
@@ -945,6 +945,35 @@ impl BodyLowering<'_> {
                     }
                     external => external,
                 });
+                // A class that supplies the selected interface member by delegation declares it as
+                // its own forwarder does, which can be narrower than the interface's declaration.
+                let delegated = call
+                    .delegated_forwarder
+                    .map(|forwarder| self.delegated_super_member(forwarder, *kind))
+                    .transpose()?;
+                let (params, ret, delegated_results, interface, descriptor) = match delegated {
+                    Some(member) => (
+                        member.parameters,
+                        member.result,
+                        Some(member.results),
+                        false,
+                        String::new(),
+                    ),
+                    None => (
+                        parameters.iter().map(|parameter| parameter.get()).collect(),
+                        physical_result.get(),
+                        None,
+                        *interface,
+                        descriptor.clone(),
+                    ),
+                };
+                let declared_parameters: Option<Box<[crate::types::Ty]>> = match &delegated_results
+                {
+                    Some(_) => Some(params.clone().into_boxed_slice()),
+                    None => declared_parameters
+                        .as_ref()
+                        .map(|declared| declared.iter().map(|parameter| parameter.get()).collect()),
+                };
                 // The semantic super target stays explicit through common lowering. A provider may
                 // already have fixed its physical descriptor; source declarations leave it empty.
                 let callee = crate::ir::Callee::Super {
@@ -964,12 +993,13 @@ impl BodyLowering<'_> {
                         }
                     },
                     name: name.clone(),
-                    params: parameters.iter().map(|parameter| parameter.get()).collect(),
-                    ret: physical_result.get(),
-                    interface: *interface,
+                    params,
+                    ret,
+                    interface,
                     realization: *realization,
-                    descriptor: descriptor.clone(),
+                    descriptor,
                     declaration: realized_declaration,
+                    delegated_results,
                     defaults,
                     source_member: *source_member,
                 };
@@ -982,7 +1012,6 @@ impl BodyLowering<'_> {
                 // are the representation boundary of every argument: a generic `T` slot takes a
                 // box even where the call applies it to a value class.
                 if let Some(declared) = declared_parameters {
-                    let declared = declared.iter().map(|parameter| parameter.get()).collect();
                     self.ir.call_declared_params.insert(call, declared);
                 }
                 // A suspend super call keeps its checked suspension on the concrete expression, as
@@ -1002,9 +1031,7 @@ impl BodyLowering<'_> {
                 // A generic super declaration leaves its physical result on the call; the logical
                 // result is the coercion the caller wraps around it, as at any selected call.
                 if physical_result.get() != result.get() {
-                    self.ir
-                        .call_declared_ret
-                        .insert(call, physical_result.get());
+                    self.ir.call_declared_ret.insert(call, ret);
                 }
                 Ok(self.wrap_call_statements(statements, call))
             }

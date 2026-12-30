@@ -20,7 +20,7 @@ mod class_annotations;
 pub(crate) mod collection_stub_replacements;
 mod constructor_arguments;
 mod constructor_bodies;
-mod declaration_inventory;
+pub(crate) mod declaration_inventory;
 mod default_calls;
 mod default_constructions;
 mod delegate_names;

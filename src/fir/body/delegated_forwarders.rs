@@ -1,14 +1,23 @@
 //! Records concrete interface-delegation forwarders on checked FIR call and property sites.
 
 use super::super::{
-    DelegatedPropertyLookup, ResolvedDelegatedMemberId, ResolvedDelegatedProperty,
-    ResolvedFunctionOverrideTarget, ResolvedModuleIndex, ResolvedTy,
+    CallableId, DelegatedPropertyLookup, PropertyId, ResolvedDelegatedMemberId,
+    ResolvedDelegatedProperty, ResolvedFunctionOverrideTarget, ResolvedModuleIndex, ResolvedTy,
 };
 use super::{
     FirBody, FirCall, FirCallArgument, FirCallTarget, FirConversion, FirConversionKind, FirExprId,
-    FirExprKind, FirPropertyTarget, FirReceiver, FirStatementKind, InlineKind,
+    FirExprKind, FirPropertyTarget, FirReceiver, FirStatementKind, FirSuperCallKind, InlineKind,
 };
 use crate::types::{value_conversion, TypeName, ValueConversion};
+
+impl FirCall {
+    /// The forwarder a call reaches by dispatch on its receiver. A `super` call names its own
+    /// target, whose forwarder only says which signature that target declares.
+    pub fn dispatched_forwarder(&self) -> Option<ResolvedDelegatedMemberId> {
+        self.delegated_forwarder
+            .filter(|_| !matches!(self.target, FirCallTarget::Super { .. }))
+    }
+}
 
 fn receiver_class(body: &FirBody, receiver: Option<FirReceiver>) -> Option<TypeName> {
     let receiver = receiver?;
@@ -21,16 +30,56 @@ fn receiver_class(body: &FirBody, receiver: Option<FirReceiver>) -> Option<TypeN
     ty.non_null().obj_internal()
 }
 
+fn realized_callable(index: &ResolvedModuleIndex, callable: CallableId) -> CallableId {
+    index
+        .callable(callable)
+        .and_then(|header| index.actual_callable_for_expect(header.declaration))
+        .map_or(callable, |actual| actual.id)
+}
+
+fn realized_property(index: &ResolvedModuleIndex, property: PropertyId) -> PropertyId {
+    index
+        .property(property)
+        .and_then(|header| {
+            index.property_for_declaration(index.realized_declaration(header.declaration))
+        })
+        .unwrap_or(property)
+}
+
+/// The forwarder a `super` access enters: the one `owner`, or a class above it, writes for the
+/// interface member the access selected, when that class supplies the member by delegation.
+fn super_delegated_forwarder(
+    index: &ResolvedModuleIndex,
+    owner: TypeName,
+    kind: FirSuperCallKind,
+    declaration: Option<ResolvedFunctionOverrideTarget>,
+) -> Option<ResolvedDelegatedMemberId> {
+    let property = |property, write| {
+        let target = DelegatedPropertyLookup::Module(realized_property(index, property));
+        index.delegated_property_for_receiver(owner, target, write)
+    };
+    match kind {
+        FirSuperCallKind::Function => {
+            let target = match declaration? {
+                ResolvedFunctionOverrideTarget::Module(callable) => {
+                    ResolvedFunctionOverrideTarget::Module(realized_callable(index, callable))
+                }
+                external => external,
+            };
+            index.delegated_function_for_receiver(owner, target)
+        }
+        FirSuperCallKind::PropertyGetter(target) => property(target, false),
+        FirSuperCallKind::PropertySetter(target) => property(target, true),
+    }
+}
+
 fn realized_call_target(
     index: &ResolvedModuleIndex,
     target: &FirCallTarget,
 ) -> Option<ResolvedFunctionOverrideTarget> {
     match target {
         FirCallTarget::Module(callable) => {
-            let realized = index
-                .callable(*callable)
-                .and_then(|header| index.actual_callable_for_expect(header.declaration))
-                .map_or(*callable, |actual| actual.id);
+            let realized = realized_callable(index, *callable);
             if index.callable(realized)?.is_inline() {
                 return None;
             }
@@ -56,15 +105,9 @@ fn realized_property_target(
         FirPropertyTarget::Module {
             property,
             inline_splice: None,
-        } => {
-            let realized = index
-                .property(*property)
-                .and_then(|header| {
-                    index.property_for_declaration(index.realized_declaration(header.declaration))
-                })
-                .unwrap_or(*property);
-            Some(DelegatedPropertyLookup::Module(realized))
-        }
+        } => Some(DelegatedPropertyLookup::Module(realized_property(
+            index, *property,
+        ))),
         FirPropertyTarget::External { property, .. } => {
             Some(DelegatedPropertyLookup::External(*property))
         }
@@ -79,7 +122,16 @@ fn call_delegated_forwarder(
     body: &FirBody,
     index: &ResolvedModuleIndex,
     call: &FirCall,
-) -> Option<super::super::ResolvedDelegatedMemberId> {
+) -> Option<ResolvedDelegatedMemberId> {
+    if let FirCallTarget::Super {
+        owner,
+        kind,
+        declaration,
+        ..
+    } = &call.target
+    {
+        return super_delegated_forwarder(index, *owner, *kind, *declaration);
+    }
     if call
         .arguments
         .iter()
@@ -93,8 +145,8 @@ fn call_delegated_forwarder(
 }
 
 impl FirBody {
-    /// Annotate checked virtual calls and property accesses on concrete receivers that resolve to
-    /// an inherited or declared interface-delegation forwarder.
+    /// Annotate checked virtual calls and property accesses on concrete receivers, and `super`
+    /// accesses, that resolve to an inherited or declared interface-delegation forwarder.
     pub(crate) fn resolve_delegated_forwarders(&mut self, index: &ResolvedModuleIndex) {
         let selections: Vec<_> = (0..self.expressions.len())
             .filter_map(|raw| {

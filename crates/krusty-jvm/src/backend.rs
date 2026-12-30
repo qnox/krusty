@@ -1728,6 +1728,16 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        if !crate::value_classes::declaration_inventory::record_super_forwarder_signatures(
+            &mut file.ir,
+            &file.classifiers,
+        ) {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "internal error: cyclic value class in a delegated super call".to_string(),
+            );
+            return Vec::new();
+        }
         if let Err(target) = crate::module_calls::realize(
             &mut file.ir,
             &file_classes,
