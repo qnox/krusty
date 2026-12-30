@@ -4,6 +4,16 @@
 
 use super::*;
 
+/// The call argument [`Checker::check_argument_expected`] is committing to its parameter, and the
+/// one committed to a formal that names a type variable of its call.
+#[derive(Default)]
+pub(super) struct CheckedCallArgument {
+    pub(super) committing: Option<ExprId>,
+    /// The call's other arguments bind such a formal, so the selection's substitution of it is not
+    /// a parameter fixed before the call.
+    pub(super) open_formal: Option<ExprId>,
+}
+
 impl Checker<'_> {
     /// Check the call value argument `expression` against its parameter type `expected`.
     pub(super) fn check_argument_expected(
@@ -14,9 +24,9 @@ impl Checker<'_> {
         has_receiver: bool,
         label: Option<&str>,
     ) -> Ty {
-        let outer = self.checked_call_argument.replace(expression);
+        let outer = self.checked_call_argument.committing.replace(expression);
         let ty = self.check_expected_operand(scope, expression, expected, has_receiver, label);
-        self.checked_call_argument = outer;
+        self.checked_call_argument.committing = outer;
         ty
     }
 
@@ -84,7 +94,7 @@ impl Checker<'_> {
     /// Whether `expression` is a value argument of a call being checked, or the argument being
     /// committed to its parameter (a constructor delegation's or an enum entry's).
     pub(super) fn is_call_value_argument(&self, expression: ExprId) -> bool {
-        self.checked_call_argument == Some(expression)
+        self.checked_call_argument.committing == Some(expression)
             || self
                 .checked_calls
                 .iter()

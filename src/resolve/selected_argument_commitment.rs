@@ -526,7 +526,12 @@ impl Checker<'_> {
                     implicit_lambda_label.as_deref(),
                 )
             } else {
-                self.selected_argument_type(
+                let outer = std::mem::replace(
+                    &mut self.checked_call_argument.open_formal,
+                    Self::formal_names_call_variable(scope, declared, parameter_is_inferred)
+                        .then_some(argument),
+                );
+                let actual = self.selected_argument_type(
                     scope,
                     argument,
                     probed_actual,
@@ -536,7 +541,9 @@ impl Checker<'_> {
                         index: parameter,
                     },
                     implicit_lambda_label.as_deref(),
-                )
+                );
+                self.checked_call_argument.open_formal = outer;
+                actual
             };
             self.record_committed_lambda_argument(call, argument, declared);
             if whole_array {
@@ -696,6 +703,17 @@ impl Checker<'_> {
         true
     }
 
+    /// Whether the declared formal of a selected call argument names a type variable of its call.
+    /// The call's other arguments bind such a variable, so the selection's substitution of it is
+    /// not a parameter that is fixed before the call.
+    fn formal_names_call_variable(
+        scope: &CheckerScope<'_>,
+        declared: Ty,
+        parameter_is_inferred: bool,
+    ) -> bool {
+        parameter_is_inferred || !Self::type_is_lexically_fixed(scope, declared)
+    }
+
     /// Record expectation and finalized binding for one non-whole-array selected call argument.
     fn commit_non_vararg_argument(
         &mut self,
@@ -719,6 +737,13 @@ impl Checker<'_> {
             source_declared_type,
             source_intersection,
         } = input;
+        // A formal that names a variable of this call is bound by the call's other arguments;
+        // the selection's substitution of it is not a parameter fixed before the call.
+        let outer = std::mem::replace(
+            &mut self.checked_call_argument.open_formal,
+            Self::formal_names_call_variable(scope, declared, parameter_is_inferred)
+                .then_some(argument),
+        );
         self.expect_call_arg_labeled(
             scope,
             ParameterTypeExpectation {
@@ -752,6 +777,7 @@ impl Checker<'_> {
             has_receiver,
             implicit_lambda_label,
         );
+        self.checked_call_argument.open_formal = outer;
         if !vararg_element && call_sig.java_warning_nonnull_params.get(parameter) == Some(&true) {
             self.note_java_nullable_argument(call, argument, callee, actual, expected);
         }

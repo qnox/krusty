@@ -13,12 +13,13 @@ impl Checker<'_> {
         e: ExprId,
         expected: Option<Ty>,
     ) -> bool {
-        let Some(expected) = expected else {
+        let Some(expected) = expected.filter(|_| self.checked_call_argument.open_formal != Some(e))
+        else {
             return false;
         };
         let mut frames = self.expectation_frames.iter().rev();
         frames.next();
-        (self.checked_call_argument == Some(e)
+        (self.checked_call_argument.committing == Some(e)
             || frames.next().is_some_and(|frame| {
                 matches!(self.file.expr(frame.expression()), Expr::Call { args, .. } if args.contains(&e))
             }))

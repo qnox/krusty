@@ -22704,7 +22704,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         defer_context_sensitive_name: None,
         postponed_context_sensitive_names: crate::fx_hash::HashSet::default(),
         retained_member_extensions: Default::default(),
-        checked_call_argument: None,
+        checked_call_argument: Default::default(),
         exhaustive_whens: when_exhaustiveness::ExhaustiveWhens::default(),
         when_subject_plans: when_flow::WhenSubjectPlans::default(),
         resolved_type_tys: HashMap::default(),
@@ -24455,7 +24455,7 @@ struct Checker<'a> {
     /// Bare-name call arguments whose scope lookup was deferred for CSR expected-type matching.
     postponed_context_sensitive_names: crate::fx_hash::HashSet<ExprId>,
     retained_member_extensions: member_extension_calls::RetainedMemberExtensions,
-    checked_call_argument: Option<ExprId>,
+    checked_call_argument: call_argument_position::CheckedCallArgument,
     exhaustive_whens: when_exhaustiveness::ExhaustiveWhens,
     /// See [`TypeInfo::when_subject_plans`].
     when_subject_plans: when_flow::WhenSubjectPlans,
