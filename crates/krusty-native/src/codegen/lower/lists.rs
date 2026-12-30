@@ -1334,7 +1334,8 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
-        let (number, declared) = self.interface_stub_number(identity, &signature, params)?;
+        let (number, declared, declared_ret) =
+            self.interface_stub_number(identity, &signature, params)?;
         let object = self.reference(receiver)?;
         if self.terminated {
             return Ok(None);
@@ -1345,7 +1346,7 @@ impl BodyLowering<'_, '_, '_> {
             super::implementor_dispatch::InterfaceStub {
                 number,
                 params: &declared,
-                ret: signature.ret,
+                ret: declared_ret,
             },
             object,
             &[],

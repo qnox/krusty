@@ -20,6 +20,7 @@ mod declaration_identity_tests;
 pub use references::referenced_dependencies;
 
 use crate::fx_hash::{HashMap, HashSet};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 
 pub use crate::fir::BuiltinImplementation;
@@ -157,6 +158,13 @@ pub struct BackendCallableFact {
     pub contract: Option<std::sync::Arc<crate::libraries::Contract>>,
 }
 
+/// What a dispatch of an interface member takes and answers, as its declaration writes them.
+#[derive(Debug)]
+pub struct InterfaceFrame {
+    pub params: Box<[Ty]>,
+    pub result: Ty,
+}
+
 impl BackendCallableFact {
     /// This declaration's position among external declarations: the same for every program that
     /// reaches it, unlike the number the provider assigned `identity`.
@@ -236,6 +244,55 @@ impl BackendCallableFact {
     /// Whether this selected callable has a source extension receiver parameter.
     pub fn is_extension(&self) -> bool {
         self.kind == ExternalCallableKind::Extension
+    }
+
+    /// The declaration's own extension receiver, value parameters and result, as written and not
+    /// as a call applies them. The receiver is not among the parameters.
+    pub fn declared_shape(&self) -> (Option<Ty>, Cow<'_, [Ty]>, Ty) {
+        let generic = self.generic_sig.as_deref();
+        let receiver = generic
+            .and_then(|signature| signature.receiver)
+            .or(self.source_receiver);
+        let params = match generic {
+            Some(signature) => Cow::Borrowed(signature.params.as_slice()),
+            None => {
+                let params = self.declared_params.as_deref().unwrap_or(&self.params);
+                if self.is_extension() && params.len() > self.context_count {
+                    let mut params = params.to_vec();
+                    params.remove(self.context_count);
+                    Cow::Owned(params)
+                } else {
+                    Cow::Borrowed(params)
+                }
+            }
+        };
+        let result = generic
+            .map(|signature| signature.ret)
+            .or(self.declared_ret)
+            .unwrap_or(self.ret);
+        (receiver, params, result)
+    }
+
+    /// The operands a dispatch of this declaration takes after its dispatch receiver, and what it
+    /// answers.
+    fn interface_frame(&self, suspend: bool) -> InterfaceFrame {
+        let (receiver, params, result) = self.declared_shape();
+        let mut params = params.into_owned();
+        if let Some(receiver) = receiver {
+            params.insert(self.context_count.min(params.len()), receiver);
+        }
+        // A suspend member takes its continuation last and answers what a suspension may.
+        let result = if suspend {
+            let (continuation, completed) = crate::types::continuation_passing(result);
+            params.push(continuation);
+            completed
+        } else {
+            result
+        };
+        InterfaceFrame {
+            params: params.into_boxed_slice(),
+            result,
+        }
     }
 
     /// Whether this exact dependency declaration initializes its declaring class.
@@ -1061,6 +1118,9 @@ impl DependencyMemberHeader {
 #[derive(Debug, Default)]
 pub struct CheckedBackendCallables {
     callables: HashMap<ExternalCallableId, BackendCallableFact>,
+    /// The frame of each interface member a serialized class member overrides, by the member's
+    /// slot identity (see [`BackendCallableFact::overridden_interface_slots`]).
+    interface_frames: HashMap<Vec<u8>, InterfaceFrame>,
     /// SAM slot headers never grant executable dependency or export obligations.
     sam_declarations: HashMap<ExternalCallableId, BackendCallableFact>,
     /// Declaration headers of external overrides on sibling-file source superclasses:
@@ -1602,6 +1662,7 @@ impl CheckedBackendCallables {
                 fact.overridden_declarations = overridden.clone();
             }
         }
+        let mut overridden_declarations = HashMap::default();
         for fact in facts.callables.values_mut() {
             if fact.owner_is_interface || !fact.is_member_function() {
                 continue;
@@ -1614,10 +1675,26 @@ impl CheckedBackendCallables {
                 .iter()
                 .filter_map(|overridden| provider.external_callable_by_dependency(overridden))
                 .filter(|(_, realization)| realization.callable.owner_is_interface)
-                .filter_map(|(_, realization)| realization.dependency_callable)
-                .map(|linked| super::interface_identity::member_identity(&linked))
+                .filter_map(|(identity, realization)| {
+                    let linked = realization.dependency_callable.as_ref()?;
+                    let slot = super::interface_identity::member_identity(linked);
+                    overridden_declarations.insert(slot.clone(), (identity, realization));
+                    Some(slot)
+                })
                 .collect::<Vec<_>>();
             fact.overridden_interface_slots = slots.into_boxed_slice();
+        }
+        // A call through an overridden slot has the interface declaration's frame, whatever the
+        // overriding class member narrows it to.
+        let mut headers = HashMap::default();
+        for (slot, (identity, realization)) in overridden_declarations {
+            let suspend = realization.callable.suspend;
+            let mut realization = Some(realization);
+            let header =
+                Self::freeze_callable_in(&mut headers, identity, &mut |_| realization.take())?;
+            facts
+                .interface_frames
+                .insert(slot, header.interface_frame(suspend));
         }
         Ok(facts)
     }
@@ -1981,6 +2058,12 @@ impl CheckedBackendCallables {
                 *check = check.with_message(message);
             }
         }
+    }
+
+    /// The frame of the interface member at `slot`, where a serialized class member of this file's
+    /// callables overrides it.
+    pub fn overridden_interface_frame(&self, slot: &[u8]) -> Option<&InterfaceFrame> {
+        self.interface_frames.get(slot)
     }
 
     /// The fact for a dependency callable identity this file's IR holds. `None` means the identity
