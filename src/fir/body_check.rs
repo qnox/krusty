@@ -621,7 +621,7 @@ struct BodyFirChecker<'a> {
     outer_lambda_return_depths: HashMap<ExprId, u32>,
     /// Distance to the nearest named/anonymous function body. A bare return inside nested inline
     /// lambdas targets that function; entering a local function resets the distance to zero.
-    function_return_depth: u32,
+    function_return: returns::FunctionReturn,
     loops: Vec<(Option<String>, u32, ControlTargetId)>,
     local_callable_scopes: Vec<HashMap<StmtId, LocalCallableId>>,
     /// Temporary AST-expression replacements used while publishing evaluation-order-sensitive
@@ -956,7 +956,7 @@ impl BodyFirChecker<'_> {
             return_target,
             lambda_return_source: None,
             outer_lambda_return_depths: HashMap::default(),
-            function_return_depth: 0,
+            function_return: Default::default(),
             loops: Vec::new(),
             local_callable_scopes: vec![HashMap::default()],
             expression_substitutions: HashMap::default(),

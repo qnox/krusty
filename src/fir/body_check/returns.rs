@@ -6,6 +6,25 @@
 use super::*;
 use crate::types::TyKind;
 
+/// Where an unlabeled `return` leads from the body under construction.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FunctionReturn {
+    /// Lambda bodies between this one and the function it returns from.
+    pub(super) depth: u32,
+    /// The result of that function when it is a local one; the declaration's signature otherwise.
+    pub(super) result: Option<ResolvedTy>,
+}
+
+impl FunctionReturn {
+    /// The same function, seen from one lambda further in.
+    pub(super) fn through_lambda(self) -> Self {
+        Self {
+            depth: self.depth.checked_add(1).expect("too many nested lambdas"),
+            ..self
+        }
+    }
+}
+
 impl BodyFirChecker<'_> {
     pub(super) fn default_return_target(&self) -> ReturnTarget {
         self.lambda_return_source
@@ -21,10 +40,13 @@ impl BodyFirChecker<'_> {
             Some(ReturnTarget::Lambda(lambda)) if Some(*lambda) == self.lambda_return_source => {
                 self.body.result_type()
             }
-            Some(ReturnTarget::Function) if self.lambda_return_source.is_some() => self
-                .index
-                .signature(DeclarationId::from_raw(self.body.owner().raw()))
-                .map(|signature| signature.result),
+            Some(ReturnTarget::Function) if self.lambda_return_source.is_some() => {
+                self.function_return.result.or_else(|| {
+                    self.index
+                        .signature(DeclarationId::from_raw(self.body.owner().raw()))
+                        .map(|signature| signature.result)
+                })
+            }
             Some(ReturnTarget::Function) => self
                 .body
                 .result_type()
@@ -146,7 +168,7 @@ impl BodyFirChecker<'_> {
     /// form.
     pub(super) fn return_target_depth(&self, target: Option<&ReturnTarget>) -> Option<u32> {
         match target {
-            Some(ReturnTarget::Function) => Some(self.function_return_depth),
+            Some(ReturnTarget::Function) => Some(self.function_return.depth),
             Some(ReturnTarget::Lambda(source)) if Some(*source) == self.lambda_return_source => {
                 Some(0)
             }

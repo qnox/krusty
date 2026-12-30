@@ -58,7 +58,8 @@ impl BodyFirChecker<'_> {
         if let Some(owner) = self.body.lexical_class_owner() {
             body.set_lexical_class_owner(Some(owner));
         }
-        body.set_result_type(self.resolved_type(function.span, result)?);
+        let result_type = self.resolved_type(function.span, result)?;
+        body.set_result_type(result_type);
         if implicit_return {
             body.set_implicit_return();
         } else {
@@ -154,7 +155,10 @@ impl BodyFirChecker<'_> {
             return_target,
             lambda_return_source: None,
             outer_lambda_return_depths: HashMap::default(),
-            function_return_depth: 0,
+            function_return: super::returns::FunctionReturn {
+                depth: 0,
+                result: Some(result_type),
+            },
             loops: Vec::new(),
             local_callable_scopes: vec![HashMap::default()],
             expression_substitutions: HashMap::default(),
