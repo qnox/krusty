@@ -35,3 +35,9 @@ fun range(first: Int, last: Int): IntRange = first..last
 fun until(first: Long, last: Long): LongRange = first..<last
 
 fun groupedInRange(value: Int): Boolean = (value) !in (1)..(10)
+
+fun calledRange(first: Int, last: Int): IntRange = first.rangeTo(last)
+
+fun calledUntil(first: Int, last: Int): IntRange = (first).rangeUntil(last)
+
+fun calledMembership(value: Int): Boolean = value in 1.rangeTo(10)

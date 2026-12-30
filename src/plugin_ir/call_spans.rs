@@ -220,6 +220,11 @@ fn edge_children(file: &File, id: ExprId) -> (Option<ExprId>, Option<ExprId>) {
         {
             (Some(*operand), Some(*operand))
         }
+        // `(receiver).name(…)` starts with the receiver's parentheses.
+        Expr::Call { callee, .. } => match file.expr(*callee) {
+            Expr::Member { receiver, .. } => (Some(*receiver), None),
+            _ => (None, None),
+        },
         Expr::Unary { operand, .. } => (None, Some(*operand)),
         Expr::InRange { value, end, .. } => (Some(*value), Some(*end)),
         Expr::NotNull { operand } | Expr::Is { operand, .. } | Expr::As { operand, .. } => {

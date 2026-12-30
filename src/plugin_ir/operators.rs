@@ -138,11 +138,18 @@ impl BodyEncoder<'_, '_> {
         let Some(declaration) = declaration else {
             return Err(self.refuse(span, "a range built by no declaration"));
         };
-        // The range of `x in a..b` is built at the membership's own origin.
-        let written = self
-            .calls
-            .membership_range(span)
-            .unwrap_or_else(|| self.calls.expanded_span(span));
+        // A written `a.rangeTo(b)` is an ordinary call, from the name on. The range of
+        // `x in a..b` is built at the membership's own origin.
+        let (written, origin) = match self.calls.get(span) {
+            Some(called) => (called, CallOrigin::None),
+            None => {
+                let written = self
+                    .calls
+                    .membership_range(span)
+                    .unwrap_or_else(|| self.calls.expanded_span(span));
+                (written, origin)
+            }
+        };
         let ir_span = plugin_span(self.offsets, written);
         let receiver = self.receiver_class(operands[0], span)?;
         let (callee, layout) = self.external_callee(declaration, Some(receiver), span)?;
