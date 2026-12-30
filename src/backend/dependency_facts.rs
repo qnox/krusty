@@ -2060,14 +2060,14 @@ impl CheckedBackendCallables {
         }
     }
 
-    /// The fact for a dependency callable identity this file's IR holds. `None` means the identity
-    /// is not one of this file's.
     /// The frame of the interface member at `slot`, where a serialized class member of this file's
     /// callables overrides it.
     pub fn overridden_interface_frame(&self, slot: &[u8]) -> Option<&InterfaceFrame> {
         self.interface_frames.get(slot)
     }
 
+    /// The fact for a dependency callable identity this file's IR holds. `None` means the identity
+    /// is not one of this file's.
     pub fn callable(&self, identity: ExternalCallableId) -> Option<&BackendCallableFact> {
         self.callables.get(&identity)
     }

@@ -918,6 +918,7 @@ impl BodyLowering<'_, '_, '_> {
                                 .owner_is_interface
                                 .then(|| realization.member_slot_identity())
                                 .flatten()
+                                .or_else(|| realization.overridden_interface_slots.first().cloned())
                                 .map(|identity| (identity, params.as_slice())),
                         ) {
                             return realized;
