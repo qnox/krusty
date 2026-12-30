@@ -97,6 +97,7 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
+        let value = self.stored_operand(value, field_ty);
         if field_in_static_storage(self.ir, class_decl, index as usize) {
             let store = (statement, receiver, value);
             self.emit_static_storage_field(store, class, &owner, &name, field_ty, code);

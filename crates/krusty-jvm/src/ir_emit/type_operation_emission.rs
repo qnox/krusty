@@ -1307,6 +1307,19 @@ impl Emitter<'_> {
         uncast
     }
 
+    /// The operand a store into a slot of type `target` evaluates for `value`. A smart cast is
+    /// kotlinc's implicit cast, which the stored slot materializes at its own declared type, so a
+    /// reference slot of another type takes the operand beneath it.
+    pub(super) fn stored_operand(&self, value: ExprId, target: Ty) -> ExprId {
+        let source = self.value_ty(value);
+        (target.is_reference()
+            && source.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(source, target))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        .unwrap_or(value)
+    }
+
     /// The value a consumer that casts at its own declared type reads in place of a smart cast of
     /// `expression`: the operand beneath every smart cast, unless that operand leaves an erased
     /// slot (a shared cell, a generic or suspension result) whose narrowing the cast itself owns,

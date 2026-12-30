@@ -29,6 +29,31 @@ fun intoString(value: Any, holder: Holder) {
     if (value is String) holder.text = value
 }
 
+var top: Any = 1
+private var privateTop: CharSequence = ""
+
+fun intoTopLevel(value: Any) {
+    if (value is String) {
+        top = value
+        privateTop = value
+    }
+}
+
+class Backed {
+    var body: Any = 1
+        set(value) {
+            if (value is String) field = value
+        }
+}
+
+object Held {
+    var body: Any = 1
+
+    fun store(value: Any) {
+        if (value is String) body = value
+    }
+}
+
 fun box(): String {
     val holder = Holder()
     fromAny("any", holder)
@@ -41,5 +66,12 @@ fun box(): String {
     if (holder.body != "reified") return "int kept: ${holder.body}"
     intoString("typed", holder)
     if (holder.text != "typed") return "typed: ${holder.text}"
+    intoTopLevel("top")
+    if (top != "top" || privateTop != "top") return "top: $top, $privateTop"
+    val backed = Backed()
+    backed.body = "backed"
+    if (backed.body != "backed") return "backed: ${backed.body}"
+    Held.store("held")
+    if (Held.body != "held") return "held: ${Held.body}"
     return "OK"
 }
