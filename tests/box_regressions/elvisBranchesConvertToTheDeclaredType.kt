@@ -100,6 +100,11 @@ fun collected(sink: MutableCollection<String>, source: Set<String>?): Int {
     return sink.size
 }
 
+fun appended(sink: MutableCollection<String>, source: Set<String>?): Int {
+    sink += source?.toList() ?: emptyList()
+    return sink.size
+}
+
 fun box(): String {
     val wa = WA()
     val wb = WB()
@@ -131,5 +136,6 @@ fun box(): String {
     if (smartCastArm(c, d) !== d) return "fail smart cast arm value"
     if (argument(null) != 0 || argument(listOf("a", "b")) != 2) return "fail argument"
     if (collected(mutableListOf(), null) != 0 || collected(mutableListOf("x"), setOf("a", "b")) != 3) return "fail collected"
+    if (appended(mutableListOf(), null) != 0 || appended(mutableListOf("x"), setOf("a")) != 2) return "fail appended"
     return "OK"
 }

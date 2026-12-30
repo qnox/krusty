@@ -18,9 +18,11 @@ impl Checker<'_> {
         };
         let mut frames = self.expectation_frames.iter().rev();
         frames.next();
-        frames.next().is_some_and(|frame| {
-            matches!(self.file.expr(frame.expression()), Expr::Call { args, .. } if args.contains(&e))
-        }) && Self::type_is_lexically_fixed(scope, expected)
+        (self.checked_call_argument == Some(e)
+            || frames.next().is_some_and(|frame| {
+                matches!(self.file.expr(frame.expression()), Expr::Call { args, .. } if args.contains(&e))
+            }))
+            && Self::type_is_lexically_fixed(scope, expected)
     }
 
     pub(super) fn expr_inner_elvis(

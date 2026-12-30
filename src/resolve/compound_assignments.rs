@@ -57,19 +57,21 @@ impl Checker<'_> {
             "resolve",
             "in-place operator name={name} receiver={receiver_ty:?} argument={argument_ty:?}"
         );
-        let Some((result, target)) =
-            self.resolve_operator_call(super::operator_calls::OperatorCall {
-                scope,
-                site: receiver,
-                receiver: receiver_ty,
-                operand: Some(receiver),
-                name,
-                arg_tys: &[argument_ty],
-                arg_exprs: &[argument],
-                span,
-                expected_result: None,
-            })
-        else {
+        // The operator's argument is a call argument: the selected parameter's fixed type types it.
+        let outer_argument = self.checked_call_argument.replace(argument);
+        let resolved = self.resolve_operator_call(super::operator_calls::OperatorCall {
+            scope,
+            site: receiver,
+            receiver: receiver_ty,
+            operand: Some(receiver),
+            name,
+            arg_tys: &[argument_ty],
+            arg_exprs: &[argument],
+            span,
+            expected_result: None,
+        });
+        self.checked_call_argument = outer_argument;
+        let Some((result, target)) = resolved else {
             crate::trace_compiler!(
                 "resolve",
                 "in-place operator name={name} receiver={receiver_ty:?} no target"
