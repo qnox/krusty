@@ -100,7 +100,12 @@ fn specialize_typed_expression(
             specialize_ty(&mut reference.declaration_result, bindings);
             specialize_reference_adaptation(&mut reference.adaptation, bindings);
         }
-        IrExpr::KClassLiteral { classifier, .. } => specialize_optional_ty(classifier, runtime),
+        IrExpr::KClassLiteral { classifier, .. } => {
+            specialize_optional_ty(classifier, runtime);
+            if let Some(ty) = classifier {
+                *ty = crate::libraries::function_classifiers::class_literal_classifier(*ty);
+            }
+        }
         IrExpr::LocalPropertyReference(reference) => {
             specialize_ty(&mut reference.property_type, bindings)
         }
@@ -667,6 +672,16 @@ fn specialize_checked_operation(
                 specialize_checked_substitution(substitution, bindings);
             }
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            specialize_tys(parameters, bindings);
+            specialize_ty(result, bindings);
+            specialize_ty(function_result, bindings);
+        }
         IrCheckedOperation::ForeignStructCall {
             parameters, result, ..
         } => {
@@ -740,7 +755,10 @@ fn specialize_checked_operation(
 }
 
 /// Whether `ty` is itself an ordinary type parameter bound to a reference type narrower than its
-/// own bound: substituting that type would give the value a representation its erasure lacks.
+/// own bound: substituting that type would give the value a representation its erasure lacks. A
+/// binding to another type parameter is no such type: it is the caller's own erased parameter, and
+/// the copy must name it so an enclosing expansion that fixes it (to `Unit`, say) reaches this
+/// value as well.
 fn keeps_erased_type_parameter(
     ty: Ty,
     bindings: &HashMap<String, Ty>,
@@ -752,6 +770,7 @@ fn keeps_erased_type_parameter(
     !runtime.contains_key(name.as_str())
         && bindings.get(name.as_str()).is_some_and(|bound| {
             bound.is_reference()
+                && !bound.non_null().is_ty_param()
                 && !matches!(bound.non_null(), Ty::Unit | Ty::Nothing)
                 && bound.non_null() != upper.non_null()
         })

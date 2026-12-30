@@ -10,13 +10,13 @@
 use std::path::{Path, PathBuf};
 
 use super::def_file::DefFile;
-use super::library::{interop_library, CinteropError, InteropDependency, InteropRequest};
+use super::library::{interop_library, CinteropError, DefCode, InteropDependency, InteropRequest};
 use super::link_facts::{self, LinkerOptions};
 use super::preprocessor::IncludeDir;
 use crate::linker::ImportLibrary;
 use crate::NativeTarget;
 use krusty::klib::write::KlibStamp;
-use krusty::kotlin_version::KotlinVersion;
+use krusty::kotlin_version::{KotlinVersion, QuirkFixes};
 use krusty::language_version::LanguageVersion;
 
 /// One `cinterop` invocation, as Kotlin/Native's tool takes it.
@@ -48,6 +48,12 @@ pub struct CinteropOptions {
     /// `klib dump-metadata-signatures` renders them. The library records them so that a call of one
     /// is declined by saying so.
     pub stock_only_signatures: Option<PathBuf>,
+    /// The kotlinc quirks this invocation fixes: a defect kotlinc-native's `cinterop` has is fixed
+    /// unless the invocation asks to be kotlinc-compatible, as a Kotlin/Native compilation is.
+    pub fixes: QuirkFixes,
+    /// `-Xskip-def-code`: leave the C code of the `.def` file out, so that building the library
+    /// needs no C compiler and does not depend on one. Its functions stay declared but not callable.
+    pub skip_def_code: bool,
     /// `-library` (`-l`): the interop libraries the `.def` file's `depends` names. What a
     /// dependency's headers declare is referred to as that library declares it.
     pub libraries: Vec<PathBuf>,
@@ -71,6 +77,8 @@ impl CinteropOptions {
             no_pack: false,
             module_name: None,
             stock_only_signatures: None,
+            fixes: QuirkFixes::contract(),
+            skip_def_code: false,
             libraries: Vec::new(),
             release,
         }
@@ -182,7 +190,7 @@ pub fn target_sysroot(target: NativeTarget) -> Result<PathBuf, CinteropError> {
 fn build_below_sysroot(
     options: &CinteropOptions,
     sysroot: PathBuf,
-    c_library: Option<ImportLibrary>,
+    c_library: Vec<ImportLibrary>,
 ) -> Result<PathBuf, CinteropError> {
     let def =
         match &options.def {
@@ -253,11 +261,17 @@ fn build_below_sysroot(
         ),
         extra_headers: options.headers.clone(),
         extra_compiler_options: options.compiler_options.clone(),
+        fixes: options.fixes,
         dependencies: dependencies(
             &def.list("depends", "linux", konan_target)
                 .map_err(|error| CinteropError(format!("depends: {error}")))?,
             &options.libraries,
         )?,
+        def_code: if options.skip_def_code {
+            DefCode::Skip
+        } else {
+            DefCode::Compile(super::library::c_compiler())
+        },
     })?;
     if let Some(path) = &options.stock_only_signatures {
         writer.add_file(
@@ -333,7 +347,8 @@ mod tests {
         );
         options.def = Some(def);
         options.no_pack = true;
-        let written = build_below_sysroot(&options, sysroot, None).expect("builds the library");
+        let written =
+            build_below_sysroot(&options, sysroot, Vec::new()).expect("builds the library");
         let manifest =
             std::fs::read_to_string(written.join("default/manifest")).expect("the manifest");
         assert!(

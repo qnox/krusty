@@ -156,7 +156,12 @@ impl Checker<'_> {
     /// when the receiver's type argument may (`Box(javaValue()).item`). A getter the provider
     /// already marks carries its own marks.
     pub(super) fn record_property_use_warning(&mut self, read: ExprId, property: &ResolvedCall) {
-        let receiver = self.checked_call_receiver(read).map(|receiver| {
+        let receiver = self.checked_call_receiver(read);
+        if self.defer_lambda_input_property(read, receiver, property) {
+            self.enhanced_locals.reads.remove(&read);
+            return;
+        }
+        let receiver = receiver.map(|receiver| {
             (
                 self.expr_types[receiver.0 as usize],
                 self.value_enhancement(receiver),
@@ -223,6 +228,7 @@ impl Checker<'_> {
     pub(super) fn enhanced_value_heads(&self) -> crate::fx_hash::HashSet<ExprId> {
         self.resolved_calls
             .keys()
+            .chain(self.resolved_super_calls.keys())
             .copied()
             .filter(|&call| self.value_enhancement(call).head())
             .collect()
@@ -233,11 +239,22 @@ impl Checker<'_> {
         if let Some(marks) = self.enhanced_locals.reads.get(&e) {
             return marks.clone();
         }
-        if let Some(marks) = self.lambda_input_enhancement(e) {
+        if let Some(marks) = self
+            .lambda_input_enhancement(e)
+            .or_else(|| self.lambda_input_property_enhancement(e))
+        {
             return marks;
         }
         if let Some(result) = self.enhanced_locals.lambda_results.get(&e) {
             return function_result_enhancement(self.expr_types[e.0 as usize], result);
+        }
+        // A result read from the lambda's own inputs is marked only once its call is committed.
+        if let Expr::Lambda { body, .. } = self.file.expr(e) {
+            let result = super::conditional_branch::branch_value_expression(self.file, *body);
+            return function_result_enhancement(
+                self.expr_types[e.0 as usize],
+                &self.value_enhancement(result),
+            );
         }
         if let Some(marks) = self.branch_value_enhancement(e) {
             return marks;
@@ -247,6 +264,13 @@ impl Checker<'_> {
         }
         if let Some(constructor) = self.resolved_constructors.get(&e) {
             return self.constructor_result_enhancement(e, constructor);
+        }
+        if let Some(call) = self.resolved_super_calls.get(&e) {
+            return if call.enhanced_result {
+                TypeEnhancement::NONE.with_head(true)
+            } else {
+                TypeEnhancement::NONE
+            };
         }
         let Some(call) = self.resolved_calls.get(&e) else {
             // A Java getter read as a property produces the getter's result, marked where the
@@ -269,12 +293,7 @@ impl Checker<'_> {
                     getter.enhanced_result.marks.clone()
                 });
         };
-        let receiver = self.checked_call_receiver(e).map(|receiver| {
-            (
-                self.expr_types[receiver.0 as usize],
-                self.value_enhancement(receiver),
-            )
-        });
+        let receiver = self.receiver_marks(e);
         let explicit_type_arguments = self.has_checked_explicit_type_arguments(e);
         let arguments = (!explicit_type_arguments)
             .then(|| self.resolved_call_arg_slots.get(&e))
@@ -768,7 +787,19 @@ fn bind_type_parameters(
         };
         let actual = checker.expr_types[binding.argument.0 as usize];
         let marks = checker.value_enhancement(binding.argument);
-        constrain(checker, formals, declared, actual, &marks, &mut constraints);
+        // What a lambda literal takes comes from the call, so only its result constrains it.
+        let lambda = matches!(
+            checker.file.expr(binding.argument),
+            crate::ast::Expr::Lambda { .. }
+        );
+        match function_enhancement_positions(declared, actual, &marks) {
+            Some(mut positions) if lambda => {
+                if let Some((declared, actual, marks)) = positions.pop() {
+                    constrain(checker, formals, declared, actual, &marks, &mut constraints);
+                }
+            }
+            _ => constrain(checker, formals, declared, actual, &marks, &mut constraints),
+        }
     }
     for (name, marks) in constraints {
         let met = marks

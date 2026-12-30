@@ -13,9 +13,11 @@ use krusty::jvm::type_intrinsics::{
 use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
+use super::method_defaults::is_value_class_box_result;
+use super::scalar_coercion::{numeric_unbox_source, unbox_number_then_convert};
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
-    semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter,
+    semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter, TempRole,
 };
 
 /// How a non-null cast (`as T`) checks its operand for null before its `checkcast`.
@@ -153,7 +155,23 @@ impl Emitter<'_> {
                 let arg = self.instance_check_operand(arg);
                 self.emit_type_op_operand(arg, code)
             }
-            _ => self.emit_cast_operand(arg, code),
+            _ => {
+                // kotlinc declares the null-check temporary of a non-null cast before it
+                // evaluates the operand, so the operand's own locals sit above that slot.
+                let reserved = (op == IrTypeOp::CastNonNull
+                    && !self.casts_reference_array_without_check(arg, type_operand)
+                    && self.non_null_cast_check(expression, arg, self.value_ty(arg))
+                        == NonNullCastCheck::Temporary)
+                    .then(|| {
+                        self.frame
+                            .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                    });
+                let operand = self.emit_cast_operand(arg, code);
+                if let Some(reserved) = reserved {
+                    self.frame.leave_temp(reserved);
+                }
+                operand
+            }
         };
         if op == IrTypeOp::ImplicitCoercion {
             self.mark_intrinsic_instruction(expression, code);
@@ -183,18 +201,7 @@ impl Emitter<'_> {
         }
         let op = if unsigned_upcast { IrTypeOp::Cast } else { op };
         if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
-            && semantic_arg.non_null().is_reference_array()
-            && crate::array_casts::compatible(
-                semantic_arg,
-                type_operand,
-                &crate::array_casts::TypeParameters::at(
-                    self.ir,
-                    [self.function, self.type_parameter_function],
-                    self.static_owner,
-                    self.classifiers,
-                ),
-                &self.dispatch_classifiers,
-            )
+            && self.is_compatible_reference_array_cast(semantic_arg, type_operand)
         {
             self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
             return;
@@ -539,16 +546,49 @@ impl Emitter<'_> {
         arg: ExprId,
         physical_arg: Ty,
     ) -> NonNullCastCheck {
-        if physical_arg.is_jvm_scalar() || self.semantic_non_null(arg) {
+        // kotlinc's `TypeOperatorLowering` checks a written cast of a primitive operand as well:
+        // it boxes the value it tests. A compiler-inserted conversion of a primitive has no null
+        // to find.
+        let cannot_be_null = if physical_arg.is_jvm_scalar() {
+            !self.ir.written_casts.contains(&cast)
+                || self.definitely_non_null(arg)
+                || self.value_class_upcast(cast, arg)
+        } else {
+            self.semantic_non_null(arg)
+        };
+        if cannot_be_null {
             NonNullCastCheck::Unchecked
-        } else if self.ir.binding_read_stability.get(&arg) == Some(&IrBindingStability::Stable)
-            && matches!(self.ir.expr(arg), IrExpr::GetValue(_))
+        } else if self.rereadable_operand(arg)
             && !self.operand_narrowing_changes_class(cast, physical_arg)
         {
             NonNullCastCheck::Reread
         } else {
             NonNullCastCheck::Temporary
         }
+    }
+
+    /// Whether `arg` reads a stable binding, so that the cast can read it again after the check.
+    /// Boxing that read for the cast is repeated with it.
+    fn rereadable_operand(&self, arg: ExprId) -> bool {
+        let read = match self.ir.expr(arg) {
+            IrExpr::Call { args, .. } if is_value_class_box_result(self.ir, arg) => args[0],
+            _ => arg,
+        };
+        // Value-class lowering rewrites the read into its box in place, so the stability of the
+        // read may be recorded on either node.
+        [arg, read].iter().any(|node| {
+            self.ir.binding_read_stability.get(node) == Some(&IrBindingStability::Stable)
+        }) && matches!(self.ir.expr(read), IrExpr::GetValue(_))
+    }
+
+    /// Whether `cast` widens a value class to a type it already has, which kotlinc answers with
+    /// the operand itself.
+    fn value_class_upcast(&self, cast: ExprId, arg: ExprId) -> bool {
+        matches!(self.ir.expr(cast), IrExpr::TypeOp { upcast: true, .. })
+            && self
+                .ir
+                .logical_type(arg)
+                .is_some_and(|ty| ty.is_unsigned() || self.is_value_class_ty(&ty))
     }
 
     /// Whether flow narrowed the operand of the written cast `cast` to a type of another run-time
@@ -577,6 +617,32 @@ impl Emitter<'_> {
         code.invokestatic(method, if call.arity.is_some() { 2 } else { 1 }, 1);
     }
 
+    /// Whether a reference-array cast of `semantic_arg` to `type_operand` is a plain coercion,
+    /// which declares no null-check temporary.
+    fn is_compatible_reference_array_cast(&self, semantic_arg: Ty, type_operand: Ty) -> bool {
+        semantic_arg.non_null().is_reference_array()
+            && crate::array_casts::compatible(
+                semantic_arg,
+                type_operand,
+                &crate::array_casts::TypeParameters::at(
+                    self.ir,
+                    [self.function, self.type_parameter_function],
+                    self.static_owner,
+                    self.classifiers,
+                ),
+                &self.dispatch_classifiers,
+            )
+    }
+
+    /// The same decision as above, made before the operand is emitted, from its logical type.
+    fn casts_reference_array_without_check(&self, arg: ExprId, type_operand: Ty) -> bool {
+        let semantic_arg = self
+            .ir
+            .logical_type(arg)
+            .unwrap_or_else(|| self.value_ty(arg));
+        self.is_compatible_reference_array_cast(semantic_arg, type_operand)
+    }
+
     fn emit_non_null_cast(
         &mut self,
         operation: TypeOperation<'_>,
@@ -596,7 +662,10 @@ impl Emitter<'_> {
         let identical_scalar = physical_arg.is_jvm_scalar()
             && jvm_ty.is_jvm_scalar()
             && semantic_arg.non_null() == target_semantic;
-        if identical_scalar {
+        if identical_scalar
+            && (!self.ir.written_casts.contains(&expression)
+                || self.value_class_upcast(expression, arg))
+        {
             return;
         }
 
@@ -625,9 +694,37 @@ impl Emitter<'_> {
             // kotlinc binds the operand to a temporary that the check and the cast both read, and
             // its optimizer folds that into a `dup`, except in a body kept for inlining with its
             // suspension markers, which keeps the written `store`/`load` pair.
-            let kept_temporary = (check == NonNullCastCheck::Temporary && self.keeps_marked_body)
-                .then(|| self.spill_operand(arg, physical_arg, code));
+            // The check block carries the cast's own line. When that line differs from the
+            // operand's, it sits between the temporary's store and its first load, which keeps
+            // the pair from folding.
+            let cast_line = self.ir.source_line(expression).filter(|&line| {
+                check == NonNullCastCheck::Temporary
+                    && line != 0
+                    && code
+                        .current_line()
+                        .is_some_and(|current| current != line as u16)
+            });
+            // Otherwise the check is kotlinc's `checkNotNull` call over the operand: it marks the
+            // cast's line where it starts, which an inlined operand's body ahead of it has left
+            // behind.
+            if cast_line.is_none() {
+                self.mark_line_before_operands(expression, code);
+            }
+            let kept_temporary = (check == NonNullCastCheck::Temporary
+                && (self.keeps_marked_body || cast_line.is_some()))
+            .then(|| {
+                // A primitive operand has been boxed by now, so the temporary holds the box.
+                let stacked = physical_arg
+                    .is_jvm_scalar()
+                    .then(|| semantic_scalar_adapter(semantic_arg, physical_arg).boxed_ref())
+                    .flatten()
+                    .unwrap_or(physical_arg);
+                self.spill_operand(arg, stacked, code)
+            });
             if let Some((slot, ty, _)) = kept_temporary {
+                if let Some(line) = cast_line {
+                    self.mark_expression_line(expression, line, code);
+                }
                 load(ty, slot, code);
             } else if !reread {
                 code.dup();
@@ -650,6 +747,13 @@ impl Emitter<'_> {
             code.invokestatic(check, 2, 0);
             if reread {
                 self.emit_type_op_operand(arg, code);
+                if physical_arg.is_jvm_scalar() {
+                    box_prim_free(
+                        self.cw,
+                        code,
+                        semantic_scalar_adapter(semantic_arg, physical_arg),
+                    );
+                }
             }
             if let Some((slot, ty, lease)) = kept_temporary {
                 load(ty, slot, code);
@@ -874,6 +978,15 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `arg` is the operand of a numeric conversion call the checker recorded
+    /// (`IrBuiltinCallKind::NumericConversion`), as opposed to an operand an operator widens.
+    fn is_numeric_conversion_operand(&self, arg: ExprId) -> bool {
+        self.ir.builtin_calls.iter().any(|(&conversion, call)| {
+            call.kind == krusty::ir::IrBuiltinCallKind::NumericConversion
+                && matches!(self.ir.expr(conversion), IrExpr::TypeOp { arg: operand, .. } if *operand == arg)
+        })
+    }
+
     pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
@@ -923,7 +1036,14 @@ impl Emitter<'_> {
                 }
             );
             let adapter = semantic_scalar_adapter(type_operand, target);
-            if checked_platform_value {
+            let converted_source = self
+                .ir
+                .logical_type(arg)
+                .and_then(|logical| numeric_unbox_source(logical, adapter))
+                .filter(|_| physical_arg.is_reference() && self.is_numeric_conversion_operand(arg));
+            if let Some(source) = converted_source {
+                unbox_number_then_convert(self.cw, code, physical_arg, source, adapter);
+            } else if checked_platform_value {
                 unbox_prim_from_descriptor(self.cw, code, "Ljava/lang/Object;", adapter);
             } else {
                 unbox_prim_from(self.cw, code, physical_arg, adapter);
@@ -932,7 +1052,10 @@ impl Emitter<'_> {
             emit_num_conv(physical_arg, target, code);
         } else {
             let cast_at = code.bytes.len();
-            let restored_line = matches!(self.ir.expr(arg), IrExpr::Block { .. })
+            let array_temporary_initializer =
+                self.operand_lines.array_temporary_initializer == Some(arg);
+            let restored_line = (matches!(self.ir.expr(arg), IrExpr::Block { .. })
+                || array_temporary_initializer)
                 .then(|| self.ir.source_line(arg))
                 .flatten()
                 .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
