@@ -34,12 +34,16 @@ pub(crate) use external_serializer::{
     custom_class_serializer, generated_external_serializer, plain_enum_serializer,
 };
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
+pub(crate) use sealed_hierarchy::{
+    external_sealed_members, sealed_element_types, ExternalSealedMember, ExternalSealedMembers,
+};
 mod generated_classifier;
 mod generated_members;
 mod program_order_metadata;
 mod property_default;
 mod roles;
 mod runtime_abi;
+mod sealed_hierarchy;
 mod sealed_serializer;
 mod serial_elements;
 mod serial_info;

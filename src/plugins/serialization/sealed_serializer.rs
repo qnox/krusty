@@ -17,7 +17,7 @@ use super::{
     class_ty, complete_frontend_serializer_accessor, kserializer_of, serializer_accessor_owner,
 };
 use crate::fx_hash::HashMap;
-use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp, IrTypeParameter};
+use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp};
 use crate::plugins::PluginContext;
 use crate::types::{ty_subst_keep_unbound, Ty, TypeName};
 
@@ -30,7 +30,7 @@ pub(super) fn sealed_class_serializer(
     class_id: ClassId,
 ) -> ExprId {
     let class_name = ir.classes[class_id as usize].fq_name_id();
-    let subclasses = concrete_subclasses(ir, class_id);
+    let subclasses = concrete_subclasses(ir, ctx, class_name);
 
     let serial_name = ir.add_expr(IrExpr::Const(IrConst::String(
         annotations::class_serial_name(ir, class_id),
@@ -91,17 +91,29 @@ pub(super) fn add_sealed_serializer_accessor(
 
 /// The subclasses kotlinc registers: the sealed base's direct subclasses in their metadata order,
 /// with every sealed one replaced by its own subclasses, recursively.
-fn concrete_subclasses(ir: &IrFile, class_id: ClassId) -> Vec<TypeName> {
+fn concrete_subclasses(ir: &IrFile, ctx: &PluginContext, base: TypeName) -> Vec<TypeName> {
     let mut subclasses = Vec::new();
-    for subclass in ir.classes[class_id as usize].sorted_sealed_subclasses() {
-        match local_class(ir, subclass) {
-            Some(sealed) if ir.classes[sealed as usize].is_sealed => {
-                subclasses.extend(concrete_subclasses(ir, sealed));
-            }
-            _ => subclasses.push(subclass),
+    for subclass in sealed_subclasses(ir, ctx, base).into_iter().flatten() {
+        if sealed_subclasses(ir, ctx, subclass).is_some() {
+            subclasses.extend(concrete_subclasses(ir, ctx, subclass));
+        } else {
+            subclasses.push(subclass);
         }
     }
     subclasses
+}
+
+/// A sealed classifier's direct subclasses in kotlinc's order, whichever file declares it; `None`
+/// for one that is not sealed.
+fn sealed_subclasses(ir: &IrFile, ctx: &PluginContext, name: TypeName) -> Option<Vec<TypeName>> {
+    if let Some(class_id) = local_class(ir, name) {
+        let class = &ir.classes[class_id as usize];
+        return class.is_sealed.then(|| class.sorted_sealed_subclasses());
+    }
+    let member = ctx.external_sealed_member(name)?;
+    let mut subclasses = member.shape.sealed_subclasses.as_ref()?.to_vec();
+    subclasses.sort_by(|a, b| a.fq_name_cmp(*b));
+    Some(subclasses)
 }
 
 /// A subclass's serializer, as kotlinc derives an element's: a non-generic class's
@@ -115,22 +127,36 @@ fn subclass_serializer(
     base: TypeName,
     subclass: TypeName,
 ) -> ExprId {
-    if local_generic_serializable_class(ir, ctx, subclass) {
-        let formals: Vec<(String, Ty)> =
-            ir.class_signature_name(subclass)
-                .map_or_else(Vec::new, |signature| {
-                    signature
-                        .type_params
-                        .iter()
-                        .map(|parameter| {
-                            (
-                                parameter.semantic_name.clone(),
-                                representative_upper_bound(parameter),
-                            )
-                        })
-                        .collect()
-                });
-        let base_arguments = base_type_arguments(ir, base, subclass);
+    let external_formals = ctx
+        .external_sealed_member(subclass)
+        .filter(|member| member.generic_generated)
+        .map(|member| {
+            member
+                .shape
+                .type_parameters
+                .iter()
+                .map(|(identity, bounds)| {
+                    (identity.to_string(), representative_upper_bound(bounds))
+                })
+                .collect::<Vec<_>>()
+        });
+    let local_formals = local_generic_serializable_class(ir, ctx, subclass).then(|| {
+        ir.class_signature_name(subclass)
+            .map_or_else(Vec::new, |signature| {
+                signature
+                    .type_params
+                    .iter()
+                    .map(|parameter| {
+                        (
+                            parameter.semantic_name.clone(),
+                            representative_upper_bound(&parameter.bounds),
+                        )
+                    })
+                    .collect()
+            })
+    });
+    if let Some(formals) = local_formals.or(external_formals) {
+        let base_arguments = base_type_arguments(ir, ctx, base, subclass);
         let arguments: Vec<ExprId> = formals
             .iter()
             .map(|(identity, bound)| {
@@ -158,26 +184,41 @@ fn subclass_serializer(
 /// The type arguments `subclass` gives the generic sealed `base`, in terms of the subclass's own
 /// type parameters. A subclass reached through intermediate sealed classes composes each step's
 /// arguments along its declared inheritance path, as kotlinc's plugin walks it from the leaf up to
-/// the base; none when no path of this file's classes reaches the base.
-fn base_type_arguments(ir: &IrFile, base: TypeName, subclass: TypeName) -> Vec<Ty> {
-    let Some(subclass_id) = local_class(ir, subclass) else {
-        return Vec::new();
+/// the base; none when no path of the hierarchy reaches the base.
+fn base_type_arguments(
+    ir: &IrFile,
+    ctx: &PluginContext,
+    base: TypeName,
+    subclass: TypeName,
+) -> Vec<Ty> {
+    let supertypes: &[Ty] = match local_class(ir, subclass) {
+        Some(class_id) => &ir.classes[class_id as usize].supertypes,
+        None => match ctx.external_sealed_member(subclass) {
+            Some(member) => &member.shape.supertypes,
+            None => return Vec::new(),
+        },
     };
-    for supertype in ir.classes[subclass_id as usize].supertypes.iter() {
+    for supertype in supertypes {
         let Some(parent) = supertype.kotlin_class_internal() else {
             continue;
         };
         if parent == base {
             return supertype.type_args().to_vec();
         }
-        let Some(parent_id) = local_class(ir, parent) else {
-            continue;
-        };
-        let through_parent = base_type_arguments(ir, base, parent);
+        let through_parent = base_type_arguments(ir, ctx, base, parent);
         if through_parent.is_empty() {
             continue;
         }
-        let bindings: HashMap<String, Ty> = type_parameter_identities(ir, parent_id)
+        let formals = match local_class(ir, parent) {
+            Some(parent_id) => type_parameter_identities(ir, parent_id),
+            None => ctx
+                .external_sealed_member(parent)
+                .into_iter()
+                .flat_map(|member| &member.shape.type_parameters)
+                .map(|(identity, _)| identity.to_string())
+                .collect(),
+        };
+        let bindings: HashMap<String, Ty> = formals
             .into_iter()
             .zip(supertype.type_args().iter().copied())
             .collect();
@@ -191,12 +232,11 @@ fn base_type_arguments(ir: &IrFile, base: TypeName, subclass: TypeName) -> Vec<T
 
 /// kotlinc's representative upper bound of a type parameter: its first bound that is a class
 /// rather than an interface, else its first bound, else `Any?`.
-fn representative_upper_bound(parameter: &IrTypeParameter) -> Ty {
-    parameter
-        .bounds
+fn representative_upper_bound(bounds: &[(Ty, bool)]) -> Ty {
+    bounds
         .iter()
         .find(|&&(bound, is_interface)| !is_interface && bound.non_null().ty_param_name().is_none())
-        .or_else(|| parameter.bounds.first())
+        .or_else(|| bounds.first())
         .map_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")), |&(bound, _)| bound)
 }
 

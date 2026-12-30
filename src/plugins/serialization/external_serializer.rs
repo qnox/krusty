@@ -184,6 +184,7 @@ mod tests {
             companion: Some((Box::from("Companion"), type_name("dep/Kind$Companion"))),
             qualified_name: Some(Box::from("dep.Kind")),
             source: false,
+            subclass_shape: None,
         }
     }
 
@@ -332,6 +333,7 @@ mod tests {
         );
         let source = ClassifierDeclarationFacts {
             source: true,
+            subclass_shape: None,
             ..declaration
         };
         assert_eq!(

@@ -588,6 +588,7 @@ impl crate::types::ClassifierFactSource for JvmLibraries {
                 .map(|(field, companion)| (Box::from(field.as_str()), *companion)),
             qualified_name: shape.qualified_name.clone(),
             source: shape.source_file.is_some(),
+            subclass_shape: None,
         })
     }
 
