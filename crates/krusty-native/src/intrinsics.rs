@@ -1483,10 +1483,7 @@ pub(super) fn scalar_member(
             }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.
-            ("subSequence", [Ty::Int, Ty::Int])
-                if owner.classifier_matches("kotlin/String")
-                    || owner.classifier_matches("kotlin/CharSequence") =>
-            {
+            ("subSequence", [Ty::Int, Ty::Int]) => {
                 return Some((
                     "kt_string_substring",
                     vec![reference, Ty::Int, Ty::Int],
@@ -2479,6 +2476,26 @@ mod tests {
             )),
             "the distinct CharSequence declaration remains explicit migration debt"
         );
+    }
+
+    #[test]
+    fn sub_sequence_is_realized_for_every_text_owner() {
+        let reference = Ty::nullable(Ty::obj("kotlin/Any"));
+        for owner in [
+            "kotlin/String",
+            "kotlin/CharSequence",
+            "kotlin/text/StringBuilder",
+        ] {
+            assert_eq!(
+                scalar_member(member(owner), "subSequence", &[Ty::Int, Ty::Int]),
+                Some((
+                    "kt_string_substring",
+                    vec![reference, Ty::Int, Ty::Int],
+                    Ty::obj("kotlin/String"),
+                )),
+                "{owner}.subSequence"
+            );
+        }
     }
 
     #[test]
