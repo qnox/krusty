@@ -117,27 +117,29 @@ impl Lowering<'_, '_> {
                 ty,
                 pointer,
                 result,
+                volatile,
             } => {
                 if matches!(self.module.type_of(*ty), Type::Integer(1)) {
                     return fail(self.helper, "it loads an i1, which is not supported yet");
                 }
                 let clif = value_type(self.module, self.pointer, self.helper, *ty)?;
                 let pointer = self.value(*pointer)?;
-                let loaded = self
-                    .builder
-                    .ins()
-                    .load(clif, MemFlagsData::new(), pointer, 0);
+                let loaded = self.builder.ins().load(clif, access(*volatile), pointer, 0);
                 self.define(*result, loaded);
                 Ok(())
             }
-            Instruction::Store { pointer, value } => {
+            Instruction::Store {
+                pointer,
+                value,
+                volatile,
+            } => {
                 if self.bits(*value) == Some(1) {
                     return fail(self.helper, "it stores an i1, which is not supported yet");
                 }
                 let (pointer, value) = (self.value(*pointer)?, self.value(*value)?);
                 self.builder
                     .ins()
-                    .store(MemFlagsData::new(), value, pointer, 0);
+                    .store(access(*volatile), value, pointer, 0);
                 Ok(())
             }
             Instruction::Call { .. } | Instruction::Return(_) => {
@@ -584,4 +586,9 @@ fn float_condition(predicate: Predicate) -> Option<FloatCC> {
         Predicate::FUne => FloatCC::NotEqual,
         _ => return None,
     })
+}
+
+/// The flags of a load or store: a volatile one is never merged, dropped or forwarded.
+fn access(volatile: bool) -> MemFlagsData {
+    MemFlagsData::new().with_volatile(volatile)
 }

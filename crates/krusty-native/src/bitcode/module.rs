@@ -299,10 +299,14 @@ pub enum Instruction {
         ty: TypeId,
         pointer: ValueId,
         result: ValueId,
+        /// The access must happen exactly as written.
+        volatile: bool,
     },
     Store {
         pointer: ValueId,
         value: ValueId,
+        /// The access must happen exactly as written.
+        volatile: bool,
     },
 }
 
@@ -813,11 +817,14 @@ impl Decoder {
                     };
                     let pointer = self.operand(&values, word(0)?)?;
                     let ty = TypeId(word(1)? as u32);
+                    // `[pointer, type, alignment, volatile]`.
+                    let volatile = word(3)? != 0;
                     let result = push_result(&mut values, ty, instructions.len());
                     instructions.push(Instruction::Load {
                         ty,
                         pointer,
                         result,
+                        volatile,
                     });
                 }
                 FUNC_CODE_INST_STORE => {
@@ -830,7 +837,13 @@ impl Decoder {
                     };
                     let pointer = self.operand(&values, word(0)?)?;
                     let value = self.operand(&values, word(1)?)?;
-                    instructions.push(Instruction::Store { pointer, value });
+                    // `[pointer, value, alignment, volatile]`.
+                    let volatile = word(3)? != 0;
+                    instructions.push(Instruction::Store {
+                        pointer,
+                        value,
+                        volatile,
+                    });
                 }
                 other => {
                     return Err(format!(
