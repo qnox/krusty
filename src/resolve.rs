@@ -284,6 +284,7 @@ mod explicit_receiver_levels;
 mod expression_qualifier_tree;
 mod expression_qualifiers;
 mod extension_reference_selection;
+mod function_invoke_reference;
 use bound_reference_selection::BoundReferenceSite;
 mod misfit_callable_references;
 use misfit_callable_references::{MisfitReference, ReferenceCandidateLevels};
@@ -40037,33 +40038,8 @@ impl<'a> Checker<'a> {
                 // and must not be reconstructed as `FunctionN`; select that one semantic operation
                 // directly and retain both the target and exposed reference shapes.
                 if name == "invoke" {
-                    if let TyKind::Fun(function) = rty.non_null().kind() {
-                        let selected = match expected.map(|ty| ty.kind()) {
-                            Some(TyKind::Fun(expected))
-                                if self.callable_ref_is_compatible(
-                                    &function.params,
-                                    function.ret,
-                                    function.suspend,
-                                    expected,
-                                    true,
-                                ) =>
-                            {
-                                Ty::from(TyKind::Fun(expected))
-                            }
-                            Some(TyKind::Fun(_)) => Ty::Error,
-                            Some(_) | None => Ty::from(TyKind::Fun(function)),
-                        };
-                        if selected != Ty::Error {
-                            self.expr_lowers.insert(
-                                e,
-                                ExprLowering::FunctionInvokeReference {
-                                    target: Ty::from(TyKind::Fun(function)),
-                                    signature: selected,
-                                },
-                            );
-                            self.callable_reference_types.insert(e, selected);
-                            return self.set(e, selected);
-                        }
+                    if let Some(selected) = self.function_invoke_reference(e, rty, expected) {
+                        return self.set(e, selected);
                     }
                 }
                 let member_candidates = (rty != Ty::Null && !rty.is_nullable())
