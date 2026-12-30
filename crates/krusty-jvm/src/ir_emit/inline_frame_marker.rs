@@ -14,6 +14,7 @@ impl Emitter<'_> {
         declaration: krusty::ir::ExprId,
         code: &mut CodeBuilder,
     ) {
+        self.map_inline_type_arguments(declaration);
         let pending = self
             .copied_frames
             .open
