@@ -1128,7 +1128,7 @@ impl Emitter<'_> {
             // The cast kotlinc builds around an erased local states its line where the value is
             // read, ahead of the temporary it is stored to.
             if self.reads_local_through_cast(args[index]) {
-                if let Some(line) = self.expression_start_line(call_expression, code) {
+                if let Some(line) = self.expression_start_line(call_expression) {
                     code.mark_line(line);
                 }
             }
