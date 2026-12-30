@@ -44,6 +44,7 @@ mod js_externals;
 pub(super) mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
+mod linked_entry_calls;
 mod local_delegates;
 mod objects;
 mod scalar_instructions;
@@ -1896,20 +1897,8 @@ impl<'a> Body<'a> {
                 dispatch_receiver: None,
                 args,
             } if let Callee::DependencySupportEntry { entry, params, .. } = &**call_callee => {
-                let function = self
-                    .calls
-                    .instance(
-                        &krusty::backend::instance_links::InstanceEntry::DependencySupport(
-                            entry.clone(),
-                        ),
-                    )
-                    .ok_or_else(|| {
-                        "a dependency support call whose entry was not linked".to_string()
-                    })?;
-                self.direct_call(function, params, &args)?;
+                self.dependency_support_entry_call(entry, params, &args)?;
             }
-            // A static a plugin generated on a class another file declares, linked to the entry
-            // that file publishes.
             IrExpr::Call {
                 callee: ref call_callee,
                 dispatch_receiver: None,
@@ -1921,18 +1910,7 @@ impl<'a> Body<'a> {
                 ..
             } = &**call_callee =>
             {
-                let function = self
-                    .calls
-                    .instance(
-                        &krusty::backend::instance_links::InstanceEntry::GeneratedStatic {
-                            owner: *owner,
-                            name: name.clone(),
-                        },
-                    )
-                    .ok_or_else(|| {
-                        "a generated static call whose entry was not linked".to_string()
-                    })?;
-                self.direct_call(function, params, &args)?;
+                self.generated_static_call(*owner, name, params, &args)?;
             }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {

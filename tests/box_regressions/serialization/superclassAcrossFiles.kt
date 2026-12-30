@@ -16,6 +16,10 @@ abstract class Tagged(val tag: String) : Numbered(2)
 @Serializable
 open class Held<T>(val held: T)
 
+// Gives its own superclass one of its type parameters.
+@Serializable
+open class Middle<A, B>(val a: A, val b: B) : Held<B>(b)
+
 // FILE: Main.kt
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -36,6 +40,9 @@ class Named(val size: Long) : Tagged("t")
 
 @Serializable
 class Holder(val count: Int) : Held<String>("h")
+
+@Serializable
+class Chained : Middle<Int, String>(2, "q")
 
 // Records each value `serialize` writes.
 @OptIn(ExperimentalSerializationApi::class)
@@ -72,11 +79,14 @@ fun box(): String {
     val leaf = read(Leaf.serializer(), 5, "n")
     val named = read(Named.serializer(), 3, "u", 9L)
     val holder = read(Holder.serializer(), "g", 4)
+    val chained = read(Chained.serializer(), "z", 3, "y")
     val written = written(Leaf.serializer(), Leaf("a")) +
         written(Leaf.serializer(), leaf) +
         written(Named.serializer(), Named(1L)) +
         written(Named.serializer(), named) +
         written(Holder.serializer(), Holder(8)) +
-        written(Holder.serializer(), holder)
-    return if (written == "7;a;5;n;2;t;1;3;u;9;h;8;g;4;") "OK" else written
+        written(Holder.serializer(), holder) +
+        written(Chained.serializer(), Chained()) +
+        written(Chained.serializer(), chained)
+    return if (written == "7;a;5;n;2;t;1;3;u;9;h;8;g;4;q;2;q;z;3;y;") "OK" else written
 }
