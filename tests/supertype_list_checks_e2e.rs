@@ -40,10 +40,19 @@ fun <U> generic() {
 }
 ";
 
-fn check_like_kotlinc(release: KotlinVersion) {
+/// An extension or contextual function type is no supertype without its language feature.
+const EXTENSION_FUNCTIONS: &str = "\
+class A
+class Extending : Int.() -> Unit { override fun invoke(p1: Int) {} }
+class Contextual : context(A) () -> Unit { override fun invoke(p1: A) {} }
+interface ExtendingInterface : A.(Int) -> Int
+abstract class Generic<T> : T.() -> T
+";
+
+fn check_like_kotlinc(source: &str, release: KotlinVersion) {
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let text = |name: &str| work.join(name).to_string_lossy().into_owned();
-    std::fs::write(work.join("Source.kt"), SOURCE).expect("write the source");
+    std::fs::write(work.join("Source.kt"), source).expect("write the source");
     let command_line = |output: &str| vec![text("Source.kt"), "-d".into(), text(output)];
     let (kotlinc_code, kotlinc_stderr) = common::kotlinc_server::kotlinc_compile_for_release(
         &release.to_string(),
@@ -61,10 +70,20 @@ fn check_like_kotlinc(release: KotlinVersion) {
 
 #[test]
 fn a_2_4_supertype_list_is_checked_like_kotlinc() {
-    check_like_kotlinc(KotlinVersion::V2_4_21);
+    check_like_kotlinc(SOURCE, KotlinVersion::V2_4_21);
 }
 
 #[test]
 fn a_2_5_supertype_list_is_checked_like_kotlinc() {
-    check_like_kotlinc(KotlinVersion::V2_5_0);
+    check_like_kotlinc(SOURCE, KotlinVersion::V2_5_0);
+}
+
+#[test]
+fn a_2_4_extension_function_supertype_is_rejected_like_kotlinc() {
+    check_like_kotlinc(EXTENSION_FUNCTIONS, KotlinVersion::V2_4_21);
+}
+
+#[test]
+fn a_2_5_extension_function_supertype_is_rejected_like_kotlinc() {
+    check_like_kotlinc(EXTENSION_FUNCTIONS, KotlinVersion::V2_5_0);
 }
