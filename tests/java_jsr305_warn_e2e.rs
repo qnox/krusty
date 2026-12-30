@@ -869,3 +869,39 @@ fn a_member_of_an_implicit_receiver_and_a_bound_reference_see_the_mark() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
+
+/// A function value is judged by the inputs of the function type it is passed as, as a lambda's
+/// parameters would be marked there.
+#[test]
+fn a_function_value_that_rejects_a_possibly_null_input_is_reported() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        fun len(s: String) = s.length\n\
+        \n\
+        fun values(f: (String) -> Int, g: String.() -> Int, open: (String?) -> Int) {\n\
+        \x20   keep(maybe().let(f))\n\
+        \x20   keep(maybe().run(g))\n\
+        \x20   keep(maybe().let(::len))\n\
+        \x20   keep(listOf(maybe()).map(f))\n\
+        \x20   listOf(maybe()).forEach(::len)\n\
+        \x20   keep(maybe().also(::len))\n\
+        \x20   keep(maybe().let(fun(s: String) = s.length))\n\
+        \x20   keep(maybe().let(open))\n\
+        \x20   keep(\"\".let(f))\n\
+        \x20   keep(listOf(\"\").map(f))\n\
+        }\n";
+    let expected = [
+        mismatch("7:22", "(String) -> Int", "(String?) -> Int"),
+        mismatch("8:22", "String.() -> Int", "String?.() -> Int"),
+        mismatch("9:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("10:30", "(String) -> Int", "(String?) -> Int"),
+        mismatch("11:29", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("12:23", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("13:22", "(String) -> Int", "(String?) -> Int"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}

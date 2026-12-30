@@ -57,6 +57,8 @@ pub(super) struct JavaNullableArgument {
     expected: Ty,
     /// The callee's own type parameters, in the order the call's type arguments are recorded.
     formals: Vec<String>,
+    /// A function value, judged by the inputs of the function type it is passed as.
+    function_value: bool,
     /// A Java result committed to a declared type, rather than an argument of a Java parameter.
     result: bool,
 }
@@ -101,8 +103,99 @@ impl Checker<'_> {
                 expected,
                 formals,
                 result: false,
+                function_value: false,
             },
         );
+    }
+
+    /// Note a function value passed to a function parameter of `call`. Which of the parameter's
+    /// inputs may be `null` according to Java is known once the call is committed: the report asks.
+    pub(super) fn note_java_nullable_function_value(
+        &mut self,
+        call: ExprId,
+        argument: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) {
+        let takes_function = matches!(expected.non_null().kind(), TyKind::Fun(_));
+        // An anonymous function states its inputs, so it is a value too.
+        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. })
+            && !self.file.anon_fun_lambdas.contains(&argument.0);
+        if !takes_function || lambda_literal {
+            return;
+        }
+        self.java_nullable_arguments.insert(
+            argument.0,
+            JavaNullableArgument {
+                call,
+                span: self.java_operand_span(call, argument),
+                actual,
+                expected,
+                formals: Vec::new(),
+                result: false,
+                function_value: true,
+            },
+        );
+    }
+
+    /// The type of the function value `argument` of function type `actual`: a callable reference
+    /// that needed no adaptation keeps its reflective type (`KFunction1<String, Int>`).
+    fn written_function_value_type(&self, argument: ExprId, actual: Ty) -> Ty {
+        let adapted = matches!(
+            self.expr_lowers.get(&argument),
+            Some(
+                super::ExprLowering::AdaptedRef { .. }
+                    | super::ExprLowering::AdaptedCallableReference { .. }
+                    | super::ExprLowering::AdaptedLocalFunctionRef { .. }
+            )
+        );
+        if adapted || !matches!(self.file.expr(argument), Expr::CallableRef { .. }) {
+            return actual;
+        }
+        self.libraries
+            .function_reference_type(actual)
+            .unwrap_or(actual)
+    }
+
+    /// `expected`, the function type a value is passed as, with each input that may be `null`
+    /// according to Java and that `actual` does not accept `null` in spelled nullable. `None` when
+    /// there is no such input.
+    fn java_nullable_inputs(
+        &self,
+        call: ExprId,
+        argument: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<Ty> {
+        let (TyKind::Fun(taken), TyKind::Fun(given)) =
+            (expected.non_null().kind(), actual.non_null().kind())
+        else {
+            return None;
+        };
+        let inputs = self.committed_function_inputs(call, argument)?;
+        let mut rejected = false;
+        let params = taken
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, &input)| {
+                let warns = inputs
+                    .marks
+                    .get(index)
+                    .is_some_and(|marks| marks.warns_on_use());
+                let accepts = given
+                    .params
+                    .get(index)
+                    .is_none_or(|given| given.admits_null() || given.is_platform_nullable());
+                if warns && !accepts {
+                    rejected = true;
+                    Ty::nullable(input.non_null())
+                } else {
+                    input
+                }
+            })
+            .collect();
+        rejected.then(|| taken_with(expected, params))
     }
 
     /// Note a flexible value that a Java declaration states as possibly `null`, committed to an
@@ -124,6 +217,7 @@ impl Checker<'_> {
                 expected,
                 formals: Vec::new(),
                 result: true,
+                function_value: false,
             },
         );
     }
@@ -230,11 +324,28 @@ impl Checker<'_> {
             let solved = solutions.keys().cloned().collect::<Vec<_>>();
             let expected =
                 crate::types::ty_subst_formals(noted.expected, &solved, &solutions).non_null();
+            let expected = if noted.function_value {
+                let Some(expected) =
+                    self.java_nullable_inputs(noted.call, ExprId(value), noted.actual, expected)
+                else {
+                    continue;
+                };
+                expected
+            } else {
+                expected
+            };
             let context = [noted.actual, expected];
             let actual_name = match noted.actual.kind() {
                 TyKind::Null => "Nothing?".to_string(),
                 TyKind::PlatformNullable(_) => self.java_nullable_name(noted.actual),
-                _ => self.diagnostic_type_name(noted.actual, &context),
+                _ => {
+                    let actual = if noted.function_value {
+                        self.written_function_value_type(ExprId(value), noted.actual)
+                    } else {
+                        noted.actual
+                    };
+                    self.diagnostic_type_name(actual, &context)
+                }
             };
             // The expected type is the parameter's with its own flexibility settled; a platform
             // spelling still shows the flexibility inside it (`(Mutable)List<String!>`).
@@ -567,6 +678,14 @@ impl Checker<'_> {
             .and_then(|selected| selected.arguments().get(index).copied().flatten())
             .is_none_or(Ty::is_platform_nullable)
     }
+}
+
+/// The function type `expected` over `params`.
+fn taken_with(expected: Ty, params: Vec<Ty>) -> Ty {
+    let TyKind::Fun(signature) = expected.non_null().kind() else {
+        return expected;
+    };
+    expected.rewrap_nullability(signature.with_components(params, signature.ret))
 }
 
 /// Whether `result` names the type parameter `declared` is. Such a result of a written receiver is
