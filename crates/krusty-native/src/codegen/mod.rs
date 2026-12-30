@@ -24,6 +24,7 @@ mod driver_entries;
 mod foreign_struct_calls;
 mod interop_type_of;
 mod ktype_arguments;
+mod values_ref_calls;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
