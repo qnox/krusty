@@ -64,6 +64,9 @@ enum CheckedApplicationSite {
     /// parameters. A primary constructor's `val`/`var` parameter is one too: its applications
     /// are published here as written, whatever site each lands on.
     Parameter(DeclarationId, u32),
+    /// The applications of a property that the language puts on `site` of it: what was targeted
+    /// there and what defaulted there.
+    PropertySite(DeclarationId, crate::types::PropertyAnnotationSite),
 }
 
 /// Fully checked annotation applications. Values are folded against the selected annotation
@@ -515,6 +518,15 @@ impl ResolvedModuleIndex {
             .map(Box::as_ref)
     }
 
+    pub fn property_site_applied_annotations(
+        &self,
+        property: DeclarationId,
+        site: crate::types::PropertyAnnotationSite,
+    ) -> &[crate::types::ResolvedAnnotation] {
+        self.checked_annotation_applications
+            .get(CheckedApplicationSite::PropertySite(property, site))
+    }
+
     /// The checked applications on `property`'s `accessor`, whether written on the accessor or
     /// targeted at it from the property declaration (`@get:A`, `@set:A`), in source order with the
     /// targeted ones first.
@@ -596,6 +608,18 @@ impl ResolvedModuleIndex {
     ) {
         self.checked_annotation_applications.publish(
             CheckedApplicationSite::Declaration(declaration),
+            annotations,
+        );
+    }
+
+    pub fn publish_property_site_applied_annotations(
+        &mut self,
+        property: DeclarationId,
+        site: crate::types::PropertyAnnotationSite,
+        annotations: impl IntoIterator<Item = crate::types::ResolvedAnnotation>,
+    ) {
+        self.checked_annotation_applications.publish(
+            CheckedApplicationSite::PropertySite(property, site),
             annotations,
         );
     }

@@ -232,6 +232,18 @@ impl Sent {
 }
 
 impl Declarations<'_> {
+    /// Sends the module's declarations to the hosted FIR extensions the frontend asks while it
+    /// checks bodies.
+    pub(super) fn record_hosted_sources(&self) {
+        let Some(queries) = self.table.native_plugins.hosted_queries() else {
+            return;
+        };
+        match self.module_headers() {
+            Ok(sent) => queries.sources(&sent.module),
+            Err(message) => queries.refuse(message),
+        }
+    }
+
     fn module_headers(&self) -> Result<Sent, String> {
         let mut sent = Sent {
             module: ModuleHeaders::default(),

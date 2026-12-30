@@ -3,12 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use krusty::kotlin_version::KotlinVersion;
 use krusty::plugins::registry::HostedJar;
 use krusty_plugin_host::{
-    provision, Curl, Environment, Host, HostRuntime, Pins, Request, SessionRequest,
+    provision, Curl, Environment, Host, HostRuntime, LoadedPlugin, Pins, Request, SessionRequest,
     COMPILER_MIN_JAVA,
 };
 
@@ -73,12 +73,73 @@ pub(crate) struct HostConfig<'a> {
     pub(crate) jvm_target: &'a str,
 }
 
-/// Start a module-IR plugin host for `version`, load `hosted_jars` with `plugin_options`, and open
-/// a session over the provisioned compiler stdlib plus any non-JDK `extra_classpath` entries.
-pub(crate) fn start_host(version: KotlinVersion, config: HostConfig<'_>) -> Result<Host, String> {
+/// The hosts this process has started, by release. A host is idle while the pool holds its only
+/// handle. Starting a host's JVM costs far more than one case's compilation, so an idle host takes
+/// the next case: loading its plugins unloads the ones before, and opening its session closes the
+/// one before.
+static HOSTS: Mutex<Vec<(KotlinVersion, Arc<Mutex<Host>>)>> = Mutex::new(Vec::new());
+
+fn hosts() -> std::sync::MutexGuard<'static, Vec<(KotlinVersion, Arc<Mutex<Host>>)>> {
+    HOSTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An idle host of `version`, or a new one. Its handle keeps it taken until the last clone drops.
+fn take_host(version: KotlinVersion) -> Result<Arc<Mutex<Host>>, String> {
+    {
+        let mut pool = hosts();
+        // A case that panicked while talking to its host left the exchange half done.
+        pool.retain(|(_, host)| !host.is_poisoned());
+        if let Some((_, host)) = pool
+            .iter()
+            .find(|(release, host)| *release == version && Arc::strong_count(host) == 1)
+        {
+            return Ok(Arc::clone(host));
+        }
+    }
     let (runtime, env) = runtime_for(version)?;
-    let mut host =
+    let host =
         Host::start(&runtime, &env, &mut std::io::stderr()).map_err(|error| error.to_string())?;
+    let host = Arc::new(Mutex::new(host));
+    hosts().push((version, Arc::clone(&host)));
+    Ok(host)
+}
+
+/// A module-IR plugin host for `version` with `hosted_jars` loaded with `plugin_options`, and a
+/// session open over the provisioned compiler stdlib plus any non-JDK `extra_classpath` entries.
+pub(crate) fn start_host(
+    version: KotlinVersion,
+    config: HostConfig<'_>,
+) -> Result<Arc<Mutex<Host>>, String> {
+    start_host_with_plugins(version, config).map(|(host, _)| host)
+}
+
+/// [`start_host`], with what the host loaded, which says what the frontend asks it.
+pub(crate) fn start_host_with_plugins(
+    version: KotlinVersion,
+    config: HostConfig<'_>,
+) -> Result<(Arc<Mutex<Host>>, Vec<LoadedPlugin>), String> {
+    let handle = take_host(version)?;
+    let configured = configure(
+        version,
+        &mut handle.lock().unwrap_or_else(PoisonError::into_inner),
+        config,
+    );
+    match configured {
+        Ok(loaded) => Ok((handle, loaded)),
+        Err(error) => {
+            // A host that failed a request may be gone, so no later case gets it.
+            hosts().retain(|(_, host)| !Arc::ptr_eq(host, &handle));
+            Err(error)
+        }
+    }
+}
+
+fn configure(
+    version: KotlinVersion,
+    host: &mut Host,
+    config: HostConfig<'_>,
+) -> Result<Vec<LoadedPlugin>, String> {
+    let (runtime, _) = runtime_for(version)?;
     let mut entries = Vec::new();
     let mut seen_entries = HashSet::new();
     for hosted in config.hosted_jars {
@@ -86,7 +147,8 @@ pub(crate) fn start_host(version: KotlinVersion, config: HostConfig<'_>) -> Resu
             entries.push(hosted.jar.clone());
         }
     }
-    host.load(&entries, config.plugin_options)
+    let loaded = host
+        .load(&entries, config.plugin_options)
         .map_err(|error| error.to_string())?;
 
     let expected_stdlib = format!("kotlin-stdlib-{}.jar", runtime.kotlin_version);
@@ -111,5 +173,5 @@ pub(crate) fn start_host(version: KotlinVersion, config: HostConfig<'_>) -> Resu
         jvm_target: config.jvm_target.to_string(),
     })
     .map_err(|error| error.to_string())?;
-    Ok(host)
+    Ok(loaded)
 }

@@ -28,7 +28,9 @@ import org.jetbrains.kotlin.cli.pipeline.jvm.JvmFrontendPipelineArtifact
 import org.jetbrains.kotlin.cli.extensionsStorage
 import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
 import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.moduleData
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithName
 import org.jetbrains.kotlin.ir.declarations.IrFile
@@ -82,7 +84,13 @@ private class Session(private val resources: Disposable, val request: SessionReq
     /** Whether the module's IR is built: a session builds one module, as a compilation does. */
     var generated = false
 
-    fun close() = Disposer.dispose(resources)
+    /** The source session [openQuerySession] opened, and what it holds. */
+    var queries: Pair<FirSession, Disposable>? = null
+
+    fun close() {
+        queries?.let { Disposer.dispose(it.second) }
+        Disposer.dispose(resources)
+    }
 }
 
 /** The open session. A host serves one compilation at a time. */
@@ -248,6 +256,29 @@ private class ModulePluginContext(
     override fun finderForSource(fromFile: IrFile): DeclarationFinder = wrap(base.finderForSource(fromFile))
 }
 
+/**
+ * Opens the source session the frontend's questions are asked over: the compilation's classpath
+ * with the declarations [module] describes as its sources, configured with the FIR extensions of
+ * [registrars]. It lives as long as the open session.
+ */
+internal fun openQuerySession(module: ModuleHeaders, registrars: List<FirExtensionRegistrar>) {
+    val open = session ?: throw Refused("no session is open")
+    if (open.queries != null) throw Refused("the session's sources are already recorded")
+    val resources = Disposer.newDisposable("krusty plugin host query session")
+    try {
+        val source = inPipeline(open.request, resources) { frontend(registrars).frontendOutput.outputs.single().session }
+        addSources(module, Classes(module.classes, source.moduleData), source)
+        open.queries = source to resources
+    } catch (error: Throwable) {
+        Disposer.dispose(resources)
+        throw error
+    }
+}
+
+/** The session [openQuerySession] opened. */
+internal fun querySession(): FirSession =
+    session?.queries?.first ?: throw Refused("the session's sources are not recorded")
+
 /** Ends the open session, if one is open. */
 internal fun closeSession() {
     val open = session ?: return
@@ -385,7 +416,14 @@ internal fun resolveFunction(
     ir: Fir2IrActualizedResult,
     identity: CallableIdentity,
     remappedClasses: MutableMap<ClassId, ClassId>? = null,
-): IrSimpleFunction = match(ir, identity, remappedClasses).second as IrSimpleFunction
+    moduleClasses: Map<ClassId, IrClassSymbol> = emptyMap(),
+): IrSimpleFunction = match(ir, identity, remappedClasses, moduleClasses).second as IrSimpleFunction
+
+internal fun resolveConstructor(
+    ir: Fir2IrActualizedResult,
+    identity: CallableIdentity,
+    remappedClasses: MutableMap<ClassId, ClassId>? = null,
+): IrConstructor = match(ir, identity, remappedClasses).second as IrConstructor
 
 /**
  * Records a round-trip mapping when kotlinc's JVM session resolves a KLIB/common class alias (such
@@ -410,6 +448,7 @@ private fun match(
     ir: Fir2IrActualizedResult,
     identity: CallableIdentity,
     remappedClasses: MutableMap<ClassId, ClassId>? = null,
+    moduleClasses: Map<ClassId, IrClassSymbol> = emptyMap(),
 ): Pair<IrElement, IrFunction> {
     val context = ir.pluginContext
     val owner = identity.classes.takeIf { it.isNotEmpty() }?.let { ClassName(identity.packageName, it).classId }
@@ -417,7 +456,8 @@ private fun match(
     // A class's members are its declarations as the class sees them: its own and the fake
     // overrides of what it inherits, which is what a call through that class names.
     val members = owner?.let {
-        val symbol = context.referenceClass(it) ?: throw Refused("$identity names no class on the session's classpath")
+        // The module's own classes, whose inherited members a call may name, are not on the classpath.
+        val symbol = moduleClasses[it] ?: context.referenceClass(it) ?: throw Refused("$identity names no class on the session's classpath")
         if (remappedClasses != null) {
             recordRemappedClass(remappedClasses, it, symbol.owner.classId)
         }

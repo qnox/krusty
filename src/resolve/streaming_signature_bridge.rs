@@ -3368,19 +3368,18 @@ pub(crate) fn finalized_streamed_signature_index(
     let mut deferred_interface_delegations = Vec::new();
     let open_by_default =
         super::plugin_status::OpenByDefault::collect(headers, table, &classifier_types);
-    let hosted = super::plugin_hosted_status::HostedStatuses::collect(
-        &super::plugin_hosted_status::Declarations {
-            headers,
-            table,
-            classifier_types: &classifier_types,
-            members: &stable_members,
-            index: &index,
-            receivers: &resolved_receivers,
-            suppressed: &suppressed_generated_callables,
-            open_by_default: &open_by_default,
-        },
-        diags,
-    );
+    let declarations = super::plugin_hosted_status::Declarations {
+        headers,
+        table,
+        classifier_types: &classifier_types,
+        members: &stable_members,
+        index: &index,
+        receivers: &resolved_receivers,
+        suppressed: &suppressed_generated_callables,
+        open_by_default: &open_by_default,
+    };
+    let hosted = super::plugin_hosted_status::HostedStatuses::collect(&declarations, diags);
+    declarations.record_hosted_sources();
     super::plugin_noarg::NoArgConstructors::collect(headers, table, &classifier_types, diags)
         .publish(&mut index);
     index.publish_annotation_conventions(&table.annotation_conventions);
