@@ -505,11 +505,11 @@ fn ranked_extension_candidates<'a>(
         })
         .collect();
     // `@kotlin.internal.HidesMembers` sits above the whole callable tower. Ordinary extensions are
-    // ordered by lexical/import scope rung first and receiver distance only within that rung. This
+    // ordered by lexical/import scope rung only; receiver distance does not rank them. This
     // matters to consumers that walk the list to shape postponed lambdas: a same-file `Any.map`
     // must shape its lambda before the more receiver-specific imported `Result<T>.map`, exactly as
     // final overload selection evaluates applicability one scope-tower rung at a time.
-    out.sort_by_key(|(rank, _, o)| extension_tower_rank(*rank, o));
+    out.sort_by_key(|(_, _, o)| extension_tower_rank(o));
     out
 }
 
