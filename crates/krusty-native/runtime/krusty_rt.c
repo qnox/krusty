@@ -4,7 +4,7 @@
 
 /* ---- kernel interface ---------------------------------------------------------------------- */
 
-void kt_exit(kt_int status) { kt_sys_exit(status); }
+void kt_exit(kt_int status) { kt_exit_process((int)status); }
 
 /* ---- freestanding C support --------------------------------------------------------------- */
 
@@ -213,6 +213,10 @@ KT_ARRAY_TYPE(kt_type_char_array, "kotlin.", "CharArray", 2, 0)
 KT_ARRAY_TYPE(kt_type_boolean_array, "kotlin.", "BooleanArray", 1, 0)
 KT_ARRAY_TYPE(kt_type_float_array, "kotlin.", "FloatArray", 4, 0)
 KT_ARRAY_TYPE(kt_type_double_array, "kotlin.", "DoubleArray", 8, 0)
+/* `kotlin.native.internal.NativePtrArray`: raw machine words the collector never looks inside. The
+   runtime allocates it for a throwable's stack; Kotlin code only reads and writes its slots. */
+KT_ARRAY_TYPE(kt_type_native_ptr_array, "kotlin.native.internal.", "NativePtrArray", sizeof(void *),
+              0)
 
 /* A NEGATIVE length is `IllegalArgumentException`, which a program may catch, with the JVM's
    message, the length; no array is made and the NULL answered is never read, the caller checking
@@ -2096,6 +2100,41 @@ KRef kt_class_literal(const KType *type) {
 }
 
 const KType *kt_class_type(KRef literal) { return ((const KClass *)literal)->described; }
+
+/* ---- associated objects ---------------------------------------------------------------------- */
+
+/* One row per class annotated with an `@AssociatedObjectKey` annotation naming an `object`: the
+   annotated class, the annotation class, and the function answering the object. The compiler
+   writes rows into the `kt_associated` section of every object file and the link lays them end to
+   end between these two symbols, so a lookup is a scan over exactly the rows the program declares
+   and a program with none scans nothing: the runtime declares one row of its own that no class
+   can match, so the section always exists and every linker defines both bounds, and the bounds
+   are hidden so every target reaches them directly, never through a GOT entry. A row names
+   descriptors by address, never by name. */
+typedef struct KAssociatedObject {
+    const KType *owner;
+    const KType *key;
+    KRef (*object)(void);
+} KAssociatedObject;
+
+/* The section's one row the runtime owns: no descriptor is null, so no lookup matches it. */
+__attribute__((used, section("kt_associated"))) static const KAssociatedObject kt_associated_anchor = {
+    NULL, NULL, NULL};
+
+extern const KAssociatedObject __start_kt_associated[] __attribute__((visibility("hidden")));
+extern const KAssociatedObject __stop_kt_associated[] __attribute__((visibility("hidden")));
+
+KRef kt_find_associated_object(KRef klass, KRef key) {
+    const KType *owner = ((const KClass *)klass)->described;
+    const KType *wanted = ((const KClass *)key)->described;
+    for (const KAssociatedObject *row = __start_kt_associated; row != __stop_kt_associated;
+         row++) {
+        if (row->owner == owner && row->key == wanted) {
+            return row->object();
+        }
+    }
+    return NULL;
+}
 
 KRef kt_class_of(KRef value) {
     if (value == NULL) {
