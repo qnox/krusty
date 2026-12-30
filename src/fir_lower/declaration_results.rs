@@ -4,7 +4,7 @@
 //! substituted type. Common lowering keeps that read as an explicit coercion, with the facts the
 //! checker selected for it, and leaves what it costs to the target.
 
-use super::BodyLowering;
+use super::{BodyLowering, FirLoweringFailure};
 use crate::ir::{ExprId, IrExpr, IrTypeOp};
 use crate::types::{Ty, TyKind};
 
@@ -100,6 +100,28 @@ impl BodyLowering<'_> {
             return read;
         };
         let stored = self.ir.classes[class as usize].fields[index as usize].ty;
+        self.narrow_stored_capture(read, stored, narrowed)
+    }
+
+    /// The same cast for a capture read through its constructor parameter, which a property
+    /// initializer or an `init` block uses while the object is still being constructed.
+    pub(super) fn constructor_capture_read_at_narrowed_type(
+        &mut self,
+        read: ExprId,
+        owner: crate::fir::DeclarationId,
+        field: u32,
+        narrowed: Ty,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let class = self.storage_class(owner)?;
+        let stored = self.ir.classes[class as usize]
+            .ctor_args
+            .get(field as usize)
+            .map(|argument| argument.ty)
+            .ok_or(FirLoweringFailure::InvalidConstructorCapture { owner, field })?;
+        Ok(self.narrow_stored_capture(read, stored, narrowed))
+    }
+
+    fn narrow_stored_capture(&mut self, read: ExprId, stored: Ty, narrowed: Ty) -> ExprId {
         if !narrows_stored_capture(stored, narrowed) {
             return read;
         }

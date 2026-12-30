@@ -53,6 +53,47 @@ fun <T> genericBaseInObject(source: Source<T>): Int {
     return reader.size()
 }
 
+open class P
+
+class Q(val n: Int) : P()
+
+fun initializerInObject(s: P): Any? {
+    if (s !is Q) return 1
+    val w = s
+    return object { val i = w.n }.i
+}
+
+fun initializerInLocalClass(s: P): Any? {
+    if (s !is Q) return 1
+    val w = s
+    class L { val z = w.n }
+    return L().z
+}
+
+fun initBlockInObject(s: P): Int {
+    if (s !is Q) return 1
+    val w = s
+    var seen = 0
+    object { init { seen = w.n } }
+    return seen
+}
+
+fun initializerAndMemberInObject(s: P): Int {
+    if (s !is Q) return 1
+    val w = s
+    val o = object {
+        val i = w.n
+        fun m() = w.n + i
+    }
+    return o.m()
+}
+
+fun genericInitializerInObject(source: Source<*>): Int {
+    if (source !is Names) return -1
+    val copy = source
+    return object { val size = copy.names.size }.size
+}
+
 fun box(): String {
     val circle = Holder(Circle(listOf("a", "b")))
     if (viaProperty(circle) != 2) return "Fail property"
@@ -63,5 +104,10 @@ fun box(): String {
     if (castInObject(Circle(listOf("a", "b", "c"))) != 3) return "Fail cast in object capture"
     if (inLambda(Circle(listOf("a", "b"))) != 2) return "Fail lambda capture"
     if (genericBaseInObject(Names(listOf("a", "b"))) != 2) return "Fail generic base capture"
+    if (initializerInObject(Q(4)) != 4) return "Fail initializer in object"
+    if (initializerInLocalClass(Q(5)) != 5) return "Fail initializer in local class"
+    if (initBlockInObject(Q(6)) != 6) return "Fail init block in object"
+    if (initializerAndMemberInObject(Q(3)) != 6) return "Fail initializer and member in object"
+    if (genericInitializerInObject(Names(listOf("a", "b"))) != 2) return "Fail generic initializer in object"
     return "OK"
 }
