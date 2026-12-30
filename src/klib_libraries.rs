@@ -418,6 +418,10 @@ impl KlibLibraries {
 }
 
 impl SymbolSource for KlibLibraries {
+    fn declaration_walk_memo(&self) -> Option<&crate::symbol_source::ProviderMemoSlot> {
+        Some(&self.per.memos.declaration_walks)
+    }
+
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
