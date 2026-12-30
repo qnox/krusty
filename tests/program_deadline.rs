@@ -5,6 +5,10 @@
 //! time but none of the program's CPU time, so it does not turn a healthy program into a hung one.
 //! A program that blocks without using the CPU is still ended, by a much longer wall-clock limit.
 //!
+//! A frozen machine can also be charged back to the program: a runner that stalls for seconds may
+//! add the whole stall to the CPU time of whatever was running. A program that loops uses its time
+//! a little between every two checks, so one check counts at most [`MOST_CPU_PER_CHECK`].
+//!
 //! A program ended by either limit is reported with what its process and the machine were doing
 //! ([`ProgramClock::evidence`]), so a limit a healthy program ran into can be explained.
 
@@ -13,6 +17,32 @@ use std::time::{Duration, Instant};
 
 #[path = "program_deadline/evidence.rs"]
 mod evidence;
+
+/// The most CPU time one check adds to what the program has used. Checks are a few milliseconds
+/// apart, so this is several busy threads' worth and only a stall gains more.
+const MOST_CPU_PER_CHECK: Duration = Duration::from_millis(100);
+
+/// The CPU time counted against a program, from readings of its process's clock.
+#[derive(Clone, Copy, Debug, Default)]
+struct CpuUse {
+    last: Duration,
+    counted: Duration,
+}
+
+impl CpuUse {
+    fn since(last: Duration) -> Self {
+        Self {
+            last,
+            counted: Duration::ZERO,
+        }
+    }
+
+    fn read(&mut self, total: Duration) -> Duration {
+        self.counted += total.saturating_sub(self.last).min(MOST_CPU_PER_CHECK);
+        self.last = total;
+        self.counted
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ProgramDeadline {
@@ -49,8 +79,9 @@ pub struct ProgramClock {
     deadline: ProgramDeadline,
     process: u32,
     started: Instant,
-    /// What the process had used before this run: a resident process serves many programs.
-    cpu_before: Duration,
+    /// What has been counted so far. It starts from what the process had already used: a
+    /// resident process serves many programs.
+    cpu: Cell<CpuUse>,
     /// The process's and the machine's counters when this run started.
     before: evidence::Counters,
     /// When the limit was last checked, and the longest time between two checks. The caller
@@ -68,7 +99,7 @@ impl ProgramClock {
             deadline,
             process,
             started,
-            cpu_before,
+            cpu: Cell::new(CpuUse::since(cpu_before)),
             before,
             checked: Cell::new(started),
             longest_gap: Cell::default(),
@@ -79,8 +110,12 @@ impl ProgramClock {
         let now = Instant::now();
         let gap = now - self.checked.replace(now);
         self.longest_gap.set(self.longest_gap.get().max(gap));
-        let used =
-            process_cpu_time(self.process).map(|total| total.saturating_sub(self.cpu_before));
+        let used = process_cpu_time(self.process).map(|total| {
+            let mut cpu = self.cpu.get();
+            let counted = cpu.read(total);
+            self.cpu.set(cpu);
+            counted
+        });
         if used.is_some_and(|used| used > self.deadline.cpu) {
             Some(Expired::Cpu(self.deadline.cpu))
         } else if self.started.elapsed() > self.deadline.wall {
@@ -93,8 +128,10 @@ impl ProgramClock {
     /// What the process and the machine did during this run. Read it before ending the process.
     pub fn evidence(&self) -> String {
         format!(
-            "at the limit: {:.2}s of wall time, longest gap between checks {:.2}s; {}",
+            "at the limit: {:.2}s of wall time, {:.2}s of CPU time counted, longest gap between \
+             checks {:.2}s; {}",
             self.started.elapsed().as_secs_f64(),
+            self.cpu.get().counted.as_secs_f64(),
             self.longest_gap.get().as_secs_f64(),
             self.before
                 .since(&evidence::Counters::read(self.process), self.process)
@@ -124,4 +161,23 @@ fn process_cpu_time(process: u32) -> Option<Duration> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn process_cpu_time(_process: u32) -> Option<Duration> {
     None
+}
+
+#[test]
+fn a_stall_charged_to_the_program_is_not_counted_as_its_own_cpu_time() {
+    let mut cpu = CpuUse::since(Duration::from_secs(5));
+    assert_eq!(
+        cpu.read(Duration::from_millis(5_002)),
+        Duration::from_millis(2)
+    );
+    // The machine froze and the clock came back 16s further on.
+    assert_eq!(
+        cpu.read(Duration::from_millis(21_002)),
+        Duration::from_millis(102)
+    );
+    // What the program does afterwards counts as before.
+    assert_eq!(
+        cpu.read(Duration::from_millis(21_022)),
+        Duration::from_millis(122)
+    );
 }
