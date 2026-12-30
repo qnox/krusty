@@ -406,6 +406,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Constant folding reaches through an operation over a constant `&&`, `||` or conditional
+    /// (`!(NO && true)`), so a `when` branch behind it is dead to codegen and writes no class.
+    /// From 2.5 kotlinc keeps such a branch.
+    OperationOverConstantBranchIsFolded {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
     /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
     /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).

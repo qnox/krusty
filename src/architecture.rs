@@ -1251,6 +1251,11 @@ mod tests {
             if path.ends_with("class_activation.rs") {
                 allowed.push("kotlin_version");
             }
+            // Which `when` conditions codegen still knows as constants also differs between
+            // reference releases; branch lowering reads only that quirk.
+            if path.ends_with("when_expressions.rs") {
+                allowed.push("kotlin_version");
+            }
             assert_allowed_crate_modules_in_file(&path, &allowed);
         }
     }

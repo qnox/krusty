@@ -288,7 +288,6 @@ inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/issues/kt48633.kt
-inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
 inference/pcla/issues/kt76058.kt
@@ -458,7 +457,6 @@ regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/finallyOnEveryExit.kt
 regressions/floatingToString.kt
 regressions/functionClassInvokeProtocol.kt
-regressions/functionLiteralAsLastExpressionInBlock.kt
 regressions/generatedValueClassMembers.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
 regressions/immediateFunctionLiteralOperands.kt

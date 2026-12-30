@@ -64,7 +64,7 @@ pub(crate) struct BackendPassPlugins<'a> {
 #[derive(Default)]
 pub(crate) struct BackendPassFacts {
     continuation_metadata: crate::suspend::ContinuationMetadataMap,
-    /// Lambda implementations used only in branches a constant condition dropped, still written.
+    /// Lambda implementations used only in branches a constant condition drops, still written.
     retained_lambdas: krusty::fx_hash::HashSet<u32>,
     /// Suspend functions whose state machine is built during emission because their only suspension
     /// lives inside a body the emitter splices.
@@ -1620,6 +1620,7 @@ impl Backend for JvmBackend {
         crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
         let retained_lambdas =
             crate::dead_constant_branches::realize(&mut file.ir, self.lambda_modes);
+        file.ir.erase_local_class_declarations();
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,

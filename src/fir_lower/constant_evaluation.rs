@@ -809,6 +809,33 @@ fn binary(
     }
 }
 
+/// Whether kotlinc's codegen still knows the value of the constant `expression`. It folds
+/// operations over constants before codegen, but `&&`, `||` and conditionals are branches there.
+/// Before 2.5 an operation over one of those folds all the same (`operation_folds_branches`).
+pub(super) fn is_constant_to_codegen(
+    body: &FirBody,
+    expression: FirExprId,
+    operation_folds_branches: bool,
+) -> bool {
+    let Some(node) = body.expr(expression) else {
+        return true;
+    };
+    let constant =
+        |operand| operation_folds_branches || is_constant_to_codegen(body, operand, false);
+    match &node.kind {
+        FirExprKind::Binary {
+            operation: FirBinaryOperation::BooleanAnd | FirBinaryOperation::BooleanOr,
+            ..
+        }
+        | FirExprKind::Conditional { .. } => false,
+        FirExprKind::Binary { lhs, rhs, .. } | FirExprKind::Equality { lhs, rhs, .. } => {
+            constant(*lhs) && constant(*rhs)
+        }
+        FirExprKind::Unary { operand, .. } => constant(*operand),
+        _ => true,
+    }
+}
+
 /// An arithmetic, bitwise or shift operation producing `ty`. `Char` arithmetic adds or subtracts
 /// an `Int` offset (`Char - Char` produces an `Int`); every other operation has both operands
 /// already converted to its result type by the checker.

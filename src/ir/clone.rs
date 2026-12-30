@@ -926,6 +926,7 @@ pub(crate) fn remap_direct_children(
         | IrExpr::EnumAllocation { .. }
         | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation

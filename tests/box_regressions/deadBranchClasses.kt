@@ -36,3 +36,27 @@ fun box(): String {
     val result = got.map { it("") }.joinToString("")
     return if (result == "122212") "OK" else result
 }
+
+// Classes kotlinc still writes: it moves those declared in an instance initializer into the class,
+// and it does not see a `&&`, `||` or conditional condition as constant.
+enum class Entry { P, Q }
+open class Base(val value: Any)
+class Initialized { val value: Any = if (false) object {} else 1 }
+class Declaring { init { if (false) { class Local; println(Local()) } } }
+class Referring { val value: Any = if (false) ::a else 1 }
+class Suspending { init { if (false) { val s: suspend () -> Unit = {}; println(s) } } }
+class Running { init { run { if (false) println(object {}) } } }
+class Secondary { constructor() { if (false) println(object {}) } }
+class Passing : Base(if (false) object {} else 1)
+object Single { val value: Any = if (false) object {} else 1 }
+fun anonymous() = object { init { if (false) println(object {}) } }
+fun both(): Any = if (NO && true) object {} else 1
+fun either(): Any = if (false || true) 1 else object {}
+fun negatedBoth(): Any = if (!(NO && true)) 1 else object {}
+fun compoundBoth(): Any = if ((NO && true) == false) 1 else object {}
+fun doubleBoth(): Any = if (!!(NO && true)) object {} else 1
+fun conditional(): Any = if (if (true) false else true) object {} else 1
+fun compared(): Any = if (1 > 2) object {} else 1
+fun switched(e: Entry) { if (false) { when (e) { Entry.P -> println(1); Entry.Q -> println(2) } } }
+fun owned() { if (false) { class Outer { constructor() { println(object {}) } }; println(Outer()) } }
+fun held() { if (false) { class Holder { val make = { object {} } }; println(Holder().make()) } }

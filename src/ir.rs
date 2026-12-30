@@ -519,6 +519,9 @@ pub enum IrExpr {
     },
     /// `IrReturn` from the enclosing function.
     Return(Option<ExprId>),
+    /// The statement standing where a local class is declared. It executes nothing; a backend
+    /// reads it to know which code declares the class.
+    LocalClassDeclaration(ClassId),
     /// `IrBlock` — a sequence of statements; value is the last expression (or Unit).
     Block {
         stmts: Vec<ExprId>,
@@ -1789,8 +1792,6 @@ pub struct IrFile {
         crate::fx_hash::HashMap<(ClassId, u32), crate::fir::ClassCaptureIdentity>,
     /// A local class's capture order by first use (`order[position]` is a field), JVM-applied.
     pub class_capture_order: crate::fx_hash::HashMap<ClassId, Box<[u32]>>,
-    /// The statement standing where each local class is declared.
-    pub local_class_declarations: crate::fx_hash::HashMap<ExprId, ClassId>,
     /// Anonymous-object super-constructor arguments evaluated at the construction site.
     /// Keyed by `(anonymous classifier, super-parameter slot before an outer-instance prefix)`.
     /// The value is `(anonymous constructor parameter, source type-operator shells that stay in

@@ -237,6 +237,7 @@ impl ReferencedDependencies {
             // Debug-frame provenance names no dependency declaration.
             | IrExpr::InlineFrameMarker
             | IrExpr::Lambda { .. }
+            | IrExpr::LocalClassDeclaration(_)
             | IrExpr::UnitInstance
             | IrExpr::NoResult
             | IrExpr::CurrentContinuation

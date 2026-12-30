@@ -127,14 +127,6 @@ impl IrFile {
         self.compiled_inline_calls.calls.insert(call, function);
     }
 
-    /// Forget what was recorded for `call`, which a backend has dropped from the code.
-    pub fn drop_compiled_inline_call(&mut self, call: ExprId) {
-        self.compiled_inline_calls.calls.remove(&call);
-        self.compiled_inline_calls.default_stubs.remove(&call);
-        self.compiled_inline_calls.omitted_parameters.remove(&call);
-        self.call_inline_modifiers.remove(&call);
-    }
-
     /// The function whose compiled body `call` inlines, when lowering kept it as a call for that.
     pub fn compiled_inline_call(&self, call: ExprId) -> Option<FunId> {
         self.compiled_inline_calls.calls.get(&call).copied()

@@ -243,6 +243,7 @@ fn indent(n: usize, out: &mut String) {
 /// `inst` = inside an instance method (value 0 renders as `this`).
 fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
     match ir.expr(e) {
+        IrExpr::LocalClassDeclaration(_) => {}
         IrExpr::Block { stmts, value } => {
             for &s in stmts {
                 emit_stmt(ir, s, depth, inst, out);

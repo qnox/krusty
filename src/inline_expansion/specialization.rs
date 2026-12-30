@@ -222,6 +222,7 @@ fn specialize_typed_expression(
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::Lambda { sam: None, .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation

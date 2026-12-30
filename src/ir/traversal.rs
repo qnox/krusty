@@ -301,6 +301,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::EnumAllocation { .. }
         | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation
@@ -324,6 +325,21 @@ pub fn read_values(ir: &IrFile, root: ExprId) -> crate::fx_hash::HashSet<u32> {
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     read
+}
+
+impl IrFile {
+    /// Turn every local class declaration into the empty statement it executes as. A backend calls
+    /// this once it no longer needs to know which code declares each class.
+    pub fn erase_local_class_declarations(&mut self) {
+        for expression in &mut self.exprs {
+            if matches!(expression, IrExpr::LocalClassDeclaration(_)) {
+                *expression = IrExpr::Block {
+                    stmts: Vec::new(),
+                    value: None,
+                };
+            }
+        }
+    }
 }
 
 /// How many times the trees under `roots` read `value`.
