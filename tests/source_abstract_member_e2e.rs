@@ -53,3 +53,19 @@ fn abstract_classes_and_interfaces_owe_nothing() {
         "source_abstract_member_owes_nothing",
     );
 }
+
+/// A subclass that adds an interface with a member the inherited delegation already implements.
+/// The Wasm backends do not yet resolve the delegated forwarder for the added interface, so the
+/// program stays out of the shared regression inventory until they do.
+#[test]
+fn an_inherited_delegation_implements_a_member_of_an_added_interface() {
+    common::expect_box_same_as_kotlinc(
+        "interface I { fun f(): String }\n\
+         interface J { fun f(): String }\n\
+         object Delegate : I { override fun f() = \"OK\" }\n\
+         open class A(i: I) : I by i\n\
+         class B(i: I) : A(i), J\n\
+         fun box() = B(Delegate).f()\n",
+        "source_abstract_member_inherited_delegation",
+    );
+}
