@@ -54,6 +54,7 @@ if ! cargo test --no-run --profile gate --message-format=json \
     "${own_packages[@]/#/--package=}" \
     --lib --bins "${integration_tests[@]}" >"$stream"; then
   jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$stream" >&2 || true
+  scripts/sarif-report.sh build-own-tests "$stream"
   exit 1
 fi
 # The product binaries the suites launch, from the same selection: in test mode `--bins` builds the
