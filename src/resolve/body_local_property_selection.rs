@@ -5,6 +5,7 @@
 
 use super::lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
 use super::*;
+use crate::types::PropertyAnnotationSite;
 
 #[cfg(test)]
 mod tests;
@@ -110,7 +111,15 @@ impl Checker<'_> {
         self.extension_receiver_labels
             .push((self.this_labels.len() - 1, receiver_ref.span));
         self.this_extension_receiver = Some(receiver_ref.span);
+        // What the property and its getter suppress or opt into covers this check of the body.
+        let policy_depth = self.push_property_declaration_policies(
+            header_scope,
+            &property.annotations,
+            &property.annotation_args,
+        );
+        self.push_accessor_policies(header_scope, property, PropertyAnnotationSite::Getter);
         let inferred = self.expr(&accessor_scope, getter);
+        self.active_lexical_policies.truncate(policy_depth);
         self.extension_receiver_labels.pop();
         self.this_labels.pop();
         self.this_extension_receiver = dispatch_extension_receiver;
