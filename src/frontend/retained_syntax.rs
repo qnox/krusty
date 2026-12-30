@@ -921,6 +921,7 @@ fn remap_expression(
             cond,
             then_branch,
             else_branch,
+            ..
         } => {
             *cond = map(*cond);
             *then_branch = map(*then_branch);
@@ -1185,6 +1186,8 @@ pub(super) fn compact(file: &mut File) {
         &expressions,
     );
     file.infix_calls = remap_u32_set(std::mem::take(&mut file.infix_calls), &expressions);
+    file.lambda_only_calls =
+        remap_u32_set(std::mem::take(&mut file.lambda_only_calls), &expressions);
     file.call_type_args = remap_u32_map(std::mem::take(&mut file.call_type_args), &expressions);
     file.parenthesized_expression_spans = remap_u32_map(
         std::mem::take(&mut file.parenthesized_expression_spans),

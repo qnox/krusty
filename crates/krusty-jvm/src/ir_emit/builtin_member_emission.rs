@@ -26,8 +26,11 @@ impl Emitter<'_> {
                 // `size` consumes its receiver at its own dispatch slot: `[Ljava/lang/Object;` for
                 // `Array<T>`, the array itself for a primitive array. A generic result reaches it
                 // in its declaration's erased slot, cast only when that slot is not an array.
+                // `arraylength` takes any array, so a smart cast of one array to another writes no
+                // cast of its own: the receiver is read at the slot below.
                 let value = self.array_operand_ty(receiver);
-                let stack = self.emit_consumed_operand(receiver, code);
+                let operand = self.slot_operand(receiver);
+                let stack = self.emit_consumed_operand(operand, code);
                 if type_descriptor(stack).starts_with('[') {
                     self.coerce_array_dispatch_receiver(stack, code);
                 } else {
@@ -159,6 +162,10 @@ impl Emitter<'_> {
             } else {
                 self.emit_value_as(receiver, wrapper_ty, code);
             }
+        } else if semantic.is_reference() {
+            // `String.valueOf(Object)` takes the value as the `Object` a generic call's erased
+            // result already is, so no cast to the result's own type comes first.
+            self.emit_consumed_operand(receiver, code);
         } else {
             self.emit_value(receiver, code);
         }

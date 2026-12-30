@@ -13,8 +13,9 @@
 //!   signatures, `ConstantValue`s (folded into the consumer), annotations with their payloads, and
 //!   the fully decoded `@kotlin.Metadata`, contracts included. It carries no method body and no
 //!   source map of one, so a body edit leaves it unchanged. Private members are kept: changing one
-//!   recompiles dependents for nothing, which costs time but never correctness. A field the class
-//!   reader gains later joins the fingerprint without a change here.
+//!   recompiles dependents for nothing, which costs time but never correctness. The model is
+//!   digested by its [`Canonical`](krusty::canonical::Canonical) encoding, which is derived, so a
+//!   field the class reader gains later joins the fingerprint without a change here.
 //! * **Any other file contributes its bytes**, as does a class file the reader rejects.
 //!
 //! Unlike [`crate::abi`], which models a reduced ABI with no bodies at all, this view is complete
@@ -22,10 +23,11 @@
 
 use std::path::{Path, PathBuf};
 
+use krusty::canonical::Canonical;
 use krusty::jvm::classreader::{parse_class, ClassInfo, ACC_SYNTHETIC};
 use krusty::types::type_name;
 
-use crate::digest::{digest_bytes, digest_debug, Digest, Hasher};
+use crate::digest::{digest_bytes, Digest, Hasher};
 
 /// The fingerprint of every file under `root`, keyed by its `/`-separated path relative to `root`.
 pub fn directory_fingerprint(root: &Path) -> std::io::Result<Digest> {
@@ -189,7 +191,9 @@ fn file_view(relative: &str, bytes: &[u8]) -> (&'static str, Digest) {
         if let Ok(mut class) = parse_class(bytes) {
             if !bytecode_reaches_dependents(&class) {
                 without_source_map(&mut class);
-                return ("declarations", digest_debug(&class));
+                let mut declarations = Vec::new();
+                class.encode(&mut declarations);
+                return ("declarations", digest_bytes(&declarations));
             }
         }
     }

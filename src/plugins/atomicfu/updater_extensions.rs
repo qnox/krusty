@@ -141,12 +141,17 @@ fn specialize(
     let selector = handler.selector();
     let shift = u32::from(selector.is_some());
     // kotlinc's copy reads each declared value parameter through a new reference at the
-    // declaration's start, so a read of one maps to the declaration's line, in an inlined lambda
-    // that captures it too. It builds an expression body's return without offsets.
-    let header_line = ir.function_position(source).header_line();
+    // parameter's own declaration line, in an inlined lambda that captures it too. It builds every
+    // return of the copy without offsets.
+    let position = ir.function_position(source);
     let declared = declaration.params.len() as u32;
-    for copy in parameter_reads(ir, body, &|value| (1..declared).contains(&value)) {
-        if let Some(line) = header_line {
+    for (value, copy) in parameter_value_reads(ir, body, 1..declared) {
+        let line = position
+            .parameter_lines
+            .get(value as usize - 1)
+            .copied()
+            .or(position.header_line());
+        if let Some(line) = line {
             ir.clear_position(copy);
             ir.set_source_line(copy, line);
             ir.set_start_line_if_absent(copy, line);
@@ -154,11 +159,11 @@ fn specialize(
         }
     }
     for copy in crate::ir::value_namespace_expressions(ir, body) {
-        if matches!(ir.exprs[copy as usize], IrExpr::Return(_))
-            && ir.implicit_return_end_line(copy).is_some()
-        {
+        if matches!(ir.exprs[copy as usize], IrExpr::Return(_)) {
             ir.clear_implicit_return_end_line(copy);
+            ir.clear_fallthrough_return_line(copy);
             ir.clear_position(copy);
+            ir.take_statement_line(copy);
         }
     }
     crate::ir::shift_value_indices(ir, body, 1, shift);
@@ -244,6 +249,8 @@ fn specialize(
     // The copy is inlined like the declaration, and follows the file's declarations.
     ir.inline_fns.insert(function);
     ir.facts_mut(function).source_order.take();
+    // Nor does the copy have a closing brace for a `Unit` body's appended return to mark.
+    ir.function_position_mut(function).close_line = None;
     if let Some(signature) = ir.signatures.get_mut(&function) {
         signature.params = std::iter::once(handler_ty)
             .chain(selector.map(|(_, ty)| ty))
@@ -251,6 +258,8 @@ fn specialize(
             .collect();
     }
     ir.extension_receiver_fns.remove(&function);
+    // kotlinc's copy returns without the closing brace's line.
+    ir.function_position_mut(function).close_line = None;
     ir.synthetic_methods.insert(function);
     if let Some(parameters) = ir.facts_mut(function).params.as_mut() {
         let declared = parameters
@@ -282,11 +291,27 @@ fn specialize(
 
 /// The reads in `body` of a value `read` selects, and in each lambda inlined there the reads of a
 /// capture that is such a read.
-fn parameter_reads(ir: &IrFile, body: ExprId, read: &dyn Fn(u32) -> bool) -> Vec<ExprId> {
+fn parameter_value_reads(
+    ir: &IrFile,
+    body: ExprId,
+    values: std::ops::Range<u32>,
+) -> Vec<(u32, ExprId)> {
+    parameter_reads(ir, body, &|value| values.contains(&value).then_some(value))
+}
+
+fn parameter_reads(
+    ir: &IrFile,
+    body: ExprId,
+    read: &dyn Fn(u32) -> Option<u32>,
+) -> Vec<(u32, ExprId)> {
     let mut reads = Vec::new();
     for expression in crate::ir::value_namespace_expressions(ir, body) {
         match &ir.exprs[expression as usize] {
-            IrExpr::GetValue(value) if read(*value) => reads.push(expression),
+            IrExpr::GetValue(value) => {
+                if let Some(parameter) = read(*value) {
+                    reads.push((parameter, expression));
+                }
+            }
             IrExpr::Lambda {
                 captures,
                 inline_body: Some(inline_body),
@@ -294,10 +319,13 @@ fn parameter_reads(ir: &IrFile, body: ExprId, read: &dyn Fn(u32) -> bool) -> Vec
             } => {
                 let captured = captures
                     .iter()
-                    .map(|&capture| matches!(ir.exprs[capture as usize], IrExpr::GetValue(value) if read(value)))
+                    .map(|&capture| match ir.exprs[capture as usize] {
+                        IrExpr::GetValue(value) => read(value),
+                        _ => None,
+                    })
                     .collect::<Vec<_>>();
                 reads.extend(parameter_reads(ir, *inline_body, &|value| {
-                    captured.get(value as usize).copied().unwrap_or(false)
+                    captured.get(value as usize).copied().flatten()
                 }));
             }
             _ => {}
