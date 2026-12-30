@@ -5,6 +5,24 @@ use super::*;
 use crate::types::TyKind;
 
 impl Checker<'_> {
+    /// kotlinc types an elvis that stands as a call's value argument at the parameter's type when
+    /// that type is fixed, so each of its operands converts to it where it produces the value.
+    pub(super) fn is_fixed_formal_argument(
+        &self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        expected: Option<Ty>,
+    ) -> bool {
+        let Some(expected) = expected else {
+            return false;
+        };
+        let mut frames = self.expectation_frames.iter().rev();
+        frames.next();
+        frames.next().is_some_and(|frame| {
+            matches!(self.file.expr(frame.expression()), Expr::Call { args, .. } if args.contains(&e))
+        }) && Self::type_is_lexically_fixed(scope, expected)
+    }
+
     pub(super) fn expr_inner_elvis(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -27,7 +45,8 @@ impl Checker<'_> {
                 && self
                     .expectation_frames
                     .last()
-                    .is_some_and(|frame| frame.expression() == e && frame.is_declared());
+                    .is_some_and(|frame| frame.expression() == e && frame.is_declared())
+                || self.is_fixed_formal_argument(scope, e, conditional_expected);
             let lt0 = match conditional_expected.or(hint) {
                 // The left branch is observed only after an implicit null test. Its NON-null value
                 // must fit the enclosing expectation, but the expression itself may return null;
@@ -182,6 +201,7 @@ impl Checker<'_> {
                         && declared
                         && rt != Ty::Nothing
                         && result != wide
+                        && !result.is_platform_nullable()
                         && !result.is_nullable()
                         && !wide.is_nullable()
                         && result.is_reference()

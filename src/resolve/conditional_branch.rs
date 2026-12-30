@@ -792,7 +792,8 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let declared = self.expectation_frames.last().is_some_and(|frame| {
             frame.expression == conditional && (frame.declared || frame.upper_bound)
-        });
+        }) || (matches!(self.file.expr(conditional), Expr::Elvis { .. })
+            && self.is_fixed_formal_argument(scope, conditional, expected));
         usable_expected(scope, expected).filter(|ty| {
             declared
                 && !matches!(ty.non_null().kind(), TyKind::Obj(name, _)

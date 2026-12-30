@@ -91,6 +91,15 @@ fun reifiedThroughLambdaResult(): List<String?> {
     return seen
 }
 
+fun takeIterable(items: Iterable<String>): Int = items.count()
+
+fun argument(items: List<String>?): Int = takeIterable(items ?: emptyList())
+
+fun collected(sink: MutableCollection<String>, source: Set<String>?): Int {
+    sink.addAll(source?.toList() ?: emptyList())
+    return sink.size
+}
+
 fun box(): String {
     val wa = WA()
     val wb = WB()
@@ -120,5 +129,7 @@ fun box(): String {
     if (smartCastArm(c, null) !== c || smartCastArm(Shape(), null) === c) return "fail smart cast arm"
     val d = Circle()
     if (smartCastArm(c, d) !== d) return "fail smart cast arm value"
+    if (argument(null) != 0 || argument(listOf("a", "b")) != 2) return "fail argument"
+    if (collected(mutableListOf(), null) != 0 || collected(mutableListOf("x"), setOf("a", "b")) != 3) return "fail collected"
     return "OK"
 }
