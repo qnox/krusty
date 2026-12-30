@@ -39298,7 +39298,9 @@ impl<'a> Checker<'a> {
                 receiver_ty,
                 name,
             ) {
-                NestedConstructorRefSelection::Selected(ty) => UnboundRefSelection::Selected(ty),
+                NestedConstructorRefSelection::Selected(ty) => UnboundRefSelection::Selected(
+                    self.checked_object_nested_reference_lhs(expression, receiver, ty),
+                ),
                 NestedConstructorRefSelection::Inapplicable => UnboundRefSelection::Missing,
                 NestedConstructorRefSelection::ReceiverMismatch(_) => {
                     UnboundRefSelection::NotClassifier

@@ -467,6 +467,21 @@ impl Checker<'_> {
         ty
     }
 
+    /// A nested classifier named through an `object` is a member of the object's static scope,
+    /// so its LHS is held to the same rule as any other static reference.
+    pub(super) fn checked_object_nested_reference_lhs(
+        &mut self,
+        reference: ExprId,
+        lhs: ExprId,
+        ty: Ty,
+    ) -> Ty {
+        if self.file.language.prohibit_static_reference_lhs_qualifiers {
+            self.checked_static_reference_lhs(reference, lhs, ty, StaticReferenceLhs::StaticScope)
+        } else {
+            ty
+        }
+    }
+
     pub(super) fn record_companion_receiver(
         &mut self,
         reference: ExprId,
