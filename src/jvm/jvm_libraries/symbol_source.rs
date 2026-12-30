@@ -171,7 +171,7 @@ const _: fn() = || {
 
 impl JvmLibraries {
     /// [`SymbolSource::classifier_symbols`] as the shared record caches hold it.
-    fn classifier_facet_record(
+    pub(super) fn classifier_facet_record(
         &self,
         namespace: SymbolNamespace,
         name: &str,
@@ -203,7 +203,8 @@ impl JvmLibraries {
             return cached;
         }
         let (namespace, name) = SymbolNamespace::classifier_key(internal);
-        let facet = self.classifier_symbols(namespace, name);
+        // What the shared cache keeps is the record, not this compilation's view of it.
+        let facet = self.classifier_facet_record(namespace, name);
         let declared = facet.declared_at(internal);
         self.cp
             .memoize_declared_classifier(self.class_view(), internal, declared.clone());
