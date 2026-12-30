@@ -324,7 +324,6 @@ compiler/testData/diagnostics/tests/generics/TypeParametersInTypeParameterBounds
 compiler/testData/diagnostics/tests/generics/conflictingStarAndTypeParameterBounds.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/checkBoundsOuter.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/implicitArguments/inStaticScope.kt
-compiler/testData/diagnostics/tests/generics/nullability/considerTypeNotNullOnlyIfItHasNotNullBound.kt
 compiler/testData/diagnostics/tests/generics/protectedSuperCall.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/CapturedAsReified.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/InProperty.kt
