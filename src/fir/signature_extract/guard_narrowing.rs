@@ -53,6 +53,7 @@ impl SignatureConstraintExtractor {
             cond,
             then_branch,
             else_branch: None,
+            ..
         } = file.expr(*expression)
         else {
             return Ok(Vec::new());

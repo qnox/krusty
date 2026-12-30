@@ -224,6 +224,7 @@ fn external_holder_realization(
         composable_parameters: Default::default(),
         synthetic_parameters: Default::default(),
         target_scheme: None,
+        companion_extension: false,
     }
 }
 

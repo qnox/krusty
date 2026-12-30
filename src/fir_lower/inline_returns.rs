@@ -76,7 +76,7 @@ pub(super) fn prepare_inline_template(
 ) -> Option<ExprId> {
     let returns = returns_by_body(ir, root);
     let owns_returns = returns.iter().any(|found| found.depth == 0);
-    record_evaluated_result_end(ir, root);
+    record_evaluated_result_end(ir, root, owns_returns);
     let returns = returns
         .into_iter()
         .filter(|found| crate::inline_expansion::leaves_inline_frame(ir, found.returned))
@@ -165,6 +165,11 @@ pub(super) fn prepare_inline_template(
         Ty::Unit
     };
     ir.set_logical_type(frame, frame_type);
+    // The frame replaces the body at its place, so the lambda's closing brace stays reachable
+    // from it.
+    if let Some(end) = ir.end_line(root) {
+        ir.set_end_line(frame, end);
+    }
     Some(frame)
 }
 
@@ -172,7 +177,11 @@ pub(super) fn prepare_inline_template(
 /// result may sit under source blocks that own preceding statements and locals; their own closing
 /// lines are not the result's end. A backend consumes this sparse decision after emitting the
 /// exact result expression, before any local-return paths rejoin it.
-fn record_evaluated_result_end(ir: &mut IrFile, root: ExprId) {
+///
+/// A template that owns local returns is wrapped in a frame, and the frame's own value is a read of
+/// its result slot that ends on no line: the closing line of the evaluated result, even where it
+/// repeats the template's, is marked inside the frame, before the local returns rejoin.
+fn record_evaluated_result_end(ir: &mut IrFile, root: ExprId, framed: bool) {
     let template_end = ir.end_line(root);
     let mut result = root;
     while let IrExpr::Block {
@@ -183,7 +192,7 @@ fn record_evaluated_result_end(ir: &mut IrFile, root: ExprId) {
     }
     if let Some(line) = ir.end_line(result).filter(|line| {
         *line != 0
-            && Some(*line) != template_end
+            && (framed || Some(*line) != template_end)
             && ir.source_line(result).is_some_and(|start| start != *line)
     }) {
         ir.mark_evaluated_result_end_line(result, line);

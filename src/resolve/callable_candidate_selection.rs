@@ -23,23 +23,12 @@ pub(super) fn shaped_declared_parameters(
         .collect()
 }
 
-/// An instance member of the receiver's scope. A classifier's static namespace is ranked by the
-/// class that declares it: a subclass's statics come before an inherited one's.
+/// An instance member of the receiver's scope.
 fn is_instance_member(candidate: &crate::libraries::FunctionInfo) -> bool {
     candidate.kind == crate::libraries::FnKind::Member && !candidate.classifier_static
 }
 
-/// The receiver distance that orders candidates of one tower rung. An extension is nearer when its
-/// receiver is nearer. Members of every supertype share one scope in Kotlin: overrides are already
-/// collapsed by the hierarchy, so a member inherited from a farther supertype competes on equal
-/// terms with a nearer one (`AbstractDecoder.f(s, previous)` does not hide `Decoder.f(s)`).
-fn tower_receiver_rank(candidate: &SelectedCallable) -> u32 {
-    if is_instance_member(candidate) {
-        0
-    } else {
-        candidate.receiver_rank
-    }
-}
+use crate::symbol_resolver::tower_receiver_rank;
 
 /// Bind a callable's generic formals from the types of its selected context arguments: each
 /// context argument's type is unified with the declared type of the context parameter it fills.
@@ -1551,11 +1540,7 @@ impl Checker<'_> {
                     .contains(&low_priority_annotation),
                 empty_intersection_diagnostics.contains_key(&index),
                 crate::symbol_resolver::site_tower_rank(
-                    {
-                        let mut rank = crate::symbol_resolver::callable_tower_rank(candidate);
-                        rank.2 = tower_receiver_rank(candidate);
-                        rank
-                    },
+                    crate::symbol_resolver::callable_tower_rank(candidate),
                     self.candidate_visible(candidate, extension_receiver),
                 ),
             )

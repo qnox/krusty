@@ -21,7 +21,7 @@ pub(super) struct DeclaredNullability {
 
 pub(super) fn declared_nullability(ir: &IrFile, fid: u32) -> DeclaredNullability {
     let f = &ir.functions[fid as usize];
-    let ann_of = |physical: Ty, semantic: Ty| declared_annotation(semantic, physical);
+    let ann_of = |physical: Ty, semantic: Ty| declared_annotation(ir, semantic, physical);
     // A bare type parameter whose upper-bound chain admits null has no fixed nullability
     // annotation. A non-null bound (`T : Any`) or `T & Any` is different: kotlinc publishes
     // `@NotNull` on that occurrence.
@@ -69,8 +69,9 @@ pub(super) fn declared_nullability(ir: &IrFile, fid: u32) -> DeclaredNullability
         && !reified_body
         && (suspend
             || (!flexible_result
-                && gsig.is_none_or(|g| !g.ret.is_some_and(unannotated_type_parameter))
-                && member_sem.is_none_or(|(_, r)| !unannotated_type_parameter(*r)))))
+                && gsig
+                    .is_none_or(|g| !g.ret.is_some_and(|ty| unannotated_type_parameter(ir, ty)))
+                && member_sem.is_none_or(|(_, r)| !unannotated_type_parameter(ir, *r)))))
     .then(|| {
         if suspend {
             return ann_of(f.ret, Ty::nullable(f.ret));
@@ -98,15 +99,15 @@ pub(super) fn declared_nullability(ir: &IrFile, fid: u32) -> DeclaredNullability
             let is_unannotated_tparam = source_index.is_some_and(|index| {
                 gsig.and_then(|g| g.params.get(index))
                     .copied()
-                    .is_some_and(unannotated_type_parameter)
+                    .is_some_and(|ty| unannotated_type_parameter(ir, ty))
                     || member_sem
                         .and_then(|(ps, _)| ps.get(index))
                         .copied()
-                        .is_some_and(unannotated_type_parameter)
+                        .is_some_and(|ty| unannotated_type_parameter(ir, ty))
                     || value_class_parameters
                         .and_then(|parameters| parameters.get(index))
                         .copied()
-                        .is_some_and(unannotated_type_parameter)
+                        .is_some_and(|ty| unannotated_type_parameter(ir, ty))
             });
             let carrier_receiver = i == 0 && ir.jvm_value_class_receiver_impls.contains(&fid);
             if lambda_impl || reified_body || is_unannotated_tparam || carrier_receiver {
