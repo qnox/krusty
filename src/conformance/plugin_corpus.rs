@@ -68,6 +68,10 @@ const DESCRIPTORS: &[(&str, &str)] = &[
         include_str!("../plugins/powerassert/boxes/corpus.txt"),
     ),
     (
+        "src/plugins/sam-with-receiver/boxes",
+        include_str!("../plugins/sam-with-receiver/boxes/corpus.txt"),
+    ),
+    (
         "src/plugins/serialization/boxes",
         include_str!("../plugins/serialization/boxes/corpus.txt"),
     ),
@@ -698,6 +702,7 @@ mod tests {
                 "noarg",
                 "parcelize",
                 "powerassert",
+                "sam-with-receiver",
                 "serialization",
                 "kotlinx-coroutines"
             ]

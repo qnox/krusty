@@ -1,0 +1,8 @@
+# The sam-with-receiver compiler plugin's box corpus descriptor. See
+# src/conformance/plugin_corpus.rs for the format. The annotation name is the one the upstream test
+# cases declare and the upstream test configurator registers.
+plugin = sam-with-receiver
+directive = WITH_SAM_WITH_RECEIVER
+plugin-jar = dist:sam-with-receiver-compiler-plugin.jar
+plugin-option = org.jetbrains.kotlin.samWithReceiver:annotation=SamWithReceiver
+upstream = plugins/sam-with-receiver/testData/codegen
