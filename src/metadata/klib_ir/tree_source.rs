@@ -14,7 +14,7 @@ use super::symbols::{SignatureState, SignatureTable};
 use super::tree::KlibIrFileEntry;
 use super::tree_decoding::{FileEntryTable, FileTables};
 use super::wire::{
-    declaration_ranges, entry_ranges, read_declaration_tree_tables, DeclarationTreeTables,
+    declaration_ranges, entry_ranges, read_declaration_tree_tables, Blob, DeclarationTreeTables,
     EntryTable,
 };
 use super::{file_strings, KlibIrDecodeError};
@@ -26,12 +26,12 @@ const BODIES: &str = "bodies.knb";
 
 /// One per-file entry table with the bytes it indexes.
 struct OwnedEntries {
-    bytes: Vec<u8>,
+    bytes: Blob,
     ranges: Vec<(usize, usize)>,
 }
 
 impl OwnedEntries {
-    fn parse(bytes: Vec<u8>, entry: &str) -> Result<Self, KlibIrDecodeError> {
+    fn parse(bytes: Blob, entry: &str) -> Result<Self, KlibIrDecodeError> {
         let ranges = entry_ranges(&bytes, entry)?;
         Ok(Self { bytes, ranges })
     }
@@ -54,13 +54,13 @@ struct FileState {
 /// One serialized file's tables.
 struct FileSource {
     /// The `IrFile` message: the file's package, source and declaration ids.
-    header: Vec<u8>,
+    header: Blob,
     strings: Vec<String>,
     signatures: OwnedEntries,
     types: OwnedEntries,
     bodies: OwnedEntries,
     file_entries: Option<OwnedEntries>,
-    declarations: Vec<u8>,
+    declarations: Blob,
     declaration_ranges: HashMap<u64, (usize, usize)>,
     state: Mutex<FileState>,
 }
@@ -87,31 +87,26 @@ impl TreeSource {
         let DeclarationTreeTables {
             files,
             strings,
-            mut signatures,
-            mut declarations,
-            mut bodies,
-            mut types,
+            signatures,
+            declarations,
+            bodies,
+            types,
             file_entries,
         } = read_declaration_tree_tables(archive, inlinable)?;
-        let mut file_entries = file_entries.map(|tables| tables.into_iter());
         let mut sources = Vec::with_capacity(files.len());
-        for (index, header) in files.into_iter().enumerate() {
+        for index in 0..files.len() {
             sources.push(FileSource {
-                header,
+                header: files.blob(index),
                 strings: file_strings(&strings[index])?,
-                signatures: OwnedEntries::parse(
-                    std::mem::take(&mut signatures[index]),
-                    SIGNATURES,
-                )?,
-                types: OwnedEntries::parse(std::mem::take(&mut types[index]), TYPES)?,
-                bodies: OwnedEntries::parse(std::mem::take(&mut bodies[index]), BODIES)?,
+                signatures: OwnedEntries::parse(signatures.blob(index), SIGNATURES)?,
+                types: OwnedEntries::parse(types.blob(index), TYPES)?,
+                bodies: OwnedEntries::parse(bodies.blob(index), BODIES)?,
                 file_entries: file_entries
-                    .as_mut()
-                    .and_then(Iterator::next)
-                    .map(|table| OwnedEntries::parse(table, FILE_ENTRIES))
+                    .as_ref()
+                    .map(|table| OwnedEntries::parse(table.blob(index), FILE_ENTRIES))
                     .transpose()?,
                 declaration_ranges: declaration_ranges(&declarations[index])?,
-                declarations: std::mem::take(&mut declarations[index]),
+                declarations: declarations.blob(index),
                 state: Mutex::default(),
             });
         }
