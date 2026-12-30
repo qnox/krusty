@@ -28,7 +28,7 @@ impl Emitter<'_> {
         // primary. The checker records whether this exact selection is that primary; only then
         // must a subclass `super(…)` reach it through the PUBLIC|SYNTHETIC
         // `(…args, DefaultConstructorMarker)` accessor rather than the inaccessible declaration.
-        let (mut super_param_tys, super_accessor) = super_ctor_jvm_tys(self.ir, c, superclass);
+        let (mut super_param_tys, super_accessor) = super_ctor_jvm_tys(self.ir, c);
         // A local superclass takes its captures in its own physical order.
         let super_ctor_params =
             capture_order::physical_for(self.ir, c.superclass, c.super_ctor_params.clone());
@@ -93,7 +93,12 @@ impl Emitter<'_> {
             .external_super_constructors
             .get(&c.fq_name_id())
             .and_then(|target| target.descriptor.as_deref())
-            .map(str::to_owned)
+            .map(
+                |descriptor| match super_accessor && super_defaults.is_empty() {
+                    true => constructor_accessors::accessor_descriptor(descriptor),
+                    false => descriptor.to_owned(),
+                },
+            )
             .unwrap_or_else(|| method_descriptor(&super_param_tys, Ty::Unit));
         let super_init = self.cw.methodref(superclass, "<init>", &super_descriptor);
         ctor.invokespecial(super_init, aw, 0);
@@ -105,13 +110,13 @@ impl Emitter<'_> {
     }
 }
 
-fn super_ctor_jvm_tys(ir: &IrFile, c: &IrClass, superclass: &str) -> (Vec<Ty>, bool) {
+fn super_ctor_jvm_tys(ir: &IrFile, c: &IrClass) -> (Vec<Ty>, bool) {
     let mut params = jvm_tys(&capture_order::physical_for(
         ir,
         c.superclass,
         c.super_ctor_params.clone(),
     ));
-    let uses_accessor = (c.super_ctor.primary() && ir.has_value_param_ctor(superclass))
+    let uses_accessor = ir.has_value_class_parameter_delegation(c.fq_name_id(), None)
         || constructor_accessors::reached_through_accessor(
             c.super_ctor,
             Some(c.fq_name_id()),

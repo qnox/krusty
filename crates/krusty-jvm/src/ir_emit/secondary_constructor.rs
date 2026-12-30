@@ -484,16 +484,18 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             // reach it through the `(…args, DefaultConstructorMarker)` accessor, from a subclass's
             // `super(…)` and from the class's own `this(…)` alike. So are a sealed class's
             // constructors, and a private one that a nested subclass delegates to.
-            let targets_hidden_primary =
-                target.primary() && e.ir.has_value_param_ctor(&target_class);
-            if emitted_default_masks.is_empty()
-                && (targets_hidden_primary
+            let takes_value_class = e.ir.has_value_class_parameter_delegation(
+                c.fq_name_id(),
+                u32::try_from(secondary_ordinal).ok(),
+            );
+            let through_accessor = emitted_default_masks.is_empty()
+                && (takes_value_class
                     || super::constructor_accessors::reached_through_accessor(
                         target,
                         Some(c.fq_name_id()),
                         target_owner,
-                    ))
-            {
+                    ));
+            if through_accessor {
                 sctor.aconst_null();
                 target_jvm_tys.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
             }
@@ -507,7 +509,10 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     ))
                     .and_then(|target| target.descriptor.as_deref());
             let delegate_descriptor = external_descriptor
-                .map(str::to_owned)
+                .map(|descriptor| match through_accessor {
+                    true => super::constructor_accessors::accessor_descriptor(descriptor),
+                    false => descriptor.to_owned(),
+                })
                 .unwrap_or_else(|| method_descriptor(&target_jvm_tys, Ty::Unit));
             let delegate_init =
                 e.cw.methodref(&target_class, "<init>", &delegate_descriptor);

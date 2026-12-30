@@ -3288,7 +3288,7 @@ pub(crate) fn lower_value_classes(
 
     // Constructor delegations keep their selected parameter shape until here, where the argument
     // boundary decisions above are complete; emission reads them as physical descriptors.
-    constructor_bodies::erase_delegation_targets(ir, &under);
+    constructor_bodies::erase_delegation_targets(ir, &under, &callable_under);
 
     static_storage::realize(ir, &under, &callable_under);
 
