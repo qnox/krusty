@@ -17,7 +17,6 @@ pub(super) struct CheckedFunctionInvokeReference<'a> {
     pub(super) reference_parameters: &'a [crate::fir::ResolvedTy],
     pub(super) reference_result: crate::fir::ResolvedTy,
     pub(super) suspend: bool,
-    pub(super) reflective: bool,
 }
 
 impl BodyLowering<'_> {
@@ -127,7 +126,6 @@ impl BodyLowering<'_> {
             reference_parameters,
             reference_result,
             suspend,
-            reflective,
         } = reference;
         if target_parameters.len() != reference_parameters.len() || (target_suspend && !suspend) {
             return Err(FirLoweringFailure::MissingExpression(callee));
@@ -182,66 +180,51 @@ impl BodyLowering<'_> {
         let wrapper = adapter.function;
         self.ir.lambda_own_params_from.insert(wrapper, 1);
         self.attach_generated_static_to_lexical_class(wrapper);
-        let arity = adapter
-            .lambda_arity
-            .ok_or(FirLoweringFailure::MissingExpression(callee))?;
-        if reflective {
-            let adapter_input_types = reference_parameters
-                .iter()
-                .zip(target_parameters)
-                .map(|(input, target)| {
-                    let mut input = input.get();
-                    IrCallableReference::apply_adapter_target_type(&mut input, target.get());
-                    input
-                })
-                .collect();
-            let function_type = if suspend {
-                Ty::fun_suspend(
-                    reference_parameters
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
-                    reference_result.get(),
-                )
-            } else {
-                Ty::fun(
-                    reference_parameters
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
-                    reference_result.get(),
-                )
-            };
-            Ok(self
-                .ir
-                .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
-                    target: IrCallableReferenceTarget::FunctionInvoke,
-                    adapter: wrapper,
-                    captures: Vec::new(),
-                    bound_receiver: Some(captured),
-                    bound_contexts: 0,
-                    function_type,
-                    declaration_parameters: target_parameters
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
-                    declaration_result: target_result.get(),
-                    declaration_suspend: target_suspend,
-                    adaptation: None,
-                    adapter_input_types,
-                    reflection_owner: None,
-                    reflective_classifiers: None,
-                }))))
+        let adapter_input_types = reference_parameters
+            .iter()
+            .zip(target_parameters)
+            .map(|(input, target)| {
+                let mut input = input.get();
+                IrCallableReference::apply_adapter_target_type(&mut input, target.get());
+                input
+            })
+            .collect();
+        let function_type = if suspend {
+            Ty::fun_suspend(
+                reference_parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect(),
+                reference_result.get(),
+            )
         } else {
-            let lambda = self.ir.add_expr(IrExpr::Lambda {
-                impl_fn: wrapper,
-                arity,
-                captures: vec![captured],
-                sam: None,
-                inline_body: None,
-            });
-            self.ir.note_synthesized_lambda(lambda);
-            Ok(lambda)
-        }
+            Ty::fun(
+                reference_parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect(),
+                reference_result.get(),
+            )
+        };
+        Ok(self
+            .ir
+            .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+                target: IrCallableReferenceTarget::FunctionInvoke,
+                adapter: wrapper,
+                captures: Vec::new(),
+                bound_receiver: Some(captured),
+                bound_contexts: 0,
+                function_type,
+                declaration_parameters: target_parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect(),
+                declaration_result: target_result.get(),
+                declaration_suspend: target_suspend,
+                adaptation: None,
+                adapter_input_types,
+                reflection_owner: None,
+                reflective_classifiers: None,
+            }))))
     }
 }
