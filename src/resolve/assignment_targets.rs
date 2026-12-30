@@ -3,6 +3,7 @@
 //! annotated type the call `target.assign(value)`.
 
 use super::*;
+use crate::libraries::PropertyInfo;
 
 /// The function an overloaded assignment calls.
 pub(super) const ASSIGNMENT_CONVENTION: &str = "assign";
@@ -61,6 +62,27 @@ impl Checker<'_> {
                 (self.file.exact_member_name_spans.get(member) == Some(&target)).then_some(*dot)
             })
             .unwrap_or_else(|| Span::new(target.lo.saturating_sub(1), target.lo))
+    }
+
+    /// The write of a property or variable of type `ty`: a `val` cannot be reassigned, and the
+    /// hosted assignment alterers are asked about a `var`, which kotlinc offers them too.
+    pub(super) fn admit_assignment(&mut self, span: Span, ty: Ty, writable: bool) {
+        if !writable {
+            self.report_val_reassignment(span);
+        }
+        self.offer_var_write(ty, writable);
+    }
+
+    /// [`Self::admit_assignment`] of a property, which is a `var` when it has a setter.
+    pub(super) fn admit_property_write(&mut self, span: Span, property: &PropertyInfo) {
+        self.admit_assignment(span, property.ty, property.setter.is_some());
+    }
+
+    /// Offers a write to the hosted assignment alterers when what it writes is a `var`.
+    pub(super) fn offer_var_write(&self, ty: Ty, writable: bool) {
+        if writable {
+            self.resolver().offer_var_assignment(ty);
+        }
     }
 
     pub(super) fn report_val_reassignment(&mut self, span: Span) {

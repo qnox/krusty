@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use krusty_plugin_api::ir::{CallableIdentity, ModuleIr};
+use krusty_plugin_api::ir::{CallableIdentity, ClassName, ModuleIr};
 use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 
 use crate::adapter;
@@ -279,6 +279,42 @@ impl Host {
             Reply::FirGenerated(generated) => Ok(generated),
             Reply::Failed(message) => Err(HostError::Plugin { message }),
             _ => Err(unexpected("fir-generate")),
+        }
+    }
+
+    /// Records the declarations in `headers` as the sources of a kotlinc session over the open
+    /// session's classpath, which [`Self::fir_sam_takes_receiver`] then asks. A session records its
+    /// sources once.
+    pub fn fir_sources(&mut self, headers: &ModuleHeaders) -> Result<(), HostError> {
+        match self.exchange(&Request::FirSources(headers))? {
+            Reply::FirSourcesOpened => Ok(()),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-sources")),
+        }
+    }
+
+    /// Asks the loaded plugins' FIR SAM conversion transformers whether the first parameter of the
+    /// abstract function `method` of the interface `declaring` is a converted lambda's receiver.
+    /// A function type krusty cannot apply refuses the request by name.
+    pub fn fir_sam_takes_receiver(&mut self, converted: &ClassName) -> Result<bool, HostError> {
+        match self.exchange(&Request::FirSam(converted))? {
+            Reply::FirSamAnswer(takes_receiver) => Ok(takes_receiver),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-sam")),
+        }
+    }
+
+    /// Asks the loaded plugins' FIR assignment alterers whether an assignment to a `val` of the
+    /// class `target` is the call `assign` on it. Any other statement refuses the request by name.
+    pub fn fir_alters_assignment(
+        &mut self,
+        target: &ClassName,
+        writable: bool,
+    ) -> Result<bool, HostError> {
+        match self.exchange(&Request::FirAssign(target, writable))? {
+            Reply::FirAssignAnswer(alters) => Ok(alters),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-assign")),
         }
     }
 

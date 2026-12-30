@@ -233,6 +233,7 @@ impl Checker<'_> {
                 let setter_declaration = setter.stable_declaration;
                 let callable = setter.callable;
                 let pty = callable.params.first().copied().unwrap_or(Ty::Error);
+                self.resolver().offer_var_assignment(pty);
                 self.expect_assignable(
                     pty,
                     vt,
@@ -338,6 +339,9 @@ impl Checker<'_> {
             .then(|| self.deferred_constructor_receiver(scope, site.receiver, site.name, owner))
             .flatten();
         let deferred_constructor_write = initialized_through.is_some();
+        if is_var {
+            self.resolver().offer_var_assignment(ty);
+        }
         if !is_var && !deferred_constructor_write {
             self.report_val_reassignment(target_span);
         } else if let Some(visibility) = setter_visibility {
@@ -443,9 +447,7 @@ impl Checker<'_> {
                 self.mark_extension_receiver_stmt_used(site.stmt, receiver);
             }
         }
-        if !property.is_var {
-            self.report_val_reassignment(target_span);
-        }
+        self.admit_assignment(target_span, property.ty, property.is_var);
         self.expect_assignable(
             property.ty,
             site.value_ty,
@@ -485,9 +487,7 @@ impl Checker<'_> {
                 self.expect_assignable(declared, site.receiver_ty, span, "extension receiver");
             }
         }
-        if property.setter.is_none() {
-            self.report_val_reassignment(target_span);
-        }
+        self.admit_assignment(target_span, property.ty, property.setter.is_some());
         self.expect_assignable(
             property.ty,
             site.value_ty,
@@ -548,6 +548,9 @@ impl Checker<'_> {
                 self.report_val_reassignment(target_span);
             }
             return;
+        }
+        if property.setter.is_some() {
+            self.resolver().offer_var_assignment(property.ty);
         }
         let context_args = if deferred_constructor_write || property.context_count == 0 {
             Vec::new()

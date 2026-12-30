@@ -115,6 +115,10 @@ test("plugin reports attach to their Kotlin version", () => {
 });
 
 test("a plugin report must name known plugins with counts that fit", () => {
+  assert.deepEqual(parsePluginReport("compose rewrite 1 2 1\ncompose host 0 2 0\n", "r"), [
+    { plugin: "compose", lane: "rewrite", passed: 1, applicable: 2, identical: 1 },
+    { plugin: "compose", lane: "host", passed: 0, applicable: 2, identical: 0 },
+  ]);
   assert.throws(() => parsePluginReport("lombok rewrite 1 2 0\n", "r"), /r: unknown plugin lombok/);
   assert.throws(() => parsePluginReport("compose magic 1 2 0\n", "r"), /r: unknown lane magic/);
   assert.throws(() => parsePluginReport("compose rewrite 3 2 0\n", "r"), /r: compose: counts do not fit/);

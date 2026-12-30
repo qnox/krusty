@@ -17,10 +17,14 @@ mod bytecode_comparison_support;
 mod common_core;
 #[cfg(test)]
 pub(crate) use common_core::server_pool::{Budget as ServerBudget, Pool as ServerPool};
+#[path = "common/assignment_program.rs"]
+mod assignment_program;
 #[path = "common/class_calls.rs"]
 mod class_calls_support;
 #[path = "common/compiler_plugin_fixture.rs"]
 mod compiler_plugin_fixture;
+#[path = "common/compiler_plugin_reference.rs"]
+mod compiler_plugin_reference;
 #[path = "common/diagnostic_ledger.rs"]
 mod diagnostic_ledger_support;
 #[path = "common/e2e.rs"]
@@ -47,6 +51,8 @@ mod reference_recording_support;
 mod reference_targets_support;
 #[path = "common/reference_targets/wasm_program.rs"]
 mod reference_wasm_program;
+#[path = "common/sam_with_receiver_program.rs"]
+mod sam_with_receiver_program;
 #[path = "common/target_diagnostics.rs"]
 mod target_diagnostics_support;
 

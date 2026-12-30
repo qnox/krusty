@@ -16,6 +16,8 @@ use common::jdk_homes;
 #[path = "common/asm_text.rs"]
 mod asm_text;
 
+#[path = "common/assignment_program.rs"]
+mod assignment_program;
 #[path = "box_byte_ratchet.rs"]
 mod box_byte_ratchet;
 #[path = "box_byte_score.rs"]
@@ -45,11 +47,15 @@ mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
 mod class_initialization_order;
+#[path = "common/compiler_plugin_reference.rs"]
+mod compiler_plugin_reference;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;
 #[path = "common/reference_targets/fixture_klib.rs"]
 mod fixture_klib_support;
+#[path = "hosted_fir_extensions.rs"]
+mod hosted_fir_extensions;
 #[path = "kotlin_box_ir_jvm_conformance.rs"]
 mod kotlin_box_ir_jvm_conformance;
 #[path = "kotlin_box_native_conformance.rs"]
@@ -102,5 +108,7 @@ mod reference_invocation_support;
 mod reference_recording_support;
 #[path = "common/reference_targets/wasm_program.rs"]
 mod reference_wasm_program;
+#[path = "common/sam_with_receiver_program.rs"]
+mod sam_with_receiver_program;
 #[path = "serialization_conformance.rs"]
 mod serialization_conformance;

@@ -587,6 +587,7 @@ impl Checker<'_> {
                 }
                 return true;
             };
+            self.offer_var_write(property.ty, true);
             let value_ty = self.expr_expected(scope, value, property.ty);
             let value_ty =
                 self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
@@ -630,6 +631,8 @@ impl Checker<'_> {
                         return;
                     }
                     self.report_val_reassignment(target_span);
+                } else {
+                    self.resolver().offer_var_assignment(property.property.ty);
                 }
                 let value_ty = self.expr_expected(scope, value, property.property.ty);
                 let value_ty = self.recorded_expression_type_for_expected(

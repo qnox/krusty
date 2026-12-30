@@ -4,9 +4,11 @@
 //! classes this emits; the diagnostics lanes ask whether a compilation reports errors and, through
 //! [`recording_diagnostics`], which diagnostics it reports where.
 
+use krusty::plugins::registry::ModuleIrHost;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use krusty::diag::{DiagSink, DiagnosticKind, DiagnosticName, Severity, Span};
 use krusty::jvm::classpath::Classpath;
@@ -248,7 +250,14 @@ fn command_line<'a>(
 ) -> Compiled<krusty_cli::cli::Options> {
     let configuration =
         krusty::conformance::unit_compiler_configuration(case, unit).map_err(harness)?;
-    let mut options = krusty_cli::cli::parse(configuration.arguments.clone());
+    let mut arguments = configuration.arguments.clone();
+    for payload in case
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(PLUGIN_ARGS))
+    {
+        arguments.extend(payload.split_whitespace().map(str::to_string));
+    }
+    let mut options = krusty_cli::cli::parse(arguments);
     let refusals: Vec<String> = options
         .argument_errors
         .iter()
@@ -337,10 +346,17 @@ fn jvm_fixtures_keep_the_cli_verdict_for_kotlin_2_language_and_api_levels() {
     }
 }
 
+/// A fixture's line of arguments that load a compiler plugin no corpus describes: `-Xplugin` and
+/// its `-P` options.
+pub(super) const PLUGIN_ARGS: &str = "// PLUGIN_ARGS:";
+
+/// The line of a fixture that compiles it with every plugin jar it loads running under the host.
+pub(super) const HOSTED_PLUGINS: &str = "// HOSTED_PLUGINS";
+
 struct ResolvedBoxPlugins {
     native: krusty::plugins::registry::NativePlugins,
-    hosted_jars: Vec<krusty::plugins::registry::HostedJar>,
-    hosted_options: Vec<String>,
+    /// The host emission runs through, when a plugin krusty does not substitute generates IR.
+    host: Option<Arc<Mutex<krusty_plugin_host::Host>>>,
 }
 
 fn jvm_target_string(jvm_target_major: Option<u16>) -> String {
@@ -370,14 +386,19 @@ fn missing_plugin_jar_errors(plugins: &krusty::plugins::cli::PluginConfig) -> Ve
     legacy.chain(modern).collect()
 }
 
-/// Whether a fixture asks for krusty's built-in version of a plugin instead of the plugin's jar
-/// under the host. The classes are still compared with the ones kotlinc's plugin writes.
-fn runs_built_in_plugins<'a>(sources: impl IntoIterator<Item = &'a str>) -> bool {
-    sources.into_iter().any(|source| {
-        source
-            .lines()
-            .any(|line| line.trim() == "// BUILT_IN_PLUGINS")
-    })
+/// The plugin jars a fixture asks to run under the host: none with `// BUILT_IN_PLUGINS`, which
+/// selects krusty's built-in version of a plugin, every one with [`HOSTED_PLUGINS`], and otherwise
+/// those krusty does not substitute. The classes are compared with the ones kotlinc's plugin writes
+/// either way.
+fn module_ir_host<'a>(sources: impl IntoIterator<Item = &'a str>) -> ModuleIrHost {
+    for line in sources.into_iter().flat_map(str::lines) {
+        match line.trim() {
+            "// BUILT_IN_PLUGINS" => return ModuleIrHost::Absent,
+            HOSTED_PLUGINS => return ModuleIrHost::EveryPlugin,
+            _ => {}
+        }
+    }
+    ModuleIrHost::Unsubstituted
 }
 
 /// Resolve the native and hosted compiler plugins a unit's command line requests. A harness
@@ -385,7 +406,7 @@ fn runs_built_in_plugins<'a>(sources: impl IntoIterator<Item = &'a str>) -> bool
 fn resolve_box_plugins(
     options: &krusty_cli::cli::Options,
     classpath: &[std::path::PathBuf],
-    built_in: bool,
+    module_ir_host: ModuleIrHost,
 ) -> Compiled<ResolvedBoxPlugins> {
     let missing = missing_plugin_jar_errors(&options.plugins);
     if !missing.is_empty() {
@@ -406,7 +427,7 @@ fn resolve_box_plugins(
             classpath: &classpath_strings,
             module_name: &options.module_name,
             codegen_host: false,
-            module_ir_host: !built_in,
+            module_ir_host,
             reproduced_releases: &reproduced_releases,
         },
     );
@@ -419,17 +440,37 @@ fn resolve_box_plugins(
     if !errors.is_empty() {
         return Err(harness(errors.join("\n")));
     }
-    let hosted_options = options
+    let hosted_options: Vec<String> = options
         .plugins
         .options
         .iter()
         .map(|opt| format!("plugin:{}:{}={}", opt.id, opt.key, opt.value))
         .collect();
-    Ok(ResolvedBoxPlugins {
-        native: resolved.native,
-        hosted_jars: resolved.hosted_jars,
-        hosted_options,
-    })
+    let mut native = resolved.native;
+    let mut host = None;
+    if !resolved.hosted_jars.is_empty() {
+        let language = options.language_settings.language_version.to_string();
+        let api = options.language_settings.api_version.to_string();
+        let jvm_target = jvm_target_string(options.jvm_target_major);
+        let (started, loaded) = box_plugin_host::start_host_with_plugins(
+            krusty::kotlin_version::environment_release(),
+            box_plugin_host::HostConfig {
+                hosted_jars: &resolved.hosted_jars,
+                plugin_options: &hosted_options,
+                extra_classpath: classpath,
+                module_name: &options.module_name,
+                language_version: &language,
+                api_version: &api,
+                jvm_target: &jvm_target,
+            },
+        )
+        .map_err(harness)?;
+        let started = Arc::new(Mutex::new(started));
+        native = krusty_cli::plugin_host::attach_frontend(&started, &loaded, native);
+        // The frontend holds the host for what it asks; emission takes it only for IR generation.
+        host = krusty_cli::plugin_host::runs_in_backend(&loaded).then_some(started);
+    }
+    Ok(ResolvedBoxPlugins { native, host })
 }
 
 fn emit_jvm_analysis(
@@ -437,31 +478,13 @@ fn emit_jvm_analysis(
     stems: &[String],
     backend: &krusty_jvm::JvmBackend,
     plugins: &ResolvedBoxPlugins,
-    options: &krusty_cli::cli::Options,
-    cp_jars: &[std::path::PathBuf],
     diags: &mut DiagSink,
 ) -> Compiled<Vec<(String, Vec<u8>)>> {
-    if plugins.hosted_jars.is_empty() {
+    let Some(host) = &plugins.host else {
         return Ok(krusty::compiler::emit_analyzed(
             analysis, stems, backend, diags,
         ));
-    }
-    let language = options.language_settings.language_version.to_string();
-    let api = options.language_settings.api_version.to_string();
-    let jvm_target = jvm_target_string(options.jvm_target_major);
-    let mut host = box_plugin_host::start_host(
-        krusty::kotlin_version::environment_release(),
-        box_plugin_host::HostConfig {
-            hosted_jars: &plugins.hosted_jars,
-            plugin_options: &plugins.hosted_options,
-            extra_classpath: cp_jars,
-            module_name: &options.module_name,
-            language_version: &language,
-            api_version: &api,
-            jvm_target: &jvm_target,
-        },
-    )
-    .map_err(harness)?;
+    };
     let paths: Vec<String> = stems.iter().map(|stem| format!("{stem}.kt")).collect();
     let mut outputs = Vec::new();
     krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
@@ -469,7 +492,7 @@ fn emit_jvm_analysis(
         stems,
         &paths,
         backend,
-        &mut host,
+        &mut krusty_cli::plugin_host::HostedModuleIr(Arc::clone(host)),
         diags,
         &mut |_, artifact| outputs.push(artifact),
     );
@@ -523,7 +546,7 @@ fn compile_source(
         cp_paths.push(p.to_path_buf());
     }
     // Reuse stable jar/jimage classpaths; scratch directory classpaths die with their compile.
-    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, runs_built_in_plugins([src]))?;
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, module_ir_host([src]))?;
     let cp = harness_classpath(cp_paths);
     progress("two-pass FIR");
     let started = std::time::Instant::now();
@@ -542,15 +565,7 @@ fn compile_source(
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = emit_jvm_analysis(
-        analysis,
-        &stems,
-        &backend,
-        &resolved_plugins,
-        &options,
-        cp_jars,
-        &mut diags,
-    )?;
+    let outputs = emit_jvm_analysis(analysis, &stems, &backend, &resolved_plugins, &mut diags)?;
     T_EMIT.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     emitted(
         outputs,
@@ -842,8 +857,8 @@ fn compile_blocks_mixed(
     if let Some(p) = jdk_modules {
         cp_paths.push(p.to_path_buf());
     }
-    let built_in = runs_built_in_plugins(blocks.iter().map(|(_, source)| source.as_str()));
-    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, built_in)?;
+    let host = module_ir_host(blocks.iter().map(|(_, source)| source.as_str()));
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, host)?;
     let cp = compilation_classpath(cp_paths.clone(), friend_paths, overlay);
     report("module two-pass FIR");
     let platform = Box::new(jvm_libraries(&cp, &options));
@@ -882,15 +897,7 @@ fn compile_blocks_mixed(
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = emit_jvm_analysis(
-        analysis,
-        &stems,
-        &backend,
-        &resolved_plugins,
-        &options,
-        cp_jars,
-        &mut diags,
-    )?;
+    let outputs = emit_jvm_analysis(analysis, &stems, &backend, &resolved_plugins, &mut diags)?;
     emitted(outputs, module, &inputs, &stems, &diags)
 }
 

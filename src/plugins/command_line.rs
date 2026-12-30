@@ -2,7 +2,7 @@
 //! krusty's extension registry, the same way for every driver that takes them.
 
 use super::cli::PluginConfig;
-use super::registry::{Activation, HostedJar, NativePlugins, PluginRegistry};
+use super::registry::{Activation, HostedJar, ModuleIrHost, NativePlugins, PluginRegistry};
 
 /// What krusty does with the compiler plugins a command line requests.
 pub struct PluginResolution {
@@ -26,7 +26,13 @@ pub fn resolve(
     module_name: &str,
     reproduced_releases: &[&str],
 ) -> PluginResolution {
-    resolve_with_host(plugins, classpath, module_name, reproduced_releases, false)
+    resolve_with_host(
+        plugins,
+        classpath,
+        module_name,
+        reproduced_releases,
+        ModuleIrHost::Absent,
+    )
 }
 
 /// Resolve `plugins` against krusty's extension registry with an active module-IR host that runs
@@ -37,7 +43,13 @@ pub fn resolve_with_module_ir_host(
     module_name: &str,
     reproduced_releases: &[&str],
 ) -> PluginResolution {
-    resolve_with_host(plugins, classpath, module_name, reproduced_releases, true)
+    resolve_with_host(
+        plugins,
+        classpath,
+        module_name,
+        reproduced_releases,
+        ModuleIrHost::Unsubstituted,
+    )
 }
 
 fn resolve_with_host(
@@ -45,7 +57,7 @@ fn resolve_with_host(
     classpath: &[String],
     module_name: &str,
     reproduced_releases: &[&str],
-    module_ir_host: bool,
+    module_ir_host: ModuleIrHost,
 ) -> PluginResolution {
     let missing = plugin_jar_problems(plugins);
     if !missing.is_empty() {
