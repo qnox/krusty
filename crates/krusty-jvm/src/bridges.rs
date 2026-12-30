@@ -58,8 +58,35 @@ pub(super) struct BridgeTargetClass<'a> {
 
 struct DerivedBridgeSink<'a> {
     bridges: &'a mut Vec<Bridge>,
-    order: &'a mut Vec<BridgeOrder>,
+    order: &'a mut Vec<BridgePosition>,
     meta: &'a mut Vec<DerivedBridgeMeta>,
+    /// What the bridges of an inherited interface default delegate to.
+    forwarders: &'a InheritedForwarders<'a>,
+}
+
+impl DerivedBridgeSink<'_> {
+    /// Record one bridge, sent to the `forwarder` the class writes for the default it delegates to.
+    /// Answers whether the bridge is needed.
+    fn push(
+        &mut self,
+        ir: &IrFile,
+        bridge: Bridge,
+        meta: DerivedBridgeMeta,
+        position: BridgePosition,
+        forwarder: Option<ForwarderTarget<'_>>,
+    ) -> bool {
+        let bridge = match forwarder {
+            Some(forwarder) => forwarder.retarget(ir, bridge),
+            None => Some(bridge),
+        };
+        let Some(bridge) = bridge else {
+            return false;
+        };
+        self.bridges.push(bridge);
+        self.order.push(position);
+        self.meta.push(meta);
+        true
+    }
 }
 
 /// Plan override and inherited-default bridges for `target`, appending them to `bridges` and
@@ -72,7 +99,7 @@ pub(super) fn plan_class_bridges(
     argument_arrays: Option<&mut crate::function_argument_arrays::FunctionArgumentArrays>,
     bridges: &mut Vec<Bridge>,
     meta: &mut Vec<DerivedBridgeMeta>,
-) -> Result<Vec<BridgeOrder>, SkipReason> {
+) -> Result<Vec<BridgePosition>, SkipReason> {
     let function_key = |edge: &krusty::ir::IrFunctionOverride| {
         (
             edge.implementation,
@@ -110,11 +137,26 @@ pub(super) fn plan_class_bridges(
         property_key,
         |edge| edge.overridden_owner,
     );
+    // An interface writes no forwarder for a default it inherits.
+    let forwarders = InheritedForwarders {
+        defaults: target.inherited_defaults,
+        forwarders: if target.is_interface {
+            Vec::new()
+        } else {
+            crate::inherited_default_realization::inherited_forwarders(
+                ir,
+                facts.callables,
+                target.inherited_defaults,
+                target.jvm_default,
+            )
+        },
+    };
     let mut order = Vec::new();
     let mut sink = DerivedBridgeSink {
         bridges,
         order: &mut order,
         meta,
+        forwarders: &forwarders,
     };
     superclass_method_bridges(
         ir,
@@ -135,26 +177,17 @@ pub(super) fn plan_class_bridges(
     )?;
     // A forwarder a specializing supertype types is not a declaration: its erased bridge
     // follows the class's own members' bridges.
-    if !target.is_interface && !target.inherited_defaults.is_empty() {
-        let inherited = crate::inherited_default_realization::inherited_default_bridges(
-            ir,
-            facts.callables,
-            target.inherited_defaults,
-            target.jvm_default,
-        );
-        order.extend(std::iter::repeat_n(
-            BridgeOrder::inherited(u32::MAX),
-            inherited.len(),
-        ));
-        meta.extend(std::iter::repeat_n(
-            DerivedBridgeMeta {
-                declared_here: true,
-                module_internal_overridden: false,
-                physical_name: true,
-            },
-            inherited.len(),
-        ));
-        bridges.extend(inherited);
+    for (index, forwarder) in forwarders.forwarders.into_iter().enumerate() {
+        let Some(forwarder) = forwarder.filter(|forwarder| !forwarder.keeps_signature) else {
+            continue;
+        };
+        order.push(BridgePosition::of_inherited_declaration(index));
+        meta.push(DerivedBridgeMeta {
+            declared_here: true,
+            module_internal_overridden: false,
+            physical_name: true,
+        });
+        bridges.push(forwarder.bridge);
     }
     Ok(order)
 }
@@ -282,15 +315,17 @@ fn order_override_edges<'a, T, K: Eq + std::hash::Hash>(
 /// 2. `Generated(member_index)`: a compiler-generated non-delegation member on this class
 ///    (such as a data class `componentN`), in `IrClass::methods` order.
 /// 3. `Inherited(source_order)`: an inherited superclass implementation (in its declaring
-///    class's source order, or `u32::MAX` when external/unknown) or an inherited
-///    interface-default forwarder (`u32::MAX`).
-/// 4. `Delegated(member_index)`: an interface delegation forwarder on this class, in
+///    class's source order, or `u32::MAX` when external/unknown).
+/// 4. `InheritedDefault(index)`: an inherited interface-default forwarder, in the order the class
+///    writes them.
+/// 5. `Delegated(member_index)`: an interface delegation forwarder on this class, in
 ///    `IrClass::methods` order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum BridgeOrder {
     Declared(u32),
     Generated(u32),
     Inherited(u32),
+    InheritedDefault(usize),
     Delegated(u32),
 }
 
@@ -328,6 +363,149 @@ impl BridgeOrder {
     }
 }
 
+/// A bridge's place: its member's among the class's, then its own among the member's. The bridges
+/// of one member keep the order they were derived in.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct BridgePosition {
+    member: BridgeOrder,
+    part: BridgePart,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BridgePart {
+    /// The bridge carrying the signature of the declaration an inherited default comes from.
+    InheritedDeclaration,
+    /// A bridge of a function or of a property's getter.
+    FunctionOrGetter,
+    /// A property's setter follows its getter with all of the getter's bridges.
+    Setter,
+}
+
+impl BridgePosition {
+    fn of_function(member: BridgeOrder) -> Self {
+        Self {
+            member,
+            part: BridgePart::FunctionOrGetter,
+        }
+    }
+
+    fn of_setter(member: BridgeOrder) -> Self {
+        Self {
+            member,
+            part: BridgePart::Setter,
+        }
+    }
+
+    fn of_inherited_declaration(index: usize) -> Self {
+        Self {
+            member: BridgeOrder::InheritedDefault(index),
+            part: BridgePart::InheritedDeclaration,
+        }
+    }
+}
+
+/// The forwarders the class writes for the interface defaults it inherits, by what they realize.
+struct InheritedForwarders<'a> {
+    defaults: &'a [krusty::fir::ResolvedInheritedDefault],
+    /// Parallel to `defaults`.
+    forwarders: Vec<Option<crate::inherited_default_realization::InheritedForwarder>>,
+}
+
+/// One such forwarder, which every bridge of the member it realizes delegates to.
+#[derive(Clone, Copy)]
+struct ForwarderTarget<'a> {
+    index: usize,
+    forwarder: &'a crate::inherited_default_realization::InheritedForwarder,
+}
+
+impl<'a> InheritedForwarders<'a> {
+    fn find(
+        &'a self,
+        realizes: impl Fn(&krusty::fir::ResolvedInheritedDefault) -> bool,
+    ) -> Option<ForwarderTarget<'a>> {
+        self.defaults
+            .iter()
+            .zip(&self.forwarders)
+            .enumerate()
+            .find_map(|(index, (default, forwarder))| {
+                let forwarder = forwarder.as_ref().filter(|_| realizes(default))?;
+                Some(ForwarderTarget { index, forwarder })
+            })
+    }
+
+    fn of_function(
+        &'a self,
+        implementation: krusty::fir::ResolvedFunctionOverrideTarget,
+    ) -> Option<ForwarderTarget<'a>> {
+        self.find(|default| default.function == Some(implementation))
+    }
+
+    /// The forwarders of the property's getter and setter. The two are inherited together from one
+    /// interface; a dependency's setter has an identity of its own, so it is found by its getter's
+    /// property and receivers.
+    fn of_property(
+        &'a self,
+        implementation: krusty::fir::ResolvedPropertyOverrideTarget,
+    ) -> (Option<ForwarderTarget<'a>>, Option<ForwarderTarget<'a>>) {
+        use krusty::fir::InheritedMemberName::{PropertyGetter, PropertySetter};
+        let getter = self.find(|default| {
+            matches!(default.name, PropertyGetter(_)) && default.accessor == Some(implementation)
+        });
+        let setter = getter.and_then(|getter| {
+            let read = &self.defaults[getter.index];
+            self.find(|default| {
+                matches!((&default.name, &read.name), (PropertySetter(written), PropertyGetter(name)) if written == name)
+                    && default.declaring_interface == read.declaring_interface
+                    && default
+                        .parameters
+                        .split_last()
+                        .is_some_and(|(_, receivers)| *receivers == *read.parameters)
+            })
+        });
+        (getter, setter)
+    }
+}
+
+impl ForwarderTarget<'_> {
+    fn order(self) -> BridgeOrder {
+        BridgeOrder::InheritedDefault(self.index)
+    }
+
+    /// Send `bridge`, derived for the declaration the default comes from, straight to the forwarder.
+    /// `None` when `bridge` carries the forwarder's own signature. A forwarder that keeps the
+    /// declaration's signature is what `bridge` already delegates to.
+    fn retarget(self, ir: &IrFile, bridge: Bridge) -> Option<Bridge> {
+        if self.forwarder.keeps_signature {
+            return Some(bridge);
+        }
+        let forwarder = &self.forwarder.bridge;
+        let erased = |parameters: &[Ty], result: Ty| {
+            let parameters = parameters
+                .iter()
+                .copied()
+                .map(bridge_erasure)
+                .collect::<Vec<_>>();
+            method_descriptor(&parameters, bridge_erasure(result))
+        };
+        let target_name = forwarder.target_name.clone().or(bridge.target_name);
+        if target_name.is_none()
+            && erased(&bridge.erased_params, bridge.erased_ret)
+                == erased(&forwarder.concrete_params, forwarder.concrete_ret)
+            && !value_class_result_difference(ir, bridge.erased_ret, forwarder.concrete_ret)
+        {
+            return None;
+        }
+        Some(Bridge {
+            target_function: None,
+            concrete_params: forwarder.concrete_params.clone(),
+            concrete_ret: forwarder.concrete_ret,
+            target_name,
+            property_implementation: None,
+            ..bridge
+        })
+    }
+}
+
 /// kotlinc's bridge lowering walks the class's declarations in order and adds each one's bridges
 /// as it goes, so a property's bridges and a function's interleave by where the overriding members
 /// are declared: source-declared members first, then compiler-generated non-delegation members
@@ -337,7 +515,7 @@ impl BridgeOrder {
 fn declaration_order(
     bridges: &mut [Bridge],
     meta: &mut [DerivedBridgeMeta],
-    order: Vec<BridgeOrder>,
+    order: Vec<BridgePosition>,
 ) {
     assert_eq!(
         bridges.len(),
@@ -905,36 +1083,7 @@ fn superclass_method_bridges(
         }
         let target_name =
             (internal_name_bridge || bridge_name != target_name).then_some(target_name);
-        sink.order.push(match own_fid.filter(|_| declared_here) {
-            Some(function) => BridgeOrder::declared_function(ir, target.active_cid, function),
-            None => match edge.implementation {
-                krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
-                    BridgeOrder::inherited(
-                        own_fid
-                            .and_then(|function| ir.facts(function).source_order.as_ref().copied())
-                            .or_else(|| superclasses.module.callable_source_order(callable))
-                            .unwrap_or(u32::MAX),
-                    )
-                }
-                krusty::fir::ResolvedFunctionOverrideTarget::External(_) => {
-                    BridgeOrder::inherited(u32::MAX)
-                }
-            },
-        });
-        sink.meta.push(DerivedBridgeMeta {
-            declared_here,
-            module_internal_overridden: overridden_internal
-                && matches!(
-                    edge.overridden,
-                    krusty::fir::ResolvedFunctionOverrideTarget::Module(_)
-                ),
-            physical_name: overridden_internal
-                && matches!(
-                    edge.overridden,
-                    krusty::fir::ResolvedFunctionOverrideTarget::External(_)
-                ),
-        });
-        sink.bridges.push(Bridge {
+        let bridge = Bridge {
             kind: BridgeKind::Function,
             target_function: own_fid,
             overridden_owner: Some(edge.overridden_owner),
@@ -953,8 +1102,48 @@ fn superclass_method_bridges(
             property_implementation: None,
             suspends: edge.suspend && !suspend_function_supertype,
             forwarded_member: None,
-        });
-        if packed_arguments {
+        };
+        let forwarder = (!declared_here)
+            .then(|| sink.forwarders.of_function(edge.implementation))
+            .flatten();
+        let member = match (own_fid.filter(|_| declared_here), forwarder) {
+            (Some(function), _) => BridgeOrder::declared_function(ir, target.active_cid, function),
+            (None, Some(forwarder)) => forwarder.order(),
+            (None, None) => match edge.implementation {
+                krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                    BridgeOrder::inherited(
+                        own_fid
+                            .and_then(|function| ir.facts(function).source_order.as_ref().copied())
+                            .or_else(|| superclasses.module.callable_source_order(callable))
+                            .unwrap_or(u32::MAX),
+                    )
+                }
+                krusty::fir::ResolvedFunctionOverrideTarget::External(_) => {
+                    BridgeOrder::inherited(u32::MAX)
+                }
+            },
+        };
+        let meta = DerivedBridgeMeta {
+            declared_here,
+            module_internal_overridden: overridden_internal
+                && matches!(
+                    edge.overridden,
+                    krusty::fir::ResolvedFunctionOverrideTarget::Module(_)
+                ),
+            physical_name: overridden_internal
+                && matches!(
+                    edge.overridden,
+                    krusty::fir::ResolvedFunctionOverrideTarget::External(_)
+                ),
+        };
+        let pushed = sink.push(
+            ir,
+            bridge,
+            meta,
+            BridgePosition::of_function(member),
+            forwarder,
+        );
+        if pushed && packed_arguments {
             if let Some(arrays) = argument_arrays.as_deref_mut() {
                 let bridge = sink.bridges.last().expect("the bridge just pushed");
                 arrays.record(internal_name, bridge);
@@ -1138,7 +1327,7 @@ fn property_bridges(
         // A compiler-generated accessor (a delegation forwarder) takes its own place among the
         // class's members, as a forwarding function does; the property it implements is another
         // class's declaration.
-        let position = match edge.implementation_getter {
+        let member = match edge.implementation_getter {
             Some(getter) if declared_here => {
                 BridgeOrder::declared_function(ir, target.active_cid, getter)
             }
@@ -1153,28 +1342,39 @@ fn property_bridges(
                 _ => u32::MAX,
             }),
         };
-        let pushed_before = sink.bridges.len();
+        let (getter_forwarder, setter_forwarder) = match edge.implementation.checked() {
+            Some(implementation) if !declared_here => sink.forwarders.of_property(implementation),
+            _ => (None, None),
+        };
+        let accessors = AccessorPlaces {
+            getter: BridgePosition::of_function(
+                getter_forwarder.map_or(member, ForwarderTarget::order),
+            ),
+            setter: BridgePosition::of_setter(
+                setter_forwarder.map_or(member, ForwarderTarget::order),
+            ),
+            getter_forwarder,
+            setter_forwarder,
+        };
         if let (Some(declared), Some(implementation)) =
             (edge.declared_receiver, edge.implementation_receiver)
         {
             push_member_extension_accessor_bridges(
                 ir,
                 target,
-                sink.bridges,
                 edge,
-                declared,
-                implementation,
-                getter_results,
-            );
-            let pushed = sink.bridges.len() - pushed_before;
-            sink.order.resize(sink.order.len() + pushed, position);
-            sink.meta.resize(
-                sink.meta.len() + pushed,
+                MemberExtensionShape {
+                    declared_receiver: declared,
+                    implementation_receiver: implementation,
+                    getter_results,
+                },
                 DerivedBridgeMeta {
                     declared_here,
                     module_internal_overridden: false,
                     physical_name: false,
                 },
+                &accessors,
+                sink,
             );
             continue;
         }
@@ -1198,12 +1398,9 @@ fn property_bridges(
                 declared_here,
                 contexts,
             },
+            &accessors,
             sink,
         )?;
-        sink.order.resize(
-            sink.order.len() + sink.bridges.len() - pushed_before,
-            position,
-        );
     }
     Ok(())
 }
@@ -1270,18 +1467,30 @@ fn context_parameter_types(
     }
 }
 
+/// The types of a member-extension property on the two sides of its accessors' bridges.
+struct MemberExtensionShape {
+    declared_receiver: Ty,
+    implementation_receiver: Ty,
+    getter_results: PropertyGetterResults,
+}
+
 /// A member-extension property's accessors are ordinary methods taking the receiver
 /// (`getX(receiver)`, `setX(receiver, value)`), so their bridges have the function shape: the
 /// overridden declaration's erased receiver and type delegating to the implementation's accessors.
 fn push_member_extension_accessor_bridges(
     ir: &IrFile,
     target: &BridgeTargetClass<'_>,
-    bridges: &mut Vec<Bridge>,
     edge: &krusty::ir::IrPropertyOverride,
-    declared_receiver: Ty,
-    implementation_receiver: Ty,
-    getter_results: PropertyGetterResults,
+    shape: MemberExtensionShape,
+    meta: DerivedBridgeMeta,
+    places: &AccessorPlaces<'_>,
+    sink: &mut DerivedBridgeSink<'_>,
 ) {
+    let MemberExtensionShape {
+        declared_receiver,
+        implementation_receiver,
+        getter_results,
+    } = shape;
     let own = |accessor: Option<u32>| {
         target
             .active_cid
@@ -1315,11 +1524,15 @@ fn push_member_extension_accessor_bridges(
         suspends: false,
         forwarded_member: None,
     };
-    let mut accessors = vec![accessor(
-        property_getter_name(&edge.name),
-        getter,
-        bridge_erasure(getter_results.declared),
-        getter_results.implementation,
+    let mut accessors = vec![(
+        accessor(
+            property_getter_name(&edge.name),
+            getter,
+            bridge_erasure(getter_results.declared),
+            getter_results.implementation,
+        ),
+        places.getter,
+        places.getter_forwarder,
     )];
     if let (Some(value), true) = (&edge.overridden_setter_value, edge.implementation_mutable) {
         let mut setter = accessor(property_setter_name(&edge.name), setter, Ty::Unit, Ty::Unit);
@@ -1331,13 +1544,13 @@ fn push_member_extension_accessor_bridges(
             .erased_params
             .push(bridge_erasure(edge.declared_type));
         setter.concrete_params.push(edge.implementation_type);
-        accessors.push(setter);
+        accessors.push((setter, places.setter, places.setter_forwarder));
     }
-    for bridge in accessors {
-        if !bridges.iter().any(|existing| {
+    for (bridge, position, forwarder) in accessors {
+        if !sink.bridges.iter().any(|existing| {
             existing.name == bridge.name && existing.erased_params == bridge.erased_params
         }) {
-            bridges.push(bridge);
+            sink.push(ir, bridge, meta, position, forwarder);
         }
     }
 }
@@ -1369,12 +1582,22 @@ struct PropertyBridgeNames {
     contexts: Vec<Ty>,
 }
 
+/// Where a property's accessor bridges stand, and the forwarders they delegate to when the class
+/// inherits the property's default accessors.
+struct AccessorPlaces<'a> {
+    getter: BridgePosition,
+    setter: BridgePosition,
+    getter_forwarder: Option<ForwarderTarget<'a>>,
+    setter_forwarder: Option<ForwarderTarget<'a>>,
+}
+
 fn push_property_bridge(
     ir: &IrFile,
     target: &BridgeTargetClass<'_>,
     edge: &krusty::ir::IrPropertyOverride,
     getter_results: PropertyGetterResults,
     names: PropertyBridgeNames,
+    places: &AccessorPlaces<'_>,
     sink: &mut DerivedBridgeSink<'_>,
 ) -> Result<(), SkipReason> {
     let PropertyBridgeNames {
@@ -1444,12 +1667,12 @@ fn push_property_bridge(
             edge.overridden,
             krusty::fir::ResolvedPropertyOverrideTarget::Module(_)
         );
-        sink.meta.push(DerivedBridgeMeta {
+        let meta = DerivedBridgeMeta {
             declared_here,
             module_internal_overridden: overridden_getter_internal && overridden_is_module,
             physical_name: overridden_getter_internal && !overridden_is_module,
-        });
-        sink.bridges.push(Bridge {
+        };
+        let bridge = Bridge {
             kind: BridgeKind::PropertyGetter,
             target_function: getter,
             overridden_owner: None,
@@ -1468,7 +1691,8 @@ fn push_property_bridge(
             property_implementation: property_implementation(edge, BridgeAccessorRole::Getter),
             suspends: false,
             forwarded_member: None,
-        });
+        };
+        sink.push(ir, bridge, meta, places.getter, places.getter_forwarder);
     }
     let Some(value) = edge
         .overridden_setter_value
@@ -1504,12 +1728,12 @@ fn push_property_bridge(
             edge.overridden,
             krusty::fir::ResolvedPropertyOverrideTarget::Module(_)
         );
-        sink.meta.push(DerivedBridgeMeta {
+        let meta = DerivedBridgeMeta {
             declared_here,
             module_internal_overridden: overridden_setter_internal && overridden_is_module,
             physical_name: overridden_setter_internal && !overridden_is_module,
-        });
-        sink.bridges.push(Bridge {
+        };
+        let bridge = Bridge {
             kind: BridgeKind::PropertySetter,
             target_function: setter,
             overridden_owner: None,
@@ -1542,7 +1766,8 @@ fn push_property_bridge(
             property_implementation: property_implementation(edge, BridgeAccessorRole::Setter),
             suspends: false,
             forwarded_member: None,
-        });
+        };
+        sink.push(ir, bridge, meta, places.setter, places.setter_forwarder);
     }
     Ok(())
 }

@@ -4,8 +4,9 @@
 //! decides, for the active `-jvm-default` mode, whether the class writes a compatibility forwarder
 //! for it and where that forwarder sends its call. When the class's applied supertype specializes
 //! the member (`f(value: String)` for `I<String>`), the forwarder takes the substituted types and
-//! an erased bridge carries the declaration's own descriptor; [`inherited_default_bridges`] derives
-//! that bridge for the ordinary bridge pass.
+//! an erased bridge carries the declaration's own descriptor; [`inherited_forwarders`] derives that
+//! bridge for the ordinary bridge pass, which sends every other bridge of the member straight to the
+//! forwarder too.
 
 use crate::ir_emit::JvmDefaultMode;
 use krusty::ir::{Bridge, BridgeKind, BridgeParameter, IrFile};
@@ -160,84 +161,103 @@ pub(crate) fn forwarder_realization<'a>(
     }
 }
 
-/// Derive the erased bridges for `defaults` realized under a class's effective `jvm_default`:
-/// each carries the inherited declaration's descriptor and delegates to the typed forwarder, as
-/// kotlinc writes `Object f(Object)` beside `String f(String)` for `I<String>`. A suspend member
-/// keeps its declared CPS shape and needs none.
-pub(crate) fn inherited_default_bridges(
+/// The typed forwarder a class writes for one inherited default.
+pub(crate) struct InheritedForwarder {
+    /// The bridge carrying the inherited declaration's descriptor, which delegates to the forwarder.
+    /// Its concrete side is the forwarder's signature.
+    pub(crate) bridge: Bridge,
+    /// The forwarder has the inherited declaration's own name and descriptor, so that bridge would
+    /// only call itself and is not written.
+    pub(crate) keeps_signature: bool,
+}
+
+/// The forwarder of each of `defaults`, in their order, for a class realizing them under
+/// `jvm_default`: kotlinc writes `Object f(Object)` beside `String f(String)` for `I<String>`.
+/// `None` where the class writes no forwarder; a suspend member keeps its declared CPS shape and
+/// has none to bridge to.
+pub(crate) fn inherited_forwarders(
     ir: &IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     defaults: &[krusty::fir::ResolvedInheritedDefault],
     jvm_default: JvmDefaultMode,
-) -> Vec<Bridge> {
-    let mut bridges = Vec::new();
-    for default in defaults {
-        if default.suspend || forwarder_realization(default, callables, jvm_default).is_none() {
-            continue;
-        }
-        let declared = crate::value_classes::forwarded_member_types(ir, callables, default);
-        let specialized = crate::value_classes::specialized_member_types(ir, callables, default);
-        let erased = krusty::jvm::method_descriptors::jvm_tys(&declared.physical_params);
-        let concrete = krusty::jvm::method_descriptors::jvm_tys(&specialized.physical_params);
-        let erased_ret = krusty::jvm::method_descriptors::jvm_declared_ty(&declared.physical_ret);
-        let concrete_ret =
-            krusty::jvm::method_descriptors::jvm_declared_ty(&specialized.physical_ret);
-        let name = inherited_member_jvm_name(ir, callables, default);
-        let realization = inherited_realization_jvm_name(ir, callables, default);
-        if name == realization && erased == concrete && erased_ret == concrete_ret {
-            continue;
-        }
-        // A value class the substitution carries unboxed stays the value class here: the
-        // value-class pass erases it to its carrier and plans the bridge's box and unbox.
-        let concrete_params = specialized
-            .physical_params
-            .iter()
-            .zip(&specialized.value_class_params)
-            .zip(default.applied_parameters.iter())
-            .map(|((physical, carried), applied)| match carried {
-                Some(_) => *applied,
-                None => *physical,
-            })
-            .collect();
-        let concrete_ret = match specialized.value_class_ret {
-            Some(_) => default.applied_result,
-            None => specialized.physical_ret,
-        };
-        let kind = match default.name {
-            krusty::fir::InheritedMemberName::Function(_) => BridgeKind::Function,
-            krusty::fir::InheritedMemberName::PropertyGetter(_) => BridgeKind::PropertyGetter,
-            krusty::fir::InheritedMemberName::PropertySetter(_) => BridgeKind::PropertySetter,
-        };
-        bridges.push(Bridge {
-            kind,
-            target_function: None,
-            overridden_owner: Some(default.declaring_interface),
-            collection_barrier: None,
-            parameters: default
-                .parameter_identities
-                .iter()
-                .zip(default.parameters.iter())
-                .map(|(identity, semantic)| BridgeParameter {
-                    identity: identity.clone(),
-                    semantic: *semantic,
-                })
-                .collect(),
-            target_name: (realization != name).then_some(realization),
-            name,
-            erased_params: declared.physical_params,
-            erased_ret: declared.physical_ret,
-            concrete_params,
-            concrete_ret,
-            target_ret: None,
-            barrier_plan: None,
-            special: false,
-            module_name_bridge: false,
-            property_implementation: None,
-            suspends: false,
-            forwarded_member: None,
-        });
+) -> Vec<Option<InheritedForwarder>> {
+    defaults
+        .iter()
+        .map(|default| inherited_forwarder(ir, callables, default, jvm_default))
+        .collect()
+}
+
+fn inherited_forwarder(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    default: &krusty::fir::ResolvedInheritedDefault,
+    jvm_default: JvmDefaultMode,
+) -> Option<InheritedForwarder> {
+    if default.suspend || forwarder_realization(default, callables, jvm_default).is_none() {
+        return None;
     }
-    bridges
+    let declared = crate::value_classes::forwarded_member_types(ir, callables, default);
+    let specialized = crate::value_classes::specialized_member_types(ir, callables, default);
+    let erased = krusty::jvm::method_descriptors::jvm_tys(&declared.physical_params);
+    let concrete = krusty::jvm::method_descriptors::jvm_tys(&specialized.physical_params);
+    let erased_ret = krusty::jvm::method_descriptors::jvm_declared_ty(&declared.physical_ret);
+    let concrete_ret = krusty::jvm::method_descriptors::jvm_declared_ty(&specialized.physical_ret);
+    let name = inherited_member_jvm_name(ir, callables, default);
+    let realization = inherited_realization_jvm_name(ir, callables, default);
+    let keeps_signature = name == realization && erased == concrete && erased_ret == concrete_ret;
+    // A value class the substitution carries unboxed stays the value class here: the
+    // value-class pass erases it to its carrier and plans the bridge's box and unbox.
+    let concrete_params = specialized
+        .physical_params
+        .iter()
+        .zip(&specialized.value_class_params)
+        .zip(default.applied_parameters.iter())
+        .map(|((physical, carried), applied)| match carried {
+            Some(_) => *applied,
+            None => *physical,
+        })
+        .collect();
+    let concrete_ret = match specialized.value_class_ret {
+        Some(_) => default.applied_result,
+        None => specialized.physical_ret,
+    };
+    let kind = match default.name {
+        krusty::fir::InheritedMemberName::Function(_) => BridgeKind::Function,
+        krusty::fir::InheritedMemberName::PropertyGetter(_) => BridgeKind::PropertyGetter,
+        krusty::fir::InheritedMemberName::PropertySetter(_) => BridgeKind::PropertySetter,
+    };
+    let bridge = Bridge {
+        kind,
+        target_function: None,
+        overridden_owner: Some(default.declaring_interface),
+        collection_barrier: None,
+        parameters: default
+            .parameter_identities
+            .iter()
+            .zip(default.parameters.iter())
+            .map(|(identity, semantic)| BridgeParameter {
+                identity: identity.clone(),
+                semantic: *semantic,
+            })
+            .collect(),
+        target_name: (realization != name).then_some(realization),
+        name,
+        erased_params: declared.physical_params,
+        erased_ret: declared.physical_ret,
+        concrete_params,
+        concrete_ret,
+        target_ret: None,
+        barrier_plan: None,
+        special: false,
+        module_name_bridge: false,
+        property_implementation: None,
+        suspends: false,
+        forwarded_member: None,
+    };
+    Some(InheritedForwarder {
+        bridge,
+        keeps_signature,
+    })
 }
 
 /// The typed forwarder a `super` call names in place of the declaration it selected.
