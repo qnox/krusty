@@ -561,6 +561,17 @@ impl Checker<'_> {
                 );
                 continue;
             }
+            let extension_function = ty.is_some_and(|ty| {
+                matches!(ty.non_null().kind(), crate::types::TyKind::Fun(signature)
+                    if signature.has_receiver || signature.context_count > 0)
+            });
+            if extension_function && !self.file.language.extension_function_supertypes {
+                self.diags.error_named(
+                    self.file.written_type_span(span),
+                    crate::diag::names::SUPERTYPE_IS_EXTENSION_OR_CONTEXT_FUNCTION_TYPE,
+                    "extension or contextual function type is not allowed as a supertype.",
+                );
+            }
             let Some(parent) = superclass.or_else(|| {
                 ty.filter(|ty| !ty.mentions_error())
                     .and_then(|ty| ty.non_null().kotlin_class_internal())
