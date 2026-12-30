@@ -222,6 +222,14 @@ impl Checker<'_> {
                 uses.push((self.span(expression), class));
             }
         }
+        for (&expression, lowering) in self.expr_lowers.iter() {
+            let ExprLowering::ClassifierPropertyRead { owner, .. } = lowering else {
+                continue;
+            };
+            if let Some(class) = self.private_class_referenced_through(*owner) {
+                uses.push((self.span(expression), class));
+            }
+        }
         for (span, class) in uses {
             if let Some(reach) = self.inline_access.exposure.reach_containing(span) {
                 reach.types.push((span, class));
@@ -402,6 +410,15 @@ impl Checker<'_> {
                 .map(|format| format.message(&message));
             let forbidden = language.forbid_private_type_exposed_by_inline;
             let outer_policies = std::mem::replace(&mut self.active_lexical_policies, policies);
+            if (forbidden || warning.is_none())
+                && self.suppresses_diagnostic(
+                    crate::diag::names::PRIVATE_TYPE_USED_IN_NON_PRIVATE_INLINE_FUNCTION_ERROR
+                        .as_str(),
+                )
+            {
+                self.active_lexical_policies = outer_policies;
+                continue;
+            }
             self.report_deprecation_error(
                 at,
                 forbidden,

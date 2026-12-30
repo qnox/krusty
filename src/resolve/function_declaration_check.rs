@@ -142,6 +142,7 @@ impl Checker<'_> {
             f,
             AnnotationHostKind::MemberFunction,
         );
+        self.note_published_inline_body(&inline_frame, f.span);
         if finalized_local_header {
             if let Some(declaration) = stable_declaration {
                 if !self.record_finalized_type_parameter_bounds(
@@ -665,6 +666,7 @@ impl Checker<'_> {
             f,
             AnnotationHostKind::TopLevelFunction,
         );
+        self.note_published_inline_body(&inline_frame, f.span);
         self.check_infix_declaration(f, false);
         let owned_type_parameters = self.publish_function_type_parameter_owner(scope, f);
         if finalized_local_header || deferred_local_header {

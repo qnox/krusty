@@ -113,6 +113,17 @@ internal inline fun fromRun() {
     run { construct() }
 }
 internal inline fun fromDefault(block: () -> Unit = { construct() }) = block()
+
+private inline val suppressedProperty: Int
+    get() = P().m()
+
+@Suppress("PRIVATE_TYPE_USED_IN_NON_PRIVATE_INLINE_FUNCTION_ERROR")
+internal inline fun suppressedFunctionCall() {
+    construct()
+}
+
+@Suppress("PRIVATE_TYPE_USED_IN_NON_PRIVATE_INLINE_FUNCTION_ERROR")
+internal inline fun suppressedPropertyRead() = suppressedProperty
 "#;
     common::assert_accepted_like_kotlinc(source);
 }
@@ -162,6 +173,12 @@ private inline fun inlinedLambda() {
 }
 
 internal inline fun usesInlinedLambda() = inlinedLambda()
+
+private enum class PrivateEnum { A }
+
+private inline fun enumEntriesSize() = PrivateEnum.entries.size
+
+internal inline fun usesEnumEntriesSize() = enumEntriesSize()
 "#;
     common::assert_errors_match_kotlinc(&[("Main.kt", source)], &[]);
 }

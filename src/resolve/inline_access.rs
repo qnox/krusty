@@ -215,9 +215,7 @@ impl Checker<'_> {
             .iter()
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
-        let frame = self.enter_inline_body_with(true, function.visibility, &annotations);
-        self.note_published_inline_body(&frame, function.span);
-        frame
+        self.enter_inline_body_with(true, function.visibility, &annotations)
     }
 
     pub(super) fn enter_inline_getter(
@@ -260,10 +258,12 @@ impl Checker<'_> {
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
         let visibility = setter.visibility.unwrap_or(property.visibility);
-        self.enter_inline_body_with(true, visibility, &annotations)
+        let frame = self.enter_inline_body_with(true, visibility, &annotations);
+        self.note_published_inline_body(&frame, property.span);
+        frame
     }
 
-    fn note_published_inline_body(&mut self, frame: &InlineBodyFrame, body: Span) {
+    pub(super) fn note_published_inline_body(&mut self, frame: &InlineBodyFrame, body: Span) {
         if frame.non_private_inline {
             self.inline_access
                 .exposure
