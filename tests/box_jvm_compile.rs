@@ -350,8 +350,16 @@ fn jvm_fixtures_keep_the_cli_verdict_for_kotlin_2_language_and_api_levels() {
 /// its `-P` options.
 pub(super) const PLUGIN_ARGS: &str = "// PLUGIN_ARGS:";
 
-/// The line of a fixture that compiles it with every plugin jar it loads running under the host.
-pub(super) const HOSTED_PLUGINS: &str = "// HOSTED_PLUGINS";
+/// What ends a comment line of a fixture that compiles it with every plugin jar it loads running
+/// under the host, either a line of its own (`// HOSTED_PLUGINS`) or one that says something else
+/// too, which adds no line to the program.
+pub(super) const HOSTED_PLUGINS: &str = " HOSTED_PLUGINS";
+
+/// `source` as the reference compiler takes it: the same program on the same lines, without the
+/// harness's choice of what hosts its plugins.
+pub(super) fn without_hosted_plugins(source: &str) -> String {
+    source.replacen(HOSTED_PLUGINS, "", 1)
+}
 
 struct ResolvedBoxPlugins {
     native: krusty::plugins::registry::NativePlugins,
@@ -394,7 +402,9 @@ fn module_ir_host<'a>(sources: impl IntoIterator<Item = &'a str>) -> ModuleIrHos
     for line in sources.into_iter().flat_map(str::lines) {
         match line.trim() {
             "// BUILT_IN_PLUGINS" => return ModuleIrHost::Absent,
-            HOSTED_PLUGINS => return ModuleIrHost::EveryPlugin,
+            line if line.starts_with("//") && line.ends_with(HOSTED_PLUGINS) => {
+                return ModuleIrHost::EveryPlugin
+            }
             _ => {}
         }
     }
@@ -465,7 +475,6 @@ fn resolve_box_plugins(
             },
         )
         .map_err(harness)?;
-        let started = Arc::new(Mutex::new(started));
         native = krusty_cli::plugin_host::attach_frontend(&started, &loaded, native);
         // The frontend holds the host for what it asks; emission takes it only for IR generation.
         host = krusty_cli::plugin_host::runs_in_backend(&loaded).then_some(started);

@@ -25,7 +25,7 @@ fn a_hosted_sam_conversion_transformer_gives_the_receiver_like_kotlinc() {
     );
     // Both compilers read the same file: the directives are comments to kotlinc, and they count in
     // the line numbers.
-    let source = format!("{HOSTED_PLUGINS}\n{PLUGIN_ARGS} {arguments}\n{MAIN}");
+    let source = format!("//{HOSTED_PLUGINS}\n{PLUGIN_ARGS} {arguments}\n{MAIN}");
     let reference = PluginFixture::new("hosted-sam-with-receiver").kotlinc(
         "main",
         &[("Main.kt", &source)],
