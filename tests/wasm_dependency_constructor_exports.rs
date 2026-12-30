@@ -453,27 +453,35 @@ fn wasm_dependency_binds_an_inherited_member_to_its_original_receiver() {
 /// Kotlin/Wasm 2.0.0 writes ordinary member and extension iterator loops with unmarked calls.
 #[test]
 fn wasm_dependency_preserves_defined_iterator_loop_binding() {
-    let source = include_str!("fixtures/klib_defined_iterator_binding/Main.kt");
     let producer = include_str!("fixtures/klib_defined_iterator_binding/Producer.kt");
-    let archive = crate::fixture_klib_support::wasm_js_klib(
-        "2.0.0",
-        "iteratorLoop",
-        &[("Producer.kt", producer)],
+    compare_archived_wasm_dependency(
+        "definedIteratorLoop",
+        producer,
+        include_str!("fixtures/klib_defined_iterator_binding/Main.kt"),
+        &crate::fixture_klib_support::wasm_js_klib(
+            "2.0.0",
+            "iteratorLoop",
+            &[("Producer.kt", producer)],
+        ),
     );
+}
+
+fn compare_archived_wasm_dependency(name: &str, producer: &str, source: &str, archive: &[u8]) {
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
-    if !focused_wasm_lane_available(&lane, "definedIteratorLoop") {
+    if !focused_wasm_lane_available(&lane, name) {
         return;
     }
     let backend = lane
         .backend(source)
         .expect("the Wasm compiler options")
         .with_entry(Entry::Main);
-    let work = crate::common::scratch_dir().expect("allocate the iterator-loop fixture directory");
+    let work =
+        crate::common::scratch_dir().expect("allocate the archived dependency fixture directory");
     let producer_path = work.join("Producer.kt");
     let consumer_path = work.join("Main.kt");
-    let library_path = work.join("iteratorLoop.klib");
+    let library_path = work.join(format!("{name}.klib"));
     std::fs::write(&producer_path, producer).expect("write the reference producer");
     std::fs::write(&consumer_path, source).expect("write the reference consumer");
     std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
@@ -483,7 +491,7 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
         &[producer_path, consumer_path],
     )
     .expect("the exact Wasm reference compiler is provisioned")
-    .expect("the iterator-loop reference program runs");
+    .expect("the archived dependency reference program runs");
     assert_eq!(reference, "OK\n");
 
     let stems = ["Main".to_owned()];
@@ -512,7 +520,22 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
     );
     assert_eq!(run.stderr.as_slice(), b"");
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
-    std::fs::remove_dir_all(work).expect("remove the iterator-loop fixture directory");
+    std::fs::remove_dir_all(work).expect("remove the archived dependency fixture directory");
+}
+
+#[test]
+fn wasm_legacy_dependency_resumes_through_a_terminal_inline_statement() {
+    let producer = include_str!("fixtures/klib_legacy_cps_statement_tail/Producer.kt");
+    compare_archived_wasm_dependency(
+        "legacyCpsStatementTail",
+        producer,
+        include_str!("fixtures/klib_legacy_cps_statement_tail/Main.kt"),
+        &crate::fixture_klib_support::wasm_js_klib(
+            "2.0.0",
+            "cpsStatementTail",
+            &[("Producer.kt", producer)],
+        ),
+    );
 }
 
 // PLATFORM-SPECIFIC: use the Kotlin/Wasm 2.0 producer's exact fake override signatures.
@@ -520,7 +543,6 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
 fn wasm_legacy_dependency_publishes_all_lexical_function_override_slots() {
     run_against_legacy_lexical_override(
         include_str!("box_regressions/multimodule/dependencyLexicalFunctionOverrideClosure.kt"),
-        include_bytes!("fixtures/klib_legacy_lexical_function_override/lexicalOverride.klib"),
         "lexicalOverride",
     );
 }
@@ -530,16 +552,18 @@ fn wasm_legacy_dependency_publishes_all_lexical_function_override_slots() {
 fn wasm_legacy_dependency_keeps_lexical_property_implementation_identity() {
     run_against_legacy_lexical_override(
         include_str!("box_regressions/multimodule/dependencyLexicalOverridePaths.kt"),
-        include_bytes!("fixtures/klib_legacy_lexical_override_paths/lexicalOverridePaths.klib"),
         "lexicalOverridePaths",
     );
 }
 
-fn run_against_legacy_lexical_override(source: &str, archive: &[u8], name: &str) {
+fn run_against_legacy_lexical_override(source: &str, name: &str) {
     let modules =
         krusty::conformance::split_modules(source).expect("the shared two-module program");
-    let [_, consumer] = modules.as_slice() else {
+    let [producer, consumer] = modules.as_slice() else {
         panic!("one producer and one consumer");
+    };
+    let [(_, producer_source)] = producer.files.as_slice() else {
+        panic!("the complete producer is in one file");
     };
     let [(_, main)] = consumer.files.as_slice() else {
         panic!("the complete consumer is in one file");
@@ -559,6 +583,13 @@ fn run_against_legacy_lexical_override(source: &str, archive: &[u8], name: &str)
     let consumer = work.join("Main.kt");
     let library = work.join(format!("{name}.klib"));
     std::fs::write(&consumer, &source).expect("write the shared consumer");
+    // The Kotlin/Wasm 2.0.0 producer's exact fake override signatures: the archive is built by
+    // that release, not by the harness's.
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        name,
+        &[("Producer.kt", producer_source)],
+    );
     std::fs::write(&library, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with_libraries(
         backend.compilation_target(),
@@ -1063,6 +1094,64 @@ fn wasm_legacy_dependency_lowers_a_destructuring_declaration_composite() {
     assert_eq!(run.stderr.as_slice(), b"");
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
     std::fs::remove_dir_all(work).expect("remove the destructuring fixture directory");
+}
+
+/// A library function that references a member through a subtype of its declaring class without
+/// binding a receiver (`Sub::label`, declared by `Base`) lowers from its body. The library is
+/// produced from the fixture's source with the Kotlin 2.0.0 Wasm compiler, so no archive is kept.
+#[test]
+fn wasm_legacy_dependency_lowers_an_unbound_reference_through_a_subtype() {
+    let source = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Main.kt");
+    let producer = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Producer.kt");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "legacyUnboundSubtypeReference") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work = crate::common::scratch_dir().expect("allocate the unbound reference directory");
+    let producer_path = work.join("Producer.kt");
+    let consumer_path = work.join("Main.kt");
+    std::fs::write(&producer_path, producer).expect("write the unbound reference producer");
+    std::fs::write(&consumer_path, source).expect("write the unbound reference consumer");
+    let library_path = produce_kotlin_2_0_0_wasm_library(&work, &producer_path, "unboundReference");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        backend.compilation_target(),
+        &work,
+        &[producer_path, consumer_path],
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the unbound reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings").arg(work.join("box.mjs"));
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the unbound reference directory");
 }
 
 /// The library `producer` compiles to under the Kotlin 2.0.0 Wasm JS compiler and standard
@@ -1685,6 +1774,28 @@ fn wasm_library_class_with_vararg_secondary_constructor() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library class with a vararg secondary constructor on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library suspend lambda ends in an inline call whose result is inferred as `Nothing`.
+#[test]
+fn wasm_library_lambda_ending_in_nothing_typed_use() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyLambdaEndingInNothingTypedUse.kt");
+    let stem = "DependencyLambdaEndingInNothingTypedUse";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library suspend lambda ending in a Nothing-typed use on {}",
             target.name()
         );
     }

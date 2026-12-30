@@ -61,7 +61,7 @@ pub(super) fn sealed_class_serializer(
     super::runtime_bindings::SerializationRuntime::construct(
         ir,
         class,
-        runtime.standard_constructor(class),
+        runtime.standard_constructor(class, 5),
         vec![
             serial_name,
             base_kclass,
