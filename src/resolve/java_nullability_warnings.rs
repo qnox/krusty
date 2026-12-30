@@ -20,7 +20,7 @@ use crate::ast::{BinOp, Expr, ExprId, Stmt, StmtId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::libraries::{FunctionInfo, LibraryCallable};
-use crate::types::{Ty, TyKind};
+use crate::types::{Ty, TyKind, TyParamName};
 
 /// The noted arguments by argument expression; a later commitment of one replaces the earlier.
 pub(super) type JavaNullableArguments = BTreeMap<u32, JavaNullableArgument>;
@@ -204,7 +204,13 @@ impl Checker<'_> {
                 .filter(|binding| binding.vararg_element)
                 .map(|binding| binding.argument),
         );
+        let type_parameter_arguments = self.type_parameter_arguments();
         for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
+            // A parameter that is the callee's own type parameter takes the value as a receiver
+            // does.
+            if noted.result && type_parameter_arguments.contains(&ExprId(value)) {
+                continue;
+            }
             // A declared type reaches into a conditional or a vararg, but kotlinc does not judge
             // their parts.
             if noted.result
@@ -248,6 +254,44 @@ impl Checker<'_> {
                 ),
             );
         }
+    }
+
+    /// The arguments for a parameter that is one of the callee's own type parameters and takes a
+    /// flexible value as it is.
+    fn type_parameter_arguments(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let mut taken = crate::fx_hash::HashSet::default();
+        for (&used, commitment) in &self.resolved_call_arg_slots {
+            let Some(signature) = self
+                .resolved_calls
+                .get(&used)
+                .and_then(|call| call.selected_result_target().signature)
+            else {
+                continue;
+            };
+            if self.has_checked_explicit_type_arguments(used) {
+                continue;
+            }
+            for binding in &commitment.argument_bindings {
+                let Some(TyKind::TyParam(name, bound)) = signature
+                    .params
+                    .get(binding.parameter)
+                    .map(|parameter| parameter.kind())
+                else {
+                    continue;
+                };
+                let takes = signature
+                    .formals
+                    .iter()
+                    .position(|formal| *formal == name)
+                    .is_some_and(|index| {
+                        self.type_parameter_takes_the_value(used, index, name, bound)
+                    });
+                if takes {
+                    taken.insert(binding.argument);
+                }
+            }
+        }
+        taken
     }
 
     /// The values not reported against an expected type: those a conditional produces through its
@@ -516,9 +560,7 @@ impl Checker<'_> {
         };
         declared.is_some_and(|declared| {
             declared.upper_bound_admits_null()
-                || !written
-                    && !(written_receiver && mentions_receiver_parameter(result, declared))
-                    && self.receiver_takes_the_value(used, call.as_ref(), declared)
+                || !written && self.receiver_takes_the_value(used, call.as_ref(), declared)
         })
     }
 
@@ -552,6 +594,18 @@ impl Checker<'_> {
         let ReceiverUse::Expression(used) = used else {
             return true;
         };
+        self.type_parameter_takes_the_value(used, index, name, bound)
+    }
+
+    /// Whether the callee's type parameter `name`, at `index` of the call `used`, takes a flexible
+    /// value as it is: nothing else gives it a type of its own.
+    fn type_parameter_takes_the_value(
+        &self,
+        used: ExprId,
+        index: usize,
+        name: TyParamName,
+        bound: Ty,
+    ) -> bool {
         if bound.mentions_open_ty_param(&|other| other != name.as_str()) {
             return self
                 .resolved_call_arg_slots
@@ -567,15 +621,6 @@ impl Checker<'_> {
             .and_then(|selected| selected.arguments().get(index).copied().flatten())
             .is_none_or(Ty::is_platform_nullable)
     }
-}
-
-/// Whether `result` names the type parameter `declared` is. Such a result of a written receiver is
-/// not yet marked itself, so the receiver stays reported for it.
-fn mentions_receiver_parameter(result: Option<Ty>, declared: Ty) -> bool {
-    let TyKind::TyParam(name, _) = declared.kind() else {
-        return false;
-    };
-    result.is_some_and(|result| crate::types::ty_mentions_param(result, &[name]))
 }
 
 /// The receiver an extension property declares: as its getter's generic signature spells it, or

@@ -869,3 +869,37 @@ fn a_member_of_an_implicit_receiver_and_a_bound_reference_see_the_mark() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
+
+/// A parameter typed by the callee's own type parameter takes a possibly-null value as a receiver
+/// does, and a result that parameter returns carries the mark on.
+#[test]
+fn a_type_parameter_takes_a_possibly_null_value_like_kotlinc() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        fun <T : Any> T.selfFun(): T = this\n\
+        fun <T : Any> gs(t: T) = 0\n\
+        fun <T : Any> List<T>.la(t: T) = 0\n\
+        infix fun <T : Any> T.inf(o: T) = 0\n\
+        \n\
+        fun taken() {\n\
+        \x20   keep(gs(maybe()))\n\
+        \x20   keep(listOf(\"\").la(maybe()))\n\
+        \x20   keep(\"a\" inf maybe())\n\
+        \x20   keep(maybe().selfFun())\n\
+        \x20   keep(maybe().selfFun().length)\n\
+        \x20   keep(maybe().selfFun<String>())\n\
+        \x20   keep(gs<String>(maybe()))\n\
+        \x20   val z: String = maybe().selfFun()\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("14:10", "String?"),
+        unsafe_receiver("15:10", "String?"),
+        mismatch("16:21", "String?", "String"),
+        mismatch("17:21", "String?", "String"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
