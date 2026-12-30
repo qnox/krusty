@@ -34,6 +34,7 @@ mod file_local_members;
 mod inheritance;
 mod js_external_members;
 mod local_class_inventory;
+mod local_class_lookup;
 mod signature_conversion;
 mod signature_links;
 mod stable_property_getter;
@@ -1061,42 +1062,6 @@ impl KlibDeclarationBodies {
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
         let (arena, function) = trees.function(&signature)?;
         Some((trees, arena, function))
-    }
-
-    /// The file-local class `module` itself serializes under `signature`.
-    ///
-    /// A file-local identity is meaningful only in the library that wrote it. Producer
-    /// dependencies are not searched: the same file and slot in another library are a different
-    /// declaration.
-    pub(crate) fn module_local_class<'a>(
-        &'a self,
-        module: &str,
-        signature: &KlibIrSignature,
-    ) -> Option<(&'a KlibIrArena, &'a KlibIrClass)> {
-        let library = *self.modules.get(module)?;
-        self.libraries[library].local_class(signature)
-    }
-
-    /// The file-local declaration owner of a type named in `module`'s bodies whose serialized
-    /// signature `wanted` accepts.
-    #[cfg(test)]
-    pub(crate) fn module_local_class_where(
-        &self,
-        module: &str,
-        wanted: impl Fn(&KlibIrSignature) -> bool,
-    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
-        let library = *self.modules.get(module)?;
-        self.libraries[library].local_class_where(wanted)
-    }
-
-    /// The publicly signed class `module` keeps to itself whose classifier is `name`.
-    pub(crate) fn module_public_local_class_named(
-        &self,
-        module: &str,
-        name: TypeName,
-    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
-        let library = *self.modules.get(module)?;
-        self.libraries[library].public_local_class_named(name)
     }
 
     /// The top-level class private to its file that `module` itself serializes under the
