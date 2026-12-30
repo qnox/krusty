@@ -16,7 +16,7 @@ pub(super) fn bind(
     table: &SymbolTable,
     files: &[File],
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
-    aliases: SourceAliasModule<'_>,
+    aliases: type_universe::SourceAliases,
 ) {
     let mut annotated = false;
     for (file_index, names) in file_class_names.iter_mut().enumerate() {
@@ -59,6 +59,6 @@ pub(super) fn bind(
         names.record_type_use_annotations(occurrences);
     }
     if annotated {
-        type_universe::seed_source_alias_expansions(file_class_names, aliases);
+        type_universe::seed_source_alias_expansions(file_class_names, &aliases);
     }
 }

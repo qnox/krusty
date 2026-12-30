@@ -22,6 +22,8 @@ pub struct ClassNames {
     /// Source aliases also have a template during Pass 1. The separate identity edge survives after
     /// the temporary name universe is released so metadata can record `Type.abbreviated_type`.
     pub(super) source_alias_identities: HashMap<String, TypeName>,
+    /// Every source `typealias` declared, however its spellings are bound.
+    pub(super) source_alias_declarations: crate::fx_hash::HashSet<TypeName>,
     /// First segment that failed while binding a source spelling in this file.
     pub(super) unresolved_segments: HashMap<String, UnresolvedSegment>,
     /// Zero-based written segment where this file's completed binding first entered a classifier
@@ -97,6 +99,7 @@ impl ClassNames {
             alias_bindings: HashMap::default(),
             alias_expansions: HashMap::default(),
             source_alias_identities: HashMap::default(),
+            source_alias_declarations: Default::default(),
             unresolved_segments: HashMap::default(),
             classifier_segments: HashMap::default(),
             type_use_annotations: HashMap::default(),
@@ -227,6 +230,7 @@ impl ClassNames {
             alias_bindings,
             alias_expansions,
             source_alias_identities,
+            source_alias_declarations,
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
@@ -246,6 +250,7 @@ impl ClassNames {
             alias_bindings,
             alias_expansions,
             source_alias_identities,
+            source_alias_declarations,
             unresolved_segments,
             classifier_segments,
             type_use_annotations,

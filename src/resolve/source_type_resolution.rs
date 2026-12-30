@@ -262,7 +262,12 @@ fn apply_alias_expansion(
     // The template describes one classifier: the alias target. A spelling that resolved to a
     // nested/inherited classifier or a same-named class from another package keeps its own shape.
     // Only the use site knows which classifier won the complete lookup.
-    if alias.target != resolved {
+    // An alias of a function type alias has no classifier to fold into the name map, so the
+    // spelling can resolve to an alias declaration instead of the target. A classifier alias
+    // folds to its target, and a declaration an `actual typealias` shares stays the `expect` one.
+    let placeholder = matches!(alias.expansion.non_null().kind(), TyKind::Fun(_))
+        && classes.is_source_alias(resolved);
+    if alias.target != resolved && !placeholder {
         return base;
     }
     let Some(expansion) = alias.apply(args) else {

@@ -152,7 +152,8 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
 pub(in crate::resolve) struct SourceTypeUniverse {
     /// Type aliases declared per source file, in declaration order.
     pub(in crate::resolve) file_type_aliases: Vec<Vec<(String, Vec<String>, TypeRef)>>,
-    pub(in crate::resolve) selected_source_aliases: Vec<HashMap<String, TypeName>>,
+    /// What the alias templates were typed from, to type them again once annotations are bound.
+    pub(in crate::resolve) aliases: SourceAliases,
     /// Each file's package spelling, empty for the root package.
     pub(in crate::resolve) source_packages: Vec<String>,
     /// Each file's package identity, parallel to [`Self::source_packages`]. Declaration
@@ -794,17 +795,15 @@ pub(in crate::resolve) fn source_type_universe(
             },
         )
         .collect();
-    seed_source_alias_expansions(
-        &mut file_class_names,
-        SourceAliasModule {
-            file_type_aliases: &file_type_aliases,
-            source_package_ids: &source_package_ids,
-            selected: &selected_source_aliases,
-        },
-    );
+    let aliases = SourceAliases {
+        file_type_aliases: file_type_aliases.clone(),
+        source_package_ids: source_package_ids.clone(),
+        selected: selected_source_aliases,
+    };
+    seed_source_alias_expansions(&mut file_class_names, &aliases);
     SourceTypeUniverse {
         file_type_aliases,
-        selected_source_aliases,
+        aliases,
         source_packages,
         source_package_ids,
         source_imports,
@@ -816,11 +815,18 @@ pub(in crate::resolve) fn source_type_universe(
     }
 }
 
+/// The owned inventory of [`SourceAliasModule`].
+pub(in crate::resolve) struct SourceAliases {
+    file_type_aliases: Vec<Vec<(String, Vec<String>, TypeRef)>>,
+    source_package_ids: Vec<TypeName>,
+    selected: Vec<HashMap<String, TypeName>>,
+}
+
 /// Selected aliases visible while their templates are typed and then published.
-pub(super) struct SourceAliasModule<'a> {
-    pub(super) file_type_aliases: &'a [Vec<(String, Vec<String>, TypeRef)>],
-    pub(super) source_package_ids: &'a [TypeName],
-    pub(super) selected: &'a [HashMap<String, TypeName>],
+struct SourceAliasModule<'a> {
+    file_type_aliases: &'a [Vec<(String, Vec<String>, TypeRef)>],
+    source_package_ids: &'a [TypeName],
+    selected: &'a [HashMap<String, TypeName>],
 }
 
 pub(in crate::resolve) enum SourceAliasSeed {
@@ -899,10 +905,15 @@ struct NestedSourceAlias {
 
 pub(super) fn seed_source_alias_expansions(
     file_class_names: &mut [ClassNames],
-    module: SourceAliasModule<'_>,
+    aliases: &SourceAliases,
 ) {
-    let file_type_aliases = module.file_type_aliases;
-    let source_package_ids = module.source_package_ids;
+    let file_type_aliases = aliases.file_type_aliases.as_slice();
+    let source_package_ids = aliases.source_package_ids.as_slice();
+    let module = SourceAliasModule {
+        file_type_aliases,
+        source_package_ids,
+        selected: &aliases.selected,
+    };
     let mut seeded: Vec<Vec<Option<crate::libraries::AliasExpansion>>> = file_type_aliases
         .iter()
         .map(|aliases| vec![None; aliases.len()])
@@ -924,6 +935,11 @@ pub(super) fn seed_source_alias_expansions(
                 let waits = reference_waits_for_alias(target, &mut |name| {
                     module.target_waits_for_alias(file_index, name, &seeded, &skipped)
                 });
+                // Until a referenced alias is seeded, its name binds only a placeholder
+                // classifier, which the template would keep.
+                if waits {
+                    continue;
+                }
                 let package = source_package_ids[file_index];
                 match source_alias_expansion(
                     &names,
@@ -936,7 +952,6 @@ pub(super) fn seed_source_alias_expansions(
                             name: alias.as_str().into(),
                         },
                     },
-                    waits,
                 ) {
                     SourceAliasSeed::Ready(expansion) => {
                         seeded[file_index][alias_index] = Some(expansion);
@@ -1047,13 +1062,11 @@ pub(in crate::resolve) fn source_alias_expansion(
     formals: &[String],
     target: &TypeRef,
     declaration: SourceAliasDeclaration,
-    target_may_be_pending_alias: bool,
 ) -> SourceAliasSeed {
     let function_syntax = target.name == "<fun>" || !target.fun_params.is_empty();
     let chained = names.alias_expansion(&target.name).is_some();
     if !function_syntax
         && !chained
-        && !target_may_be_pending_alias
         && names.get_class(&target.name).is_none()
         && Ty::from_name(&target.name).is_none()
     {
@@ -1070,7 +1083,7 @@ pub(in crate::resolve) fn source_alias_expansion(
         let target_is_unresolved = names
             .alias_expansion(&target.name)
             .is_some_and(|alias| alias.expansion.mentions_error());
-        return if target_is_unresolved || (!chained && !target_may_be_pending_alias) {
+        return if target_is_unresolved || !chained {
             unresolved_alias_seed(declaration, formals)
         } else {
             SourceAliasSeed::Wait
@@ -1219,7 +1232,6 @@ pub(in crate::resolve) fn seed_nested_alias_expansions(
                             name: alias.name.as_str().into(),
                         },
                     },
-                    waits,
                 ) {
                     SourceAliasSeed::Ready(expansion) => {
                         nested_seeded[file_index][alias_index] = Some(expansion);

@@ -177,6 +177,7 @@ pub(in crate::resolve) fn publish_source_alias(
         publish_error_alias(table, alias);
         return;
     }
+    let expansion = with_referenced_alias_annotations(&alias, scope, &symbolic, expansion);
     let spellings = crate::spelling::SourceSpellings {
         aliases: &target_spellings,
         annotations: scope.annotations,
@@ -216,6 +217,25 @@ pub(in crate::resolve) fn publish_source_alias(
     table
         .alias_expansion_spellings
         .insert(alias.identity, (spelling, formals, expansion));
+}
+
+/// `expanded` with the type-use annotations of the aliases the right-hand side names. The textual
+/// expansion moves each referenced right-hand side to the use's position, away from the positions
+/// its annotations are recorded at; the templates of the visible aliases still carry them.
+fn with_referenced_alias_annotations(
+    alias: &SourceAlias<'_>,
+    scope: &SourceAliasScope<'_>,
+    symbolic: &TParams,
+    expanded: Ty,
+) -> Ty {
+    // The expansion above already reported whatever this right-hand side gets wrong.
+    let written = ty_of_ref(alias.target, scope.names, symbolic, &mut DiagSink::new());
+    let bare = crate::types::ty_without_type_use_annotations;
+    if bare(written) == bare(expanded) {
+        written
+    } else {
+        expanded
+    }
 }
 
 /// The classifier a published alias header records as its target. An expansion that mentions an
