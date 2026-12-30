@@ -13,6 +13,8 @@ pub(crate) mod kotlin_metadata;
 pub(crate) mod kotlin_native_server;
 pub(crate) mod kotlinc_lib;
 pub(crate) mod kotlinc_server;
+mod krusty_binary;
+pub use krusty_binary::krusty_binary;
 pub mod language_directives;
 pub(crate) mod reference_diagnostics;
 pub use reference_diagnostics::*;
@@ -74,9 +76,6 @@ use std::time::{Duration, Instant};
 
 use krusty::jvm::classpath::Classpath;
 
-/// Locate the batch CLI built from the separate `krusty-cli` workspace package.
-///
-/// The canonical test runner builds it before starting the suite. A direct `cargo test -p krusty`
 /// Spawn a just-written executable, waiting out the window in which the kernel still sees an open
 /// write handle to it.
 ///
@@ -106,54 +105,6 @@ pub fn spawn_freshly_written(command: &mut Command) -> std::io::Result<Child> {
 #[allow(dead_code)]
 pub fn run_freshly_written(command: &mut Command) -> std::io::Result<std::process::Output> {
     spawn_freshly_written(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?.wait_with_output()
-}
-
-/// may not, so build it once on demand in the test profile rather than coupling the compiler crate
-/// back to the executable package.
-#[allow(dead_code)]
-pub fn krusty_binary() -> PathBuf {
-    static BINARY: OnceLock<PathBuf> = OnceLock::new();
-    BINARY
-        .get_or_init(|| {
-            if let Some(path) = std::env::var_os("KRUSTY_BIN") {
-                return PathBuf::from(path);
-            }
-
-            let current = std::env::current_exe().expect("locate current test executable");
-            // The profile directory is the child of the target directory (the one holding
-            // `CACHEDIR.TAG`), whether cargo lays test binaries out under `<profile>/deps` or
-            // under `<profile>/build/<package>/<hash>/out`.
-            let profile_dir = current
-                .ancestors()
-                .find(|ancestor| {
-                    ancestor
-                        .parent()
-                        .is_some_and(|target| target.join("CACHEDIR.TAG").exists())
-                })
-                .expect("test executable must be under target/<profile>");
-            let binary = profile_dir.join(format!("krusty{}", std::env::consts::EXE_SUFFIX));
-            let profile = profile_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .expect("target profile directory must be UTF-8");
-            let mut build = Command::new(env!("CARGO"));
-            build.args(["build", "-p", "krusty-cli"]);
-            if profile != "debug" {
-                build.args(["--profile", profile]);
-            }
-            let status = build
-                .current_dir(krusty::toolchain::checkout_root())
-                .status()
-                .expect("build krusty-cli");
-            assert!(status.success(), "failed to build krusty-cli");
-            assert!(
-                binary.is_file(),
-                "krusty-cli did not produce {}",
-                binary.display()
-            );
-            binary
-        })
-        .clone()
 }
 
 /// Make a spawned child receive `SIGKILL` when THIS test process dies, so a persistent JVM runner is
