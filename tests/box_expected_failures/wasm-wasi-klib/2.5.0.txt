@@ -11,8 +11,6 @@ associatedObjects/findAssociatedObject.kt
 associatedObjects/findAssociatedObjectAndDCE.kt
 associatedObjects/findAssociatedObjectLazyness.kt
 basics/kt7972.kt
-basics/superGetterCall.kt
-basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
@@ -36,7 +34,6 @@ casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
 casts/wasmCastMessages.kt
-classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/closuresAsSingleton.kt
 constants/kt9532.kt
@@ -109,17 +106,8 @@ secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 specialBuiltins/enumAsOrdinaled.kt
-specialBuiltins/throwableComplex.kt
 stringTrim/stringTrim.kt
-super/innerClassLabeledSuperProperty2.kt
-super/innerClassQualifiedFunctionCall.kt
-super/innerClassQualifiedPropertyAccess.kt
-super/kt14243_prop.kt
-super/kt3492ClassProperty.kt
-super/kt3492TraitProperty.kt
-super/unqualifiedSuperWithDeeperHierarchies.kt
 syntheticAccessors/accessorForProtectedInvokeVirtual.kt
-traits/kt5393_property.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 unit/kt3634.kt

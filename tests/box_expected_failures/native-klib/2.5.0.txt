@@ -5,8 +5,6 @@
 # native-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
 basics/kt7972.kt
-basics/superGetterCall.kt
-basics/superSetterCall.kt
 basics/unchecked_cast11.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6.kt
@@ -23,7 +21,6 @@ bridges/test24.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/kt80795.kt
-classes/kt2566_2.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface2.kt
@@ -97,19 +94,10 @@ secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 specialBuiltins/bridges.kt
 specialBuiltins/enumAsOrdinaled.kt
-specialBuiltins/throwableComplex.kt
 strings/kt2592.kt
 strings/surrogatePair.kt
-super/innerClassLabeledSuperProperty2.kt
-super/innerClassQualifiedFunctionCall.kt
-super/innerClassQualifiedPropertyAccess.kt
-super/kt14243_prop.kt
-super/kt3492ClassProperty.kt
-super/kt3492TraitProperty.kt
-super/unqualifiedSuperWithDeeperHierarchies.kt
 syntheticAccessors/accessorForProtectedInvokeVirtual.kt
 topLevelInitializtion/concurrent.kt
-traits/kt5393_property.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 volatile/atomicArrayIntrinsics.kt
