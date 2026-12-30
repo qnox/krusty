@@ -262,6 +262,35 @@ pub(super) fn branch_value_expression(file: &File, expression: ExprId) -> ExprId
     }
 }
 
+/// The expressions that take the `Unit` expected of `expression`: kotlinc hands it through a
+/// block's trailing value, the branches of an `if` or a `when`, and the right side of an elvis. A
+/// `try` and the left side of an elvis keep their own types.
+pub(super) fn unit_expected_values(file: &File, expression: ExprId, out: &mut Vec<ExprId>) {
+    match file.expr(expression) {
+        Expr::Block {
+            trailing: Some(trailing),
+            ..
+        } => unit_expected_values(file, *trailing, out),
+        Expr::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            unit_expected_values(file, *then_branch, out);
+            if let Some(else_branch) = else_branch {
+                unit_expected_values(file, *else_branch, out);
+            }
+        }
+        Expr::When { arms, .. } => {
+            for arm in arms {
+                unit_expected_values(file, arm.body, out);
+            }
+        }
+        Expr::Elvis { rhs, .. } => unit_expected_values(file, *rhs, out),
+        _ => out.push(expression),
+    }
+}
+
 /// The expressions whose values `expression` can produce: a block's trailing value, each branch of
 /// an `if` with an `else` or an exhaustive `when`, both sides of an elvis, and a `try`'s body and
 /// catches, recursively. Any other expression is its own value.
@@ -566,6 +595,9 @@ impl Checker<'_> {
         let result = branch_value_expression(self.file, branch);
         self.joined_branch_values.insert(result);
         let ty = self.expr_with_context(scope, branch, false);
+        if let Some(unit) = self.check_declared_unit_value(scope, branch, result) {
+            return unit;
+        }
         if !self.branch_result_is_open(branch)
             && self.report_unbound_call_result_type_parameter(scope, result)
         {

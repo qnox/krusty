@@ -46,6 +46,8 @@ pub(super) struct DeclaredReceivers {
     /// The context parameters, by the span of their type (their receiver role) and of their
     /// declaration (what a binding of their value records).
     context: Vec<(Span, Span)>,
+    /// Whether the function is a local one, which takes no dispatch receiver of its own.
+    local: bool,
 }
 
 impl DeclaredReceivers {
@@ -58,6 +60,14 @@ impl DeclaredReceivers {
                 .take(function.context_count)
                 .map(|parameter| (parameter.ty.span, parameter.span))
                 .collect(),
+            local: false,
+        }
+    }
+
+    pub(super) fn local(function: &FunDecl) -> Self {
+        Self {
+            local: true,
+            ..Self::of(function)
         }
     }
 
@@ -360,14 +370,14 @@ impl Checker<'_> {
             ) => expression == *lambda,
             _ => false,
         };
-        // The innermost class's `this` is a function's dispatch receiver.
+        // The innermost class's `this` is a member function's dispatch receiver.
         let dispatch = match body {
-            SuspendBody::Function(_) => used
+            SuspendBody::Function(declared) if !declared.local => used
                 .tower
                 .iter()
                 .map(|(value, _)| *value)
                 .find(|value| matches!(value, ReceiverValue::Class(_))),
-            SuspendBody::Lambda(_) => None,
+            SuspendBody::Function(_) | SuspendBody::Lambda(_) => None,
         };
         let foreign = used.receivers.iter().any(|receiver| {
             self.restricts_suspension(receiver.ty)

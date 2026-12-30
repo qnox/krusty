@@ -158,6 +158,7 @@ pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
 mod method_defaults;
+pub(crate) use method_defaults::is_value_class_box_result;
 pub(crate) use method_defaults::{
     body_has_reified_markers, default_stub_descriptor, default_stub_mask_count,
 };
@@ -3949,6 +3950,9 @@ struct Emitter<'a> {
     /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
     /// folds its temporaries and each one stays a written `store`/`load` pair.
     keeps_marked_body: bool,
+    /// The marker-stream unit of each expression and the units whose stream is unparseable (see
+    /// [`Emitter::inline_arguments_poisoned`]); computed on first use.
+    inline_argument_units: std::cell::OnceCell<in_place_arguments::InlineArgumentUnits>,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4087,8 +4091,8 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
-    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
-    inside_folded_elvis_safe_call: Option<u16>,
+    /// An elvis whose left value is a safe call is being evaluated.
+    inside_folded_elvis_safe_call: bool,
     /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
     /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
     inline_only_operand_cast: bool,
@@ -4193,6 +4197,7 @@ impl<'a> Emitter<'a> {
             method_exports_private_access: false,
             finally_markers: false,
             keeps_marked_body: false,
+            inline_argument_units: std::cell::OnceCell::new(),
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -4248,7 +4253,7 @@ impl<'a> Emitter<'a> {
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
-            inside_folded_elvis_safe_call: None,
+            inside_folded_elvis_safe_call: false,
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
