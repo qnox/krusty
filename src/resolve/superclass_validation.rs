@@ -502,9 +502,37 @@ impl Checker<'_> {
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) {
-        if self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner) {
+        if self.class_abstract_members_are_checked(declaration, class, current_owner) {
             self.report_unimplemented_abstract_members(declaration, class, current_owner);
         }
+    }
+
+    /// Whether the class's abstract-member obligations are checked at its own declaration: those
+    /// of a supertype emitted elsewhere, and those of a class every supertype of which is a
+    /// Kotlin declaration (a Java supertype follows Java's override rules, which the obligation
+    /// check does not model for renamed built-ins and raw types). A body-local class
+    /// waits for its methods and is covered by [`Self::check_abstract_members_after_methods`].
+    fn class_abstract_members_are_checked(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
+            || !(self.file.is_local_declaration(declaration)
+                || self.file.is_anonymous_object_class(declaration))
+                && current_owner.is_some_and(|owner| {
+                    let source = self.fed_source();
+                    crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
+                        .iter()
+                        .all(|(classifier, _, _)| {
+                            crate::types::same(*classifier, crate::types::wk::any())
+                                || crate::types::same(*classifier, crate::types::wk::java_object())
+                                || self
+                                    .resolved_type_name(*classifier)
+                                    .is_none_or(|shape| shape.is_kotlin)
+                        })
+                })
     }
 
     /// The abstract-member checks that wait for the class's methods: a body-local class's own
@@ -533,7 +561,7 @@ impl Checker<'_> {
         current_owner: Option<TypeName>,
     ) {
         let reported_by_the_class_check =
-            self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner);
+            self.class_abstract_members_are_checked(declaration, class, current_owner);
         let overrides_nothing = self.diags.diags.iter().any(|diagnostic| {
             diagnostic.file == self.file_index
                 && class.span.lo <= diagnostic.span.lo
