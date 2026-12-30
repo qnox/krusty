@@ -85,7 +85,7 @@ impl Checker<'_> {
             ty.mentions_marker(&|part| {
                 let private = part
                     .obj_internal()
-                    .filter(|class| self.is_effectively_private_class(*class));
+                    .filter(|class| self.is_private_class(*class));
                 found.set(found.get().or(private));
                 private.is_some()
             });
@@ -118,14 +118,13 @@ impl Checker<'_> {
         }
     }
 
-    /// Private, or declared inside a private class.
-    fn is_effectively_private_class(&self, class: TypeName) -> bool {
-        std::iter::successors(Some(class), |class| class.nested_owner()).any(|class| {
-            !self.exact_anonymous_class_roots.contains(&class)
-                && self.resolver().classifier(class).is_some_and(|class| {
-                    class.access == crate::libraries::ClassifierAccess::Private
-                })
-        })
+    /// Only the class's own visibility counts: kotlinc accepts a public class nested in a private
+    /// one.
+    fn is_private_class(&self, class: TypeName) -> bool {
+        !self.exact_anonymous_class_roots.contains(&class)
+            && self.resolver().classifier(class).is_some_and(|class| {
+                class.access == crate::libraries::ClassifierAccess::Private
+            })
     }
 
     pub(super) fn report_private_types_exposed_by_inline(&mut self) {
@@ -141,7 +140,7 @@ impl Checker<'_> {
             }
             let message = format!(
                 "non-private inline function accesses a private class '{}'.",
-                class.segment_ref()
+                class.render().replace(['/', '$'], ".")
             );
             let language = &self.file.language;
             let warning = language

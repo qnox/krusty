@@ -5,7 +5,9 @@ use super::common;
 
 #[test]
 fn a_private_class_published_through_a_private_inline_function_is_reported_like_kotlinc() {
-    let source = r#"private class Secret {
+    let source = r#"package sample.exposure
+
+private class Secret {
     fun answer() = 1
 }
 
@@ -44,6 +46,18 @@ internal inline fun typeTest(value: Any) = tested(value)
 private inline fun harmless() = 1
 
 internal inline fun allowed() = harmless()
+
+private class Outer {
+    class Inner
+}
+
+private inline fun nestedInPrivate(value: Any) = value is Outer.Inner
+
+internal inline fun publicNestedInPrivate(value: Any) = nestedInPrivate(value)
+
+private inline fun outer(value: Any) = value is Outer
+
+internal inline fun outerItself(value: Any) = outer(value)
 
 private inline fun privateCaller() {
     construct()
