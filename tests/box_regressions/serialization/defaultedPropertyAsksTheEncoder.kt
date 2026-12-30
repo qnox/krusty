@@ -72,6 +72,16 @@ private class RecordingEncoder(private val encodeDefaults: Boolean) : Encoder, C
 @Serializable
 data class Settings(val volume: Int, val brightness: Int = 5)
 
+// A reference property is compared with its default by equality, not identity.
+@Serializable
+data class Labels(val id: Int, val label: String = "a", val note: String? = null, val tags: List<String> = emptyList())
+
+private fun written(value: Labels): List<Any?> {
+    val encoder = RecordingEncoder(false)
+    Labels.serializer().serialize(encoder, value)
+    return encoder.tokens.toList()
+}
+
 private fun written(value: Settings, encodeDefaults: Boolean): List<Any?> {
     val encoder = RecordingEncoder(encodeDefaults)
     Settings.serializer().serialize(encoder, value)
@@ -85,5 +95,9 @@ fun box(): String {
     if (changed != listOf<Any?>("0=1", "1=7")) return "FAIL changed written: $changed"
     val forced = written(Settings(1), true)
     if (forced != listOf<Any?>("0=1", "1=5")) return "FAIL defaults forced: $forced"
+    val defaultLabels = written(Labels(1, StringBuilder("a").toString(), null, mutableListOf<String>()))
+    if (defaultLabels != listOf<Any?>("0=1")) return "FAIL equal references omitted: $defaultLabels"
+    val changedLabels = written(Labels(1, "b", "c", listOf("d")))
+    if (changedLabels != listOf<Any?>("0=1", "b", "c", 1, "d")) return "FAIL changed references written: $changedLabels"
     return "OK"
 }

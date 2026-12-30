@@ -814,6 +814,11 @@ impl<'a> Checker<'a> {
                     );
                     let ret = selected.signature.ret;
                     let generic = self.local_operator_generic_facts(&selected);
+                    self.record_local_function_receiver_uses_at(
+                        scope,
+                        super::capture_field_order::CaptureReadSite::Expr(site),
+                        selected.statement,
+                    );
                     let type_arguments =
                         super::local_call_applicability::bound_local_type_arguments(
                             &selected.signature,
@@ -936,7 +941,13 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        self.expect_call_args(scope, &params, false, arg_exprs, arg_tys);
+        self.expect_call_args_declared(
+            scope,
+            &params,
+            &semantic.params[context_count..],
+            arg_exprs,
+            arg_tys,
+        );
         self.note_java_nullable_operands(
             site,
             &selected,
@@ -1240,6 +1251,31 @@ pub(super) fn builtin_inc_dec_result(operand: Ty) -> Option<Ty> {
 }
 
 impl Checker<'_> {
+    /// The value arguments of a selected non-vararg call whose `applied` parameter types are known
+    /// beside the `declared` ones, before the call's type variables are bound. A platform argument
+    /// is committed to non-null only when the declared type excludes null, so the applied type
+    /// alone (`T` bound to `BigDecimal!`) cannot decide it.
+    fn expect_call_args_declared(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        applied: &[Ty],
+        declared: &[Ty],
+        args: &[ExprId],
+        arg_tys: &[Ty],
+    ) {
+        for (i, (&expected, &actual)) in applied.iter().zip(arg_tys).enumerate() {
+            let declared = declared.get(i).copied().unwrap_or(expected);
+            self.expect_call_arg_labeled(
+                scope,
+                ParameterTypeExpectation::new(expected, declared),
+                args[i],
+                actual,
+                false,
+                None,
+            );
+        }
+    }
+
     fn selected_zero_arg_operator_from_callables(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -1523,6 +1559,21 @@ impl Checker<'_> {
                     return Err(());
                 }
                 let generic = self.local_operator_generic_facts(&selected);
+                if let Some(site) = site {
+                    let read_site = match site {
+                        IncDecSite::Expression(expression) => {
+                            super::capture_field_order::CaptureReadSite::Expr(expression)
+                        }
+                        IncDecSite::Statement(statement) => {
+                            super::capture_field_order::CaptureReadSite::Stmt(statement)
+                        }
+                    };
+                    self.record_local_function_receiver_uses_at(
+                        scope,
+                        read_site,
+                        selected.statement,
+                    );
+                }
                 let type_arguments = super::local_call_applicability::bound_local_type_arguments(
                     &selected.signature,
                     &selected.bindings,

@@ -81,13 +81,14 @@ impl Emitter<'_> {
         // marks its own line at the jump, after a wide operand's three-way `*cmp`
         // (`mark_comparison_decision`); one without a line of its own belongs to the statement
         // around it, so the instruction that compares returns to the statement's line.
-        let own_line = self.comparison_line.is_some_and(|(_, line)| line != 0);
+        let own_line = self.comparison.own_line().is_some();
         if !int_cat {
             if !own_line {
                 self.return_to_statement_line(&[lhs, rhs], code);
-            } else if op == Ne {
+            } else if op == Ne || self.comparison.is_short_circuit_operand {
                 // kotlinc's `a != b` is `not(a == b)`: the negation marks its line before the
-                // equality decides (`Not.BooleanNegation`), which is before the `*cmp`.
+                // equality decides (`Not.BooleanNegation`), which is before the `*cmp`. So does a
+                // `&&`/`||`, once an operand of it is computed.
                 self.mark_comparison_decision(&[lhs, rhs], code);
             }
             // `>`/`>=` use the `*l` float-compare variant, `<`/`<=` the `*g` — so NaN yields false

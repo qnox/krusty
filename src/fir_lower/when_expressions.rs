@@ -274,7 +274,16 @@ impl BodyLowering<'_> {
                     }
                 };
                 condition = Some(match condition {
-                    Some(previous) => self.short_circuit_or(previous, candidate),
+                    Some(previous) => {
+                        let either = self.short_circuit_or(previous, candidate);
+                        // fir2ir joins the conditions at the first one's start offset, so the
+                        // line the `||` marks ahead of its operands is the first condition's.
+                        if let Some(line) = self.ir.source_line(previous).filter(|&line| line != 0)
+                        {
+                            self.ir.set_source_line(either, line);
+                        }
+                        either
+                    }
                     None => candidate,
                 });
             }
@@ -286,25 +295,10 @@ impl BodyLowering<'_> {
                     None => guard,
                 });
             }
-            let lowered = self.expression(branch.result)?;
-            // A `Unit` branch of a `when` that is not itself `Unit` is the effect followed by the
-            // `Unit` object, as an `if` branch's `CoerceToUnit` conversion makes it.
-            let lowered = if deeply_exhaustive
-                && result_ty != Ty::Unit
-                && self
-                    .converted_type(branch.result, None)?
-                    .canonical_semantic()
-                    == Ty::Unit
-            {
-                let first_conversion = self.ir.exprs.len();
-                let converted = self.unit_value_after_effect(lowered, false, branch.origin);
-                self.ir
-                    .settle_positions_of(first_conversion..self.ir.exprs.len(), lowered);
-                converted
-            } else {
-                lowered
-            };
-            lowered_branches.push((condition, lowered));
+            lowered_branches.push((
+                condition,
+                self.expression_with_conversion(branch.result, branch.result_conversion)?,
+            ));
         }
 
         // fir2ir builds the implicit `else` of an exhaustive subject `when` as a call passing the
