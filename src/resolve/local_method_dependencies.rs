@@ -468,11 +468,24 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> (Vec<crate::libraries::FunctionInfo>, bool) {
+        self.body_local_declared_callable_candidates_at(receiver, name, |kind| {
+            kind == crate::libraries::FnKind::Member
+        })
+    }
+
+    /// The callables of `kind`s `wanted` that the classifier at `receiver` declares, with its
+    /// body-local overlay applied.
+    pub(super) fn body_local_declared_callable_candidates_at(
+        &self,
+        receiver: Ty,
+        name: &str,
+        wanted: impl Fn(crate::libraries::FnKind) -> bool,
+    ) -> (Vec<crate::libraries::FunctionInfo>, bool) {
         let mut candidates =
             crate::symbol_resolver::declared_member_callables(&self.fed_source(), receiver, name)
                 .functions()
                 .iter()
-                .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
+                .filter(|candidate| wanted(candidate.kind))
                 .cloned()
                 .collect::<Vec<_>>();
         let mut contains_body_local = false;
@@ -484,10 +497,7 @@ impl Checker<'_> {
                 .get(&owner)
                 .and_then(|methods| methods.get(name))
             {
-                for candidate in local
-                    .iter()
-                    .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-                {
+                for candidate in local.iter().filter(|candidate| wanted(candidate.kind)) {
                     let Some((classifier_bindings, input_bounds)) = classifier_bindings.as_ref()
                     else {
                         // The active classifier layout and the applied receiver are one checked

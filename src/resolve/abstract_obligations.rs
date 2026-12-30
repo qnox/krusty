@@ -387,13 +387,53 @@ impl Checker<'_> {
             self.libraries,
             self.resolved_index,
             owner,
-            |root, family_names| {
-                if self.checked_local_methods.contains_key(&owner) {
-                    family_names
+            |hierarchy, family_names| {
+                // The methods a body-local class declares are an overlay its walk publishes, and
+                // so are those of every body-local class it inherits from.
+                let local_receivers = hierarchy
+                    .iter()
+                    .copied()
+                    .filter(|receiver| {
+                        receiver.kotlin_class_internal().is_some_and(|classifier| {
+                            self.checked_local_methods.contains_key(&classifier)
+                                || self
+                                    .checked_local_member_extension_properties
+                                    .contains_key(&classifier)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !local_receivers.is_empty() {
+                    let member_extension_properties = family_names
                         .iter()
                         .map(|name| {
-                            let (candidates, _) =
-                                self.body_local_declared_member_candidates_at(root, name);
+                            let properties = local_receivers
+                                .iter()
+                                .filter_map(|receiver| receiver.kotlin_class_internal())
+                                .filter_map(|classifier| {
+                                    self.checked_local_member_extension_properties
+                                        .get(&classifier)?
+                                        .get(name)
+                                })
+                                .flatten()
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            (name.clone(), properties)
+                        })
+                        .collect::<crate::fx_hash::HashMap<_, _>>();
+                    let functions = family_names
+                        .iter()
+                        .map(|name| {
+                            let candidates = local_receivers
+                                .iter()
+                                .flat_map(|&receiver| {
+                                    self.body_local_declared_callable_candidates_at(
+                                        receiver,
+                                        name,
+                                        |kind| kind != crate::libraries::FnKind::TopLevel,
+                                    )
+                                    .0
+                                })
+                                .collect::<Vec<_>>();
                             let candidates = candidates
                                 .into_iter()
                                 .filter_map(|mut candidate| {
@@ -422,9 +462,13 @@ impl Checker<'_> {
                                 .collect::<Vec<_>>();
                             (name.clone(), candidates)
                         })
-                        .collect::<crate::fx_hash::HashMap<_, _>>()
+                        .collect::<crate::fx_hash::HashMap<_, _>>();
+                    LocalImplementations {
+                        functions,
+                        member_extension_properties,
+                    }
                 } else {
-                    crate::fx_hash::HashMap::default()
+                    LocalImplementations::default()
                 }
             },
         )
@@ -439,9 +483,18 @@ pub(super) fn has_unimplemented_abstract_members(
     owner: TypeName,
 ) -> bool {
     !unimplemented_abstract_members_in_source(source, libraries, resolved_index, owner, |_, _| {
-        crate::fx_hash::HashMap::default()
+        LocalImplementations::default()
     })
     .is_empty()
+}
+
+/// The implementations a body-local class and its body-local ancestors publish as an overlay,
+/// because the provider has no header for them until the body is finalized.
+#[derive(Default)]
+pub(super) struct LocalImplementations {
+    functions: crate::fx_hash::HashMap<String, Vec<FunctionInfo>>,
+    member_extension_properties:
+        crate::fx_hash::HashMap<String, Vec<super::member_extension_properties::MemberExtPropSig>>,
 }
 
 fn unimplemented_abstract_members_in_source(
@@ -449,11 +502,7 @@ fn unimplemented_abstract_members_in_source(
     libraries: &dyn crate::libraries::SemanticPlatform,
     resolved_index: Option<&crate::fir::ResolvedModuleIndex>,
     owner: TypeName,
-    collect_local_implementations: impl FnOnce(
-        Ty,
-        &[String],
-    )
-        -> crate::fx_hash::HashMap<String, Vec<FunctionInfo>>,
+    collect_local_implementations: impl FnOnce(&[Ty], &[String]) -> LocalImplementations,
 ) -> Vec<UnimplementedMember> {
     let root = source.classifier(owner).map_or_else(
         || Ty::obj_name(owner),
@@ -579,7 +628,16 @@ fn unimplemented_abstract_members_in_source(
         .iter()
         .map(|(name, _)| name.clone())
         .collect::<Vec<_>>();
-    let local_implementations = collect_local_implementations(root, &family_names);
+    let LocalImplementations {
+        functions: local_implementations,
+        member_extension_properties: local_member_extension_properties,
+    } = collect_local_implementations(
+        &hierarchy
+            .iter()
+            .map(|(_, applied, _)| *applied)
+            .collect::<Vec<_>>(),
+        &family_names,
+    );
 
     let mut unresolved = Vec::<UnimplementedMember>::new();
     let mut unresolved_functions = Vec::<(&FunctionInfo, FunctionKey)>::new();
@@ -665,21 +723,42 @@ fn unimplemented_abstract_members_in_source(
             let requires_getter = declarations
                 .iter()
                 .any(|property| property.getter.is_abstract);
-            let has_concrete_getter = declarations
-                .iter()
-                .any(|property| !property.getter.is_abstract);
+            let local_property = |writable: bool| {
+                local_member_extension_properties
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .any(|local| {
+                        !local.is_abstract
+                            && (!writable || local.is_var)
+                            && key.receiver.is_some_and(|receiver| {
+                                crate::symbol_resolver::override_parameter_types_match(
+                                    source,
+                                    &[local.receiver],
+                                    &[],
+                                    &[receiver],
+                                    &[],
+                                )
+                            })
+                    })
+            };
+            let has_concrete_getter = local_property(false)
+                || declarations
+                    .iter()
+                    .any(|property| !property.getter.is_abstract);
             let requires_setter = declarations.iter().any(|property| {
                 property
                     .setter
                     .as_ref()
                     .is_some_and(|setter| setter.is_abstract)
             });
-            let has_concrete_setter = declarations.iter().any(|property| {
-                property
-                    .setter
-                    .as_ref()
-                    .is_some_and(|setter| !setter.is_abstract)
-            });
+            let has_concrete_setter = local_property(true)
+                || declarations.iter().any(|property| {
+                    property
+                        .setter
+                        .as_ref()
+                        .is_some_and(|setter| !setter.is_abstract)
+                });
             let missing_getter = requires_getter && !has_concrete_getter;
             let missing_setter = requires_setter && !has_concrete_setter;
             if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {

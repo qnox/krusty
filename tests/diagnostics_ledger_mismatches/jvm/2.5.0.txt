@@ -3882,7 +3882,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/valTypeMismatc
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/varTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/dnnOverridesFlexibleOff.kt
 compiler/testData/diagnostics/tests/override/intersectionOfAbstractAndOpen.kt
-compiler/testData/diagnostics/tests/override/kt2052.kt
 compiler/testData/diagnostics/tests/override/kt4763.kt
 compiler/testData/diagnostics/tests/override/kt4763property.kt
 compiler/testData/diagnostics/tests/override/kt4785.kt

@@ -639,8 +639,9 @@ impl Checker<'_> {
     /// of a supertype emitted elsewhere, and those of a class whose supertypes are all Kotlin
     /// declarations. A Java supertype is left out until the obligation check receives Java's
     /// override equivalence from the provider (a raw supertype's erased slots, a built-in renamed
-    /// by its JVM name); the checker would reject programs kotlinc accepts. A body-local class
-    /// waits for its methods and is covered by [`Self::check_abstract_members_after_methods`].
+    /// by its JVM name); the checker would reject programs kotlinc accepts. A body-local or anonymous
+    /// class is checked as well, once its methods are known, by
+    /// [`Self::check_abstract_members_after_methods`].
     fn class_abstract_members_are_checked(
         &self,
         declaration: DeclId,
@@ -648,20 +649,18 @@ impl Checker<'_> {
         current_owner: Option<TypeName>,
     ) -> bool {
         self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
-            || !(self.file.is_local_declaration(declaration)
-                || self.file.is_anonymous_object_class(declaration))
-                && current_owner.is_some_and(|owner| {
-                    let source = self.fed_source();
-                    crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
-                        .iter()
-                        .all(|(classifier, _, _)| {
-                            crate::types::same(*classifier, crate::types::wk::any())
-                                || crate::types::same(*classifier, crate::types::wk::java_object())
-                                || self
-                                    .resolved_type_name(*classifier)
-                                    .is_none_or(|shape| shape.is_kotlin)
-                        })
-                })
+            || current_owner.is_some_and(|owner| {
+                let source = self.fed_source();
+                crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
+                    .iter()
+                    .all(|(classifier, _, _)| {
+                        crate::types::same(*classifier, crate::types::wk::any())
+                            || crate::types::same(*classifier, crate::types::wk::java_object())
+                            || self
+                                .resolved_type_name(*classifier)
+                                .is_none_or(|shape| shape.is_kotlin)
+                    })
+            })
     }
 
     /// The abstract-member checks that wait for the class's methods: a body-local class's own
