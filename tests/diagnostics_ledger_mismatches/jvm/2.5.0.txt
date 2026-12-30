@@ -1752,7 +1752,6 @@ compiler/testData/diagnostics/tests/dynamicTypes/unsupported.kt
 compiler/testData/diagnostics/tests/dynamicTypes/withInvisibleSynthesized.kt
 compiler/testData/diagnostics/tests/emptyLhsClassLiterals.kt
 compiler/testData/diagnostics/tests/emptyParanthesesAsArgument.kt
-compiler/testData/diagnostics/tests/enum.kt
 compiler/testData/diagnostics/tests/enum/AbstractInEnum.kt
 compiler/testData/diagnostics/tests/enum/ConstructorCallFromOutside.kt
 compiler/testData/diagnostics/tests/enum/ExplicitConstructorCall.kt
@@ -1770,8 +1769,6 @@ compiler/testData/diagnostics/tests/enum/entries/javaEnumEntriesAmbiguityPriorit
 compiler/testData/diagnostics/tests/enum/entries/primitiveReference.kt
 compiler/testData/diagnostics/tests/enum/entries/redeclarationOfEnumEntriesNameWithIntrinsicPrioritized.kt
 compiler/testData/diagnostics/tests/enum/enumEntryCannotHaveClassObject.kt
-compiler/testData/diagnostics/tests/enum/enumEntryInAbstractEnum.kt
-compiler/testData/diagnostics/tests/enum/enumImplementingTrait.kt
 compiler/testData/diagnostics/tests/enum/enumInheritance.kt
 compiler/testData/diagnostics/tests/enum/enumMissingName.kt
 compiler/testData/diagnostics/tests/enum/enumModifier.kt

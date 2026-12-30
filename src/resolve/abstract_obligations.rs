@@ -18,13 +18,14 @@ pub(super) struct UnimplementedMember {
     pub(super) declaration: UnimplementedDeclaration,
     /// Whether an interface declares it, rather than a class.
     pub(super) in_interface: bool,
-    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then functions
-    /// before properties, each in declaration order.
-    order: (usize, bool, usize, usize),
+    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then the
+    /// declaration's place among its callables, a function before a property of the same name.
+    order: (usize, usize, bool, usize),
 }
 
 impl UnimplementedMember {
-    fn is_declared_by(&self, class: TypeName) -> bool {
+    /// Whether `class` itself declares the member.
+    pub(super) fn is_declared_by(&self, class: TypeName) -> bool {
         let declaring = match &self.declaration {
             UnimplementedDeclaration::Function(function) => function.callable.owner_type(),
             UnimplementedDeclaration::Property(property) => property.owner,
@@ -750,10 +751,7 @@ fn unimplemented_abstract_members_in_source(
         owner.render(),
         unresolved.len(),
     );
-    // A member the class declares abstract itself is its own diagnostic (`abstract function in
-    // non-abstract class`), not an unimplemented inherited one.
     let mut members = unresolved;
-    members.retain(|member| !member.is_declared_by(owner));
     members.sort_by_key(|member| member.order);
     members
 }
@@ -786,8 +784,8 @@ fn declared_function(
                 in_interface: classifier.is_interface(),
                 order: (
                     place,
-                    false,
                     declaration_order(classifier, &function.callable.name),
+                    false,
                     overload,
                 ),
             })
@@ -797,7 +795,7 @@ fn declared_function(
         .unwrap_or_else(|| UnimplementedMember {
             declaration: UnimplementedDeclaration::Function(Box::new(function.clone())),
             in_interface: false,
-            order: (classifiers.len(), false, 0, 0),
+            order: (classifiers.len(), 0, false, 0),
         })
 }
 
@@ -966,7 +964,7 @@ fn declared_property(
         // A fake override does not redeclare its interface accessor in the abstract class that
         // merely inherits it. The nearest direct declaration/accessor remains the diagnostic owner.
         in_interface: declaring_interface,
-        order: (place, true, position, overload),
+        order: (place, position, true, overload),
     }
 }
 

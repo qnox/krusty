@@ -264,12 +264,9 @@ compiler/testData/diagnostics/tests/diagnostics/outerClassArgumentsRequiredFromS
 compiler/testData/diagnostics/tests/diagnostics/projectionsOnNonClassTypeArguments.kt
 compiler/testData/diagnostics/tests/diagnostics/typeOfAnnotationMember.kt
 compiler/testData/diagnostics/tests/diagnostics/valOnAnnotationParameter.kt
-compiler/testData/diagnostics/tests/enum.kt
 compiler/testData/diagnostics/tests/enum/classObjectInEnumPrivate.kt
 compiler/testData/diagnostics/tests/enum/entries/javaEnumEntriesAmbiguityPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/redeclarationOfEnumEntriesNameWithIntrinsicPrioritized.kt
-compiler/testData/diagnostics/tests/enum/enumEntryInAbstractEnum.kt
-compiler/testData/diagnostics/tests/enum/enumImplementingTrait.kt
 compiler/testData/diagnostics/tests/enum/enumInheritance.kt
 compiler/testData/diagnostics/tests/enum/extendingEnumDirectly.kt
 compiler/testData/diagnostics/tests/enum/inner/insideEnumEntry.kt

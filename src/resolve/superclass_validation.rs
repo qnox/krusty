@@ -1,5 +1,7 @@
 //! Class-supertype validity after the frontend has selected the exact superclass identity.
 
+mod enum_entry_obligations;
+
 use super::abstract_obligations::UnimplementedDeclaration;
 use super::checker_module_symbols::CheckerModuleSymbols;
 use super::{class_declaration_label, declaration_rendering, Checker};
@@ -633,6 +635,11 @@ impl Checker<'_> {
         if self.class_abstract_members_are_checked(declaration, class, current_owner) {
             self.report_unimplemented_abstract_members(declaration, class, current_owner);
         }
+        // An enum's only superclass is `Enum`, so no Java class implements its members for the
+        // entries: they are checked whatever Java interfaces it names.
+        if class.is_enum() && !self.file.is_local_declaration(declaration) {
+            self.report_enum_entries_missing_members(class, current_owner);
+        }
     }
 
     /// Whether the class's abstract-member obligations are checked at its own declaration: those
@@ -720,9 +727,12 @@ impl Checker<'_> {
         if !reports_abstract_members {
             return;
         }
+        // A member the class declares abstract itself is its own diagnostic (`abstract function in
+        // non-abstract class`), not an unimplemented inherited one.
         let (invisible, unimplemented): (Vec<_>, Vec<_>) = self
             .unimplemented_abstract_members(owner)
             .into_iter()
+            .filter(|member| !member.is_declared_by(owner))
             .partition(|member| member.is_invisible_from(owner));
         let source = self.fed_source();
         // kotlinc reports the members a class declares, then those an interface declares.
