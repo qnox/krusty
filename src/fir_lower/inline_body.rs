@@ -388,10 +388,16 @@ impl BodyLowering<'_> {
                 Some((slot, cause_ty))
             }
         };
+        // A plan may name one operand several times (`also` passes its receiver to the block and
+        // returns it). Each use is its own node: a backend adapts a node to the one place that
+        // reads it, so a shared node would carry one consumer's conversion into the others.
         let plan_value = |lowering: &mut Self, value: crate::fir::FirInlineValue| match value {
-            crate::fir::FirInlineValue::Receiver => Some((receiver?, receiver_ty?.get())),
+            crate::fir::FirInlineValue::Receiver => Some((
+                crate::ir::clone_expression_dag(lowering.ir, receiver?).0,
+                receiver_ty?.get(),
+            )),
             crate::fir::FirInlineValue::Parameter(parameter) => Some((
-                *args.get(parameter as usize)?,
+                crate::ir::clone_expression_dag(lowering.ir, *args.get(parameter as usize)?).0,
                 *parameter_types.get(parameter as usize)?,
             )),
             crate::fir::FirInlineValue::Cause => {

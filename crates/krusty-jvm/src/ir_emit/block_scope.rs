@@ -1402,8 +1402,7 @@ impl Emitter<'_> {
                 == Some(IrDebugLocalProvenance::InlineLambdaReceiver { implementation })
                 && matches!(
                     self.ir.expr(receiver),
-                    IrExpr::Variable { init: Some(init), .. }
-                        if matches!(self.ir.expr(*init), IrExpr::GetValue(_))
+                    IrExpr::Variable { init: Some(init), .. } if self.reads_local(*init)
                 )
         });
         Some(InlineBodyOpening {
@@ -1488,7 +1487,13 @@ impl Emitter<'_> {
                 // The lambda's parameter takes the call's operand ahead of the frame marker, and
                 // the call's line starts at that store, after the operand's own lines.
                 if let Some(line) = opening.line {
-                    if self.reads_variable_of_block(opening.block, statement) {
+                    if self.reads_variable_of_block(opening.block, statement)
+                        || matches!(
+                            self.ir.expr(statement),
+                            IrExpr::Variable { init: Some(init), .. }
+                                if self.reads_computed_temporary(*init)
+                        )
+                    {
                         self.mark_expression_line(opening.block, line, code);
                         self.operand_lines.receiver_line_written = Some(statement);
                     } else if !self.binds_local_read(statement) {

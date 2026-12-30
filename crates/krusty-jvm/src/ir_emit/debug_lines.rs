@@ -43,6 +43,9 @@ pub(super) struct OperandLines {
     /// takes it (an operand of the receiver that declares locals of its own does not), the block
     /// it belongs to and the line (see [`Emitter::loads_value_class_local_receiver`]).
     pub(super) value_class_receiver_line: Option<(ExprId, ExprId, u32)>,
+    /// Slots of unnamed locals bound to a computed value, such as the result of the previous call
+    /// in a chain. Reading one is not reading a local the source declared.
+    pub(super) computed_temporaries: krusty::fx_hash::HashSet<u32>,
     /// The receiver variable whose store the call line was just marked at: its initializer's own
     /// line is not marked again ahead of the store.
     pub(super) receiver_line_written: Option<ExprId>,
