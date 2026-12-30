@@ -50,10 +50,12 @@ impl<'a> CallTypes<'a> {
 
     /// Whether `id` is a suspend call that hands its value class over as the box.
     pub(super) fn hands_over_box(&self, id: u32) -> bool {
-        matches!(
-            self.constructions.value_class_suspend_calls.get(&id),
-            Some(krusty::ir::IrValueClassSuspendResult::Boxed { .. })
-        )
+        self.handed_over_class(id).is_some()
+    }
+
+    /// The value class the suspend call at `id` hands over as the box.
+    pub(super) fn handed_over_class(&self, id: u32) -> Option<TypeName> {
+        handed_over_class(self.constructions, id)
     }
 
     /// The realized JVM merge type of the exhaustive `when` at `id`, if it is one.
@@ -134,6 +136,27 @@ impl<'a> CallTypes<'a> {
         self.declared
             .get(&id)
             .map(|declared| super::member_names::value_class_bound_occurrence(*declared, under))
+    }
+}
+
+/// The value class the suspend call at `id` hands over as the box. A same-file callee records its
+/// result on itself; another call records its own.
+pub(super) fn handed_over_class(ir: &krusty::ir::IrFile, id: ExprId) -> Option<TypeName> {
+    let callee = match ir.exprs.get(id as usize)? {
+        krusty::ir::IrExpr::Call { callee, .. } => callee.source_function(),
+        krusty::ir::IrExpr::MethodCall { class, index, .. } => ir
+            .classes
+            .get(*class as usize)
+            .and_then(|class| class.methods.get(*index as usize))
+            .copied(),
+        _ => None,
+    };
+    let result = callee
+        .and_then(|function| ir.value_class_suspend_returns.get(&function))
+        .or_else(|| ir.value_class_suspend_calls.get(&id));
+    match result {
+        Some(krusty::ir::IrValueClassSuspendResult::Boxed { classifier, .. }) => Some(*classifier),
+        _ => None,
     }
 }
 

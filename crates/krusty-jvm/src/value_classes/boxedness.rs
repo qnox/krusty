@@ -48,6 +48,12 @@ impl ReprCtx<'_> {
         if physical.physical(id).as_ref().is_some_and(is_x) {
             return true;
         }
+        // A suspend call that hands its class over does so as the box, until it has been unboxed.
+        if let Some(class) = types.handed_over_class(id) {
+            if !self.carrier_unboxes.contains_key(&id) {
+                return class == x;
+            }
+        }
         // A callee declared to return `x` itself hands back `x`'s carrier, whatever its descriptor.
         if types.declared_result(id, under).is_some_and(
             |declared| matches!(repr_of_ty(&declared, under), Repr::Unboxed(c) if c == x),

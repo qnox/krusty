@@ -120,11 +120,8 @@ pub(super) fn record_value_boundary(
         }
         // An unboxed branch result may still contain a boxed value-class tail. Unbox that tail so
         // every path entering the merge has the same representation.
-        Repr::Unboxed(value_class) | Repr::Boxed(value_class) if matches!(target, Target::UnboxedX(target_class) if target_class == value_class) =>
-        {
-            let mut tails = Vec::new();
-            value_tails(exprs, value, &mut tails);
-            for tail in tails {
+        Repr::Unboxed(value_class) | Repr::Boxed(value_class) if matches!(target, Target::UnboxedX(target_class) if target_class == value_class) => {
+            for tail in every_tail(exprs, value) {
                 if matches!(repr_ctx.repr(tail), Repr::Boxed(tail_class) if tail_class == value_class)
                 {
                     ops.push((tail, BoxOp::unbox(value_class, parameter.is_nullable())));
@@ -378,6 +375,24 @@ pub(super) fn carrier_join_box(
     })
 }
 
+/// The values `value` can complete with: its tails, and those of any `try` among them, which
+/// still selects from its own.
+fn every_tail(exprs: &[IrExpr], value: ExprId) -> Vec<ExprId> {
+    let mut tails = Vec::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        let mut found = Vec::new();
+        value_tails(exprs, value, &mut found);
+        for tail in found {
+            match exprs[tail as usize] {
+                IrExpr::Try { .. } => pending.extend(selected_values(&exprs[tail as usize])),
+                _ => tails.push(tail),
+            }
+        }
+    }
+    tails
+}
+
 /// An inlined lambda's value goes to `invoke`'s `Object` with no `return` to carry it there. The
 /// splice adapts one value class's carrier by its type, so only a value that merges anything else
 /// is a boundary into `Any` here.
@@ -388,19 +403,7 @@ pub(super) fn record_inlined_result(
     body: ExprId,
     under: &Under,
 ) {
-    let mut values = Vec::new();
-    let mut pending = vec![body];
-    while let Some(value) = pending.pop() {
-        value_tails(exprs, value, &mut values);
-        // A `try` still selects among its own values.
-        if let Some(last) = values.pop() {
-            match exprs[last as usize] {
-                IrExpr::Try { .. } => pending.extend(selected_values(&exprs[last as usize])),
-                _ => values.push(last),
-            }
-        }
-    }
-    if !one_value_class(repr_ctx, &values) {
+    if !one_value_class(repr_ctx, &every_tail(exprs, body)) {
         let slot = Ty::obj("kotlin/Any");
         record_value_boundary(ops, exprs, repr_ctx, body, slot, under);
     }
