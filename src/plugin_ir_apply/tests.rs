@@ -150,7 +150,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 &empty_call(vec![None]),
                 Ty::Int,
                 member,
-                Some(singleton),
+                Some((singleton, singleton)),
                 -1
             ),
             Err("plugin IR omitted dispatch receiver on module method `member`".into())
@@ -164,7 +164,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 &empty_call(vec![wrong_recv]),
                 Ty::Int,
                 member,
-                Some(singleton),
+                Some((singleton, singleton)),
                 -1,
             ),
             Err("plugin IR passed receiver to module method `member`: `Int` is not assignable to `demo/Singleton`".into())
@@ -180,7 +180,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 })]),
                 Ty::Int,
                 member,
-                Some(other_class),
+                Some((other_class, other_class)),
                 -1,
             ),
             Err(
@@ -349,12 +349,17 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         annotations: Vec::new(),
     };
     let base = ClassIr {
+        properties: Vec::new(),
         span: IrSpan::UNDEFINED,
         name: "Holder".into(),
+        outer: None,
+        companion: false,
         kind: ClassKind::Class,
         visibility: Visibility::Public,
         modality: Modality::Final,
         super_types: vec![any],
+        annotations: Vec::new(),
+        constructor: None,
         functions: Vec::new(),
     };
     let source = SourceFileId::from_raw(0);
@@ -380,11 +385,32 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         ))
     );
 
+    let mut annotated = base.clone();
+    annotated
+        .annotations
+        .push(krusty_plugin_api::ir::AnnotationIr {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec!["PublishedApi".into()],
+            },
+            arguments: Vec::new(),
+        });
+    assert_eq!(
+        verify_class_header(source, &base, &annotated),
+        Err((
+            source,
+            "compiler plugin changed declaration of class `Holder`".into()
+        ))
+    );
+
     let mut extra_method = base.clone();
     extra_method.functions.push(FunctionIr {
         span: IrSpan::UNDEFINED,
         name: "f".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: Vec::new(),
         return_type: TypeIdentity {
             classifier: Classifier::Class {
@@ -397,10 +423,11 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
             nullable: false,
             annotations: Vec::new(),
         },
-        body: BodyIr {
+        annotations: Vec::new(),
+        body: Some(BodyIr {
             span: IrSpan::UNDEFINED,
             statements: Vec::new(),
-        },
+        }),
     });
     assert_eq!(
         verify_class_header(source, &base, &extra_method),
@@ -1394,4 +1421,68 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
         &mut |_, _| {},
     );
     assert!(!diags.has_errors(), "{:?}", diags.diags);
+}
+
+/// Constructs the first file's class in the second file, as a plugin's IR can.
+struct ConstructAcrossFilesTransform {
+    recorded: bool,
+}
+
+impl CheckedModuleTransform for ConstructAcrossFilesTransform {
+    fn transform(
+        &mut self,
+        files: &mut [ModuleFile<'_>],
+        context: &ModuleTransformContext<'_>,
+        _diags: &mut DiagSink,
+    ) {
+        let index = context.index;
+        let constructor = index
+            .source_inventory(SourceFileId::from_raw(0))
+            .iter()
+            .copied()
+            .find(|declaration| {
+                index
+                    .declaration_anchor(*declaration)
+                    .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Constructor)
+            })
+            .expect("the class's constructor");
+        let ir = &mut *files[1].ir;
+        assert!(!ir.module_constructions.records.contains_key(&constructor));
+        let value = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        crate::fir_lower::publish_module_construction(index, ir, constructor, vec![value])
+            .expect("a published construction");
+        self.recorded = ir.module_constructions.records.contains_key(&constructor);
+    }
+}
+
+/// A backend that realizes a construction of another file's class reads its constructor's record,
+/// so a construction a plugin adds publishes it.
+#[test]
+fn a_construction_a_plugin_adds_publishes_the_constructor_record() {
+    let inputs = [
+        SourceInput::kotlin("package demo\nclass Box(val n: Int)\n").with_file_stem("Box"),
+        SourceInput::kotlin("package demo\nfun host(): Int = 0\n").with_file_stem("Host"),
+    ];
+    let mut diags = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::new(
+            CompilationTarget::Native,
+            Box::new(EmptySymbolSource),
+        ),
+        &Session::new(LangFeatures::new(), "app"),
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.diags);
+    let mut transform = ConstructAcrossFilesTransform { recorded: false };
+    crate::compiler::emit_analyzed_transforming(
+        analysis,
+        &["Box".to_string(), "Host".to_string()],
+        &NoopBackend(CompilationTarget::Native),
+        Some(&mut transform),
+        &mut diags,
+        &mut |_, _| {},
+    );
+    assert!(!diags.has_errors(), "{:?}", diags.diags);
+    assert!(transform.recorded);
 }
