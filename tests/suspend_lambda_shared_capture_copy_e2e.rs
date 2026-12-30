@@ -13,4 +13,10 @@ fn a_suspend_lambda_copies_the_shared_holder_of_a_captured_var_for_an_inline_lam
         SOURCE,
         "SuspendLambdaSharedCaptureCopyKt",
     );
+    // The copy lives in the inner suspend lambda's `invokeSuspend`, not in the file facade.
+    common::assert_class_code_matches_kotlinc(
+        "SuspendLambdaSharedCaptureCopy",
+        SOURCE,
+        "SuspendLambdaSharedCaptureCopyKt$run1$1$1",
+    );
 }
