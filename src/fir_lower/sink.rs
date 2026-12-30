@@ -820,9 +820,11 @@ impl<'a> CommonIrBodySink<'a> {
         for (&key, construction) in index.serialization_type_use_serializer_constructors() {
             let target = match construction.target {
                 crate::fir::ResolvedCustomSerializerConstructorTarget::Module(declaration) => {
+                    super::module_declarations::publish_constructible(index, self.ir, declaration)?;
                     crate::ir::IrCustomSerializerConstructorTarget::Module(
                         super::constructors::module_constructor_target(index, declaration)
                             .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?,
+                        declaration,
                     )
                 }
                 crate::fir::ResolvedCustomSerializerConstructorTarget::External(declaration) => {
@@ -1004,6 +1006,7 @@ impl<'a> CommonIrBodySink<'a> {
             if let Some((constructor, operands)) =
                 index.serialization_custom_serializer_constructor(declaration)
             {
+                super::module_declarations::publish_constructible(index, self.ir, constructor)?;
                 let construction = crate::ir::IrCustomSerializerConstruction {
                     serializer: index
                         .enclosing_classifier(constructor)
@@ -1020,6 +1023,7 @@ impl<'a> CommonIrBodySink<'a> {
                     target: crate::ir::IrCustomSerializerConstructorTarget::Module(
                         super::constructors::module_constructor_target(index, constructor)
                             .ok_or(FirFileLoweringFailure::MissingCallable(constructor))?,
+                        constructor,
                     ),
                 };
                 self.ir

@@ -394,6 +394,10 @@ pub struct FrontendFileTypeClass {
     pub application: crate::types::ResolvedAnnotation,
 }
 
+/// The checked [`FrontendFileTypeClass`] applications of one file, in the order listed: each class
+/// and the type it serves. The class may be declared in any file or dependency.
+pub struct FileServedClasses(pub Vec<(TypeName, Ty)>);
+
 /// The constructor a plugin selected for a named class: the class, and the operand ordinal of the
 /// generated caller passed to each primary-constructor parameter, in parameter order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1316,6 +1320,7 @@ fn declared_serializer_objects(
     property_annotations
         .chain(type_annotations)
         .chain(inherited)
+        .chain(serialization::used_serializer_classes(ir))
         .filter(|serializer| !declared.contains(serializer))
         .filter_map(|serializer| Some((serializer, classifiers.classifier_is_object(serializer)?)))
         .collect()

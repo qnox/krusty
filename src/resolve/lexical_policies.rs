@@ -72,6 +72,7 @@ pub(crate) fn publish_file_annotations(
         index.publish_file_annotations(
             crate::fir::SourceFileId::from_raw(file_index as u32),
             crate::fir::FileAnnotationFacts {
+                served_classes: Vec::new(),
                 policies: policies.into(),
                 applications,
             },

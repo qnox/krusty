@@ -9,8 +9,8 @@
 //! constructs it. A serializer the type itself names, and an explicit `@Contextual` property, keep
 //! precedence.
 
-use crate::ir::{AnnoValue, IrFile, Spelled, TypeUseAnnotation};
-use crate::plugins::FrontendFileTypeClass;
+use crate::ir::{IrFile, Spelled, TypeUseAnnotation};
+use crate::plugins::{FileServedClasses, FrontendFileTypeClass};
 use crate::types::{
     type_name, AnnotationSemanticFacts, AnnotationValue, ResolvedAnnotation, Ty, TypeName,
 };
@@ -31,27 +31,13 @@ pub(super) struct UsedSerializer {
 
 /// The serializers the file names through `@UseSerializers`, in the order it lists them, keyed as
 /// the file registry is: a later entry for the same served classifier and nullability replaces an
-/// earlier one (see [`serializer_for`]). A serializer this compilation does not declare, one with
-/// no `KSerializer<T>` in its applied hierarchy, and one whose served type is no classifier are
-/// declined: they serve nothing here. A generic serializer serves its classifier; its type
-/// arguments come from each occurrence.
+/// earlier one (see [`serializer_for`]). The frontend states the type each listed class serves,
+/// wherever it is declared; one whose served type is no classifier serves nothing. A generic
+/// serializer serves its classifier; its type arguments come from each occurrence.
 pub(super) fn used_serializers(ir: &IrFile) -> Vec<UsedSerializer> {
-    let use_serializers = type_name(USE_SERIALIZERS_FQ);
-    let kserializer = Ty::obj_name(type_name(KSERIALIZER_FQ));
-    ir.file_annotations
-        .applications()
-        .filter(|application| application.internal == use_serializers)
-        .flat_map(|application| &application.values)
-        .flat_map(|(_, value)| serializer_classes(value))
-        .filter_map(|serializer| {
-            ir.classes
-                .iter()
-                .find(|class| class.fq_name_id() == serializer)?;
-            let served = ir
-                .declared_applied_supertype(Ty::obj_name(serializer), kserializer)?
-                .type_args()
-                .first()
-                .copied()?;
+    served_classes(ir)
+        .iter()
+        .filter_map(|&(serializer, served)| {
             Some(UsedSerializer {
                 serializer,
                 served: served.non_null().kotlin_class_internal()?,
@@ -61,12 +47,15 @@ pub(super) fn used_serializers(ir: &IrFile) -> Vec<UsedSerializer> {
         .collect()
 }
 
-fn serializer_classes(value: &AnnoValue) -> Vec<TypeName> {
-    match value {
-        AnnoValue::Class(ty) => ty.kotlin_class_internal().into_iter().collect(),
-        AnnoValue::Array(values) => values.iter().flat_map(serializer_classes).collect(),
-        _ => Vec::new(),
-    }
+fn served_classes(ir: &IrFile) -> &[(TypeName, Ty)] {
+    ir.plugin_facts
+        .get::<FileServedClasses>()
+        .map_or(&[], |served| &served.0)
+}
+
+/// Every serializer the file applies, for the facts read about the ones declared elsewhere.
+pub(crate) fn used_serializer_classes(ir: &IrFile) -> impl Iterator<Item = TypeName> + '_ {
+    served_classes(ir).iter().map(|&(serializer, _)| serializer)
 }
 
 /// Record `@Serializable(with = S::class)` on every node of `spelled` whose type `ty` an applied

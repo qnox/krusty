@@ -355,10 +355,9 @@ pub(crate) fn publish_module_construction(
         .map(|parameter| parameter.get())
         .collect::<Vec<_>>();
     let in_current_file = ir.class_id_by_name(classifier).is_some();
-    publish_classifier(index, ir, classifier).ok()?;
     // This file may name the constructor for the first time here, after the pass that records the
     // constructors its sources reference.
-    publish_constructor(index, ir, constructor).ok()?;
+    publish_constructible(index, ir, constructor).ok()?;
     let target = super::constructors::module_constructor_target(index, constructor)?;
     let construction = ir.add_expr(crate::ir::IrExpr::New {
         internal: classifier,
@@ -375,6 +374,21 @@ pub(crate) fn publish_module_construction(
         .selected
         .insert(construction, constructor);
     Some(construction)
+}
+
+/// Publish the module facts a construction with `constructor` needs: its class and itself. For a
+/// construction a compiler plugin writes, which no source in this file names.
+pub(crate) fn publish_constructible(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    constructor: DeclarationId,
+) -> Result<(), FirFileLoweringFailure> {
+    let classifier = index
+        .enclosing_classifier(constructor)
+        .ok_or(FirFileLoweringFailure::MissingCallable(constructor))?
+        .classifier;
+    publish_classifier(index, ir, classifier)?;
+    publish_constructor(index, ir, constructor)
 }
 
 pub(crate) fn publish_property(

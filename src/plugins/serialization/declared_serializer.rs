@@ -70,7 +70,9 @@ pub(super) fn emit_selected_construction(
 ) -> ExprId {
     let declared_here = ir.class_id_by_name(construction.serializer).is_some();
     let (target, external_target) = match construction.target {
-        crate::ir::IrCustomSerializerConstructorTarget::Module(target) => (Some(target), None),
+        crate::ir::IrCustomSerializerConstructorTarget::Module(target, declaration) => {
+            (Some((target, declaration)), None)
+        }
         crate::ir::IrCustomSerializerConstructorTarget::External(target) => {
             (None, Some(target.declaration))
         }
@@ -85,8 +87,11 @@ pub(super) fn emit_selected_construction(
         defaults: Box::new([]),
         default_prefix_count: 0,
     });
-    if let Some(target) = target {
+    if let Some((target, declaration)) = target {
         ir.construction_targets.insert(new, target);
+        if !declared_here {
+            ir.module_constructions.selected.insert(new, declaration);
+        }
     }
     new
 }
