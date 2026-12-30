@@ -529,7 +529,7 @@ impl<'a> Checker<'a> {
         selected: Option<Ty>,
         indices: &[ExprId],
     ) -> (Ty, Vec<Ty>, Vec<crate::symbol_resolver::CallArgKind>) {
-        let at = selected.unwrap_or_else(|| self.indexed_receiver(scope, array));
+        let at = selected.unwrap_or_else(|| self.expr(scope, array));
         let index_tys = indices
             .iter()
             .map(|&index| self.expr(scope, index))
@@ -538,6 +538,10 @@ impl<'a> Checker<'a> {
             return (at, index_tys, Vec::new());
         }
         let kinds = self.checked_call_arg_kinds(scope, indices);
+        let at = match selected {
+            Some(selected) => selected,
+            None => self.indexed_receiver(scope, array, at, &kinds),
+        };
         let at = self.operator_member_view(scope, Some(array), at, "get", &kinds);
         (at, index_tys, kinds)
     }

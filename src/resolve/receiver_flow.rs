@@ -95,16 +95,45 @@ impl Checker<'_> {
         }
     }
 
-    /// The receiver of a subscript `receiver[…]`: the intersection the flow proved for it, whose
-    /// every constituent contributes its `get` members and whose extensions apply to any of
-    /// them, else the type read.
-    pub(super) fn indexed_receiver(&mut self, scope: &CheckerScope<'_>, receiver: ExprId) -> Ty {
-        let read = self.expr(scope, receiver);
-        // Instantiations of one classifier are not a class intersection: the read type is the
-        // latest proof, as a member call's.
-        self.receiver_intersection_view(scope, receiver)
-            .filter(|view| !same_classifier_intersection(*view))
-            .unwrap_or(read)
+    /// The receiver of a subscript `receiver[…]` read at `read`: the intersection the flow proved
+    /// for it, whose every constituent contributes its `get` members and whose extensions apply
+    /// to any of them. Instantiations of one classifier are not a class intersection: the latest
+    /// proof, which is the read type, selects whenever its own `get` takes the indices, and the
+    /// intersection only when it does not.
+    pub(super) fn indexed_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        read: Ty,
+        indices: &[crate::symbol_resolver::CallArgKind],
+    ) -> Ty {
+        let Some(view) = self.receiver_intersection_view(scope, receiver) else {
+            return read;
+        };
+        if same_classifier_intersection(view) && self.own_get_takes(read, indices) {
+            return read;
+        }
+        view
+    }
+
+    /// Whether a member `get` of `receiver` is applicable to `indices`.
+    fn own_get_takes(&self, receiver: Ty, indices: &[crate::symbol_resolver::CallArgKind]) -> bool {
+        let (mut members, properties) =
+            self.stable_receiver_callables(receiver, "get").into_parts();
+        members.overloads.retain(|candidate| {
+            candidate.kind == crate::libraries::FnKind::Member && candidate.context_count == 0
+        });
+        !matches!(
+            self.resolver()
+                .select_receiver_indexed_get_function_with_params(
+                    receiver,
+                    indices,
+                    &[],
+                    &crate::libraries::Callables::from_parts(members, properties),
+                    None,
+                ),
+            crate::symbol_resolver::CandidateSelection::None
+        )
     }
 
     /// The view a property access `receiver.name` selects through: a flow intersection's
