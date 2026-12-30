@@ -1,0 +1,11 @@
+# The all-open compiler plugin's corpus descriptor. See src/conformance/plugin_corpus.rs for the
+# format. Upstream publishes no box cases for this plugin, only class listings, so a case passes
+# when krusty emits exactly the classes kotlinc does with the plugin. The options are the ones the
+# upstream test configurator registers: the `AllOpen` annotation and the `spring` preset.
+plugin = allopen
+directive = WITH_ALLOPEN
+plugin-jar = dist:allopen-compiler-plugin.jar
+plugin-option = org.jetbrains.kotlin.allopen:annotation=AllOpen
+plugin-option = org.jetbrains.kotlin.allopen:preset=spring
+check = classes
+upstream = plugins/allopen/testData/bytecodeListing

@@ -1,0 +1,19 @@
+# Kotlin 2.4.21 allopen box cases that pass and are part of the corpus on jvm, relative to
+# the upstream corpus directory. Later releases with no file of their own read this one.
+# Regenerate with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local run.
+allOpenOnNotClasses.kt
+alreadyOpen.kt
+annotationMembers.kt
+anonymousObject.kt
+explicitFinal.kt
+metaAnnotation_differentModules.kt
+metaAnnotation_sameModule.kt
+nestedClass.kt
+nestedInner.kt
+noAllOpen.kt
+privateMembers.kt
+sealed.kt
+severalAllOpen.kt
+simple.kt
+springAnnotations.kt
+superClassAnnotation.kt
