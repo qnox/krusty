@@ -561,7 +561,7 @@ impl BodyLowering<'_> {
             Some(crate::ir::IrEnclosure::Lambda(function)),
             form,
         )?;
-        if super::inline_returns::reachable_checked_returns(self.ir, lowered.callable)
+        if crate::inline_expansion::reachable_checked_returns(self.ir, lowered.callable)
             .iter()
             .any(|(_, depth)| *depth > 0)
         {
@@ -1329,6 +1329,7 @@ impl BodyLowering<'_> {
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
                     restricted_receiver: source_lambda.restricted_receiver(),
+                    result_spelling: source_lambda.result_spelling().clone(),
                 },
             );
         }
@@ -2142,6 +2143,7 @@ pub(super) fn record_lifting_sites(
                 scope,
                 container,
                 order: step.position,
+                added_member: None,
             },
         );
     }
@@ -2175,6 +2177,7 @@ pub(crate) struct LambdaOriginSpec {
     pub form: crate::ir::IrLambdaForm,
     pub explicit_suspend: bool,
     pub restricted_receiver: bool,
+    pub result_spelling: crate::ir::Spelled,
 }
 
 /// Shared inputs for finalizing one lambda's callable implementation body and inline template.
@@ -2214,6 +2217,7 @@ pub(crate) fn record_lambda_origin(
         form,
         explicit_suspend,
         restricted_receiver,
+        result_spelling,
     } = spec;
     let lambda_prefix = |enclosing: &str, binding: Option<&str>| {
         [Some(enclosing), binding]
@@ -2256,33 +2260,12 @@ pub(crate) fn record_lambda_origin(
             form,
             explicit_suspend,
             restricted_receiver,
+            result_spelling,
             class_provenance: None,
+            deep_copy: false,
         },
     );
     assert!(previous.is_none(), "one FIR lambda has one semantic origin");
-}
-
-/// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
-/// `source`, `lexical_owner`, and `segments`.
-pub(crate) fn next_local_class_name_ordinal(
-    ir: &crate::ir::IrFile,
-    source: crate::ir::IrLocalClassNameRoot,
-    lexical_owner: Option<crate::ir::IrLocalClassOwner>,
-    segments: &[String],
-) -> u32 {
-    ir.lambda_origins
-        .values()
-        .filter_map(|origin| origin.class_provenance.as_ref())
-        .chain(ir.local_class_name_provenance.values())
-        .chain(ir.callable_reference_provenance.values())
-        .filter(|provenance| {
-            provenance.source == source
-                && provenance.lexical_owner == lexical_owner
-                && provenance.segments.as_ref() == segments
-        })
-        .filter_map(|provenance| provenance.ordinal)
-        .max()
-        .map_or(1, |max| max.saturating_add(1))
 }
 
 /// Builds the [`IrParameterIdentity`] for one lambda value capture.
@@ -2320,7 +2303,7 @@ pub(crate) fn build_inline_lambda_template(
     if implicit_return && result == Ty::Unit {
         reshape_cloned_unit_inline_block(ir, inline);
     }
-    super::inline_returns::prepare_inline_template(ir, inline, result, true, next_temporary)
+    crate::inline_expansion::prepare_inline_template(ir, inline, result, true, next_temporary)
         .ok_or(FirLoweringFailure::MissingBodyResult { origin })
 }
 
@@ -2358,7 +2341,7 @@ pub(crate) fn finalize_lambda_bodies(
         None,
         origin,
     )?;
-    if super::inline_returns::reachable_checked_returns(ir, callable_body)
+    if crate::inline_expansion::reachable_checked_returns(ir, callable_body)
         .iter()
         .any(|(_, depth)| *depth > 0)
     {

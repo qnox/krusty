@@ -78,6 +78,26 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 context_arguments.iter().for_each(|&receiver| f(receiver));
                 f(*value);
             }
+            IrCheckedOperation::StaticCStructEntry {
+                function,
+                reads,
+                returned,
+                ..
+            } => {
+                f(*function);
+                reads.iter().flatten().for_each(|receive| f(receive.read));
+                returned.iter().for_each(|returned| f(returned.write));
+            }
+            IrCheckedOperation::ForeignStructCall {
+                arguments,
+                argument_writes,
+                result_read,
+                ..
+            } => {
+                arguments.iter().for_each(|&argument| f(argument));
+                argument_writes.iter().flatten().for_each(|&write| f(write));
+                result_read.iter().for_each(|&read| f(read));
+            }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
                 arguments,
@@ -483,20 +503,37 @@ fn default_expr_stub_safe_with_locals(
 /// this namespace, while its `inline_body` uses the lambda function's own slots and return
 /// boundary, so a rewrite of this body's values never reaches through that boundary.
 pub fn value_namespace_expressions(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
-    let mut seen = crate::fx_hash::HashSet::default();
-    let mut pending = vec![body];
-    let mut expressions = Vec::new();
-    while let Some(current) = pending.pop() {
-        if !seen.insert(current) {
-            continue;
-        }
-        match &ir.exprs[current as usize] {
-            IrExpr::Lambda { captures, .. } => pending.extend(captures.iter().copied()),
-            _ => for_each_child(&ir.exprs, current, &mut |child| pending.push(child)),
-        }
-        expressions.push(current);
+    thread_local! {
+        /// Which expressions the walk in progress has visited, one bit each. It is kept between
+        /// walks and cleared again by the expressions the walk found, so a walk costs what it
+        /// visits and no hash set grows and rehashes on the way.
+        static VISITED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    expressions
+    VISITED.with(|visited| {
+        let mut visited = visited.borrow_mut();
+        let words = ir.exprs.len().div_ceil(64);
+        if visited.len() < words {
+            visited.resize(words, 0);
+        }
+        let mut pending = vec![body];
+        let mut expressions = Vec::new();
+        while let Some(current) = pending.pop() {
+            let (word, bit) = (current as usize / 64, 1u64 << (current % 64));
+            if visited[word] & bit != 0 {
+                continue;
+            }
+            visited[word] |= bit;
+            match &ir.exprs[current as usize] {
+                IrExpr::Lambda { captures, .. } => pending.extend(captures.iter().copied()),
+                _ => for_each_child(&ir.exprs, current, &mut |child| pending.push(child)),
+            }
+            expressions.push(current);
+        }
+        for &expression in &expressions {
+            visited[expression as usize / 64] = 0;
+        }
+        expressions
+    })
 }
 
 /// The classifier whose instances the expression `e` reads: an object's value, a read of an
@@ -508,7 +545,7 @@ pub fn instances_read(ir: &IrFile, e: ExprId) -> Option<TypeName> {
         IrExpr::SingletonValue { classifier } | IrExpr::EnumEntry { classifier, .. } => {
             Some(*classifier)
         }
-        node => crate::backend::enums::StaticMember::of(node)
+        node => crate::ir::StaticMember::of(node)
             .map(|(classifier, _)| classifier)
             .or_else(|| ir.checked_type(e).and_then(unsigned_array_class)),
     }
@@ -579,13 +616,28 @@ pub fn remap_forest_value_indices(
                     }
                 }
             }
-            IrExpr::Checked(checked_op) => {
-                if let IrCheckedOperation::RangeLoop { variable, .. } = &mut **checked_op {
+            IrExpr::Checked(checked_op) => match &mut **checked_op {
+                IrCheckedOperation::RangeLoop { variable, .. } => {
                     if *variable >= threshold {
                         *variable = by(*variable);
                     }
                 }
-            }
+                // The scratch locals a C struct call declares are read by the calls it carries, so
+                // they move with them.
+                IrCheckedOperation::ForeignStructCall {
+                    slot, result_slot, ..
+                } => {
+                    if *slot >= threshold {
+                        *slot = by(*slot);
+                    }
+                    if let Some(result_slot) = result_slot.as_mut() {
+                        if *result_slot >= threshold {
+                            *result_slot = by(*result_slot);
+                        }
+                    }
+                }
+                _ => {}
+            },
             IrExpr::When {
                 origin: super::IrWhenOrigin::SafeCallGuard { guarded_local },
                 ..

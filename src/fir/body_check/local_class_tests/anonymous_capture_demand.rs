@@ -261,6 +261,8 @@ fn anonymous_delegate_operands_follow_the_enclosing_construction_lifetime() {
     }
     let constructor_owner = constructor_owner.expect("initializer retains its constructor owner");
     let later_owner = later_owner.expect("later invocation retains the outer storage owner");
+    // Each delegating object captures the value from its own lexical storage, and reads it
+    // in its constructor from the parameter alone.
     let delegates = bodies
         .iter()
         .flat_map(|body| {
@@ -270,47 +272,30 @@ fn anonymous_delegate_operands_follow_the_enclosing_construction_lifetime() {
                 else {
                     return None;
                 };
-                (object.delegate_arguments.len() == 1).then_some((body, object))
+                let owner = object.declaration;
+                (owner != constructor_owner && owner != later_owner).then_some(object)
             })
+        })
+        .filter(|object| {
+            index
+                .classifier_header(object.declaration)
+                .is_some_and(|header| header.interface_delegations.len() == 1)
         })
         .collect::<Vec<_>>();
     assert_eq!(delegates.len(), 2);
     let mut constructor_reads = 0;
     let mut stored_reads = 0;
-    for (body, object) in delegates {
-        assert!(
-            object.captures.is_empty(),
-            "no phantom body capture: {object:?}"
-        );
-        let [argument] = object.delegate_arguments.as_ref() else {
-            unreachable!("one delegate argument was selected")
+    for object in delegates {
+        let [capture] = object.captures.as_ref() else {
+            panic!("the delegate operand is captured: {object:?}")
         };
-        assert_eq!(argument.delegation, 0);
-        assert_eq!(
-            index
-                .classifier_header(object.declaration)
-                .unwrap()
-                .interface_delegations[0]
-                .source,
-            crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(0)
-        );
-        match &body
-            .expr(argument.value)
-            .expect("checked delegate operand")
-            .kind
-        {
-            FirExprKind::ConstructorCaptureRead {
-                owner,
-                field,
-                shared_cell,
-                site,
-            } => {
+        assert!(!capture.stored);
+        match &capture.source {
+            FirLocalClassCaptureSource::ConstructorCapture { owner, field, .. } => {
                 assert_eq!((*owner, *field), (constructor_owner, 0));
-                assert!(!shared_cell);
-                assert_eq!(*site, crate::fir::FirConstructorCaptureSite::Parameter);
                 constructor_reads += 1;
             }
-            FirExprKind::ClassStorageRead { owner, field } => {
+            FirLocalClassCaptureSource::ClassStorage { owner, field, .. } => {
                 assert_eq!((*owner, *field), (later_owner, 0));
                 stored_reads += 1;
             }
@@ -899,22 +884,18 @@ fn a_constructor_inside_an_initializer_lambda_reads_its_class_captured_receiver(
         .and_then(|anchor| anchor.owner)
         .expect("constructed classifier");
     assert_ne!(owner, child);
-    let FirExprKind::CapturedClassStorageRead {
+    // The lambda runs in the owner's initializer, so like kotlinc it is handed the field's value
+    // where it is created instead of reading the field through the class instance.
+    let FirExprKind::ClassStorageCaptureRead {
         owner: selected,
-        receiver,
-        ref path,
         field,
         shared_cell,
+        enclosing_depth: 0,
     } = body.expr(argument.value).expect("receiver operand").kind
     else {
-        panic!("class-captured receiver operand")
+        panic!("captured class-storage value operand")
     };
     assert_eq!((selected, field, shared_cell), (owner, 0, false));
-    assert!(path.is_empty());
-    assert!(
-        matches!(body.expr(receiver).expect("captured class receiver").kind,
-        FirExprKind::CapturedImplicitReceiver { enclosing_depth: 0, current: true, depth: 0, ref path } if path.is_empty())
-    );
     assert_eq!(
         receiver_capture_identity(&bodies, owner),
         receiver_capture_identity(&bodies, child)
