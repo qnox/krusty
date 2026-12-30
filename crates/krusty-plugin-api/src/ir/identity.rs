@@ -1,7 +1,7 @@
 //! The identities krusty names a dependency's declarations by, as kotlinc's IR declares them.
 
 /// A class by its package and its simple names from the outermost class in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClassName {
     /// Dot-separated; empty for the root package.
     pub package: String,

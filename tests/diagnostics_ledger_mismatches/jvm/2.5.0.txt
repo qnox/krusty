@@ -1505,7 +1505,6 @@ compiler/testData/diagnostics/tests/delegatedProperty/missedGetter.kt
 compiler/testData/diagnostics/tests/delegatedProperty/missedSetter.kt
 compiler/testData/diagnostics/tests/delegatedProperty/noInferenceFromGetValueThroughSetValue.kt
 compiler/testData/diagnostics/tests/delegatedProperty/noInferenceFromWrappedDelegate.kt
-compiler/testData/diagnostics/tests/delegatedProperty/noPreliminarySetterInferenceForImplicitlyTypedVar.kt
 compiler/testData/diagnostics/tests/delegatedProperty/nonDefaultAccessors.kt
 compiler/testData/diagnostics/tests/delegatedProperty/privateFinalSetterOnOpenDelegatedVar.kt
 compiler/testData/diagnostics/tests/delegatedProperty/propertyDefferedType.kt
@@ -2749,7 +2748,6 @@ compiler/testData/diagnostics/tests/inference/underscoredTypeInForbiddenPosition
 compiler/testData/diagnostics/tests/inference/unsoundness1.kt
 compiler/testData/diagnostics/tests/inference/unsoundness2.kt
 compiler/testData/diagnostics/tests/inference/upperBoundViolatedOnVariableDependentOnLambdaParameter.kt
-compiler/testData/diagnostics/tests/inference/upperBounds/doNotInferFromBoundsOnly.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/flexibilityInCommonSuperTypeCalculation.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/inferringVariableByMaterializeAndUpperBound.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/intersectUpperBounds.kt
@@ -5795,7 +5793,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFie
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFieldTypeModifier.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFieldVisibility.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFieldWithContextParameter.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/callableReferenceOnOverride.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/callableReferenceWithTypeParam.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndMultipleIntersection.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndMultipleIntersectionWithVar.kt

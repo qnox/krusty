@@ -462,6 +462,18 @@ suspend fun <T : Scope> T.bounded() {
     member()
     top()
 }
+
+@RestrictsSuspension
+class Holder {
+    suspend fun member() {}
+    suspend fun test() {
+        suspend fun local() {
+            member()
+        }
+        local()
+        member()
+    }
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -470,5 +482,5 @@ suspend fun <T : Scope> T.bounded() {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 16);
+    assert_eq!(krusty_errors.len(), 17);
 }

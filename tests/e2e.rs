@@ -21,10 +21,14 @@ pub(crate) use common_core::server_pool::{Budget as ServerBudget, Pool as Server
 mod class_calls_support;
 #[path = "common/compiler_plugin_fixture.rs"]
 mod compiler_plugin_fixture;
+#[path = "common/compiler_plugin_reference.rs"]
+mod compiler_plugin_reference;
 #[path = "common/diagnostic_ledger.rs"]
 mod diagnostic_ledger_support;
 #[path = "common/e2e.rs"]
 mod e2e_support;
+#[path = "common/reference_targets/fixture_klib_native.rs"]
+mod fixture_klib_native_support;
 #[path = "common/inner_class_rows.rs"]
 mod inner_class_rows_support;
 #[path = "common/kotlin_native_multimodule.rs"]
@@ -45,6 +49,8 @@ mod reference_recording_support;
 mod reference_targets_support;
 #[path = "common/reference_targets/wasm_program.rs"]
 mod reference_wasm_program;
+#[path = "common/sam_with_receiver_program.rs"]
+mod sam_with_receiver_program;
 #[path = "common/target_diagnostics.rs"]
 mod target_diagnostics_support;
 

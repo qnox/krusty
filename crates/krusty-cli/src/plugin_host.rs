@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use krusty::jvm::compilation_inputs::JvmCompilationInputInventory;
 use krusty::kotlin_version::KotlinVersion;
-use krusty::plugins::registry::HostedJar;
-use krusty_plugin_api::fir::{DeclarationStatusPlugin, ModuleHeaders, ModuleStatuses};
-use krusty_plugin_api::ModuleIrRefusal;
+use krusty::plugins::registry::{HostedJar, NativePlugins};
+use krusty_plugin_api::fir::{
+    DeclarationStatusPlugin, FirQueryPlugin, ModuleHeaders, ModuleStatuses,
+};
+use krusty_plugin_api::ir::{ClassName, ModuleIr};
+use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 use krusty_plugin_host::{
     provision, Curl, Environment, Host, HostError, HostRuntime, LoadedPlugin, Pins, Request,
     SessionRequest, COMPILER_MIN_JAVA,
@@ -31,6 +34,8 @@ pub enum HostedPluginFailure {
 
 pub const FIR_STATUS_TRANSFORMER: &str =
     "org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension";
+pub const FIR_SAM_CONVERSION_TRANSFORMER: &str =
+    "org.jetbrains.kotlin.fir.resolve.FirSamConversionTransformerExtension";
 /// What a plugin's FIR extensions share; the host gives it to them itself.
 pub const FIR_SESSION_COMPONENT: &str =
     "org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent";
@@ -42,6 +47,8 @@ pub struct StartedHost {
     /// Whether a plugin registers an IR generation extension, so emission runs through the host.
     pub generates_ir: bool,
     transforms_statuses: bool,
+    /// Whether the frontend asks a plugin's FIR extensions about what it checks.
+    answers_queries: bool,
     /// Whether the compilation's session is open. It is opened once.
     session_open: bool,
 }
@@ -64,6 +71,92 @@ impl DeclarationStatusPlugin for HostedStatusTransformers {
                 message: error.to_string(),
             })
     }
+}
+
+struct HostedFirQueries(Arc<Mutex<Host>>);
+
+/// The hosted IR generation extensions. The host is held only while they run: emission checks
+/// bodies first, which asks the same host's FIR extensions.
+pub struct HostedModuleIr(pub Arc<Mutex<Host>>);
+
+impl ModuleIrPlugin for HostedModuleIr {
+    fn transform(&mut self, module: &ModuleIr) -> Result<ModuleIr, ModuleIrRefusal> {
+        self.0
+            .lock()
+            .expect("no thread panics while it holds the plugin host")
+            .transform(module)
+    }
+}
+
+impl std::fmt::Debug for HostedFirQueries {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HostedFirQueries")
+    }
+}
+
+impl HostedFirQueries {
+    fn ask<T>(
+        &self,
+        question: impl FnOnce(&mut Host) -> Result<T, HostError>,
+    ) -> Result<T, ModuleIrRefusal> {
+        let mut host = self
+            .0
+            .lock()
+            .expect("no thread panics while it holds the plugin host");
+        question(&mut host).map_err(|error| ModuleIrRefusal {
+            message: error.to_string(),
+        })
+    }
+}
+
+impl FirQueryPlugin for HostedFirQueries {
+    fn sources(&self, module: &ModuleHeaders) -> Result<(), ModuleIrRefusal> {
+        self.ask(|host| host.fir_sources(module))
+    }
+
+    fn sam_takes_receiver(&self, converted: &ClassName) -> Result<bool, ModuleIrRefusal> {
+        self.ask(|host| host.fir_sam_takes_receiver(converted))
+    }
+}
+
+/// Whether `loaded` has FIR extensions the frontend runs, which takes the session before analysis.
+pub fn runs_in_frontend(loaded: &[LoadedPlugin]) -> bool {
+    loaded.iter().any(transforms_statuses) || loaded.iter().any(answers_queries)
+}
+
+/// Whether a plugin of `loaded` registers an IR generation extension, so emission runs through the
+/// host.
+pub fn runs_in_backend(loaded: &[LoadedPlugin]) -> bool {
+    loaded.iter().any(generates_ir)
+}
+
+/// `native` with the FIR extensions of the plugins `host` has `loaded`, for the frontend to ask.
+pub fn attach_frontend(
+    host: &Arc<Mutex<Host>>,
+    loaded: &[LoadedPlugin],
+    native: NativePlugins,
+) -> NativePlugins {
+    attach(
+        host,
+        loaded.iter().any(transforms_statuses),
+        loaded.iter().any(answers_queries),
+        native,
+    )
+}
+
+fn attach(
+    host: &Arc<Mutex<Host>>,
+    transforms_statuses: bool,
+    answers_queries: bool,
+    mut native: NativePlugins,
+) -> NativePlugins {
+    if transforms_statuses {
+        native = native.with_status_plugin(Arc::new(HostedStatusTransformers(Arc::clone(host))));
+    }
+    if answers_queries {
+        native = native.with_query_plugin(Arc::new(HostedFirQueries(Arc::clone(host))));
+    }
+    native
 }
 
 /// Check that every loaded registrar is K2-capable and registers only extensions krusty runs: IR
@@ -93,6 +186,7 @@ pub fn validate_loaded_plugins(loaded: &[LoadedPlugin]) -> Result<(), String> {
             if ![
                 FIR_ADDITIONAL_CHECKERS,
                 FIR_STATUS_TRANSFORMER,
+                FIR_SAM_CONVERSION_TRANSFORMER,
                 FIR_SESSION_COMPONENT,
             ]
             .contains(&ext.as_str())
@@ -111,7 +205,7 @@ pub fn validate_loaded_plugins(loaded: &[LoadedPlugin]) -> Result<(), String> {
                 "krusty's CLI plugin host cannot verify FIR extensions registered by `{label}`"
             ));
         }
-        if !generates_ir(plugin) && !transforms_statuses(plugin) {
+        if !generates_ir(plugin) && !transforms_statuses(plugin) && !answers_queries(plugin) {
             return Err(format!(
                 "compiler plugin `{label}` registers no `{IR_GENERATION_EXTENSION}` extension"
             ));
@@ -134,8 +228,15 @@ fn transforms_statuses(plugin: &LoadedPlugin) -> bool {
         .any(|(extension, _)| extension == FIR_STATUS_TRANSFORMER)
 }
 
-/// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules,
-/// `ct.sym` companions, and common-expectation KLIBs that kotlinc locates via `-jdk-home`.
+fn answers_queries(plugin: &LoadedPlugin) -> bool {
+    plugin
+        .fir_extensions
+        .iter()
+        .any(|(extension, _)| extension == FIR_SAM_CONVERSION_TRANSFORMER)
+}
+
+/// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules
+/// and `ct.sym` companions, which kotlinc locates via `-jdk-home`.
 pub fn session_classpath(inputs: &JvmCompilationInputInventory) -> Vec<PathBuf> {
     let implicit: HashSet<&std::path::Path> = inputs.implicit_files().collect();
     inputs
@@ -224,6 +325,7 @@ pub fn start_hosted_plugins(
     Ok(StartedHost {
         generates_ir: loaded.iter().any(generates_ir),
         transforms_statuses: loaded.iter().any(transforms_statuses),
+        answers_queries: loaded.iter().any(answers_queries),
         host: Arc::new(Mutex::new(host)),
         runtime,
         session_open: false,
@@ -232,11 +334,19 @@ pub fn start_hosted_plugins(
 
 impl StartedHost {
     /// The plugins' status transformers, for the frontend to ask, when any plugin registers one.
-    pub fn status_plugin(&self) -> Option<Arc<dyn DeclarationStatusPlugin>> {
-        self.transforms_statuses.then(|| {
-            Arc::new(HostedStatusTransformers(Arc::clone(&self.host)))
-                as Arc<dyn DeclarationStatusPlugin>
-        })
+    /// Whether the frontend asks the plugins anything, which takes the session before analysis.
+    pub fn runs_in_frontend(&self) -> bool {
+        self.transforms_statuses || self.answers_queries
+    }
+
+    /// `native` with the plugins' FIR extensions for the frontend to ask.
+    pub fn attach_frontend(&self, native: NativePlugins) -> NativePlugins {
+        attach(
+            &self.host,
+            self.transforms_statuses,
+            self.answers_queries,
+            native,
+        )
     }
 
     /// Opens the compilation's kotlinc session, unless it is open already. Status transformers

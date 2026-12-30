@@ -28,6 +28,7 @@ mod ktype_arguments;
 pub use driver_entries::DriverEntry;
 mod lower;
 mod planned_unit;
+pub(crate) use lower::isa_for;
 mod reference_identity;
 mod struct_abi;
 mod target_call_rewrites;
@@ -785,6 +786,8 @@ impl Backend for CraneliftBackend {
     ) -> bool {
         krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
             .is_some()
+            || krusty::backend::throwable_storage::StackAccessor::from_declaration(declaration)
+                .is_some()
             || declaration.native_c_integer_conversion().is_some()
             || declaration.native_memory_access().is_some()
             || declaration.is_native_pointer_size()

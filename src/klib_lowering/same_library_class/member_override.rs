@@ -22,6 +22,7 @@ pub(crate) struct MemberOverride {
     pub(crate) applied_result: Ty,
     pub(crate) semantic_role: Option<crate::types::SemanticCallRole>,
     pub(crate) is_interface: bool,
+    pub(crate) suspend: bool,
 }
 
 /// `parameters` and `result` after substituting each declaring type parameter in `formals` with
