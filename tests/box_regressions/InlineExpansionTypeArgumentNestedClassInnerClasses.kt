@@ -14,16 +14,24 @@ class Caller {
         keep<List<Holder.Item>>(emptyList())
         return 3
     }
+
+    fun fourth(): Int {
+        keep<MutableList<out Holder.Other>>(mutableListOf())
+        keep<(Holder.Other) -> Unit> {}
+        return 4
+    }
 }
 
 private object Holder {
     fun make(count: Int): List<Item> = List(count) { Item(it) }
 
     data class Item(val value: Int)
+
+    data class Other(val value: Int)
 }
 
 fun box(): String {
     val caller = Caller()
-    val total = caller.first(2) + caller.second(3) + caller.third()
-    return if (total == 8) "OK" else "total: $total"
+    val total = caller.first(2) + caller.second(3) + caller.third() + caller.fourth()
+    return if (total == 12) "OK" else "total: $total"
 }
