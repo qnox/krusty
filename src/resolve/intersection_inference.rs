@@ -85,6 +85,15 @@ impl SelectedGenericCall {
             .filter_map(|(ordinal, argument)| argument.map(|argument| (ordinal, argument)))
     }
 
+    /// Approximate the captures left in the solved arguments, as the call's result is.
+    pub(super) fn approximate_captures(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
+        for argument in self.arguments.iter_mut().flatten() {
+            if argument.mentions_capture() {
+                *argument = approximate(*argument);
+            }
+        }
+    }
+
     pub(crate) fn additional_bounds(&self, ordinal: usize) -> &[Ty] {
         self.additional_bounds
             .get(ordinal)

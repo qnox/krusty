@@ -66,6 +66,7 @@ impl Checker<'_> {
         let mut calls = std::mem::take(&mut self.resolved_calls);
         let mut operator_calls = std::mem::take(&mut self.resolved_operator_calls);
         let mut stmt_operator_calls = std::mem::take(&mut self.resolved_stmt_operator_calls);
+        let mut generic_calls = std::mem::take(&mut self.selected_generic_calls);
         let approximate = |ty: Ty| {
             ty.approximate_result_captures_with(&|classifier, index| {
                 crate::assignable::TypeOracle::type_param_variance(&*self, classifier, index)
@@ -86,9 +87,15 @@ impl Checker<'_> {
         {
             call.approximate_captures(&approximate);
         }
+        // A type argument follows declaration variance like the result it instantiates, so the
+        // two still agree once published.
+        for generic in generic_calls.values_mut() {
+            generic.approximate_captures(&approximate);
+        }
         self.resolved_calls = calls;
         self.resolved_operator_calls = operator_calls;
         self.resolved_stmt_operator_calls = stmt_operator_calls;
+        self.selected_generic_calls = generic_calls;
     }
 }
 
