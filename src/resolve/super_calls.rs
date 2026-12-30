@@ -71,6 +71,15 @@ pub struct ResolvedSuperCall {
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
 }
 
+/// The written arguments of a `super` call and the supertypes it searches.
+pub(super) struct SuperCallArguments<'a> {
+    pub(super) call: ExprId,
+    pub(super) name: &'a str,
+    pub(super) args: &'a [ExprId],
+    pub(super) searched: &'a [Ty],
+    pub(super) expected: Option<Ty>,
+}
+
 impl ResolvedSuperCall {
     pub(super) fn selected(
         receiver: ImplicitReceiverSelection,
@@ -540,6 +549,58 @@ impl Checker<'_> {
                 format!("unresolved super property '{name}'"),
             );
         }
+    }
+
+    /// The arguments of a `super` call as selection reads them. A lambda or callable reference has
+    /// no type of its own: the inherited overloads shape it, as they do for any member call.
+    pub(super) fn super_call_arg_kinds(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: SuperCallArguments<'_>,
+    ) -> Vec<CallArgKind> {
+        if !call
+            .args
+            .iter()
+            .any(|&arg| self.file.is_callable_syntax(arg))
+        {
+            return self.call_arg_kinds(scope, call.args);
+        }
+        let mut members: Vec<FunctionInfo> = Vec::new();
+        let mut receiver = None;
+        for searched in super_search_types(call.searched) {
+            for function in self.resolver().member_overloads(searched, call.name) {
+                if !members
+                    .iter()
+                    .any(|existing| same_overload(existing, &function))
+                {
+                    receiver.get_or_insert(searched);
+                    members.push(function);
+                }
+            }
+        }
+        // `super` names an implementation, and only one the class may see.
+        let (_, mut members) = partition_super_visibility(self, members);
+        if members.iter().any(|function| !function.flags.is_abstract) {
+            members.retain(|function| !function.flags.is_abstract);
+        }
+        if members.is_empty() {
+            // Nothing shapes them: each is checked as written, so its own errors are reported.
+            self.arg_tys(scope, call.args);
+            return self.call_arg_kinds(scope, call.args);
+        }
+        let type_args = self.resolved_explicit_type_args(scope, call.call);
+        self.provider_member_lambda_arg_kinds(
+            scope,
+            call.call,
+            ProviderMemberFamily {
+                result_constraint: CallResultConstraint::direct(call.expected),
+                receiver: receiver.unwrap_or_else(|| Ty::obj_name(crate::types::wk::any())),
+                members,
+            },
+            call.name,
+            call.args,
+            &type_args,
+        )
     }
 
     /// Refuse a `super` call to a `suspend` member that dispatches on an ENCLOSING instance
