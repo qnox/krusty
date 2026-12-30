@@ -35,7 +35,7 @@ pub(super) struct UnnarrowedReads {
     branch_flow_types: HashMap<ExprId, Ty>,
 }
 
-/// A local initialized with a smart-cast value whose declared type stays part of the cast.
+/// A local initialized with a smart-cast value that has several types.
 pub(super) struct SmartCastAlias {
     /// The type the value already has, which the new local is declared with.
     pub(super) declared: Ty,
@@ -61,7 +61,8 @@ impl Checker<'_> {
         let declared = StablePathRead::new(self)
             .declared_ty(scope, &path)?
             .non_null();
-        if proofs.len() < 2 || !proofs.contains(&declared) {
+        // Two proofs are two types whether or not one of them is the declared one.
+        if proofs.len() < 2 {
             return None;
         }
         proofs.retain(|&proof| proof != declared);

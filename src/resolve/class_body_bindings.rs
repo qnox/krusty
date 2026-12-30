@@ -215,6 +215,11 @@ impl Checker<'_> {
         storage: ClassStorageSource,
         shared_cell: bool,
     ) {
+        // The stored value is a new binding; what flow proved of the captured one holds for it.
+        let proven = self
+            .visible_value_path(scope, name)
+            .map(|path| self.lookup_intersection_narrowing(scope, &path))
+            .unwrap_or_default();
         self.declare_with_origin(
             scope,
             name,
@@ -226,6 +231,11 @@ impl Checker<'_> {
             )
             .in_shared_cell(shared_cell),
         );
+        if let Some(path) = self.visible_value_path(scope, name) {
+            for constituent in proven {
+                scope.narrow_intersection(path.clone(), constituent);
+            }
+        }
     }
 
     pub(super) fn body_class_storage_owner(
