@@ -524,6 +524,21 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmChecksAGenericResultReadAtNothing => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: include_str!("kotlinc_defects/genericResultReadAtNothing.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "value null, cast, cast, cast, value 3, cast, value null, value null".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "value 1, value 1, value 1, value 2, value 3, value 1, value null, value null"
+                    .to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmFloatingPointTextIsNotConstantFolded => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
             source: FLOATING_POINT_TEMPLATE_TEXT,

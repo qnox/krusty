@@ -363,6 +363,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm checks a generic declaration's result read at `Nothing?`, so a value that is
+    /// not `null` is a `ClassCastException`, and an inlined body's `as T` read there is `null`.
+    /// The JVM and Kotlin/Native pass the value through both.
+    WasmChecksAGenericResultReadAtNothing {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Before Kotlin 2.5, Wasm WASI prints the simple class name in `Throwable.toString()`.
     WasmWasiThrowableUsesSimpleName {
         since: None,

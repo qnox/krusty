@@ -8,6 +8,7 @@
 use super::exceptions::NullOperand;
 use super::*;
 use krusty::ir::IrTypeCheck;
+use krusty::kotlin_version::Quirk;
 
 impl Body<'_> {
     /// The type operation `id`, `op` of `arg` against `type_operand`.
@@ -27,6 +28,18 @@ impl Body<'_> {
             && self.carrier_of(arg)? == Some(REFERENCE);
         let checked_cast = matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull);
         match op {
+            IrTypeOp::ImplicitCoercion
+                if type_operand == Ty::nullable(Ty::Nothing)
+                    && self
+                        .ir
+                        .reference
+                        .has(Quirk::WasmChecksAGenericResultReadAtNothing) =>
+            {
+                // An expanded inline body has no declaration's result left to check.
+                let generic_read = self.ir.declaration_result_coercions.contains(&id)
+                    && !self.ir.inline_regions.contains(&arg);
+                self.null_of_nothing(arg, generic_read, null)
+            }
             _ if checked_cast && type_operand.non_null() == Ty::Nothing => {
                 self.nothing_cast(arg, type_operand, null)
             }
@@ -156,5 +169,23 @@ impl Body<'_> {
             return Ok(None);
         };
         Ok(crate::boxes::scalar_class_bound(self.ir, ty))
+    }
+
+    /// A value read at `Nothing?` that no written cast checks, as kotlinc-wasm compiles it: a
+    /// generic declaration's result is checked at the call as a written cast is, and any other
+    /// value, such as an inlined body's `as T`, is discarded for the `null` its type promises.
+    fn null_of_nothing(
+        &mut self,
+        arg: u32,
+        generic_read: bool,
+        null: NullOperand,
+    ) -> Result<(), Unsupported> {
+        if generic_read {
+            return self.nothing_cast(arg, Ty::nullable(Ty::Nothing), null);
+        }
+        self.value(arg, super::objects::any())?;
+        self.code.drop_();
+        self.code.ref_null(HeapType::None);
+        Ok(())
     }
 }
