@@ -10,9 +10,11 @@ use super::common;
 /// expression, to generic, value-class, interface and `Unit` members, and the accessors they reach.
 #[test]
 fn an_enclosing_suspend_super_call_matches_kotlinc() {
+    let source = include_str!("box_regressions/superSuspendCallFromNestedBody.kt")
+        .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
     common::assert_classes_identical_to_kotlinc(
         "superSuspendCallFromNestedBody",
-        include_str!("box_regressions/superSuspendCallFromNestedBody.kt"),
+        &source,
         &[
             "Base",
             "Base$join$1",

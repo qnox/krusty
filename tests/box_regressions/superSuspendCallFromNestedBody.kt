@@ -12,7 +12,7 @@ suspend fun pause(): Unit = suspendCoroutineUninterceptedOrReturn { c ->
     COROUTINE_SUSPENDED
 }
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Text(val s: String)
 
 open class Base {
