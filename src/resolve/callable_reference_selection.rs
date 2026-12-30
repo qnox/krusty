@@ -324,6 +324,7 @@ fn array_classifier(ty: Ty) -> Option<Ty> {
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) | TyKind::PlatformNullable(bound) => {
             array_classifier(bound)
         }
+        TyKind::Captured(_, bounds) => array_classifier(bounds.upper),
         TyKind::Obj(..) if ty.non_null().is_array() => Some(ty.non_null()),
         _ => None,
     }

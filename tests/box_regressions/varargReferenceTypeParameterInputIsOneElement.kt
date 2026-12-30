@@ -13,7 +13,16 @@ fun only(vararg names: String): Int = names.size
 
 fun <R> applyOne(name: String, ifOne: (String) -> R): R = ifOne(name)
 
+// The input is a captured type whose upper bound is an array, so the vararg takes it whole.
+class Holder<T>(val value: T) {
+    fun apply(ifValue: (T) -> Int): Int = ifValue(value)
+}
+
+fun count(vararg names: String): Int = names.size
+
 fun box(): String {
+    val holder: Holder<out Array<String>> = Holder(arrayOf("a", "b"))
+    if (holder.apply(::count) != 2) return "captured array"
     if (single(Option("a")) != listOf("a")) return "single"
     if (apply(arrayOf("a", "b"), ::listOf) != listOf("a", "b")) return "whole array"
     if (applyOne("a", ::only) != 1) return "only vararg"
