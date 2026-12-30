@@ -820,9 +820,21 @@ impl BodyLowering<'_, '_, '_> {
                                 if let Some(realized) = realized {
                                     return realized;
                                 }
-                                if let Some(realized) =
-                                    self.iteration_member(site, signature, receiver, args, *ret)
-                                {
+                                if let Some(realized) = self.iteration_member(
+                                    site,
+                                    signature,
+                                    receiver,
+                                    args,
+                                    *ret,
+                                    realization
+                                        .owner_is_interface
+                                        .then(|| realization.member_slot_identity())
+                                        .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
+                                        .map(|identity| (identity, params.as_slice())),
+                                ) {
                                     return realized;
                                 }
                                 if let Some(realized) = self
@@ -917,9 +929,18 @@ impl BodyLowering<'_, '_, '_> {
                         ) {
                             return realized;
                         }
-                        if let Some(realized) =
-                            self.iteration_member(site, signature, receiver, args, *ret)
-                        {
+                        if let Some(realized) = self.iteration_member(
+                            site,
+                            signature,
+                            receiver,
+                            args,
+                            *ret,
+                            realization
+                                .owner_is_interface
+                                .then(|| realization.member_slot_identity())
+                                .flatten()
+                                .map(|identity| (identity, params.as_slice())),
+                        ) {
                             return realized;
                         }
                         if let Some(realized) =

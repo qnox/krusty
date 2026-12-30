@@ -54,6 +54,7 @@ impl FileLowering<'_> {
         &mut self,
         class: ClassId,
         base: &str,
+        implementations: &[(Vec<u8>, FuncId)],
     ) -> Result<WalkMembers, Unsupported> {
         let slots = self.walk_slots(class);
         let mut members = WalkMembers::default();
@@ -128,7 +129,95 @@ impl FileLowering<'_> {
         }
         members.collection_size = self.define_collection_size(class, base)?;
         members.map_members = self.define_map_members(class, base)?;
+        self.inherit_walk_members(class, implementations, &mut members);
         Ok(members)
+    }
+
+    /// Fill each walk member no slot of the class's table answers for from what the class
+    /// implements the dependency interface's member with: an interface's default, at any depth,
+    /// holds no class slot. Those functions already take and answer what the interface member
+    /// declares, which is what the runtime calls a walk member with.
+    fn inherit_walk_members(
+        &self,
+        class: ClassId,
+        implementations: &[(Vec<u8>, FuncId)],
+        members: &mut WalkMembers,
+    ) {
+        use crate::intrinsics::CollectionShape::{Iterable, Iterator, Sequence, Text};
+        let implementation = |identity: Option<Vec<u8>>| {
+            let identity = identity?;
+            implementations
+                .iter()
+                .find(|(known, _)| *known == identity)
+                .map(|&(_, function)| function)
+        };
+        let mut inherited = WalkMembers::default();
+        let mut owner = Some(class);
+        while let Some(id) = owner {
+            let name = self.ir.classes[id as usize].fq_name;
+            for edge in self.ir.function_overrides.get(&name).into_iter().flatten() {
+                let krusty::fir::ResolvedFunctionOverrideTarget::External(target) = edge.overridden
+                else {
+                    continue;
+                };
+                let member = match (
+                    self.collection_shape(edge.overridden_owner),
+                    edge.name.as_str(),
+                ) {
+                    (Some(Iterable | Sequence), "iterator") => &mut inherited.iterator,
+                    (Some(Iterator), "hasNext") => &mut inherited.has_next,
+                    (Some(Iterator), "next") => &mut inherited.next,
+                    (Some(Text), "get") => &mut inherited.char_at,
+                    _ => continue,
+                };
+                *member = member.or_else(|| {
+                    implementation(
+                        self.callables
+                            .callable(target)
+                            .and_then(|fact| fact.member_slot_identity()),
+                    )
+                });
+            }
+            for edge in self.ir.property_overrides.get(&name).into_iter().flatten() {
+                let krusty::fir::ResolvedPropertyOverrideTarget::External(target) = edge.overridden
+                else {
+                    continue;
+                };
+                let member = if edge.name == "length"
+                    && self.collection_shape(edge.overridden_owner) == Some(Text)
+                {
+                    &mut inherited.length
+                } else if edge.name == "size" && self.is_sized_collection(edge.overridden_owner) {
+                    &mut inherited.collection_size
+                } else {
+                    continue;
+                };
+                *member = member.or_else(|| {
+                    implementation(
+                        self.callables
+                            .callable(target)
+                            .and_then(|fact| fact.dependency_callable.as_ref())
+                            .and_then(|member| {
+                                krusty::backend::interface_identity::property_member_identity(
+                                    member, false,
+                                )
+                            }),
+                    )
+                });
+            }
+            owner = self.model.layout(id).superclass;
+        }
+        // A walk takes each pair as a whole, from the table or from the inherited members.
+        if members.has_next.is_none() || members.next.is_none() {
+            members.has_next = inherited.has_next;
+            members.next = inherited.next;
+        }
+        if members.length.is_none() || members.char_at.is_none() {
+            members.length = inherited.length;
+            members.char_at = inherited.char_at;
+        }
+        members.iterator = members.iterator.or(inherited.iterator);
+        members.collection_size = members.collection_size.or(inherited.collection_size);
     }
 
     /// Whether the entry in `slot` of an abstract class's table is still abstract: no instance
@@ -438,10 +527,10 @@ impl FileLowering<'_> {
                 }
                 let key =
                     krusty::backend::class_tables::AccessorRole::Getter.key(edge.implementation);
-                let slot = self
-                    .model
-                    .slot(class, &key)
-                    .ok_or_else(|| declined!("a selected Collection.size getter without a slot"))?;
+                // An interface's default holds no class slot; see `inherit_walk_members`.
+                let Some(slot) = self.model.slot(class, &key) else {
+                    continue;
+                };
                 if selected.is_some_and(|previous| previous != slot) {
                     return Err("conflicting selected Collection.size getter slots".into());
                 }
@@ -485,10 +574,10 @@ impl FileLowering<'_> {
                     .class_id_by_name(edge.implementation_owner)
                     .ok_or_else(|| declined!("a Collection.size getter of an unknown class"))?;
                 let key = crate::classes::function_key(self.ir, implementation_owner, function);
-                let slot = self
-                    .model
-                    .slot(class, &key)
-                    .ok_or_else(|| declined!("a selected Collection.size getter without a slot"))?;
+                // An interface's default holds no class slot; see `inherit_walk_members`.
+                let Some(slot) = self.model.slot(class, &key) else {
+                    continue;
+                };
                 if selected.is_some_and(|previous| previous != slot) {
                     return Err("conflicting selected Collection.size getter slots".into());
                 }
