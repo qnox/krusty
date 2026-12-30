@@ -634,9 +634,10 @@ impl Checker<'_> {
     }
 
     /// Whether the class's abstract-member obligations are checked at its own declaration: those
-    /// of a supertype emitted elsewhere, and those of a class every supertype of which is a
-    /// Kotlin declaration (a Java supertype follows Java's override rules, which the obligation
-    /// check does not model for renamed built-ins and raw types). A body-local class
+    /// of a supertype emitted elsewhere, and those of a class whose supertypes are all Kotlin
+    /// declarations. A Java supertype is left out until the obligation check receives Java's
+    /// override equivalence from the provider (a raw supertype's erased slots, a built-in renamed
+    /// by its JVM name); the checker would reject programs kotlinc accepts. A body-local class
     /// waits for its methods and is covered by [`Self::check_abstract_members_after_methods`].
     fn class_abstract_members_are_checked(
         &self,
