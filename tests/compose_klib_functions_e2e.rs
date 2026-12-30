@@ -3,8 +3,8 @@
 //! against.
 
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::KlibPlatform;
+use krusty::klib_writer::backend::KlibBackend;
 
 use crate::common;
 

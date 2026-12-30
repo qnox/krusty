@@ -4,6 +4,10 @@ use super::common;
 
 #[path = "native_c_e2e/abi.rs"]
 mod abi;
+#[path = "native_c_e2e/bitcode.rs"]
+mod bitcode;
+#[path = "native_c_e2e/cinterop_stubs.rs"]
+mod cinterop_stubs;
 #[path = "native_c_e2e/dependency_bodies.rs"]
 mod dependency_bodies;
 #[path = "native_c_e2e/dynamic_c_library.rs"]
