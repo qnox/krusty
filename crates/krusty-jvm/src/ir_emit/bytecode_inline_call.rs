@@ -148,6 +148,31 @@ pub(super) fn check_byte_splice_body(
 }
 
 impl Emitter<'_> {
+    /// kotlinc's inliner maps each checked type argument of an inline call with its own arguments,
+    /// `@InlineOnly` callees included, so a nested class that is only an argument (`takeIf` at
+    /// `List<Outer.Nested>`) earns its `InnerClasses` row. `key` is the call, or the frame marker
+    /// of a call the compiler expanded. Each class is read off the checked type, in the order a
+    /// generic signature names them; the signature formatter is not asked, because its internal
+    /// checks decline the whole file.
+    pub(super) fn map_inline_type_arguments(&mut self, key: ExprId) {
+        let Some(arguments) = self.ir.inline_call_type_arguments.get(&key) else {
+            return;
+        };
+        let mut pending = arguments
+            .iter()
+            .rev()
+            .map(|(_, argument)| *argument)
+            .collect::<Vec<_>>();
+        while let Some(ty) = pending.pop() {
+            let Some((_, nested)) = ty.non_null().obj_parts() else {
+                continue;
+            };
+            let descriptor = krusty::jvm::names::type_descriptor(ty.non_null());
+            self.cw.map_inline_callee_signature(&descriptor);
+            pending.extend(nested.iter().rev().copied());
+        }
+    }
+
     /// Splice a static inline call. Privacy for `@InlineOnly` is the defining class's bit, including
     /// a multifile part the facade extends.
     pub(super) fn try_splice_static_inline(
@@ -1011,18 +1036,7 @@ impl Emitter<'_> {
         if !target.inline_only {
             self.cw.map_inline_callee_signature(target.descriptor);
         }
-        // The inliner also maps each checked type argument with its own arguments, `@InlineOnly`
-        // callees included, so a nested class that is only an argument (`takeIf` at
-        // `List<Outer.Nested>`) earns its `InnerClasses` row.
-        if let Some(arguments) = self.ir.inline_call_type_arguments.get(&call_expression) {
-            let formatter =
-                super::JvmSignatureFormatter::with_symbols(self.ir, self.classifiers, self.run);
-            for (_, argument) in arguments {
-                if let Some(signature) = formatter.parameter_ty(argument) {
-                    self.cw.map_inline_callee_signature(&signature);
-                }
-            }
-        }
+        self.map_inline_type_arguments(call_expression);
         // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
         // each parameter it declares even though the inliner binds it beside copied instructions.
         for lambda in lambdas {
