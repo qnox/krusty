@@ -29628,7 +29628,8 @@ impl<'a> Checker<'a> {
         } else if runtime_target.is_reference() {
             Some(runtime_target)
         } else {
-            (target.is_numeric_or_char() || target == Ty::Boolean).then_some(target)
+            // A value type: a primitive, an unsigned integer or `Unit`.
+            (target != Ty::Error).then_some(target)
         }?;
         // A successful cast contributes an intersection with the path's existing stable type; it
         // never widens that type. In particular, evaluating `nonNull as T?` does not make later
