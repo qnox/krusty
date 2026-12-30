@@ -577,7 +577,6 @@ compiler/testData/diagnostics/tests/modifiers/const/stringConcatenationWithObjec
 compiler/testData/diagnostics/tests/modifiers/inlineParameters.kt
 compiler/testData/diagnostics/tests/modifiers/primaryConstructorMissingBrackets.kt
 compiler/testData/diagnostics/tests/moreThanOneOverriddenMissingK2.kt
-compiler/testData/diagnostics/tests/multifile/Annotations.kt
 compiler/testData/diagnostics/tests/multimodule/LambdaReceiversOfInaccessibleTypes.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateClass/differentGenericArgumentsReversed.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/classVsFunctionGenericsInParamsMismatch.kt
@@ -893,7 +892,6 @@ compiler/testData/diagnostics/tests/typeParameters/kt46186withEmptyIntersections
 compiler/testData/diagnostics/tests/typeParameters/misplacedConstraints.kt
 compiler/testData/diagnostics/tests/typeParameters/propertyTypeParametersWithUpperBounds.kt
 compiler/testData/diagnostics/tests/typeParameters/repeatedBound.kt
-compiler/testData/diagnostics/tests/typealias/annotationsOnTypeAliases.kt
 compiler/testData/diagnostics/tests/typealias/cyclicInheritanceViaTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/inSupertypesList.kt
@@ -955,7 +953,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/jvmStatic/property.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/kClass/kClassOutArrayInAnnotationsOutVariance.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/multipleRepeatables.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/strictfpOnClass.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/subclassOptInRequired/IncorrectApplicability.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/subclassOptInRequired/InheritingByLocalClassifiers.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/subclassOptInRequired/InnerAndNestedClasses.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/subclassOptInRequired/JavaKotlinInterop.kt

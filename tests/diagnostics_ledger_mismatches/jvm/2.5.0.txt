@@ -5607,7 +5607,6 @@ compiler/testData/diagnostics/testsWithStdLib/elvisOnJavaList.kt
 compiler/testData/diagnostics/testsWithStdLib/equalityCompatibilityCommonCases.kt
 compiler/testData/diagnostics/testsWithStdLib/equalityCompatibilityOldBehavior_Off.kt
 compiler/testData/diagnostics/testsWithStdLib/equalityCompatibilityOldBehavior_On.kt
-compiler/testData/diagnostics/testsWithStdLib/experimental/annotation.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/constVal.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/deeplyNestedClass.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/delegatedConstructorCalls.kt
