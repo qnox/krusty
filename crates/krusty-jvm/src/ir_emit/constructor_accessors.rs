@@ -211,7 +211,8 @@ pub(super) fn secondary_annotations_ride_accessor(
 
 /// Private constructor `target` of a non-sealed class, as `(class, ordinal)`, when code outside
 /// that class calls it through an accessor. A constructor taking a value class already has its
-/// marker accessor, the only way in.
+/// marker accessor, the only way in, except on an enum: there kotlinc writes it only for a
+/// constant's own class that calls it, so that call asks for it like any other private one.
 fn private_target(
     ir: &IrFile,
     owner: TypeName,
@@ -222,10 +223,11 @@ fn private_target(
     }
     let class_id = ir.class_id_by_name(owner)?;
     let class = &ir.classes[class_id as usize];
-    let hidden_by_value_class = match target.ordinal.checked_sub(1) {
-        None => ir.has_value_param_ctor_of(class.fq_name_id()),
-        Some(secondary) => class.secondary_ctors[secondary as usize].vc_params,
-    };
+    let hidden_by_value_class = !class.is_enum
+        && match target.ordinal.checked_sub(1) {
+            None => ir.has_value_param_ctor_of(class.fq_name_id()),
+            Some(secondary) => class.secondary_ctors[secondary as usize].vc_params,
+        };
     (!class.is_sealed && !hidden_by_value_class).then_some((class_id, target.ordinal))
 }
 
