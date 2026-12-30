@@ -6,7 +6,7 @@ use crate::types::TypeName;
 /// JVM collection ABI role of one exact decoded Kotlin builtin declaration. This normalization is
 /// deliberately at the provider boundary: consumers carry the typed role attached to the selected
 /// declaration and never compare a call, override, bridge, or emitted method spelling.
-pub fn collection_barrier_role(
+pub(super) fn collection_barrier_role(
     classpath: &Classpath,
     owner: TypeName,
     source_name: &str,

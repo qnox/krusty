@@ -136,13 +136,12 @@ pub(super) fn plan_class_bridges(
     // A forwarder a specializing supertype types is not a declaration: its erased bridge
     // follows the class's own members' bridges.
     if !target.is_interface && !target.inherited_defaults.is_empty() {
-        let mut inherited = crate::inherited_default_realization::inherited_default_bridges(
+        let inherited = crate::inherited_default_realization::inherited_default_bridges(
             ir,
             facts.callables,
             target.inherited_defaults,
             target.jvm_default,
         );
-        inherited::assign_inherited_default_barriers(ir, superclasses.classpath, &mut inherited);
         order.extend(std::iter::repeat_n(
             BridgeOrder::inherited(u32::MAX),
             inherited.len(),

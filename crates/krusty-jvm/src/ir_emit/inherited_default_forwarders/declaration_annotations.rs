@@ -135,6 +135,7 @@ mod tests {
                 parameter_identities: Box::new([]),
                 result: Ty::String,
                 overridden_results: Box::default(),
+                collection_barrier: None,
                 applied_parameters: Box::new([]),
                 applied_result: Ty::String,
                 type_parameters: Box::new([]),
