@@ -100,3 +100,71 @@ fn abstract_classes_and_interfaces_owe_nothing() {
         "source_abstract_member_owes_nothing",
     );
 }
+
+/// A Java method declares a Kotlin extension's receiver and context parameters as its leading
+/// parameters, so each implements the other; a concrete Java class also implements `get` under its
+/// platform name `charAt`, and a flexible generic bound admits either Kotlin spelling.
+#[test]
+fn java_overrides_of_kotlin_members_leave_nothing_open() {
+    common::assert_errors_match_kotlinc(
+        &[
+            (
+                "Accessors.java",
+                "public interface Accessors<T> extends Base<T> {\n\
+                 \x20   String getProp(T t);\n\
+                 \x20   void act(T t);\n\
+                 }\n",
+            ),
+            (
+                "Named.java",
+                "public class Named implements Generic {\n\
+                 \x20   @Override public <T> String getName(T t) { return \"\"; }\n\
+                 }\n",
+            ),
+            (
+                "Plain.java",
+                "public class Plain implements Bounded {\n\
+                 \x20   @Override public <V> void touch() {}\n\
+                 }\n",
+            ),
+            (
+                "Chars.java",
+                "public abstract class Chars {\n\
+                 \x20   public char charAt(int index) { return 'a'; }\n\
+                 \x20   public final int length() { return 1; }\n\
+                 }\n",
+            ),
+            (
+                "Text.java",
+                "public class Text extends Chars implements CharSequence {\n\
+                 \x20   public CharSequence subSequence(int start, int end) { return this; }\n\
+                 }\n",
+            ),
+            (
+                "main.kt",
+                "interface Base<B> {\n\
+                 \x20   val B.prop: String\n\
+                 \x20   fun B.act()\n\
+                 }\n\
+                 class Implements<E> : Accessors<E> {\n\
+                 \x20   override val E.prop: String get() = \"\"\n\
+                 \x20   override fun E.act() {}\n\
+                 }\n\
+                 class Admits<E> : Accessors<E> {\n\
+                 \x20   override val E?.prop: String get() = \"\"\n\
+                 \x20   override fun (E & Any).act() {}\n\
+                 }\n\
+                 interface Generic { val <T> T.name: String }\n\
+                 class Accessed : Named()\n\
+                 interface Bounded { fun <V : Any> touch() }\n\
+                 class Widened : Plain() { override fun <V : Any?> touch() {} }\n\
+                 class Sequence : Text()\n\
+                 class Table : java.util.Hashtable<String, Int>() {\n\
+                 \x20   override fun get(key: String) = 1\n\
+                 }\n\
+                 val rejected: Int = \"\"\n",
+            ),
+        ],
+        &[],
+    );
+}
