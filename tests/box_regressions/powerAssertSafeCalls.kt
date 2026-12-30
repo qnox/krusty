@@ -1,4 +1,5 @@
 // WITH_POWER_ASSERT
+// FUNCTION: kotlin.require
 // WITH_STDLIB
 // BUILT_IN_PLUGINS
 
