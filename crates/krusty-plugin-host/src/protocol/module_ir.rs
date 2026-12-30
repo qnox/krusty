@@ -9,11 +9,11 @@ use super::{
     read_class_name, read_type, Payload,
 };
 use krusty_plugin_api::ir::{
-    AnnotationArgumentIr, AnnotationIr, BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin,
-    Callee, CatchIr, ClassIr, ClassKind, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
-    FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
-    StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr,
-    WhenOrigin,
+    AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, BlockIr,
+    BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind,
+    Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
+    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TryIr,
+    TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -109,8 +109,35 @@ fn put_annotation(payload: &mut Vec<u8>, annotation: &AnnotationIr) {
     put_class_name(payload, &annotation.class);
     put_list(payload, &annotation.arguments, |payload, argument| {
         put_str(payload, &argument.name);
-        put_expression(payload, &argument.value);
+        put_annotation_value(payload, &argument.value);
     });
+}
+
+fn put_annotation_value(payload: &mut Vec<u8>, value: &AnnotationValueIr) {
+    put_span(payload, value.span);
+    match &value.kind {
+        AnnotationValueKind::Constant(constant) => {
+            payload.push(0);
+            put_constant(payload, constant);
+        }
+        AnnotationValueKind::Class(class) => {
+            payload.push(1);
+            put_type(payload, class);
+        }
+        AnnotationValueKind::EnumEntry { class, entry } => {
+            payload.push(2);
+            put_class_name(payload, class);
+            put_str(payload, entry);
+        }
+        AnnotationValueKind::Annotation(annotation) => {
+            payload.push(3);
+            put_annotation(payload, annotation);
+        }
+        AnnotationValueKind::Array(elements) => {
+            payload.push(4);
+            put_list(payload, elements, put_annotation_value);
+        }
+    }
 }
 
 fn put_constructor(payload: &mut Vec<u8>, constructor: &ConstructorIr) {
@@ -563,9 +590,26 @@ fn read_annotation(payload: &mut Payload) -> io::Result<AnnotationIr> {
         arguments: payload.list(|payload| {
             Ok(AnnotationArgumentIr {
                 name: payload.string()?,
-                value: read_expression(payload)?,
+                value: read_annotation_value(payload)?,
             })
         })?,
+    })
+}
+
+fn read_annotation_value(payload: &mut Payload) -> io::Result<AnnotationValueIr> {
+    Ok(AnnotationValueIr {
+        span: read_span(payload)?,
+        kind: match payload.byte()? {
+            0 => AnnotationValueKind::Constant(read_constant(payload)?),
+            1 => AnnotationValueKind::Class(read_type(payload)?),
+            2 => AnnotationValueKind::EnumEntry {
+                class: read_class_name(payload)?,
+                entry: payload.string()?,
+            },
+            3 => AnnotationValueKind::Annotation(read_annotation(payload)?),
+            4 => AnnotationValueKind::Array(payload.list(read_annotation_value)?),
+            tag => return Err(malformed(format!("unknown annotation value kind {tag}"))),
+        },
     })
 }
 

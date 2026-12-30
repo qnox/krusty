@@ -3,12 +3,12 @@
 //! That is the same for a Kotlin and a Java annotation class.
 
 use krusty_plugin_api::ir::{
-    AnnotationArgumentIr, AnnotationIr, Constant, ExpressionIr, ExpressionKind, Span,
+    AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, Constant, Span,
 };
 
-use super::types::class_name;
+use super::types::{class_name, identity, TypeParameters};
 use crate::fir::{DeclarationId, PropertyAccessor, ResolvedModuleIndex};
-use crate::types::{AnnotationValue, PropertyAnnotationSite, ResolvedAnnotation};
+use crate::types::{AnnotationValue, PropertyAnnotationSite, ResolvedAnnotation, TypeName};
 
 /// The annotations of `declaration`, which wrote `written` of them, in the order it wrote them.
 /// `span` is where their arguments are placed. The refusal is what the plugin IR does not cover.
@@ -129,29 +129,28 @@ fn encode_applied(
 }
 
 fn encode_annotation(annotation: &ResolvedAnnotation, span: Span) -> Result<AnnotationIr, String> {
-    let class = annotation.annotation;
-    let what = |what: &str| format!("{what} of the annotation `{}`", class.render());
-    let written = annotation
-        .written
-        .as_ref()
-        .ok_or_else(|| what("the written form"))?;
-    // kotlinc's call holds them by parameter, so they go in declaration order.
-    let mut positions = written.order.to_vec();
-    positions.sort_unstable();
-    let arguments = positions
-        .into_iter()
-        .map(|position| {
-            let (name, value) = annotation
-                .arguments
-                .get(usize::from(position))
-                .ok_or_else(|| what("an argument"))?;
-            let value = constant(value).ok_or_else(|| what(&format!("the value of `{name}`")))?;
+    encode_application(annotation.annotation, &annotation.arguments, span)
+}
+
+/// An application holds its arguments by parameter, in declaration order: the ones it wrote, and
+/// the empty array of a `vararg` it did not write, as kotlinc's constructor call does.
+fn encode_application(
+    class: TypeName,
+    arguments: &[(String, AnnotationValue)],
+    span: Span,
+) -> Result<AnnotationIr, String> {
+    let arguments = arguments
+        .iter()
+        .map(|(name, value)| {
+            let value = encode_value(value, span).map_err(|refusal| {
+                format!(
+                    "{refusal} in the value of `{name}` of the annotation `{}`",
+                    class.render()
+                )
+            })?;
             Ok(AnnotationArgumentIr {
                 name: name.clone(),
-                value: ExpressionIr {
-                    span,
-                    kind: ExpressionKind::Constant(value),
-                },
+                value,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -161,26 +160,39 @@ fn encode_annotation(annotation: &ResolvedAnnotation, span: Span) -> Result<Anno
     })
 }
 
-/// A primitive or string argument; an enum entry, a class, an array and a nested annotation are
-/// not covered.
-fn constant(value: &AnnotationValue) -> Option<Constant> {
-    Some(match value {
-        AnnotationValue::Boolean(value) => Constant::Boolean(*value),
-        AnnotationValue::Byte(value) => Constant::Byte(*value),
-        AnnotationValue::Short(value) => Constant::Short(*value),
-        AnnotationValue::Int(value) => Constant::Int(*value),
-        AnnotationValue::Long(value) => Constant::Long(*value),
-        AnnotationValue::Char(value) => Constant::Char(*value),
-        AnnotationValue::Float(value) => Constant::FloatBits(value.to_bits()),
-        AnnotationValue::Double(value) => Constant::DoubleBits(value.to_bits()),
-        AnnotationValue::String(value) => Constant::String(value.as_str()?.to_string()),
-        AnnotationValue::UByte(_)
-        | AnnotationValue::UShort(_)
-        | AnnotationValue::UInt(_)
-        | AnnotationValue::ULong(_)
-        | AnnotationValue::Enum(..)
-        | AnnotationValue::Class(_)
-        | AnnotationValue::Annotation { .. }
-        | AnnotationValue::Array(_) => return None,
-    })
+fn encode_value(value: &AnnotationValue, span: Span) -> Result<AnnotationValueIr, String> {
+    let constant = |constant| Ok::<_, String>(AnnotationValueKind::Constant(constant));
+    let kind = match value {
+        AnnotationValue::Boolean(value) => constant(Constant::Boolean(*value)),
+        AnnotationValue::Byte(value) => constant(Constant::Byte(*value)),
+        AnnotationValue::Short(value) => constant(Constant::Short(*value)),
+        AnnotationValue::Int(value) => constant(Constant::Int(*value)),
+        AnnotationValue::Long(value) => constant(Constant::Long(*value)),
+        AnnotationValue::UByte(value) => constant(Constant::UByte(*value)),
+        AnnotationValue::UShort(value) => constant(Constant::UShort(*value)),
+        AnnotationValue::UInt(value) => constant(Constant::UInt(*value)),
+        AnnotationValue::ULong(value) => constant(Constant::ULong(*value)),
+        AnnotationValue::Char(value) => constant(Constant::Char(*value)),
+        AnnotationValue::Float(value) => constant(Constant::FloatBits(value.to_bits())),
+        AnnotationValue::Double(value) => constant(Constant::DoubleBits(value.to_bits())),
+        AnnotationValue::String(value) => constant(Constant::String(
+            value.as_str().ok_or("an unpaired surrogate")?.to_string(),
+        )),
+        AnnotationValue::Enum(class, entry) => Ok(AnnotationValueKind::EnumEntry {
+            class: class_name(*class),
+            entry: entry.clone(),
+        }),
+        AnnotationValue::Class(ty) => {
+            identity(*ty, TypeParameters::NONE).map(AnnotationValueKind::Class)
+        }
+        AnnotationValue::Annotation {
+            internal, values, ..
+        } => encode_application(*internal, values, span).map(AnnotationValueKind::Annotation),
+        AnnotationValue::Array(elements) => elements
+            .iter()
+            .map(|element| encode_value(element, span))
+            .collect::<Result<_, _>>()
+            .map(AnnotationValueKind::Array),
+    }?;
+    Ok(AnnotationValueIr { span, kind })
 }

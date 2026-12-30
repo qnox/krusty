@@ -29,6 +29,13 @@ class Stored(@java.lang.Deprecated val both: Int, @field:java.lang.Deprecated va
 
 @Deprecated("top level") val topLevel: Int = 1
 
+@Throws(java.io.IOException::class)
+@Suppress
+fun thrown(): Int = 1
+
+@Deprecated("moved", ReplaceWith("legacy()"), DeprecationLevel.WARNING)
+fun older(): Int = 3
+
 fun stored(): Int = Stored(1, 2).both + Stored(1, 2).fielded + Stored(1, 2).renamed + topLevel
 
 fun shown(): String = "${stored()} ${Old(3).size} ${Holder().member()} ${legacy()} ${original()} ${Taken(2).doubled} ${scaled(5)}"
