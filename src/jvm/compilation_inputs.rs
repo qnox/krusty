@@ -77,9 +77,6 @@ pub struct JvmCompilationInputInventory {
     ct_sym_release: Option<u8>,
     /// The selected pre-jimage JDK's other runtime archives (see [`JdkApi`]).
     jdk_companions: Vec<PathBuf>,
-    /// The distribution's common stdlib KLIB beside `kotlin-stdlib.jar`. Only its presence is
-    /// used: it marks that jar as the compiler's stdlib ahead of an earlier copy.
-    common_expectation_klib: Option<PathBuf>,
 }
 
 /// One refusal of a `-Xjdk-release` selection.
@@ -271,25 +268,11 @@ impl JvmCompilationInputInventory {
         effective_classpath: Vec<PathBuf>,
         jdk_modules: Option<PathBuf>,
     ) -> Self {
-        let common_expectation_klib = effective_classpath.iter().find_map(|entry| {
-            if !entry.is_file()
-                || classify_classpath_entry(entry, None) != JvmClasspathEntryKind::Archive
-            {
-                return None;
-            }
-            let file_name = entry.file_name()?.to_str()?;
-            if file_name != "kotlin-stdlib.jar" {
-                return None;
-            }
-            let klib = entry.parent()?.join("kotlin-stdlib-wasm-js.klib");
-            klib.exists().then_some(klib)
-        });
         Self {
             effective_classpath,
             jdk_modules,
             ct_sym_release: None,
             jdk_companions: Vec::new(),
-            common_expectation_klib,
         }
     }
 
@@ -310,16 +293,11 @@ impl JvmCompilationInputInventory {
         self.jdk_modules.as_deref()
     }
 
-    pub fn common_expectation_klib(&self) -> Option<&Path> {
-        self.common_expectation_klib.as_deref()
-    }
-
     /// Files read in addition to the explicit classpath. Their contents must be part of a build key.
     pub fn implicit_files(&self) -> impl Iterator<Item = &Path> {
         self.jdk_modules()
             .into_iter()
             .chain(self.jdk_companions.iter().map(PathBuf::as_path))
-            .chain(self.common_expectation_klib())
     }
 }
 
@@ -397,56 +375,6 @@ fn pre_jimage_companions(root: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::jvm::classpath::Classpath;
-
-    #[test]
-    fn inventory_matches_the_classpath_providers_actual_companion_input() {
-        let root = std::env::temp_dir().join(format!(
-            "krusty-jvm-input-inventory-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).expect("mkdir");
-        let stdlib = root.join("kotlin-stdlib.jar");
-        let common = root.join("kotlin-stdlib-wasm-js.klib");
-        std::fs::write(&stdlib, b"not opened by this selection test").expect("stdlib");
-        std::fs::write(&common, b"common metadata").expect("common");
-
-        let paths = vec![stdlib];
-        let inventory = JvmCompilationInputInventory::from_effective_classpath(&paths);
-        assert_eq!(inventory.effective_classpath(), paths);
-        let actual = Classpath::new(paths).common_expectation_klib();
-        assert_eq!(inventory.common_expectation_klib(), Some(common.as_path()));
-        assert_eq!(actual.as_deref(), inventory.common_expectation_klib());
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_filename_alone_does_not_turn_a_directory_or_missing_path_into_stdlib() {
-        let root = std::env::temp_dir().join(format!(
-            "krusty-jvm-input-kind-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join("kotlin-stdlib.jar")).expect("jar-named directory");
-        std::fs::write(root.join("kotlin-stdlib-wasm-js.klib"), b"common").expect("common");
-        for path in [
-            root.join("kotlin-stdlib.jar"),
-            root.join("missing/kotlin-stdlib.jar"),
-        ] {
-            let paths = vec![path];
-            let inventory = JvmCompilationInputInventory::from_effective_classpath(&paths);
-            let actual = Classpath::new(paths).common_expectation_klib();
-            assert_eq!(inventory.common_expectation_klib(), None);
-            assert_eq!(actual, None);
-        }
-        let _ = std::fs::remove_dir_all(root);
-    }
 
     #[test]
     fn inventory_matches_the_cli_jdk_selection_contract() {

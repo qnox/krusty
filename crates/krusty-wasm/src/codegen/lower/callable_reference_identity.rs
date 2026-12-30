@@ -54,14 +54,25 @@ impl Body<'_> {
                 callable: *callable,
             },
             Target::External { declaration, .. } => {
-                let identity = self
-                    .callables
-                    .callable(*declaration)
-                    .and_then(|fact| fact.dependency_callable.as_ref())
-                    .ok_or(
-                        "a callable reference without its module-qualified dependency identity",
-                    )?;
-                Declaration::Dependency(identity.clone())
+                let fact = self.callables.callable(*declaration);
+                // A function value's `invoke` is the one semantic operation `Target::FunctionInvoke`
+                // names; the compiler declares it on the builtin function classifier, so no
+                // library serializes a dependency identity for it.
+                if fact.and_then(|fact| fact.semantic_role)
+                    == Some(krusty::types::SemanticCallRole::KotlinFunctionInvoke)
+                {
+                    Declaration::Invoke {
+                        arity: reference.declaration_parameters.len(),
+                        suspend: reference.declaration_suspend,
+                    }
+                } else {
+                    let identity = fact
+                        .and_then(|fact| fact.dependency_callable.as_ref())
+                        .ok_or(
+                            "a callable reference without its module-qualified dependency identity",
+                        )?;
+                    Declaration::Dependency(identity.clone())
+                }
             }
             Target::Local { function, .. } => Declaration::Local {
                 file: self.reference_file,

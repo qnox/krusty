@@ -111,7 +111,9 @@ impl super::Emitter<'_> {
         match node {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
+                let started_live = code.can_fall_through();
                 self.emit_value(*producer, code);
+                self.mark_dead_bottom_completion(*producer, started_live, code);
                 if self.completes_bottom_value(e) {
                     bottom_values::finish(self.cw, code, baseline, true);
                 }
@@ -1817,6 +1819,13 @@ impl super::Emitter<'_> {
                 // value afterwards: a captured `var`'s `ObjectRef.element` is checked as `Object`
                 // and only then cast to the variable's type (`getfield; dup; checkNotNull;
                 // checkcast`), and so is an erased result, such as a suspension point's `Object`.
+                // An unread assertion checks the reference the call left, so no read of it at the
+                // substituted type is emitted.
+                let operand = &if self.erased_results.contains(&e) {
+                    self.unread_call_result(*operand)
+                } else {
+                    *operand
+                };
                 let mut erased = None;
                 let shared_cell = match *self.ir.expr(*operand) {
                     IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {

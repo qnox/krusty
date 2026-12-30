@@ -11,3 +11,4 @@ krusty = { path = "../.." }
 
 [dev-dependencies]
 krusty = { path = "../..", features = ["test-support"] }
+krusty-test-support = { path = "../krusty-test-support" }
