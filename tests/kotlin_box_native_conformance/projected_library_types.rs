@@ -79,7 +79,9 @@ fn native_official_dependency_type_parameter_result_through_a_star_runs() {
 #[test]
 fn native_official_dependency_inline_writes_a_captured_variable_from_a_lambda() {
     run_native_against_official_producer(
-        include_str!("../box_regressions/multimodule/DependencyInlineWritesACapturedVariableFromALambda.kt"),
+        include_str!(
+            "../box_regressions/multimodule/DependencyInlineWritesACapturedVariableFromALambda.kt"
+        ),
         "DependencyInlineWritesACapturedVariableFromALambda",
     );
 }
