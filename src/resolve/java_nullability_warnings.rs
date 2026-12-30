@@ -13,13 +13,13 @@ use super::selected_argument_commitment::{
     indexed_operator_argument_parameters, CalleeDeclaration,
 };
 use super::{
-    CallableReferenceTarget, Checker, ExprLowering, ResolvedCall, StmtLowering,
-    SyntheticOperatorCall,
+    AdaptedRefArgument, CallableReferenceBinding, CallableReferenceTarget, Checker,
+    ConstructorReferenceOuter, ExprLowering, ResolvedCall, StmtLowering, SyntheticOperatorCall,
 };
 use crate::ast::{BinOp, Expr, ExprId, Stmt, StmtId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
-use crate::libraries::{FunctionInfo, LibraryCallable};
+use crate::libraries::{FunctionInfo, GenericSig, LibraryCallable};
 use crate::types::{Ty, TyKind};
 
 /// The noted arguments by argument expression; a later commitment of one replaces the earlier.
@@ -57,6 +57,8 @@ pub(super) struct JavaNullableArgument {
     expected: Ty,
     /// The callee's own type parameters, in the order the call's type arguments are recorded.
     formals: Vec<String>,
+    /// A function value, judged by the inputs of the function type it is passed as.
+    function_value: bool,
     /// A Java result committed to a declared type, rather than an argument of a Java parameter.
     result: bool,
 }
@@ -101,8 +103,344 @@ impl Checker<'_> {
                 expected,
                 formals,
                 result: false,
+                function_value: false,
             },
         );
+    }
+
+    /// Note a function value passed to a function parameter of `call`. Which of the parameter's
+    /// inputs may be `null` according to Java is known once the call is committed: the report asks.
+    pub(super) fn note_java_nullable_function_value(
+        &mut self,
+        call: ExprId,
+        argument: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) {
+        let takes_function = matches!(expected.non_null().kind(), TyKind::Fun(_));
+        // An anonymous function states its inputs, so it is a value too.
+        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. })
+            && !self.file.anon_fun_lambdas.contains(&argument.0);
+        if !takes_function || lambda_literal {
+            return;
+        }
+        self.java_nullable_arguments.insert(
+            argument.0,
+            JavaNullableArgument {
+                call,
+                span: self.java_operand_span(call, argument),
+                actual,
+                expected,
+                formals: Vec::new(),
+                result: false,
+                function_value: true,
+            },
+        );
+    }
+
+    /// The type of the function value `argument` of function type `actual`: a callable reference
+    /// that needed no adaptation keeps its reflective type (`KFunction1<String, Int>` or
+    /// `KProperty1<String, Int>`).
+    fn written_function_value_type(&self, argument: ExprId, actual: Ty) -> Ty {
+        let adapted = matches!(
+            self.expr_lowers.get(&argument),
+            Some(
+                super::ExprLowering::AdaptedRef { .. }
+                    | super::ExprLowering::AdaptedCallableReference { .. }
+                    | super::ExprLowering::AdaptedLocalFunctionRef { .. }
+            )
+        );
+        if adapted || !matches!(self.file.expr(argument), Expr::CallableRef { .. }) {
+            return actual;
+        }
+        if let Some(ExprLowering::CallableReference { binding, target }) =
+            self.expr_lowers.get(&argument)
+        {
+            match target {
+                CallableReferenceTarget::Property(property) => {
+                    let unbound = matches!(binding, CallableReferenceBinding::Unbound);
+                    let args = if unbound {
+                        vec![property.reflection_owner, property.prop_ty]
+                    } else {
+                        vec![property.prop_ty]
+                    };
+                    return self
+                        .libraries
+                        .property_reference_type(
+                            usize::from(unbound),
+                            property.setter.is_some(),
+                            &args,
+                        )
+                        .unwrap_or(actual);
+                }
+                CallableReferenceTarget::TopLevelProperty(property) => {
+                    return self
+                        .libraries
+                        .property_reference_type(0, property.setter.is_some(), &[property.ty])
+                        .unwrap_or(actual);
+                }
+                CallableReferenceTarget::ClassifierProperty { property, .. } => {
+                    return self
+                        .libraries
+                        .property_reference_type(0, false, &[property.ty])
+                        .unwrap_or(actual);
+                }
+                _ => {}
+            }
+        }
+        self.libraries
+            .function_reference_type(actual)
+            .unwrap_or(actual)
+    }
+
+    /// Whether input `index` of callable reference `argument` comes from one of the referenced
+    /// declaration's own type parameters that admits a flexible value as it is.
+    fn callable_reference_input_takes_flexible(&self, argument: ExprId, index: usize) -> bool {
+        let mapped_slot = |mapping: &[AdaptedRefArgument], target_input: usize| {
+            mapping.iter().position(
+                |entry| matches!(entry, AdaptedRefArgument::Value(input) if *input == target_input),
+            )
+        };
+        let member_slot = |member: &crate::libraries::LibraryMember,
+                           unbound: bool,
+                           mapping: Option<&[AdaptedRefArgument]>| {
+            if unbound && index == 0 {
+                return None;
+            }
+            match mapping {
+                Some(mapping) => mapped_slot(mapping, index),
+                None => {
+                    let input = if unbound {
+                        index.checked_sub(1)?
+                    } else {
+                        index
+                    };
+                    Some(member.context_count + input)
+                }
+            }
+        };
+        match self.expr_lowers.get(&argument) {
+            Some(
+                ExprLowering::CallableReference {
+                    binding,
+                    target: CallableReferenceTarget::Member { member, .. },
+                }
+                | ExprLowering::AdaptedCallableReference {
+                    binding,
+                    target: CallableReferenceTarget::Member { member, .. },
+                    ..
+                },
+            ) => {
+                let mapping = match self.expr_lowers.get(&argument) {
+                    Some(ExprLowering::AdaptedCallableReference {
+                        argument_mapping, ..
+                    }) => Some(argument_mapping.as_slice()),
+                    _ => None,
+                };
+                let unbound = matches!(binding, CallableReferenceBinding::Unbound);
+                let Some(slot) = member_slot(member, unbound, mapping) else {
+                    return false;
+                };
+                if member.call_sig.flexible_formal_params.get(slot) == Some(&true) {
+                    return true;
+                }
+                member
+                    .generic_sig
+                    .as_ref()
+                    .and_then(|generic| {
+                        let declared = *generic.params.get(slot)?;
+                        Some(declared_is_own_formal(generic, declared))
+                    })
+                    .unwrap_or(false)
+            }
+            Some(
+                ExprLowering::CallableReference {
+                    target: CallableReferenceTarget::Classifier(member),
+                    ..
+                }
+                | ExprLowering::AdaptedCallableReference {
+                    target: CallableReferenceTarget::Classifier(member),
+                    ..
+                },
+            ) => {
+                let slot = match self.expr_lowers.get(&argument) {
+                    Some(ExprLowering::AdaptedCallableReference {
+                        argument_mapping, ..
+                    }) => mapped_slot(argument_mapping, index),
+                    _ => Some(member.context_count + index),
+                };
+                let Some(slot) = slot else {
+                    return false;
+                };
+                if member.call_sig.flexible_formal_params.get(slot) == Some(&true) {
+                    return true;
+                }
+                member
+                    .generic_sig
+                    .as_ref()
+                    .and_then(|generic| {
+                        let declared = *generic.params.get(slot)?;
+                        Some(declared_is_own_formal(generic, declared))
+                    })
+                    .unwrap_or(false)
+            }
+            Some(ExprLowering::ConstructorRef {
+                constructor,
+                outer,
+                has_outer_instance,
+                argument_mapping,
+                ..
+            }) => {
+                let unbound =
+                    *has_outer_instance && matches!(outer, ConstructorReferenceOuter::Unbound);
+                let Some(slot) = member_slot(constructor, unbound, argument_mapping.as_deref())
+                else {
+                    return false;
+                };
+                if constructor.call_sig.flexible_formal_params.get(slot) == Some(&true) {
+                    return true;
+                }
+                constructor
+                    .generic_sig
+                    .as_ref()
+                    .and_then(|generic| {
+                        let declared = *generic.params.get(slot)?;
+                        Some(declared_is_own_formal(generic, declared))
+                    })
+                    .unwrap_or(false)
+            }
+            _ => self
+                .callable_reference_declared_input(argument, index)
+                .is_some_and(|(generic, declared)| declared_is_own_formal(generic, declared)),
+        }
+    }
+
+    /// The generic signature of the referenced callable and its declared parameter at input `index`.
+    fn callable_reference_declared_input(
+        &self,
+        argument: ExprId,
+        index: usize,
+    ) -> Option<(&GenericSig, Ty)> {
+        let mapped_slot = |mapping: &[AdaptedRefArgument], target_input: usize| {
+            mapping.iter().position(
+                |entry| matches!(entry, AdaptedRefArgument::Value(input) if *input == target_input),
+            )
+        };
+        match self.expr_lowers.get(&argument)? {
+            ExprLowering::TopLevelFunctionRef(reference) => {
+                let generic = reference.target.generic_sig.as_deref()?;
+                let slot = reference.target.context_count + index;
+                Some((generic, *generic.params.get(slot)?))
+            }
+            ExprLowering::AdaptedRef {
+                target,
+                resolved_argument_mapping,
+                ..
+            } => {
+                let generic = target.generic_sig.as_deref()?;
+                let slot = mapped_slot(resolved_argument_mapping, index)?;
+                Some((generic, *generic.params.get(slot)?))
+            }
+            ExprLowering::CallableReference { binding, target } => {
+                self.target_declared_input(binding, target, index, None)
+            }
+            ExprLowering::AdaptedCallableReference {
+                binding,
+                target,
+                argument_mapping,
+                ..
+            } => self.target_declared_input(binding, target, index, Some(argument_mapping)),
+            _ => None,
+        }
+    }
+
+    fn target_declared_input<'a>(
+        &self,
+        binding: &'a CallableReferenceBinding,
+        target: &'a CallableReferenceTarget,
+        index: usize,
+        argument_mapping: Option<&[AdaptedRefArgument]>,
+    ) -> Option<(&'a GenericSig, Ty)> {
+        let unbound = matches!(binding, CallableReferenceBinding::Unbound);
+        let mapped_slot = |mapping: &[AdaptedRefArgument], target_input: usize| {
+            mapping.iter().position(
+                |entry| matches!(entry, AdaptedRefArgument::Value(input) if *input == target_input),
+            )
+        };
+        match target {
+            CallableReferenceTarget::Extension { callable, .. } => {
+                let generic = callable.generic_sig.as_deref()?;
+                let context_count = callable.context_count;
+                if let Some(mapping) = argument_mapping {
+                    let slot = mapped_slot(mapping, index)?;
+                    if unbound && slot == context_count {
+                        return None;
+                    }
+                    let param_slot = if unbound && slot > context_count {
+                        slot - 1
+                    } else {
+                        slot
+                    };
+                    return Some((generic, *generic.params.get(param_slot)?));
+                }
+                if unbound && index == 0 {
+                    return None;
+                }
+                let input = if unbound {
+                    index.checked_sub(1)?
+                } else {
+                    index
+                };
+                Some((generic, *generic.params.get(context_count + input)?))
+            }
+            CallableReferenceTarget::Member { .. }
+            | CallableReferenceTarget::Classifier(_)
+            | CallableReferenceTarget::Property(_)
+            | CallableReferenceTarget::TopLevelProperty(_)
+            | CallableReferenceTarget::ClassifierProperty { .. } => None,
+        }
+    }
+
+    /// `expected`, the function type a value is passed as, with each input that may be `null`
+    /// according to Java and that `actual` does not accept `null` in spelled nullable. `None` when
+    /// there is no such input.
+    fn java_nullable_inputs(
+        &self,
+        call: ExprId,
+        argument: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<Ty> {
+        let (TyKind::Fun(taken), TyKind::Fun(given)) =
+            (expected.non_null().kind(), actual.non_null().kind())
+        else {
+            return None;
+        };
+        let inputs = self.committed_function_inputs(call, argument)?;
+        let mut rejected = false;
+        let params = taken
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, &input)| {
+                let warns = inputs
+                    .marks
+                    .get(index)
+                    .is_some_and(|marks| marks.warns_on_use());
+                let accepts = given
+                    .params
+                    .get(index)
+                    .is_none_or(|given| given.admits_null() || given.is_platform_nullable())
+                    || self.callable_reference_input_takes_flexible(argument, index);
+                if warns && !accepts {
+                    rejected = true;
+                    Ty::nullable(input.non_null())
+                } else {
+                    input
+                }
+            })
+            .collect();
+        rejected.then(|| taken_with(expected, params))
     }
 
     /// Note a flexible value that a Java declaration states as possibly `null`, committed to an
@@ -124,6 +462,7 @@ impl Checker<'_> {
                 expected,
                 formals: Vec::new(),
                 result: true,
+                function_value: false,
             },
         );
     }
@@ -230,11 +569,28 @@ impl Checker<'_> {
             let solved = solutions.keys().cloned().collect::<Vec<_>>();
             let expected =
                 crate::types::ty_subst_formals(noted.expected, &solved, &solutions).non_null();
+            let expected = if noted.function_value {
+                let Some(expected) =
+                    self.java_nullable_inputs(noted.call, ExprId(value), noted.actual, expected)
+                else {
+                    continue;
+                };
+                expected
+            } else {
+                expected
+            };
             let context = [noted.actual, expected];
             let actual_name = match noted.actual.kind() {
                 TyKind::Null => "Nothing?".to_string(),
                 TyKind::PlatformNullable(_) => self.java_nullable_name(noted.actual),
-                _ => self.diagnostic_type_name(noted.actual, &context),
+                _ => {
+                    let actual = if noted.function_value {
+                        self.written_function_value_type(ExprId(value), noted.actual)
+                    } else {
+                        noted.actual
+                    };
+                    self.diagnostic_type_name(actual, &context)
+                }
             };
             // The expected type is the parameter's with its own flexibility settled; a platform
             // spelling still shows the flexibility inside it (`(Mutable)List<String!>`).
@@ -567,6 +923,26 @@ impl Checker<'_> {
             .and_then(|selected| selected.arguments().get(index).copied().flatten())
             .is_none_or(Ty::is_platform_nullable)
     }
+}
+
+/// Whether `declared` is one of `generic`'s own type parameters (including `T & Any`).
+fn declared_is_own_formal(generic: &GenericSig, declared: Ty) -> bool {
+    let declared = match declared.kind() {
+        TyKind::DefinitelyNotNull(inner) => inner,
+        _ => declared,
+    };
+    let TyKind::TyParam(name, _) = declared.kind() else {
+        return false;
+    };
+    generic.formals.contains(&name)
+}
+
+/// The function type `expected` over `params`.
+fn taken_with(expected: Ty, params: Vec<Ty>) -> Ty {
+    let TyKind::Fun(signature) = expected.non_null().kind() else {
+        return expected;
+    };
+    expected.rewrap_nullability(signature.with_components(params, signature.ret))
 }
 
 /// Whether `result` names the type parameter `declared` is. Such a result of a written receiver is
