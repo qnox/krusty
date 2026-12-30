@@ -347,8 +347,7 @@ pub fn expectations_subject(platform: Platform) -> PathBuf {
     PathBuf::from(format!("<{} box expectations>", platform.name()))
 }
 
-/// One failed subject as every box lane prints it. The merge queue's autoheal recipes read these
-/// lines, so each lane reports through this one format.
+/// One failed subject as every box lane prints it.
 pub fn failed_line(subject: &Path, reason: &str) -> String {
     format!("FAILED {}: {reason}", subject.display())
 }

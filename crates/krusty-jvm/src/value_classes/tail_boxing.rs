@@ -249,6 +249,32 @@ fn reference_tail_carrier(ir: &IrFile, id: ExprId, target: TypeName) -> Option<T
     .then_some(carrier)
 }
 
+/// Return the callable scope of a lambda's body from under the empty block that eliding the body's
+/// conversion leaves around it. Closing that block would end the body's locals ahead of the lambda's
+/// return, which they cover.
+fn restore_body_scope(ir: &mut IrFile, body: ExprId) {
+    let returned = match &ir.exprs[body as usize] {
+        IrExpr::Block { stmts, value: None } => match stmts[..] {
+            [only] => only,
+            _ => return,
+        },
+        IrExpr::Return(Some(_)) => body,
+        _ => return,
+    };
+    let IrExpr::Return(Some(result)) = ir.exprs[returned as usize] else {
+        return;
+    };
+    if let IrExpr::Block {
+        stmts,
+        value: Some(scope),
+    } = &ir.exprs[result as usize]
+    {
+        if stmts.is_empty() && ir.callable_scopes.contains(scope) {
+            ir.exprs[returned as usize] = IrExpr::Return(Some(*scope));
+        }
+    }
+}
+
 pub(super) fn box_lambda_tail(
     ir: &mut IrFile,
     impl_fn: u32,
@@ -256,6 +282,7 @@ pub(super) fn box_lambda_tail(
     inputs: ReprInputs<'_>,
     fresh: &mut u32,
 ) {
+    restore_body_scope(ir, body);
     let orig_ret = inputs.rets[impl_fn as usize];
     if let Some(x) = orig_ret
         .non_null()

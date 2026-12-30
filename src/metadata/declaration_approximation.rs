@@ -5,7 +5,7 @@
 //! classifier facts. JVM `@Metadata` and a KLIB `PackageFragment` publish the same declaration
 //! types, so both use this one approximation.
 
-use crate::backend::BackendClassifierSource;
+use crate::classifier_facts::BackendClassifierSource;
 use crate::types::Ty;
 
 /// `ty` as the declaration publishes it, or `None` when a classifier it applies has no fact.
