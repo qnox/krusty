@@ -408,7 +408,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ///
     /// `function_interface` is the function interface the cast asks for, which common lowering
     /// records on a type operation ([`krusty::ir::IrTypeCheck::function_interface`]).
-    fn checked_cast_target(
+    pub(super) fn checked_cast_target(
         &mut self,
         ty: Ty,
         function_interface: Option<TypeCheckRole>,
@@ -477,7 +477,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_reference(value, tested, descriptor)
     }
 
-    fn checked_reference(
+    pub(super) fn checked_reference(
         &mut self,
         value: Value,
         ty: Ty,
