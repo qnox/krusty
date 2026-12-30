@@ -31701,7 +31701,6 @@ impl<'a> Checker<'a> {
                 method_check_index += 1;
             }
             self.check_deferred_override_results(cl, deferred_results);
-            self.check_abstract_members_after_methods(d, cl, current_owner, body_local_class);
             self.check_enum_entry_bodies(
                 scope,
                 enum_entries::EnumEntryCheckContext {
@@ -32390,6 +32389,7 @@ impl<'a> Checker<'a> {
             for _ in 0..label_depth {
                 self.this_labels.pop();
             }
+            self.check_abstract_members_after_methods(d, cl, current_owner, body_local_class);
             self.check_class_variance(scope, cl, d, current_owner);
         }
         self.check_enum_entry_constructors(scope, cl, d, current_owner, default_owned_class);
