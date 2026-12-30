@@ -5687,7 +5687,6 @@ compiler/testData/diagnostics/testsWithStdLib/inference/dnnTypeWithNullable.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/dnnTypeWithNullableOld.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/ifElvisReturn.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/inapplicableWhen.kt
-compiler/testData/diagnostics/testsWithStdLib/inference/intersectDfiTypesBeforeCapturing.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt11266.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt1558.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt36951.kt
