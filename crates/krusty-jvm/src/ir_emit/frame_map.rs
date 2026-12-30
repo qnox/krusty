@@ -57,6 +57,10 @@ pub(super) enum TempRole {
     /// fold into a `dup` afterwards, so it holds no value; its slot is reserved while the checked
     /// value is evaluated and the unused-slot pass closes the gap it leaves.
     PlatformValueCheck,
+    /// The case index of a `typeSwitch` dispatch. kotlinc declares it as a temporary of the
+    /// `when` and folds its store away afterwards, so it holds no value; its slot stays reserved
+    /// through the branches and the unused-slot pass closes the gap it leaves.
+    TypeSwitchIndex,
     /// The packed argument array passed to high-arity `FunctionN.invoke`.
     FunctionArguments,
     /// A `try` expression's result, parked across the finalizer.
