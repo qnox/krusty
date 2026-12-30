@@ -903,7 +903,10 @@ impl Checker<'_> {
                 .is_none_or(|name| name.is_none())
         {
             parameter.array_read_elem()?
-        } else if candidate.vararg != Some(slot) && self.file.is_spread_arg(argument) {
+        } else if candidate.vararg == Some(slot) {
+            // A spread or named whole array fills a reference `vararg` as `Array<out E>`.
+            parameter.vararg_whole_array_expectation()
+        } else if self.file.is_spread_arg(argument) {
             return None;
         } else {
             parameter
