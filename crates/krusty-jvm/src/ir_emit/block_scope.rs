@@ -844,9 +844,9 @@ impl Emitter<'_> {
     /// into a `nop`. The mark repeats the line in effect, so it writes nothing, unless the value
     /// ended on another line or an inline call inside it reset the line
     /// (`markLineNumberAfterInlineIfNeeded`): then the `nop` is that line's only instruction and
-    /// the cleanup keeps it. A callable reference's adapter has no source `return` to mark.
+    /// the cleanup keeps it. A callable reference's adapter mostly has no `return` to mark.
     fn mark_lambda_result_return(&mut self, stmts: &[u32], value: u32, code: &mut CodeBuilder) {
-        if code.is_dead() || crate::reference_frames::expands_adapter(self.ir, stmts) {
+        if code.is_dead() || crate::reference_frames::expands_unreturning_adapter(self.ir, stmts) {
             return;
         }
         let Some(LambdaReturn {
