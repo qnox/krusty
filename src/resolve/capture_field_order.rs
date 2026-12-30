@@ -445,6 +445,11 @@ impl super::Checker<'_> {
         layouts.construction_reads.extend(construction_reads);
         layouts.orders.insert(declaration, order);
         layouts.stored.insert(declaration, stored);
+        if let Some(frame) = self.constructor_receiver_frames.finished(declaration) {
+            layouts
+                .constructor_frames
+                .insert(declaration, frame.clone());
+        }
     }
 
     /// Record the lexical identities of a local function's captured values in kotlinc's first-use
@@ -884,6 +889,9 @@ pub struct LocalClassCaptureLayouts {
     /// Reads that take a captured value from the constructor parameter, either directly or
     /// through a lambda or local callable invoked in the constructor.
     pub construction_reads: HashSet<ConstructionRead>,
+    /// Each anonymous constructor header's receiver coordinates, against its construction site's.
+    pub(super) constructor_frames:
+        HashMap<DeclId, super::constructor_receiver_frames::ConstructorReceiverFrame>,
 }
 
 /// A local function's captured value that no recorded use places. Every capture is a read, write,

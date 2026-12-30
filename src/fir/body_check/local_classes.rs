@@ -4,7 +4,9 @@ use super::enclosing_capture_owners::CheckedClassCaptureSource;
 use super::*;
 use crate::ast::DeclId;
 use crate::fir::{FirAnonymousSuperArgument, FirArrayElement};
-use crate::resolve::{AnonymousObjectCaptureSource, AnonymousObjectReceiverSource};
+use crate::resolve::{
+    AnonymousObjectCapture, AnonymousObjectCaptureSource, AnonymousObjectReceiverSource,
+};
 
 #[derive(Clone)]
 enum ConstructorCaptureOperand {
@@ -1347,6 +1349,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         origin: OriginId,
         semantic: AnonymousObjectReceiverSource,
+        capture: &AnonymousObjectCapture,
         ty: ResolvedTy,
         allow_class_storage: bool,
     ) -> Result<CheckedClassCaptureSource, BodyCheckFailure> {
@@ -1358,6 +1361,16 @@ impl BodyFirChecker<'_> {
                 (current, depth, false)
             }
         };
+        let (current, depth) = self
+            .info
+            .local_class_capture_layouts
+            .construction_site_coordinate(
+                &self.construction_site_receiver_frames,
+                capture,
+                current,
+                depth,
+            )
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::UnsupportedCallShape))?;
         if let Some(binding) = allow_class_storage
             .then(|| self.class_receiver_binding_at(depth))
             .flatten()
@@ -1703,8 +1716,9 @@ impl BodyFirChecker<'_> {
                         );
                     }
                     if let Some(semantic) = hoisted_receiver {
-                        let selected =
-                            self.anonymous_receiver_capture_source(origin, semantic, ty, false)?;
+                        let selected = self.anonymous_receiver_capture_source(
+                            origin, semantic, capture, ty, false,
+                        )?;
                         instance_owner = selected.instance_owner;
                         selected.source
                     } else if let Some(binding) = source_binding {
@@ -1767,6 +1781,7 @@ impl BodyFirChecker<'_> {
                     let selected = self.anonymous_receiver_capture_source(
                         origin,
                         AnonymousObjectReceiverSource::EnclosingInstance { current, depth },
+                        capture,
                         ty,
                         true,
                     )?;
@@ -1798,6 +1813,7 @@ impl BodyFirChecker<'_> {
                     let selected = self.anonymous_receiver_capture_source(
                         origin,
                         AnonymousObjectReceiverSource::ImplicitReceiver { current, depth },
+                        capture,
                         ty,
                         true,
                     )?;

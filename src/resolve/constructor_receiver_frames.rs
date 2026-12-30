@@ -1,6 +1,7 @@
 //! Checked receiver coordinates on either side of an anonymous constructor header.
 
-use super::{CheckerScope, ImplicitReceiver, ReceiverDeclarationRole};
+use super::capture_field_order::LocalClassCaptureLayouts;
+use super::{AnonymousObjectCapture, CheckerScope, ImplicitReceiver, ReceiverDeclarationRole};
 use crate::{ast::DeclId, fx_hash::HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +28,9 @@ impl ConstructorReceiverProjection {
     }
 }
 
-pub(super) struct ConstructorReceiverFrame {
+#[derive(Clone, Debug)]
+pub(crate) struct ConstructorReceiverFrame {
+    declaration: DeclId,
     receivers: HashMap<ReceiverDeclarationRole, ConstructorReceiverProjection>,
 }
 
@@ -51,7 +54,10 @@ impl ConstructorReceiverFrame {
                 ))
             })
             .collect();
-        Self { receivers }
+        Self {
+            declaration,
+            receivers,
+        }
     }
 
     pub(super) fn selected(
@@ -59,6 +65,65 @@ impl ConstructorReceiverFrame {
         receiver: ImplicitReceiver,
     ) -> Option<ConstructorReceiverProjection> {
         self.receivers.get(&receiver.receiver_role?).cloned()
+    }
+}
+
+/// The headers being checked, innermost last, and every finished one by its declaration. Lowering
+/// needs a finished header to move a receiver coordinate out of it.
+#[derive(Default)]
+pub(super) struct ConstructorReceiverFrames {
+    active: Vec<ConstructorReceiverFrame>,
+    finished: HashMap<DeclId, ConstructorReceiverFrame>,
+}
+
+impl ConstructorReceiverFrames {
+    pub(super) fn push(&mut self, frame: ConstructorReceiverFrame) {
+        self.active.push(frame);
+    }
+
+    pub(super) fn pop(&mut self) -> Option<()> {
+        let frame = self.active.pop()?;
+        self.finished.insert(frame.declaration, frame);
+        Some(())
+    }
+
+    pub(super) fn finished(&self, declaration: DeclId) -> Option<&ConstructorReceiverFrame> {
+        self.finished.get(&declaration)
+    }
+}
+
+impl std::ops::Deref for ConstructorReceiverFrames {
+    type Target = [ConstructorReceiverFrame];
+
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+
+impl LocalClassCaptureLayouts {
+    /// Where `capture`'s receiver, selected inside the headers of `declarations` (innermost
+    /// last), sits at their construction sites, as `(current, depth)`.
+    pub(crate) fn construction_site_coordinate(
+        &self,
+        declarations: &[DeclId],
+        capture: &AnonymousObjectCapture,
+        mut current: bool,
+        mut depth: u32,
+    ) -> Option<(bool, u32)> {
+        for declaration in declarations.iter().rev() {
+            let projection = capture.receiver_role.and_then(|role| {
+                self.constructor_frames
+                    .get(declaration)?
+                    .receivers
+                    .get(&role)
+            });
+            if let Some(projection) = projection {
+                let projected = projection.project(depth as usize)?;
+                current = projected.current;
+                depth = u32::try_from(projected.depth).ok()?;
+            }
+        }
+        Some((current, depth))
     }
 }
 
