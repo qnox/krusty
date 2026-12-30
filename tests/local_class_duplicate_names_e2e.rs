@@ -26,6 +26,11 @@ fun f() {
         class D { fun g() = object {} }
     }
 }
+fun three() {
+    if (true) { class T }
+    if (true) { class T }
+    if (true) { class T }
+}
 fun over(x: Int) {
     class L
 }
