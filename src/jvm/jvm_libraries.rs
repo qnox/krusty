@@ -124,6 +124,7 @@ use java_operator_convention::{
 /// the same lazily-populated caches — all within the `jvm` module, never through the `SymbolSource`
 /// abstraction.
 pub struct JvmLibraries {
+    function_kinds: crate::libraries::function_kinds::FunctionKindView,
     cp: std::sync::Arc<Classpath>,
     source_headers: SharedCell<source_module_headers::SourceModuleHeaders>,
     optional_annotations: super::optional_annotations::OptionalAnnotationIndex,
@@ -866,6 +867,7 @@ impl JvmLibraries {
             concurrent_map_purely_implemented: false,
             memos: Default::default(),
             api_withheld: Default::default(),
+            function_kinds: Default::default(),
             building_types: Default::default(),
             scoped_property_stability: Default::default(),
             java_package_nullness: Default::default(),

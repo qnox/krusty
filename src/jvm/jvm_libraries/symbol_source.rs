@@ -77,7 +77,9 @@ impl SymbolSource for JvmLibraries {
         namespace: SymbolNamespace,
         name: &str,
     ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
-        JvmLibraries::symbols(self, namespace, name)
+        self.function_kinds.symbols(namespace, name, || {
+            JvmLibraries::symbols(self, namespace, name)
+        })
     }
 
     fn classifier_symbols(
@@ -85,34 +87,14 @@ impl SymbolSource for JvmLibraries {
         namespace: SymbolNamespace,
         name: &str,
     ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
-        if let Some(cached) = self
-            .cp
-            .cached_classifier_facet(self.class_view(), namespace, name)
-        {
-            return cached;
-        }
-        // A full record already composed for this key carries the same facet.
-        if let Some(record) = self.cp.cached_symbols(self.class_view(), namespace, name) {
-            return std::sync::Arc::new(record.classifier_facet());
-        }
-        let facet = self.classifier_facet(namespace, name);
-        self.cp
-            .memoize_classifier_facet(self.class_view(), namespace, name, facet)
+        self.function_kinds.facet(namespace, name, || {
+            self.classifier_facet_record(namespace, name)
+        })
     }
 
     fn declared_classifier(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
-        if let Some(cached) = self
-            .cp
-            .cached_declared_classifier(self.class_view(), internal)
-        {
-            return cached;
-        }
-        let (namespace, name) = SymbolNamespace::classifier_key(internal);
-        let facet = self.classifier_symbols(namespace, name);
-        let declared = facet.declared_at(internal);
-        self.cp
-            .memoize_declared_classifier(self.class_view(), internal, declared.clone());
-        declared
+        self.function_kinds
+            .classifier(internal, || self.declared_classifier_record(internal))
     }
 
     fn api_withheld_callable(&self, owner: TypeName, name: &str) -> bool {
@@ -121,7 +103,6 @@ impl SymbolSource for JvmLibraries {
             .get(&owner)
             .is_some_and(|names| names.contains(name))
     }
-
     /// Kotlin/JVM compiles a subclass's use of a protected companion member through the
     /// superclass, so only a member that is also a static member of it is supported: one
     /// declared `@JvmStatic`, `@JvmField` or `const` in this compilation, or one the compiled
@@ -187,3 +168,45 @@ const _: fn() = || {
     fn shared_between_threads<T: Send + Sync>() {}
     shared_between_threads::<JvmLibraries>();
 };
+
+impl JvmLibraries {
+    /// [`SymbolSource::classifier_symbols`] as the shared record caches hold it.
+    fn classifier_facet_record(
+        &self,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+        if let Some(cached) = self
+            .cp
+            .cached_classifier_facet(self.class_view(), namespace, name)
+        {
+            return cached;
+        }
+        // A full record already composed for this key carries the same facet.
+        if let Some(record) = self.cp.cached_symbols(self.class_view(), namespace, name) {
+            return std::sync::Arc::new(record.classifier_facet());
+        }
+        let facet = self.classifier_facet(namespace, name);
+        self.cp
+            .memoize_classifier_facet(self.class_view(), namespace, name, facet)
+    }
+
+    /// [`SymbolSource::declared_classifier`] as the shared record caches hold it.
+    fn declared_classifier_record(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<LibraryType>> {
+        if let Some(cached) = self
+            .cp
+            .cached_declared_classifier(self.class_view(), internal)
+        {
+            return cached;
+        }
+        let (namespace, name) = SymbolNamespace::classifier_key(internal);
+        let facet = self.classifier_symbols(namespace, name);
+        let declared = facet.declared_at(internal);
+        self.cp
+            .memoize_declared_classifier(self.class_view(), internal, declared.clone());
+        declared
+    }
+}

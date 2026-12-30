@@ -155,7 +155,17 @@ fn front_end_diagnostics_with_query_plugin(
     sources: &[&str],
     plugin: std::sync::Arc<dyn krusty_plugin_api::fir::FirQueryPlugin>,
 ) -> Vec<(usize, usize, String)> {
-    let cp = [common::stdlib_jar()];
+    front_end_diagnostics_over_library(sources, Vec::new(), plugin)
+}
+
+/// [`front_end_diagnostics_with_query_plugin`] with a compiled `library` on the classpath.
+fn front_end_diagnostics_over_library(
+    sources: &[&str],
+    library: Vec<PathBuf>,
+    plugin: std::sync::Arc<dyn krusty_plugin_api::fir::FirQueryPlugin>,
+) -> Vec<(usize, usize, String)> {
+    let mut cp = vec![common::stdlib_jar()];
+    cp.extend(library);
     let jdk = common::jdk_modules();
     common::on_compiler_thread(|| {
         let cp = common::fresh_classpath(&cp, Some(jdk.as_path()));
@@ -309,9 +319,22 @@ package androidx.compose.runtime
 annotation class Composable
 ";
 
+/// The stdlib and `library`, as one `-cp` argument.
+fn joined_classpath(library: &[PathBuf]) -> String {
+    std::iter::once(common::stdlib_jar())
+        .chain(library.iter().cloned())
+        .map(|entry| entry.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 /// The errors kotlinc with its Compose plugin reports for `program`, each with its line, column
 /// and whole message.
-fn compose_reference_errors(fixture: &str, program: &str) -> Vec<(usize, usize, String)> {
+fn compose_reference_errors(
+    fixture: &str,
+    program: &str,
+    library: &[PathBuf],
+) -> Vec<(usize, usize, String)> {
     let scratch = common::scratch_dir()
         .expect("a scratch directory")
         .join(format!("function-type-kind-{fixture}"));
@@ -322,13 +345,16 @@ fn compose_reference_errors(fixture: &str, program: &str) -> Vec<(usize, usize, 
         "androidx.compose.compiler.plugins.kotlin",
         &[],
     );
+    let classpath = joined_classpath(library);
     arguments.extend([
         "-cp".to_string(),
-        common::stdlib_jar().display().to_string(),
+        classpath,
         "-d".to_string(),
         scratch.join("out").display().to_string(),
     ]);
-    for (name, source) in [("Composable.kt", COMPOSABLE), ("Main.kt", program)] {
+    // A library declares the annotation itself.
+    let annotation = library.is_empty().then_some(("Composable.kt", COMPOSABLE));
+    for (name, source) in annotation.into_iter().chain([("Main.kt", program)]) {
         let path = scratch.join(name);
         std::fs::write(&path, source).expect("write a fixture source");
         arguments.push(path.display().to_string());
@@ -367,7 +393,7 @@ fn compose_reference_errors(fixture: &str, program: &str) -> Vec<(usize, usize, 
 /// krusty, asking a plugin that registers the Compose kind, reports exactly the errors kotlinc with
 /// the Compose plugin reports, and `count` of them.
 fn assert_kinds_match_kotlinc(fixture: &str, program: &str, count: usize) {
-    let reference = compose_reference_errors(fixture, program);
+    let reference = compose_reference_errors(fixture, program, &[]);
     assert_eq!(reference.len(), count, "{reference:#?}");
     let plugin = std::sync::Arc::new(ComposableKind);
     assert_eq!(
@@ -507,6 +533,78 @@ fun local() {
 }
 ";
     assert_kinds_match_kotlinc("suspend-conflict", PROGRAM, 4);
+}
+
+/// A function type a library declares with a kind's annotation is of that kind wherever it is
+/// read: a parameter, a result and a property, of a top-level declaration or a class member.
+#[test]
+fn a_library_function_type_takes_the_kind_its_annotation_names() {
+    const LIBRARY: &str = "\
+package widgets
+
+import androidx.compose.runtime.Composable
+
+fun frame(content: @Composable () -> Unit) {}
+
+fun content(): @Composable () -> Unit = {}
+
+val stored: @Composable () -> Unit = {}
+
+class Panel(val header: @Composable () -> Unit) {
+    fun body(content: @Composable () -> Unit) {}
+
+    fun footer(): @Composable () -> Unit = {}
+}
+";
+    const PROGRAM: &str = "\
+package p
+
+import androidx.compose.runtime.Composable
+import widgets.Panel
+import widgets.content
+import widgets.frame
+import widgets.stored
+
+fun result() {
+    val kept: @Composable () -> Unit = content()
+    val plain: () -> Unit = content()
+}
+
+fun property() {
+    val kept: @Composable () -> Unit = stored
+    val plain: () -> Unit = stored
+}
+
+fun parameter(composable: @Composable () -> Unit, plain: () -> Unit) {
+    frame(composable)
+    frame {}
+    frame(plain)
+}
+
+fun members(panel: Panel, composable: @Composable () -> Unit) {
+    Panel(composable).body(composable)
+    val header: () -> Unit = panel.header
+    val footer: () -> Unit = panel.footer()
+}
+";
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    let mut arguments = plugin_switches(
+        "compose-compiler-plugin.jar",
+        "androidx.compose.compiler.plugins.kotlin",
+        &[],
+    );
+    arguments.extend(["-cp".to_string(), joined_classpath(&classpath)]);
+    let library = common::kotlinc_lib::kotlinc_lib_out_with(&[("Widgets.kt", LIBRARY)], &arguments)
+        .expect("the reference compiler builds the library");
+    classpath.push(library);
+    let reference = compose_reference_errors("library", PROGRAM, &classpath);
+    assert_eq!(reference.len(), 5, "{reference:#?}");
+    let plugin = std::sync::Arc::new(ComposableKind);
+    assert_eq!(
+        front_end_diagnostics_over_library(&[PROGRAM], classpath, plugin),
+        reference
+    );
 }
 
 /// A function value passed as an argument keeps its kind: it does not fit a parameter of another.

@@ -1,5 +1,5 @@
 use super::*;
-use crate::plugins::function_type_kinds::FunctionTypeKinds;
+use crate::types::FunctionTypeKinds;
 use std::sync::atomic::Ordering::Relaxed;
 
 mod plugin_runtime;

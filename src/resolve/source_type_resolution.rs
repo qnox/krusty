@@ -8,7 +8,7 @@ use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
 use crate::diag::Span;
 use crate::diagnostic_wording::unresolved_type_reference;
-use crate::plugins::function_type_kinds::FunctionTypeKinds;
+use crate::types::FunctionTypeKinds;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
 
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};

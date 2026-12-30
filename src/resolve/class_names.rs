@@ -1,6 +1,6 @@
 use super::*;
-use crate::plugins::function_type_kinds::FunctionTypeKinds;
 use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
+use crate::types::FunctionTypeKinds;
 
 /// Simple type name → JVM internal name, split into a SHARED read-only base (the library/classpath
 /// type universe — tens of thousands of stdlib+JDK names, identical for every file on a classpath) and

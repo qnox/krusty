@@ -563,6 +563,40 @@ pub fn ty_without_type_use_annotations(ty: Ty) -> Ty {
     }
 }
 
+/// Rebuild every function type inside `ty`, innermost first: `rebuild` receives each one with its
+/// components already rebuilt. Type-parameter bounds keep their identity and are not entered.
+pub fn ty_map_functions(ty: Ty, rebuild: &dyn Fn(Ty) -> Ty) -> Ty {
+    let map = |ty: Ty| ty_map_functions(ty, rebuild);
+    match ty.kind() {
+        TyKind::Fun(signature) => rebuild(
+            signature.with_components(
+                signature
+                    .params
+                    .iter()
+                    .map(|parameter| map(*parameter))
+                    .collect(),
+                map(signature.ret),
+            ),
+        ),
+        TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(map(inner))),
+        TyKind::Nullable(inner) => Ty::nullable(map(inner)),
+        TyKind::PlatformNullable(inner) => Ty::platform_nullable(map(inner)),
+        TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(map(inner)),
+        TyKind::InProjection(inner) => Ty::in_projection(map(inner)),
+        TyKind::OutProjection(inner) => Ty::out_projection(map(inner)),
+        TyKind::StarProjection(inner) => Ty::star_projection(map(inner)),
+        TyKind::RawProjection(inner) => Ty::raw_projection(map(inner)),
+        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
+            name,
+            &arguments
+                .iter()
+                .map(|argument| map(*argument))
+                .collect::<Vec<_>>(),
+        ),
+        _ => ty,
+    }
+}
+
 /// Rebuild every type-parameter and inference-variable occurrence of `ty`, innermost bound first:
 /// `rebuild` receives the original occurrence and its already-mapped bound.
 pub fn ty_map_symbols(ty: Ty, rebuild: &dyn Fn(Ty, Ty) -> Ty) -> Ty {

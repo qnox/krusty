@@ -32,6 +32,7 @@ mod dependency_body_contract;
 mod dependency_body_modifiers;
 mod dependency_callable_signature;
 mod floating_point_text;
+pub(crate) mod function_kinds;
 pub use floating_point_text::FloatingPointText;
 pub mod forward_declarations;
 pub mod function_classifiers;
@@ -518,6 +519,9 @@ pub struct SourceConstantClass<'a> {
 
 /// The worker threads of one compilation query one platform, so a platform is shareable.
 pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
+    /// Read declared function types as the kinds this compilation's plugins register.
+    fn set_function_type_kinds(&self, _kinds: &crate::types::FunctionTypeKinds) {}
+
     /// Whether this platform has source initializers depending on the shared constant publication.
     fn has_pending_source_constants(&self) -> bool {
         false

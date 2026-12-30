@@ -44,12 +44,14 @@ pub use annotation_targets::{
 };
 mod equality_mode;
 mod function_signature;
+mod function_type_kinds;
+pub use function_type_kinds::{FunctionTypeKind, FunctionTypeKinds};
 mod substitute;
 mod type_parameter_identity;
 pub use equality_mode::EqualityMode;
 
 pub use substitute::{
-    declares_formal, ty_canonicalize_params, ty_map_symbols, ty_rename_params,
+    declares_formal, ty_canonicalize_params, ty_map_functions, ty_map_symbols, ty_rename_params,
     ty_replace_formals_along, ty_subst_alias_expansion, ty_subst_formals, ty_subst_keep_unbound,
     ty_subst_keep_unbound_closed, ty_subst_supertype_template, ty_with_param_bounds,
     ty_with_transitive_param_bounds, ty_without_type_use_annotations, undeclared_type_parameters,

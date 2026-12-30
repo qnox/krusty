@@ -7,9 +7,9 @@
 //! in the same pass, because a source declaration shadows a classpath type of the same simple name.
 
 use super::*;
-use crate::plugins::function_type_kinds::FunctionTypeKinds;
 use crate::spelling::Spelled;
 use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
+use crate::types::FunctionTypeKinds;
 
 pub(in crate::resolve) struct BootstrapSymbolSource<'a> {
     declarations: &'a crate::fx_hash::HashSet<TypeName>,
