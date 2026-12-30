@@ -69,6 +69,10 @@ fn put_property(payload: &mut Vec<u8>, property: &PropertyIr) {
     payload.push(u8::from(property.mutable));
     put_type(payload, &property.ty);
     put_expression(payload, &property.initializer);
+    put_list(payload, &property.annotations, put_annotation);
+    put_list(payload, &property.field_annotations, put_annotation);
+    put_list(payload, &property.getter_annotations, put_annotation);
+    put_list(payload, &property.setter_annotations, put_annotation);
 }
 
 fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
@@ -419,6 +423,10 @@ fn read_property(payload: &mut Payload) -> io::Result<PropertyIr> {
         mutable: payload.byte()? != 0,
         ty: read_type(payload)?,
         initializer: read_expression(payload)?,
+        annotations: payload.list(read_annotation)?,
+        field_annotations: payload.list(read_annotation)?,
+        getter_annotations: payload.list(read_annotation)?,
+        setter_annotations: payload.list(read_annotation)?,
     })
 }
 
@@ -892,6 +900,10 @@ mod tests {
                 span: Span { start: 11, end: 12 },
                 kind: ExpressionKind::Constant(Constant::Int(1)),
             },
+            annotations: Vec::new(),
+            field_annotations: Vec::new(),
+            getter_annotations: Vec::new(),
+            setter_annotations: Vec::new(),
         };
         module.files[0].properties.push(property.clone());
         module.files[0].classes.push(ClassIr {

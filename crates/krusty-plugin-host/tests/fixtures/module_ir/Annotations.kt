@@ -27,3 +27,27 @@ fun scaled(@java.lang.Deprecated(since = "1") by: Int, plain: Int): Int = by
 class Sizer(@java.lang.Deprecated(forRemoval = true) size: Int) {
     fun sized(@java.lang.Deprecated by: Int): Int = by
 }
+
+class Stored(
+    @java.lang.Deprecated val both: Int,
+    @Deprecated("on the property") val marked: Int,
+    @field:java.lang.Deprecated val fielded: Int,
+    @param:java.lang.Deprecated val only: Int,
+) {
+    @Deprecated("in the body")
+    val body: Int = 1
+
+    @get:JvmName("named")
+    val renamed: Int = 2
+
+    @set:JvmName("store")
+    var stored: Int = 3
+
+    @Transient var skipped: Int = 4
+
+    @get:Deprecated("read") var got: Int = 5
+}
+
+@Deprecated("top level") val topLevel: Int = 1
+
+@java.lang.Deprecated val topField: Int = 2

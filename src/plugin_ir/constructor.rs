@@ -88,13 +88,32 @@ pub(super) fn encode_primary_constructor(
             written.declaration_span.lo
         };
         let span = plugin_span(scope.offsets, Span::new(start, written.declaration_span.hi));
-        let annotations = super::annotations::encode_parameter_annotations(
-            index,
-            callable,
-            ordinal as u32,
-            written.annotations.len(),
-            span,
-        )
+        let property = written
+            .is_property
+            .then(|| {
+                observed
+                    .declarations
+                    .constructor_property_declaration(declaration, ordinal as u32)
+                    .ok_or_else(|| refuse(written.span, format!("the property `{}`", written.name)))
+            })
+            .transpose()?;
+        let annotations = match property {
+            Some(property) => super::annotations::encode_property_parameter_annotations(
+                index,
+                callable,
+                ordinal as u32,
+                property,
+                written.annotations.len(),
+                span,
+            ),
+            None => super::annotations::encode_parameter_annotations(
+                index,
+                callable,
+                ordinal as u32,
+                written.annotations.len(),
+                span,
+            ),
+        }
         .map_err(|what| refuse(written.span, what))?;
         constructor.parameters.push(ParameterIr {
             span,
@@ -102,13 +121,9 @@ pub(super) fn encode_primary_constructor(
             name: written.name.clone(),
             ty: ty.clone(),
         });
-        if !written.is_property {
+        let Some(property) = property else {
             continue;
-        }
-        let property = observed
-            .declarations
-            .constructor_property_declaration(declaration, ordinal as u32)
-            .ok_or_else(|| refuse(written.span, format!("the property `{}`", written.name)))?;
+        };
         let declared = index
             .declaration_header(property)
             .map(|header| header.visibility);
@@ -118,9 +133,15 @@ pub(super) fn encode_primary_constructor(
                 format!("the visibility {declared:?} of `{}`", written.name),
             )
         })?;
+        let annotations = super::annotations::encode_property_annotations(index, property, span)
+            .map_err(|what| refuse(written.span, what))?;
         properties.push((
             property,
             PropertyIr {
+                annotations: annotations.property,
+                field_annotations: annotations.field,
+                getter_annotations: annotations.getter,
+                setter_annotations: annotations.setter,
                 span,
                 accessors: span,
                 name: written.name.clone(),
@@ -153,10 +174,7 @@ fn visibility(visibility: SourceVisibility) -> Option<Visibility> {
 
 /// What `parameter` has that neither [`ParameterIr`] nor [`PropertyIr`] carries.
 fn parameter_shape(parameter: &PropParam) -> Option<&'static str> {
-    // A property splits its parameter's annotations between itself, its field and its accessors.
-    if parameter.is_property && !parameter.annotations.is_empty() {
-        Some("the annotations")
-    } else if parameter.is_vararg {
+    if parameter.is_vararg {
         Some("the `vararg` modifier")
     } else if parameter.default.is_some() {
         Some("the default value")

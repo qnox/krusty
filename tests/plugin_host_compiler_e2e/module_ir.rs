@@ -510,6 +510,10 @@ fn members() -> ModuleIr {
                     mutable: bool,
                     ty: &str,
                     initializer: ExpressionIr| PropertyIr {
+        annotations: Vec::new(),
+        field_annotations: Vec::new(),
+        getter_annotations: Vec::new(),
+        setter_annotations: Vec::new(),
         span: span(start, end),
         accessors: span(start, accessors_end),
         name: name.into(),
@@ -537,6 +541,10 @@ fn members() -> ModuleIr {
         annotations: Vec::new(),
     };
     let maker = PropertyIr {
+        annotations: Vec::new(),
+        field_annotations: Vec::new(),
+        getter_annotations: Vec::new(),
+        setter_annotations: Vec::new(),
         span: span(136, 164),
         accessors: span(136, 156),
         name: "maker".into(),
@@ -1106,6 +1114,31 @@ fn krusty_refuses_a_property_the_plugin_ir_does_not_carry() {
         messages,
         ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the written accessors of `doubled`"]
     );
+}
+
+/// A `setparam:` annotation belongs to the setter's parameter, which the plugin IR does not carry.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_setter_parameter_annotation() {
+    let (runtime, _) = runtime();
+    let cases = [
+        "@setparam:Suppress(\"x\") var stored: Int = 1\n",
+        "class Holder(@setparam:Suppress(\"x\") var stored: Int)\n",
+        "class Holder {\n    @setparam:Suppress(\"x\") var stored: Int = 1\n}\n",
+    ];
+    for case in cases {
+        let source = temporary("krusty-setparam.kt");
+        std::fs::write(&source, case).unwrap();
+        let source = source.to_string_lossy().into_owned();
+        let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+        assert_eq!(module, None, "{case}");
+        let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover a `setparam:` annotation"],
+            "{case}"
+        );
+    }
 }
 
 /// Visibilities, each kind of constant, an extension, a member and a generic call with an explicit
