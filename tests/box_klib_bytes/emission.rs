@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use krusty::conformance::{ModuleUnit, TestTarget};
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::{KlibPlatform, KlibStamp};
+use krusty::klib_writer::backend::KlibBackend;
 
 use super::{dependencies, BuiltModule, QualifiedArtifacts, Scratch};
 

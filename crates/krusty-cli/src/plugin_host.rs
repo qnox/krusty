@@ -42,6 +42,8 @@ pub struct StartedHost {
     /// Whether a plugin registers an IR generation extension, so emission runs through the host.
     pub generates_ir: bool,
     transforms_statuses: bool,
+    /// Whether the compilation's session is open. It is opened once.
+    session_open: bool,
 }
 
 struct HostedStatusTransformers(Arc<Mutex<Host>>);
@@ -132,8 +134,8 @@ fn transforms_statuses(plugin: &LoadedPlugin) -> bool {
         .any(|(extension, _)| extension == FIR_STATUS_TRANSFORMER)
 }
 
-/// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules,
-/// `ct.sym` companions, and common-expectation KLIBs that kotlinc locates via `-jdk-home`.
+/// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules
+/// and `ct.sym` companions, which kotlinc locates via `-jdk-home`.
 pub fn session_classpath(inputs: &JvmCompilationInputInventory) -> Vec<PathBuf> {
     let implicit: HashSet<&std::path::Path> = inputs.implicit_files().collect();
     inputs
@@ -224,6 +226,7 @@ pub fn start_hosted_plugins(
         transforms_statuses: loaded.iter().any(transforms_statuses),
         host: Arc::new(Mutex::new(host)),
         runtime,
+        session_open: false,
     })
 }
 
@@ -236,11 +239,16 @@ impl StartedHost {
         })
     }
 
+    /// Opens the compilation's kotlinc session, unless it is open already. Status transformers
+    /// run over it, so it is needed before analysis; IR generation needs it after.
     pub fn open_session(
         &mut self,
         opts: &cli::Options,
         inputs: &JvmCompilationInputInventory,
     ) -> Result<(), HostedPluginFailure> {
+        if self.session_open {
+            return Ok(());
+        }
         if opts.no_jdk {
             return Err(HostedPluginFailure::Refusal(
                 "hosted compiler plugins require a JDK (-no-jdk is not supported)".to_string(),
@@ -262,7 +270,9 @@ impl StartedHost {
                 api_version: opts.language_settings.api_version.to_string(),
                 jvm_target: jvm_target_string(opts.jvm_target_major),
             })
-            .map_err(|error| HostedPluginFailure::Refusal(error.to_string()))
+            .map_err(|error| HostedPluginFailure::Refusal(error.to_string()))?;
+        self.session_open = true;
+        Ok(())
     }
 }
 
