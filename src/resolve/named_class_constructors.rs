@@ -166,6 +166,11 @@ fn publish_file_type_class_constructors(
             else {
                 continue;
             };
+            index.publish_file_served_class(
+                crate::fir::SourceFileId::from_raw(source),
+                listed.classifier,
+                served,
+            );
             TypeUseConstructorPublisher {
                 index: &mut *index,
                 table,
