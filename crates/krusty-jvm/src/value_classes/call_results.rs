@@ -48,6 +48,14 @@ impl<'a> CallTypes<'a> {
         }
     }
 
+    /// Whether `id` is a suspend call that hands its value class over as the box.
+    pub(super) fn hands_over_box(&self, id: u32) -> bool {
+        matches!(
+            self.constructions.value_class_suspend_calls.get(&id),
+            Some(krusty::ir::IrValueClassSuspendResult::Boxed { .. })
+        )
+    }
+
     /// The realized JVM merge type of the exhaustive `when` at `id`, if it is one.
     pub(super) fn join_result(&self, id: u32) -> Option<Ty> {
         self.joins.get(&id).copied()

@@ -5,8 +5,8 @@ use super::boxing_rewrites::box_wrap;
 use super::{Repr, ReprCtx};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{
-    selected_values, value_tails, Callee, ExprId, IrExpr, IrFile, IrTypeOp, IrWhenOrigin,
-    ValueClassAdapter,
+    selected_values, value_tails, Callee, ExprId, IrExpr, IrFile, IrTypeOp,
+    IrValueClassSuspendResult, IrWhenOrigin, ValueClassAdapter,
 };
 use krusty::types::{Ty, TypeName};
 
@@ -151,7 +151,7 @@ pub(super) fn box_value(
         .contains(&join)
         .then(|| elvis_over_a_box(ir, join, value_class))
         .flatten();
-    let Some((boxed_side, carried)) = elvis else {
+    let Some((boxed_side, carried, handed_over)) = elvis else {
         box_wrap(ir, id, value_class);
         return;
     };
@@ -163,13 +163,25 @@ pub(super) fn box_value(
     if let IrExpr::When { branches, .. } = &mut ir.exprs[join as usize] {
         branches[branch].1 = boxed;
     }
-    let ty = Ty::obj_name(value_class);
+    // A box a callee handed over is only known to be an `Object` here, and needs no cast to flow on.
+    for &call in &handed_over {
+        ir.set_physical_type(through_coercions(ir, call), Ty::obj("kotlin/Any"));
+    }
+    let ty = if !handed_over.is_empty() {
+        Ty::obj("kotlin/Any")
+    } else {
+        Ty::obj_name(value_class)
+    };
+    if let Some(result) = ir.whens.exhaustive.get_mut(&join) {
+        *result = ty;
+    }
     ir.set_physical_type(join, ty);
     ir.set_physical_type(id, ty);
 }
 
-/// The branch of an elvis that reads a box, with that box, and what the other branches construct.
-type Elvis = ((usize, ExprId), Vec<ExprId>);
+/// The branch of an elvis that reads a box, with that box, and what the other branches construct. A
+/// branch that is itself a suspend call handing over the box needs none.
+type Elvis = ((usize, ExprId), Vec<ExprId>, Vec<ExprId>);
 
 /// For the elvis at `join`: the branch that unboxes a box of `value_class` with the box it reads,
 /// and the values the other branches complete with, all of them constructions of that class.
@@ -192,18 +204,26 @@ fn elvis_over_a_box(ir: &IrFile, join: ExprId, value_class: TypeName) -> Option<
             carried.push(through_blocks(&ir.exprs, value));
         }
     }
+    let handed_over = |value: ExprId| {
+        matches!(
+            ir.value_class_suspend_calls.get(&through_coercions(ir, value)),
+            Some(IrValueClassSuspendResult::Boxed { classifier, .. }) if *classifier == value_class
+        )
+    };
+    let (kept, carried): (Vec<_>, Vec<_>) =
+        carried.into_iter().partition(|&value| handed_over(value));
     let mut merged = Vec::new();
     for &value in &carried {
         value_tails(&ir.exprs, value, &mut merged);
     }
     merged.retain(|&tail| !ir.expr_diverges_by(tail, &|_, _| false));
-    let constructed = !merged.is_empty()
+    let constructed = (!kept.is_empty() || !merged.is_empty())
         && merged.iter().all(|&tail| {
             ir.erased_value_construction(through_coercions(ir, tail)) == Some(value_class)
         });
     boxed_side
         .filter(|_| constructed)
-        .map(|side| (side, carried))
+        .map(|side| (side, carried, kept))
 }
 
 /// `value`, looking through the coercions to the carrier around it.

@@ -3,7 +3,7 @@
 
 use super::{erase, is_ref, target, BoxOp, Repr, ReprCtx, Target, Under};
 use krusty::ir::{selected_values, value_tails, Callee, ExprId, IrExpr, IrFile};
-use krusty::types::Ty;
+use krusty::types::{Ty, TypeName};
 
 /// The receiver of a property access `id` crosses into its selected accessor. A value-class
 /// property accessor is a static `-impl` over the unboxed carrier, regardless of whether this
@@ -262,6 +262,21 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
     }
 }
 
+/// The value class whose carrier `tail` brings to a merge. A suspend call hands the class over as
+/// its box, which kotlinc unboxes where the merge holds the carrier. A nullable result may be `null`
+/// instead of a box, so it stays a box of its own.
+fn carried_class(repr_ctx: &ReprCtx<'_>, tail: ExprId) -> Option<TypeName> {
+    match repr_ctx.repr(tail) {
+        Repr::Unboxed(value_class) => Some(value_class),
+        Repr::Boxed(value_class)
+            if repr_ctx.types.hands_over_box(tail) && repr_ctx.operand_nonnull(tail) =>
+        {
+            Some(value_class)
+        }
+        _ => None,
+    }
+}
+
 /// Whether `tails` merge on one value class's carrier: every one that completes with a value other
 /// than `null` is an unboxed value of the same class, and a `null` among them fits that carrier.
 fn one_value_class(repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
@@ -273,10 +288,7 @@ fn one_value_class(repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
     let mut classes = completing
         .iter()
         .filter(|&&tail| !repr_ctx.operand_null_only(tail))
-        .map(|&tail| match repr_ctx.repr(tail) {
-            Repr::Unboxed(value_class) => Some(value_class),
-            _ => None,
-        });
+        .map(|&tail| carried_class(repr_ctx, tail));
     let Some(first) = classes.next() else {
         return true;
     };
@@ -298,7 +310,7 @@ fn carrier_join_box(
     exprs: &[IrExpr],
     repr_ctx: &ReprCtx<'_>,
     value: ExprId,
-    value_class: krusty::types::TypeName,
+    value_class: TypeName,
     under: &Under,
 ) -> Option<BoxOp> {
     let mut join = value;
@@ -321,8 +333,7 @@ fn carrier_join_box(
         }
         if repr_ctx.operand_null_only(tail) {
             nullable = true;
-        } else if matches!(repr_ctx.repr(tail), Repr::Unboxed(tail_class) if tail_class == value_class)
-        {
+        } else if carried_class(repr_ctx, tail) == Some(value_class) {
             nullable |= !repr_ctx.operand_nonnull(tail);
         } else {
             return None;
