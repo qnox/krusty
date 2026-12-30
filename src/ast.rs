@@ -2171,6 +2171,16 @@ impl File {
         self.local_declarations.insert(id);
     }
 
+    /// The class of this file whose `companion object` is `id`.
+    pub fn companion_object_owner(&self, id: DeclId) -> Option<(DeclId, &ClassDecl)> {
+        (0u32..).map(DeclId).zip(&self.decl_arena).find_map(
+            |(owner, declaration)| match declaration {
+                Decl::Class(class) if class.companion == Some(id) => Some((owner, class)),
+                Decl::Class(_) | Decl::Fun(_) | Decl::Property(_) => None,
+            },
+        )
+    }
+
     /// Whether call argument `id` (the inner expr of `*expr`) was written with the spread operator.
     pub fn is_spread_arg(&self, id: ExprId) -> bool {
         self.spread_star_span(id).is_some()

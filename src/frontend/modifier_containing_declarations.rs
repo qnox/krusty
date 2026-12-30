@@ -224,6 +224,10 @@ fn is_top_level(file: &File, id: DeclId) -> bool {
 /// classifier whose body declares it, or the enum entry whose body does. A classifier nested in a
 /// local class or an object literal has no recorded owner and is not checked here.
 fn classifier_container(file: &File, id: DeclId) -> Option<Container> {
+    // A local class's companion has no hoisted owner; the class's own edge names it.
+    if let Some((owner, class)) = file.companion_object_owner(id) {
+        return Some(container_of(file, owner, class));
+    }
     if let Some(owner) = file.hoisted_classifier_owner(id) {
         let Decl::Class(class) = file.decl(owner) else {
             return None;
@@ -257,10 +261,7 @@ fn container_of(file: &File, id: DeclId, class: &ClassDecl) -> Container {
         ClassKind::Enum if local => LOCAL_CLASS,
         ClassKind::Enum => ENUM_CLASS,
         ClassKind::Class if class.is_singleton() => {
-            let companion = file.hoisted_classifier_owner(id).is_some_and(|owner| {
-                matches!(file.decl(owner), Decl::Class(outer) if outer.companion == Some(id))
-            });
-            if companion {
+            if file.companion_object_owner(id).is_some() {
                 COMPANION_OBJECT
             } else {
                 STANDALONE_OBJECT

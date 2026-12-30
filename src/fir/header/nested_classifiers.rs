@@ -126,7 +126,7 @@ pub(super) fn nested_classifier_owners(
         let Decl::Class(class) = file.decl(declaration) else {
             unreachable!("filtered to classifiers")
         };
-        let sibling = if !local_set.contains(&declaration) && companions.contains(&declaration) {
+        let sibling = if companions.contains(&declaration) {
             0
         } else {
             file.decls
