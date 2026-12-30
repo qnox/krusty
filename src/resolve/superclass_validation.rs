@@ -10,6 +10,7 @@ use crate::kotlin_version::KotlinVersion;
 use crate::symbol_source::CompositeSource;
 use crate::types::{Ty, TypeName};
 
+const FINAL_SUPERTYPE: &str = "this type is final, so it cannot be extended.";
 const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
 
@@ -237,7 +238,7 @@ impl Checker<'_> {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
                         class.base_class_span.unwrap_or(class.span),
-                        "this type is final, so it cannot be extended.".into(),
+                        FINAL_SUPERTYPE.into(),
                     )
                 } else {
                     let superclass = superclass.render();
@@ -516,14 +517,9 @@ impl Checker<'_> {
         if self.has_cyclic_supertype_diagnostic(class) {
             return;
         }
-        if class.is_enum() {
-            for reference in &class.supertypes {
-                self.check_nullable_supertype(reference.span);
-            }
-            return;
-        }
-        let requires_init =
-            self.requires_superclass_initialization(declaration, class, current_owner);
+        // An enum class extends no class, so none of its supertypes waits for a constructor call.
+        let requires_init = !class.is_enum()
+            && self.requires_superclass_initialization(declaration, class, current_owner);
         // The supertypes in written order, the superclass among them.
         let mut written = class
             .supertypes
@@ -589,6 +585,23 @@ impl Checker<'_> {
             }
             if is_class {
                 classes += 1;
+                // `Enum<…>` itself is refused as a class that cannot be extended directly.
+                if classes == 1 && class.is_enum() && parent != crate::types::wk::kotlin_enum() {
+                    self.diags.error_named(
+                        self.file.written_type_span(span),
+                        crate::diag::names::CLASS_IN_SUPERTYPE_FOR_ENUM,
+                        "enum classes cannot extend classes.",
+                    );
+                    // An enum class selects no superclass, so its final one is reported here.
+                    let extensible = self
+                        .resolver()
+                        .classifier(parent)
+                        .is_some_and(|shape| shape.inheritance.is_extensible);
+                    if !extensible && kind != crate::libraries::TypeKind::Object {
+                        self.diags
+                            .error(self.file.written_type_span(span), FINAL_SUPERTYPE);
+                    }
+                }
                 if classes > 1 {
                     self.diags.error_named(
                         self.file.written_type_span(span),

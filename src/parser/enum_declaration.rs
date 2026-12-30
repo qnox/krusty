@@ -38,16 +38,14 @@ impl Parser<'_> {
         let primary_constructor_signature_span = primary_constructor_parameters_span
             .map(|params| Span::new(ctor_open_offset.min(params.lo), params.hi));
         // Optional supertype list (`enum class E : I1, I2`): an enum may implement interfaces; the
-        // abstract members are satisfied by the enum's own methods or per-entry overrides. (An enum can't
-        // extend a class, so only the interface supertypes are kept.)
+        // abstract members are satisfied by the enum's own methods or per-entry overrides. An enum can't
+        // extend a class: a class it names, called or not, stays listed for the checker to reject.
         // Always enter the shared optional parser. Besides avoiding a declaration-specific colon
         // branch, this lets enum headers honor the same `NL* ':'` grammar as class, interface, object,
         // companion-object, and anonymous-object headers.
-        let ParsedSupertypes {
-            supertypes: enum_supertypes,
-            interface_delegations,
-            ..
-        } = self.parse_supertypes();
+        let mut supertypes = self.parse_supertypes();
+        let interface_delegations = std::mem::take(&mut supertypes.interface_delegations);
+        let enum_supertypes = supertypes.all_listed();
         let mut entries: Vec<AstEnumEntry> = Vec::new();
         let mut methods = Vec::new();
         // Enum body member properties (`enum class C { A; val x = … }`) and their initializer order.
