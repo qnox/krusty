@@ -30,7 +30,7 @@ use crate::fir::{
     CallableId, ExternalCallableId, PropertyId, ResolvedFunctionOverrideTarget,
     ResolvedPropertyOverrideTarget,
 };
-use crate::ir::{FunId, IrSuperCallKind};
+use crate::ir::{FunId, IrSuperCallKind, IrVirtualTarget};
 use crate::types::{SemanticCallRole, Ty, TypeName};
 
 use super::{AnyMember, FunctionInvoke, Representation, ThrowableMember, Unsupported};
@@ -206,6 +206,41 @@ impl ModuleSlotPlan {
             (IrSuperCallKind::Function, Some(callable)) => PlanKey::function(callable),
             (IrSuperCallKind::Function, None) => return Ok(None),
         };
+        self.planned_member(owner, member)
+    }
+
+    /// What the table of `owner`, a class another file laid out, holds for the member a call
+    /// dispatches to, as [`Self::super_member`] says it.
+    pub fn dispatched_member(
+        &self,
+        owner: TypeName,
+        target: &IrVirtualTarget,
+    ) -> Result<Option<PlannedMember<'_>>, Unsupported> {
+        let member = match target {
+            IrVirtualTarget::Function(function)
+            | IrVirtualTarget::DelegatedFunction {
+                overridden: function,
+                ..
+            } => PlanKey::function(*function),
+            IrVirtualTarget::PropertyGetter(property)
+            | IrVirtualTarget::DelegatedPropertyGetter {
+                overridden: property,
+                ..
+            } => PlanKey::accessor(*property, false),
+            IrVirtualTarget::PropertySetter(property)
+            | IrVirtualTarget::DelegatedPropertySetter {
+                overridden: property,
+                ..
+            } => PlanKey::accessor(*property, true),
+        };
+        self.planned_member(owner, member)
+    }
+
+    fn planned_member(
+        &self,
+        owner: TypeName,
+        member: PlanKey,
+    ) -> Result<Option<PlannedMember<'_>>, Unsupported> {
         let Some(Ok(table)) = self.table(owner) else {
             return Ok(None);
         };
@@ -222,7 +257,7 @@ impl ModuleSlotPlan {
             }
             Some(PlannedSignature::Any(_) | PlannedSignature::ThrowableMember(_)) => Ok(None),
             Some(PlannedSignature::Untyped) | None => {
-                Err("a `super` access to a member planned without a signature".to_string())
+                Err("a call of a member planned without a signature".to_string())
             }
         }
     }
