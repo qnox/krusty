@@ -1122,6 +1122,22 @@ pub(super) fn element_serializer_expr(
     element_serializer_expr_in(ir, ctx, ty, TypeParameterSerializers::NONE, Spelled::NONE)
 }
 
+/// The serializer a type-use `@Serializable(with = …)` names for `served`, or the residual that
+/// declines the file when one of its operands has no serializer.
+pub(super) fn declared_element_serializer(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    serializer: TypeName,
+    served: Ty,
+    scope: TypeParameterSerializers<'_>,
+    annotated: &Spelled,
+) -> ExprId {
+    match declared_serializer_plan(ir, ctx, serializer, &served, scope, annotated) {
+        Some(plan) => emit_element_serializer(ir, plan),
+        None => unsupported_element_serializer(ir, served),
+    }
+}
+
 /// [`element_serializer_expr`] inside a generic `$serializer`, whose type-parameter serializers
 /// `scope` names.
 pub(super) fn element_serializer_expr_in(
