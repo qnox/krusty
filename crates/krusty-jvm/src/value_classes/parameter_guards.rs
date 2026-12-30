@@ -9,7 +9,9 @@
 //! contracts of the declarations they realize.
 
 use super::member_names::value_class_bound_occurrence;
-use super::{erase, is_ref, jvm_tys, vc_underlying_nullable, Under};
+use super::{
+    erase, is_definitely_non_null_parameter, is_ref, jvm_tys, vc_underlying_nullable, Under,
+};
 use krusty::ir::{IrFunction, IrSecondaryCtor};
 use krusty::types::Ty;
 
@@ -47,6 +49,7 @@ pub(super) fn declared_drops_guard(declared: &Ty, under: &Under) -> bool {
 /// holds its box whatever `T` is, so the guard a checked `EnhancedNullability` value carries stays.
 pub(super) fn holds_reference(parameter: &Ty) -> bool {
     parameter.is_platform_nullable()
+        || is_definitely_non_null_parameter(*parameter)
         || jvm_tys(std::slice::from_ref(parameter))
             .into_iter()
             .next()

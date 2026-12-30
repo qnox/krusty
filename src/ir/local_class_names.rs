@@ -1,6 +1,9 @@
 //! Backend-neutral local-class naming contracts retained by common IR.
 
+mod identity_remap;
 mod reachable;
+
+pub(crate) use identity_remap::IdentityRemap;
 
 use crate::fx_hash::{HashMap, HashSet};
 
@@ -221,62 +224,6 @@ pub fn member_type_names(name: TypeName) -> (String, String) {
 /// What a target erases an intersection of the given components to, when it names one.
 pub type IntersectionCarrier<'a> = dyn Fn(&[Ty]) -> Option<Ty> + 'a;
 
-/// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
-/// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
-/// its target selected from the declaration. Both maps are exact and declaration-produced.
-pub(crate) struct IdentityRemap<'a> {
-    classifiers: &'a HashMap<TypeName, TypeName>,
-    actualizing_expects: bool,
-    /// Semantic type-parameter identity -> the bound its occurrences carry.
-    carriers: &'a HashMap<String, Ty>,
-    /// The carrier a target erases an intersection of these components to, when its own
-    /// approximation does not already name one.
-    intersections: Option<&'a IntersectionCarrier<'a>>,
-}
-
-impl<'a> IdentityRemap<'a> {
-    pub(crate) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
-        static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
-        Self {
-            classifiers,
-            actualizing_expects: false,
-            carriers: NO_CARRIERS.get_or_init(HashMap::default),
-            intersections: None,
-        }
-    }
-
-    pub(crate) fn classifier(&self, classifier: TypeName) -> TypeName {
-        remapped_name(classifier, self)
-    }
-
-    fn carriers(carriers: &'a HashMap<String, Ty>) -> Self {
-        static NO_CLASSIFIERS: std::sync::OnceLock<HashMap<TypeName, TypeName>> =
-            std::sync::OnceLock::new();
-        Self {
-            classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
-            actualizing_expects: false,
-            carriers,
-            intersections: None,
-        }
-    }
-
-    fn intersection_carriers(carrier: &'a IntersectionCarrier<'a>) -> Self {
-        static NO_CLASSIFIERS: std::sync::OnceLock<HashMap<TypeName, TypeName>> =
-            std::sync::OnceLock::new();
-        static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
-        Self {
-            classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
-            actualizing_expects: false,
-            carriers: NO_CARRIERS.get_or_init(HashMap::default),
-            intersections: Some(carrier),
-        }
-    }
-
-    pub(crate) fn is_identity(&self) -> bool {
-        self.classifiers.is_empty() && self.carriers.is_empty() && self.intersections.is_none()
-    }
-}
-
 fn remapped_name(mut value: TypeName, names: &IdentityRemap<'_>) -> TypeName {
     let names = names.classifiers;
     for _ in 0..names.len() {
@@ -334,6 +281,16 @@ pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
         TyKind::OutProjection(inner) => Ty::out_projection(ty(inner, names)),
         TyKind::StarProjection(inner) => Ty::star_projection(ty(inner, names)),
         TyKind::RawProjection(inner) => Ty::raw_projection(ty(inner, names)),
+        // An occurrence narrowed to non-null is `T & Any` again, over the declared bound.
+        TyKind::TyParam(parameter, bound)
+            if !bound.upper_bound_admits_null()
+                && names.narrowed.contains_key(parameter.as_str()) =>
+        {
+            Ty::from(TyKind::DefinitelyNotNull(Ty::ty_param(
+                parameter.as_str(),
+                names.narrowed[parameter.as_str()],
+            )))
+        }
         TyKind::TyParam(parameter, bound) => match names.carriers.get(parameter.as_str()) {
             // The occurrence keeps its own nullability on the selected carrier.
             Some(&carrier) if bound.non_null() != bound => {

@@ -96,7 +96,9 @@ pub(crate) use representation::{
     is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
     type_operation_internal_name, unboxed_value_class_parameter,
 };
-use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
+use representation::{
+    boxed_vc, erase, is_definitely_non_null_parameter, is_ref, nullable_is_boxed,
+};
 use sole_property_concat::property_has_erased_generic_slot;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use tail_boxing::{

@@ -342,6 +342,7 @@ fn run_backend_passes_after_plugins(
     // Kotlin parameter nullability is already fixed in common IR. Select the JVM's entry-guard
     // realization before generic/value-class erasure changes the physical parameter types; those
     // later representation passes may then remove a guard whose carrier becomes primitive.
+    crate::generic_erasure::restore_definitely_non_null(ir);
     crate::parameter_assertions::realize(ir);
     // Common IR retains source type-parameter identities and complete intersections. Select the JVM
     // class-bound erasure here, once, before any descriptor-sensitive backend pass runs.

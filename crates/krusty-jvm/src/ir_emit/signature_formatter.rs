@@ -504,7 +504,10 @@ impl<'a> JvmSignatureFormatter<'a> {
         if ty == Ty::Nothing {
             return Some(false);
         }
-        if ty.is_ty_param() {
+        // `T & Any` may be any subtype of `T`'s bound, as `T` may.
+        if ty.is_ty_param()
+            || matches!(ty.kind(), TyKind::DefinitelyNotNull(inner) if inner.is_ty_param())
+        {
             return Some(true);
         }
         // Core's COMPACT variants for final Kotlin classifiers (`Unit`, `String`, the scalars and
