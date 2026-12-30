@@ -385,6 +385,15 @@ pub struct FrontendNamedClass {
     pub supertype_arguments: Vec<(TypeName, Vec<String>)>,
 }
 
+/// A serializer-like class a file annotation applies to every property type it serves. The served
+/// type is the argument of the class's applied `served_through` supertype, and `application` is the
+/// annotation a type use of that type would write to name the class.
+pub struct FrontendFileTypeClass {
+    pub classifier: TypeName,
+    pub served_through: TypeName,
+    pub application: crate::types::ResolvedAnnotation,
+}
+
 /// The constructor a plugin selected for a named class: the class, and the operand ordinal of the
 /// generated caller passed to each primary-constructor parameter, in parameter order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -851,6 +860,15 @@ pub trait IrPlugin: Send + Sync {
         _diagnostics: &mut Vec<FrontendPluginDiagnostic>,
     ) -> Option<FrontendNamedClassConstruction> {
         None
+    }
+
+    /// The classes a file's checked annotations apply to the types they serve, in source order. The
+    /// frontend selects each one's constructor as it does for a class a type use names.
+    fn file_type_classes(
+        &self,
+        _applications: &[crate::types::ResolvedAnnotation],
+    ) -> Vec<FrontendFileTypeClass> {
+        Vec::new()
     }
 
     /// Annotations that make `open` the default modality of the classes they match and of the
@@ -1779,6 +1797,16 @@ impl PluginHost {
             selected = selected.or(selection);
         }
         (selected, diagnostics)
+    }
+
+    pub fn file_type_classes(
+        &self,
+        applications: &[crate::types::ResolvedAnnotation],
+    ) -> Vec<FrontendFileTypeClass> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.file_type_classes(applications))
+            .collect()
     }
 
     pub fn check_frontend_class(

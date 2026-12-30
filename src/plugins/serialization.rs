@@ -1125,6 +1125,13 @@ impl IrPlugin for SerializationPlugin {
         custom_serializer_class::select_constructor(ctx, diagnostics)
     }
 
+    fn file_type_classes(
+        &self,
+        applications: &[crate::types::ResolvedAnnotation],
+    ) -> Vec<crate::plugins::FrontendFileTypeClass> {
+        use_serializers::file_type_classes(applications)
+    }
+
     fn plan_frontend_expressions(
         &self,
         ctx: &FrontendExpressionContext<'_>,

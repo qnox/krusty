@@ -133,7 +133,6 @@ fn publish_type_use_serializer_constructors(
             table,
             diags,
             host,
-            declaration,
             source,
         };
         // A property annotation and an annotation on its root type both select a serializer for
@@ -141,7 +140,44 @@ fn publish_type_use_serializer_constructors(
         // stable metadata; it needs the same exact constructor plan as a type-use occurrence.
         publisher.publish_applications(ty, &declaration_annotations, &[]);
         if let Some(spelling) = spelling {
-            publisher.publish_node(ty, &spelling, &mut path);
+            publisher.publish_node(declaration, ty, &spelling, &mut path);
+        }
+    }
+    publish_file_type_class_constructors(files.len(), index, table, diags, host);
+}
+
+/// A file annotation can apply a class to a type no property spells the annotation on, so each
+/// such class is planned once for the type it serves.
+fn publish_file_type_class_constructors(
+    sources: usize,
+    index: &mut ResolvedModuleIndex,
+    table: &SymbolTable,
+    diags: &mut DiagSink,
+    host: &crate::plugins::PluginHost,
+) {
+    for source in 0..sources as u32 {
+        let applications =
+            index.file_applied_annotations(crate::fir::SourceFileId::from_raw(source));
+        for listed in host.file_type_classes(applications) {
+            let Some(&served) = table
+                .applied_supertype(Ty::obj_name(listed.classifier), listed.served_through)
+                .as_ref()
+                .and_then(|(_, arguments)| arguments.first())
+            else {
+                continue;
+            };
+            TypeUseConstructorPublisher {
+                index: &mut *index,
+                table,
+                diags: &mut *diags,
+                host,
+                source,
+            }
+            .publish_applications(
+                served,
+                std::slice::from_ref(&listed.application),
+                &[],
+            );
         }
     }
 }
@@ -151,7 +187,6 @@ struct TypeUseConstructorPublisher<'a> {
     table: &'a SymbolTable,
     diags: &'a mut DiagSink,
     host: &'a crate::plugins::PluginHost,
-    declaration: crate::fir::DeclarationId,
     source: u32,
 }
 
@@ -224,7 +259,13 @@ impl TypeUseConstructorPublisher<'_> {
             );
     }
 
-    fn publish_node(&mut self, ty: Ty, spelling: &crate::spelling::Spelled, path: &mut Vec<u32>) {
+    fn publish_node(
+        &mut self,
+        declaration: crate::fir::DeclarationId,
+        ty: Ty,
+        spelling: &crate::spelling::Spelled,
+        path: &mut Vec<u32>,
+    ) {
         let applications = spelling
             .annotations
             .iter()
@@ -238,7 +279,7 @@ impl TypeUseConstructorPublisher<'_> {
                     self.table
                         .type_use_annotation_spans
                         .get(&(
-                            self.declaration,
+                            declaration,
                             path.clone().into_boxed_slice(),
                             application.annotation,
                         ))
@@ -260,6 +301,7 @@ impl TypeUseConstructorPublisher<'_> {
             };
             path.push(ordinal);
             self.publish_node(
+                declaration,
                 argument.projection_inner().unwrap_or(argument),
                 argument_spelling,
                 path,
