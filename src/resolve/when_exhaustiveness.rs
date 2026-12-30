@@ -52,7 +52,7 @@ impl Checker<'_> {
                 self.equality_operand_type(scope, subject, cnd)
             }
             (Some(subject), false) => {
-                self.expr_expected(scope, cnd, subject.through_scalar_bound())
+                self.expr_expected(scope, cnd, subject.through_upper_bounds().non_null())
             }
             _ => self.expr(scope, cnd),
         }
@@ -566,15 +566,14 @@ impl Checker<'_> {
         subject_ty: Option<Ty>,
         arms: &[WhenArm],
     ) -> Option<Vec<String>> {
+        // A subject of a type parameter has the branches its upper bound has; only a type check
+        // is read against the parameter itself.
+        let bounded = subject_ty.map(Ty::through_upper_bounds);
         self.when_type_check_missing_branches(subject_ty, arms)
+            .or_else(|| self.when_sealed_missing_branches(scope, subject_expression, bounded, arms))
+            .or_else(|| self.when_enum_missing_branches(scope, subject_expression, bounded, arms))
             .or_else(|| {
-                self.when_sealed_missing_branches(scope, subject_expression, subject_ty, arms)
-            })
-            .or_else(|| {
-                self.when_enum_missing_branches(scope, subject_expression, subject_ty, arms)
-            })
-            .or_else(|| {
-                self.when_boolean_missing_branches(scope, subject_expression, subject_ty, arms)
+                self.when_boolean_missing_branches(scope, subject_expression, bounded, arms)
             })
     }
 
