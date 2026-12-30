@@ -5,7 +5,7 @@
 //! declines rather than guesses.
 
 use super::super::class_stability::ParameterStability;
-use crate::ir::{Callee, ExprId, IrCallOperator, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, IrCallOperator, IrExpr, IrFile, IrTypeOp};
 use crate::plugins::runtime_declarations::PluginRuntime;
 use crate::plugins::PluginSourceView;
 
@@ -25,6 +25,13 @@ pub(super) struct StaticFacts<'a> {
 pub(super) fn is_static(ir: &IrFile, facts: &StaticFacts<'_>, expression: ExprId) -> Option<bool> {
     match &ir.exprs[expression as usize] {
         IrExpr::Const(_) | IrExpr::SingletonValue { .. } | IrExpr::EnumEntry { .. } => Some(true),
+        // A checked implicit coercion changes the argument's type, not when its value is
+        // evaluated. In particular an object used at a supertype is still a static default.
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } => is_static(ir, facts, *arg),
         IrExpr::Call {
             callee,
             dispatch_receiver,
