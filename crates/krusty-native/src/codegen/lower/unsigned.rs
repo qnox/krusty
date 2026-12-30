@@ -282,6 +282,13 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
+        // `equals` is declared on `Any?`, so its argument can be any value and is never read at the
+        // receiver's width. Only an argument checked as this same type is a comparison of numbers.
+        if let ("equals", [argument]) = (name, args) {
+            if self.checked_type(*argument) != Some(element) {
+                return self.unsigned_equals_any(element, receiver, *argument);
+            }
+        }
         // `a..b` and `a..<b` answer a RANGE OBJECT, so neither operand is carried at the width the
         // arithmetic below would use: Kotlin declares `UByte.rangeTo(UByte)` as answering a
         // `UIntRange`, so the narrow two widen to `UInt` and only `ULong` ranges over itself. The
@@ -325,7 +332,8 @@ impl BodyLowering<'_, '_, '_> {
             // A comparison answers an `Int` whatever it compares, so the result says nothing about
             // the width. Kotlin declares the mixed forms too (`UInt.compareTo(ULong)`), and those
             // compare at the wider of the two.
-            "compareTo" | "equals" => wider(element, params.first().copied()),
+            "compareTo" => wider(element, params.first().copied()),
+            "equals" => element,
             _ => ret.non_null(),
         };
         let Some(left) = self.coerce(receiver, width)? else {
@@ -518,6 +526,32 @@ impl BodyLowering<'_, '_, '_> {
             &[value, bits],
         )?
         .ok_or_else(|| "a shift answered nothing".into())
+    }
+
+    /// `equals` of an unsigned value and any value: the receiver is boxed, and the boxes answer, so
+    /// a value of another type (another unsigned width included) is unequal.
+    fn unsigned_equals_any(
+        &mut self,
+        element: Ty,
+        receiver: u32,
+        argument: u32,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(receiver) = self.coerce(receiver, element)? else {
+            return Err(declined!("a `Unit` receiver of `equals`"));
+        };
+        let Some(boxed) = self.convert(receiver, Some(element), any())? else {
+            return Err(declined!("an unsigned value with no box"));
+        };
+        let argument = self.reference(argument)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call(
+            "kt_equals",
+            &[any(), any()],
+            Ty::Boolean,
+            &[boxed, argument],
+        )
     }
 }
 

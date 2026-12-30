@@ -42,6 +42,7 @@ pub(super) const STRING_HEAP: HeapType = HeapType::Concrete(1);
 mod annotation_members;
 mod override_bridges;
 mod root_any;
+mod super_access;
 mod unrealized_members;
 
 pub(super) use unrealized_members::UnprintedValues;
@@ -1104,7 +1105,10 @@ impl Body<'_> {
                 ret,
                 ..
             } => match self.ir.checked_callable_functions.get(callable) {
-                Some(&function) => self.direct_member_call(function, receiver, args),
+                Some(&function) => {
+                    let function = self.super_target(callee, function)?;
+                    self.direct_member_call(function, receiver, args)
+                }
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
             Callee::Super {
@@ -1190,61 +1194,6 @@ impl Body<'_> {
         };
         self.code.call(function);
         self.coerce_emitted_value(result, ret)
-    }
-
-    /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
-    /// dispatches, since the override that asks is what the slot reaches: a source accessor of the
-    /// qualifier runs directly, and a default one is the field the qualifier contributes.
-    fn super_property(
-        &mut self,
-        owner: TypeName,
-        target: PropertyId,
-        setter: bool,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<(), Unsupported> {
-        let (class, index) = self.member_property(None, target)?;
-        if self.ir.class_id_by_name(owner) != Some(class) {
-            return Err("a `super` property target owned by another class".to_string());
-        }
-        let property = self.ir.classes[class as usize].properties[index].clone();
-        let missing = || {
-            format!(
-                "a `super` access to `{}` with neither an accessor nor storage",
-                property.name
-            )
-        };
-        match (setter, args) {
-            (false, []) => match (property.getter, property.backing_field) {
-                (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
-                (None, Some(field)) => {
-                    self.guarded_field_read(receiver, class, field)?;
-                    let raw = property
-                        .storage_ty
-                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
-                    let stored = if raw == Ty::Unit {
-                        Ty::nullable(Ty::Unit)
-                    } else {
-                        raw
-                    };
-                    if stored != property.ty {
-                        self.coerce_emitted_value(stored, property.ty)?;
-                    }
-                    Ok(())
-                }
-                (None, None) => Err(missing()),
-            },
-            (true, [value]) => match (property.setter, property.backing_field) {
-                (Some(setter), _) => self.direct_member_call(setter, receiver, &[*value]),
-                (None, Some(field)) => self.field_write(receiver, class, field, *value),
-                (None, None) => Err(missing()),
-            },
-            _ => Err(format!(
-                "a `super` access to `{}` with {} operands",
-                property.name,
-                args.len()
-            )),
-        }
     }
 
     /// A getter or setter of a class member property that declares context parameters: `args` are
@@ -1821,6 +1770,19 @@ impl Body<'_> {
                     // The host owns an external interface's values: `as` leaves them unchecked.
                     && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
+    }
+
+    /// The structure of `ty`, a value class of this program, whose instances are objects of its
+    /// own class.
+    pub(super) fn boxed_value_class_structure(&self, ty: Ty) -> Option<u32> {
+        let TyKind::Obj(name, _) = ty.non_null().kind() else {
+            return None;
+        };
+        self.classifiers
+            .classifier(name)
+            .is_some_and(|fact| fact.source && fact.value_underlying.is_some())
+            .then(|| self.class_structure(ty.non_null()).ok().flatten())
+            .flatten()
     }
 
     /// The library classifier `ty` names, which no file of the program declares and which has no
@@ -2950,7 +2912,12 @@ impl Body<'_> {
     fn initialize_own_companion(&mut self, class: ClassId) -> Result<(), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let step = krusty::ir::IrClassActivationStep::Companion(declaration.fq_name);
-        if declaration.activation.steps.contains(&step) {
+        let wasm = &declaration.activation.wasm;
+        // A class whose construction initializes nothing (a value class of a release that never
+        // initializes its companion by construction) has no companion to reach here.
+        if declaration.activation.steps.contains(&step)
+            && (wasm.before_arguments.contains(&step) || wasm.on_constructor_entry.contains(&step))
+        {
             self.initialize_companion(class)?;
         }
         Ok(())
