@@ -234,12 +234,7 @@ impl Checker<'_> {
                 let callable = setter.callable;
                 let pty = callable.params.first().copied().unwrap_or(Ty::Error);
                 self.resolver().offer_var_assignment(pty);
-                self.expect_assignable(
-                    pty,
-                    vt,
-                    self.value_diagnostic_span(value, vt),
-                    "assignment",
-                );
+                self.expect_written_value(pty, value, vt);
                 let owner = callable.owner;
                 if setter.visibility != Visibility::Public {
                     self.reject_callable_if_inaccessible(
@@ -349,12 +344,7 @@ impl Checker<'_> {
                 self.reject_if_inaccessible(visibility, site.name, owner, target_span);
             }
         }
-        self.expect_assignable(
-            ty,
-            site.value_ty,
-            self.value_diagnostic_span(site.value, site.value_ty),
-            "assignment",
-        );
+        self.expect_written_value(ty, site.value, site.value_ty);
         if let Some(receiver_identity) = initialized_through {
             let initialized = InitializedProperty {
                 receiver_identity,
@@ -448,12 +438,7 @@ impl Checker<'_> {
             }
         }
         self.admit_assignment(target_span, property.ty, property.is_var);
-        self.expect_assignable(
-            property.ty,
-            site.value_ty,
-            self.value_diagnostic_span(site.value, site.value_ty),
-            "assignment",
-        );
+        self.expect_written_value(property.ty, site.value, site.value_ty);
         let type_arguments = self.selected_member_extension_type_arguments(&property);
         self.stmt_lowers.insert(
             site.stmt,
@@ -488,12 +473,7 @@ impl Checker<'_> {
             }
         }
         self.admit_assignment(target_span, property.ty, property.setter.is_some());
-        self.expect_assignable(
-            property.ty,
-            site.value_ty,
-            self.value_diagnostic_span(site.value, site.value_ty),
-            "assignment",
-        );
+        self.expect_written_value(property.ty, site.value, site.value_ty);
         let context_args = if property.context_count == 0 {
             Vec::new()
         } else {
@@ -611,12 +591,7 @@ impl Checker<'_> {
         );
         let value_ty =
             self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
-        self.expect_assignable(
-            property.ty,
-            value_ty,
-            self.value_diagnostic_span(value, value_ty),
-            "assignment",
-        );
+        self.expect_written_value(property.ty, value, value_ty);
         if let Some(receiver_identity) = initialized_through {
             let initialized = InitializedProperty {
                 receiver_identity,

@@ -170,4 +170,12 @@ impl Checker<'_> {
         self.checked_operand = previous;
         result
     }
+
+    /// Check `value`, typed `value_ty`, against the property of type `expected` a write through a
+    /// receiver or a qualifier stores it in, guarding a platform value the property cannot take.
+    pub(super) fn expect_written_value(&mut self, expected: Ty, value: ExprId, value_ty: Ty) {
+        self.narrow_platform_value(expected, value, PlatformNarrowing::Declaration);
+        let span = self.value_diagnostic_span(value, value_ty);
+        self.expect_assignable(expected, value_ty, span, "assignment");
+    }
 }

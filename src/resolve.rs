@@ -13767,12 +13767,7 @@ impl<'a> Checker<'a> {
                 let actual = self.expr_expected(scope, value, expected);
                 let actual =
                     self.recorded_expression_type_for_expected(scope, value, actual, expected);
-                self.expect_assignable(
-                    expected,
-                    actual,
-                    self.value_diagnostic_span(value, actual),
-                    "assignment",
-                );
+                self.expect_written_value(expected, value, actual);
                 if record_use {
                     self.mark_extension_receiver_stmt_used(s, super_receiver_value);
                 }
