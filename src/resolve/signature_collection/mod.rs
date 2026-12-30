@@ -51,6 +51,7 @@ use plugin_member_signatures::*;
 use referenced_type_names::*;
 pub(in crate::resolve) use source_alias_publication::*;
 pub(in crate::resolve) use source_declaration_spellings::*;
+pub(super) use structural_members::suppressed_generated_callables;
 use structural_members::*;
 pub(in crate::resolve) use supertype_cycles::*;
 pub(in crate::resolve) use top_level_conflict_identity::*;

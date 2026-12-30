@@ -5,6 +5,12 @@
 //! itself is not generated. Under `StrictEquals`, from the release with strict equality for
 //! structural classes, kotlinc binds the generated `equals` to its own class and records that
 //! bound in the class metadata.
+//!
+//! The header records a stub for each from syntax; the collected signatures decide which of those
+//! stubs a class does not get.
+
+use crate::fx_hash::{HashMap, HashSet};
+use crate::resolve::streaming_signature_bridge::stable_function_signature;
 
 use super::*;
 
@@ -32,10 +38,12 @@ pub(super) fn publish_generated_any_overrides(
             Ty::Boolean,
         ),
     ] {
+        // Only the signature `Any` declares replaces the generated member: an `equals` taking
+        // another type is an overload beside it, even when written `override`.
         let already_declared = methods.get(name).is_some_and(|overloads| {
             overloads
                 .iter()
-                .any(|signature| signature.is_override() && signature.params.len() == params.len())
+                .any(|signature| signature.is_override() && signature.params == params)
         });
         if already_declared {
             continue;
@@ -91,4 +99,183 @@ pub(super) fn publish_generated_any_overrides(
             plugin_expression: None,
         });
     }
+}
+
+/// The generated member stubs that are not part of their class.
+pub(in crate::resolve) fn suppressed_generated_callables(
+    headers: &crate::fir::StreamedHeaderModule,
+    table: &SymbolTable,
+    classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
+) -> HashSet<crate::fir::DeclarationId> {
+    headers
+        .stubs
+        .iter()
+        .filter(|stub| {
+            generated_method_is_written(headers, table, classifier_types, stub)
+                || generated_data_object_method_is_suppressed(
+                    headers,
+                    table,
+                    classifier_types,
+                    stub,
+                )
+                || generated_value_keyword_method_is_suppressed(
+                    headers,
+                    table,
+                    classifier_types,
+                    stub,
+                )
+        })
+        .map(|stub| stub.id)
+        .collect()
+}
+
+fn generated_data_object_method_is_suppressed(
+    headers: &crate::fir::StreamedHeaderModule,
+    table: &SymbolTable,
+    classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
+    stub: &crate::fir::DeclarationStub,
+) -> bool {
+    if stub.kind != crate::fir::DeclarationKind::Function
+        || !stub
+            .flags
+            .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
+    {
+        return false;
+    }
+    let Some(name) = stub
+        .lookup_name
+        .and_then(|name| headers.lookup_names.get(name))
+    else {
+        return false;
+    };
+    let Some(owner) = headers
+        .declarations
+        .anchor(stub.id)
+        .and_then(|anchor| anchor.owner)
+    else {
+        return false;
+    };
+    let Some(class) = classifier_types
+        .get(&owner)
+        .and_then(|classifier| table.class_with_declaration(*classifier, owner))
+    else {
+        return false;
+    };
+    let Some((generated, _)) = stable_function_signature(table, headers, classifier_types, stub.id)
+    else {
+        return false;
+    };
+    let mut current = class.super_internal;
+    let mut visited = HashSet::default();
+    while let Some(classifier) = current {
+        if !visited.insert(classifier) {
+            return false;
+        }
+        let Some(class) = table.class_in_source(classifier, Some(stub.source.raw())) else {
+            return false;
+        };
+        if let Some(inherited) = class
+            .methods_named(name)
+            .iter()
+            .find(|candidate| candidate.params == generated.params)
+        {
+            return inherited.is_final();
+        }
+        current = class.super_internal;
+    }
+    false
+}
+
+/// `equals`/`hashCode`/`toString` stubs are recorded for every final `value`/`inline` class. A
+/// boxed or an unboxed value class generates them; a rejected one (`FullValueClasses` off, a
+/// bad constructor shape) is an ordinary class and keeps `Any`'s members.
+fn generated_value_keyword_method_is_suppressed(
+    headers: &crate::fir::StreamedHeaderModule,
+    table: &SymbolTable,
+    classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
+    stub: &crate::fir::DeclarationStub,
+) -> bool {
+    if stub.kind != crate::fir::DeclarationKind::Function
+        || !stub
+            .flags
+            .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
+    {
+        return false;
+    }
+    let Some(owner) = headers
+        .declarations
+        .anchor(stub.id)
+        .and_then(|anchor| anchor.owner)
+    else {
+        return false;
+    };
+    let Some(owner_stub) = headers.stubs.iter().find(|candidate| candidate.id == owner) else {
+        return false;
+    };
+    let owner_flags = owner_stub.flags;
+    if !(owner_flags.has(crate::fir::DeclarationFlags::VALUE_KEYWORD)
+        || owner_flags.has(crate::fir::DeclarationFlags::VALUE))
+        || owner_flags.has(crate::fir::DeclarationFlags::DATA)
+    {
+        return false;
+    }
+    let classifier = classifier_types.get(&owner).unwrap_or_else(|| {
+        panic!(
+            "value-keyword owner {owner:?} must have a compact classifier identity before generated method finalization"
+        )
+    });
+    let class = table
+        .class_with_declaration(*classifier, owner)
+        .unwrap_or_else(|| {
+            panic!(
+                "value-keyword owner {owner:?} ({}) must have one collected classifier declaration",
+                classifier.render(),
+            )
+        });
+    !class.full_value && class.value_field.is_none()
+}
+
+/// A stub the class replaces with a written member of `Any`'s signature. Header syntax keeps
+/// the stub where it cannot tell, such as an `equals` parameter written through a type alias.
+fn generated_method_is_written(
+    headers: &crate::fir::StreamedHeaderModule,
+    table: &SymbolTable,
+    classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
+    stub: &crate::fir::DeclarationStub,
+) -> bool {
+    if stub.kind != crate::fir::DeclarationKind::Function
+        || !stub
+            .flags
+            .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
+    {
+        return false;
+    }
+    let Some(name) = stub
+        .lookup_name
+        .and_then(|name| headers.lookup_names.get(name))
+    else {
+        return false;
+    };
+    let Some(owner) = headers
+        .declarations
+        .anchor(stub.id)
+        .and_then(|anchor| anchor.owner)
+    else {
+        return false;
+    };
+    let Some(class) = classifier_types
+        .get(&owner)
+        .and_then(|classifier| table.class_with_declaration(*classifier, owner))
+    else {
+        return false;
+    };
+    let parameters = match name {
+        "equals" => vec![Ty::nullable(Ty::obj("kotlin/Any"))],
+        _ => Vec::new(),
+    };
+    class.methods_named(name).iter().any(|written| {
+        written.stable_declaration != Some(stub.id)
+            && written.is_override()
+            && written.params == parameters
+    })
 }
