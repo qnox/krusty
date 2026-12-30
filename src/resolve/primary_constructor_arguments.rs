@@ -134,22 +134,36 @@ impl Checker<'_> {
                     let selection =
                         c.select_source_constructor(header_scope, &arguments, &candidates, true);
                     if let SourceConstructorSelection::NoMatch { rejected, .. } = &selection {
-                        let reported = c.report_single_constructor_argument_mismatches(
-                            header_scope,
-                            &arguments,
-                            &candidates,
-                            rejected,
-                        );
-                        if !reported && cl.primary_ctor_annotations.is_some() {
+                        if cl.primary_ctor_annotations.is_some() {
                             if let Some(keyword) = cl.base_class_span {
-                                c.report_delegation_mapping_error(
-                                    keyword,
-                                    &cl.name,
+                                let reported = c.report_rejected_delegation(
+                                    header_scope,
                                     &arguments,
-                                    &[],
                                     &candidates,
+                                    rejected,
+                                    (d, keyword),
                                 );
+                                if !reported
+                                    && !c.report_delegation_mapping_error(
+                                        keyword,
+                                        &cl.name,
+                                        &arguments,
+                                        &[],
+                                        &candidates,
+                                    )
+                                    && candidates.len() >= 2
+                                {
+                                    c.diags
+                                        .error(keyword, INAPPLICABLE_OVERLOAD_PREFIX.to_string());
+                                }
                             }
+                        } else {
+                            c.report_single_constructor_argument_mismatches(
+                                header_scope,
+                                &arguments,
+                                &candidates,
+                                rejected,
+                            );
                         }
                     }
                     if let SourceConstructorSelection::Selected {
