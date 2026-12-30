@@ -36,8 +36,6 @@ isArrayOf.kt
 javaFields.kt
 javaStatics.kt
 kt82651_before.kt
-localInitializationLVT/inlineClass.kt
-localInitializationLVT/inlineClassVar.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
