@@ -6,7 +6,12 @@ import kotlin.coroutines.*
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class V(val raw: Int)
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class S(val text: String)
+
 suspend fun made(raw: Int): V = V(raw)
+
+suspend fun named(text: String): S = S(text)
 
 suspend fun triedFirst(n: Int): String {
     val got = try {
@@ -94,6 +99,16 @@ suspend fun throughInline(n: Int): Any = inlined {
     }
 }
 
+suspend fun propertyOfTryThenIf(n: Int): String = (try {
+    named("s")
+} catch (e: Exception) {
+    S("k")
+}).text + (if (n > 9) made(n) else V(2)).raw
+
+suspend fun equalToIf(n: Int): Boolean = V(10) == (if (n > 9) made(n) else V(2))
+
+suspend fun rawSuspendFirst(n: Int): Any = (if (n > 9) made(n) else V(5)).raw
+
 fun run(body: suspend () -> Any?): String {
     var got = ""
     body.startCoroutine(Continuation(EmptyCoroutineContext) { got = "${it.getOrThrow()}" })
@@ -114,9 +129,12 @@ fun box(): String {
         run { "${rawOfIf(1)}${rawOfIf(10)}" },
         run { "${rawOfTry(1)}${rawOfTry(10)}" },
         run { "${throughInline(1)}${throughInline(10)}" },
+        run { propertyOfTryThenIf(1) + propertyOfTryThenIf(10) },
+        run { "${equalToIf(1)}${equalToIf(10)}" },
+        run { "${rawSuspendFirst(1)}${rawSuspendFirst(10)}" },
     ).joinToString(";")
     val want = "V(raw=1);V(raw=3);V(raw=1)V(raw=4);V(raw=1)V(raw=5);" +
         "V(raw=1)V(raw=6);V(raw=7)V(raw=10);" +
-        "V(raw=1)V(raw=7);V(raw=1)V(raw=33);V(raw=1)V(raw=2);14;15;V(raw=1)V(raw=6)"
+        "V(raw=1)V(raw=7);V(raw=1)V(raw=33);V(raw=1)V(raw=2);14;15;V(raw=1)V(raw=6);s2s10;falsetrue;510"
     return if (got == want) "OK" else got
 }

@@ -2,7 +2,7 @@
 //! every path reaching the boundary arrives in the representation the destination takes.
 
 use super::{erase, is_ref, target, BoxOp, Repr, ReprCtx, Target, Under};
-use krusty::ir::{selected_values, value_tails, Callee, ExprId, IrExpr, IrFile};
+use krusty::ir::{selected_values, value_tails, Callee, ExprId, IrExpr, IrFile, IrWhenOrigin};
 use krusty::types::{Ty, TypeName};
 
 /// The receiver of a property access `id` crosses into its selected accessor. A value-class
@@ -274,22 +274,75 @@ fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mu
     }
 }
 
-/// The value class a `try` of one value class merges on the carrier of, whatever its branches
-/// hand over.
-pub(super) fn try_carrier(repr_ctx: &ReprCtx<'_>, value: ExprId) -> Option<TypeName> {
-    if !matches!(repr_ctx.exprs[value as usize], IrExpr::Try { .. }) {
+/// The value class a merge holds as its carrier although what a branch hands over says
+/// otherwise. A `try` of one value class always does. A conditional does when a branch is a suspend
+/// call handing over the box and its own result, where it records one, is that carrier; any other
+/// conditional is described by the branches themselves.
+pub(super) fn merge_carrier(repr_ctx: &ReprCtx<'_>, merge: ExprId) -> Option<TypeName> {
+    // A source conditional only: an elvis keeps the box its subject may already be.
+    let is_try = match repr_ctx.exprs[merge as usize] {
+        IrExpr::Try { .. } => true,
+        IrExpr::When {
+            origin: IrWhenOrigin::If | IrWhenOrigin::When,
+            ..
+        } => false,
+        _ => return None,
+    };
+    let tails = merged_tails(repr_ctx, merge);
+    if !one_value_class(repr_ctx, &tails) {
         return None;
     }
-    let mut branches = Vec::new();
-    for branch in selected_values(&repr_ctx.exprs[value as usize]) {
-        merge_tails(repr_ctx.exprs, repr_ctx, branch, &mut branches);
-    }
-    if !one_value_class(repr_ctx, &branches) {
-        return None;
-    }
-    branches
+    let class = tails
         .iter()
-        .find_map(|&branch| carried_class(repr_ctx, branch))
+        .find_map(|&tail| carried_class(repr_ctx, tail))?;
+    if !is_try {
+        if !tails
+            .iter()
+            .any(|&tail| repr_ctx.types.hands_over_box(tail))
+        {
+            return None;
+        }
+        let carrier = erase(repr_ctx.under.get(&class)?, repr_ctx.under);
+        // A conditional checked as a supertype merges boxes: a branch keeps the one it has.
+        let results = [
+            repr_ctx.types.join_result(merge),
+            repr_ctx.physical.logical(merge),
+        ];
+        if results.into_iter().flatten().any(|result| {
+            result.non_null() != carrier.non_null()
+                && result.non_null().obj_internal() != Some(class)
+        }) {
+            return None;
+        }
+    }
+    Some(class)
+}
+
+/// The suspend calls of a carrier merge that still hand over the box there: each is unboxed where
+/// it joins, whatever consumes the merge.
+pub(super) fn record_merged_boxes(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    repr_ctx: &ReprCtx<'_>,
+    merge: ExprId,
+) {
+    let Some(value_class) = merge_carrier(repr_ctx, merge) else {
+        return;
+    };
+    for tail in merged_tails(repr_ctx, merge) {
+        if repr_ctx.types.hands_over_box(tail)
+            && matches!(repr_ctx.repr(tail), Repr::Boxed(class) if class == value_class)
+        {
+            ops.push((tail, BoxOp::unbox(value_class, false)));
+        }
+    }
+}
+
+fn merged_tails(repr_ctx: &ReprCtx<'_>, merge: ExprId) -> Vec<ExprId> {
+    let mut tails = Vec::new();
+    for branch in selected_values(&repr_ctx.exprs[merge as usize]) {
+        merge_tails(repr_ctx.exprs, repr_ctx, branch, &mut tails);
+    }
+    tails
 }
 
 /// The value class whose carrier `tail` brings to a merge. A suspend call hands the class over as

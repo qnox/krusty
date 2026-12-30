@@ -3125,10 +3125,13 @@ pub(crate) fn lower_value_classes(
                     Some(t) if t.is_nullable() => vec![(*value, *t)],
                     _ => continue,
                 },
-                IrExpr::When { .. } => match value_boundaries::when_merge_pairs(ir, id, &under) {
-                    Some(pairs) => pairs,
-                    None => continue,
-                },
+                IrExpr::When { .. } | IrExpr::Try { .. } => {
+                    value_boundaries::record_merged_boxes(&mut ops, &repr_ctx, id);
+                    match value_boundaries::when_merge_pairs(ir, id, &under) {
+                        Some(pairs) => pairs,
+                        None => continue,
+                    }
+                }
                 _ => continue,
             };
             for (a, p) in pairs {
@@ -3580,9 +3583,6 @@ impl ReprCtx<'_> {
         if let Some(&value_class) = self.carrier_unboxes.get(&id) {
             return Repr::Unboxed(value_class);
         }
-        if let Some(value_class) = value_boundaries::try_carrier(self, id) {
-            return Repr::Unboxed(value_class);
-        }
         repr(self, id)
     }
 
@@ -3895,13 +3895,18 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
         IrExpr::Block { value: Some(v), .. } => repr(context, *v),
         // A `when`/safe-call or a `try` selects one of its branch values (`s?.foo()` → `when {
         // s!=null -> foo(s); else -> null }`): its representation is the FIRST value-class branch's,
-        // so a boxed result out of a `?.` is recognized and a diverging `try` body is skipped.
-        IrExpr::When { .. } | IrExpr::Try { .. } => {
-            krusty::ir::selected_values(&exprs[id as usize])
-                .map(|v| repr(context, v))
-                .find(|r| !matches!(r, Repr::NotVc))
-                .unwrap_or(Repr::NotVc)
-        }
+        // so a boxed result out of a `?.` is recognized and a diverging `try` body is skipped,
+        // unless the merge holds the carrier whatever the branches hand over.
+        IrExpr::When { .. } | IrExpr::Try { .. } => value_boundaries::merge_carrier(context, id)
+            .map_or_else(
+                || {
+                    krusty::ir::selected_values(&exprs[id as usize])
+                        .map(|v| repr(context, v))
+                        .find(|r| !matches!(r, Repr::NotVc))
+                        .unwrap_or(Repr::NotVc)
+                },
+                Repr::Unboxed,
+            ),
         // A function value's `invoke` returns its declared type through the `FunctionN` `Object` slot — a
         // value-class result is therefore the BOXED value class (the callable-ref adapter / lambda tail box
         // it). So a `.member` on the result unboxes it.
