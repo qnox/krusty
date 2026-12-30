@@ -135,17 +135,34 @@ fn add_all_answers_whether_the_receiver_changed() {
 }
 
 #[test]
-fn dependency_map_and_set_subtypes_do_not_borrow_runtime_properties() {
+fn a_dependency_map_subtype_does_not_borrow_runtime_properties() {
     expect_native_decline(
         "fun keys(values: AbstractMap<String, String>) = values.keys\n\
          fun box(): String = \"OK\"\n",
         "DependencySubtypeMapKeys",
         "kotlin/collections/AbstractMap.keys",
     );
-    expect_native_decline(
-        "fun count(values: AbstractSet<String>): Int = values.size\n\
-         fun box(): String = \"OK\"\n",
+}
+
+#[test]
+fn an_abstract_set_answers_the_size_its_class_declares() {
+    expect_ok(
+        "class Letters(private val text: String) : AbstractSet<String>() {\n\
+         \x20   override val size: Int get() = text.length\n\
+         \x20   override fun iterator(): Iterator<String> = text.map { it.toString() }.iterator()\n\
+         }\n\
+         class Nothing : AbstractSet<String>() {\n\
+         \x20   override val size: Int = 0\n\
+         \x20   override fun iterator(): Iterator<String> = emptyList<String>().iterator()\n\
+         }\n\
+         fun count(values: AbstractSet<String>): Int = values.size\n\
+         fun countAny(values: AbstractCollection<String>): Int = values.size\n\
+         fun box(): String {\n\
+         \x20   val letters = Letters(\"abc\")\n\
+         \x20   if (count(letters) != 3 || countAny(letters) != 3) return \"letters\"\n\
+         \x20   if (count(Nothing()) != 0 || countAny(Nothing()) != 0) return \"nothing\"\n\
+         \x20   return if (\"b\" in letters && letters == setOf(\"a\", \"b\", \"c\")) \"OK\" else \"content\"\n\
+         }\n",
         "DependencySubtypeSetSize",
-        "kotlin/collections/AbstractCollection.size",
     );
 }
