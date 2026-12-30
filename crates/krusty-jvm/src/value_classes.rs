@@ -425,7 +425,7 @@ pub(crate) fn lower_value_classes(
         .collect();
     // Constructor-owned bodies' slot types, captured before expression erasure.
     let constructor_slots =
-        constructor_bodies::ConstructorSlots::capture(ir, &orig_ctor_args, &orig_secondary);
+        constructor_bodies::ConstructorSlots::capture(ir, &under, &orig_ctor_args, &orig_secondary);
     // Top-level initializers also own compiler-generated temporaries (notably the array-constructor
     // fill loop). Capture their semantic slot types before expression erasure; rebuilding this map
     // later would turn `Array<Value>` into its carrier-shaped type and hide the boxed reference-array
@@ -433,7 +433,7 @@ pub(crate) fn lower_value_classes(
     let orig_static_slots = ir
         .statics
         .iter()
-        .map(|property| constructor_bodies::slot_map(&ir.exprs, property.init, &[]))
+        .map(|property| constructor_bodies::slot_map(ir, &Default::default(), property.init, &[]))
         .collect::<Vec<_>>();
 
     // Value-class-FIELD getters: `(class-index, method-index)` → the field's (pre-erasure) value-class
