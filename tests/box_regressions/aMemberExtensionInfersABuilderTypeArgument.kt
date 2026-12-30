@@ -55,6 +55,24 @@ class Frames {
 
     fun written(): List<Long> = build { this.weight = 3L }.items()
 
+    // With no declared type, signature inference selects the same extensions.
+    fun inferredCall() = build { frames() }
+
+    fun inferredRead() = build { marked }
+
+    fun inferredOperator() = build { this += 1.5 }.items()
+
+    fun inferredNested() = build { many("x") }.items()
+
+    fun inferredUse(): Boolean {
+        val called: Sink<String> = inferredCall()
+        val read: Sink<String> = inferredRead()
+        val added: List<Double> = inferredOperator()
+        val nested: List<List<String>> = inferredNested()
+        return called.items() == listOf("f") && read.items() == listOf("m") &&
+            added == listOf(1.5) && nested == listOf(listOf("x"))
+    }
+
     fun last() = seen
 }
 
@@ -65,5 +83,6 @@ fun box(): String {
     if (frames.listed() != 1 || frames.last() != "k") return frames.last()
     if (frames.added() != listOf(1.5) || frames.written() != listOf(3L)) return "operator or write"
     if (frames.nested() != listOf(listOf("x"))) return frames.nested().toString()
+    if (!frames.inferredUse()) return "inferred"
     return "OK"
 }
