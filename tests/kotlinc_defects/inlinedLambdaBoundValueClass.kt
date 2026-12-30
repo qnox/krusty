@@ -14,6 +14,12 @@ fun <T : Count> total(all: List<T>): Int {
 
 fun <T : Count> scoped(one: T) = one.let { it.n }
 
+fun <T : Count> ran(one: T) = one.run { n }
+
+fun <T : Count> withOne(one: T) = with(one) { n }
+
+fun <T : Count> applied(one: T) = one.apply { println(n) }.n
+
 fun <T : Label> texts(all: List<T>) = all.map { it.text }
 
 inline fun <E> first(all: List<E>, read: (E) -> Int): Int = read(all[0])
@@ -34,6 +40,9 @@ fun box(): String {
         attempt { highest(counts) },
         attempt { total(counts) },
         attempt { scoped(Count(7)) },
+        attempt { ran(Count(2)) },
+        attempt { withOne(Count(3)) },
+        attempt { applied(Count(4)) },
         attempt { texts(labels) },
         attempt { own(counts) },
     ).joinToString(" ")

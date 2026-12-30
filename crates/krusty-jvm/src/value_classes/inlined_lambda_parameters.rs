@@ -39,9 +39,13 @@ pub(super) fn collect(ir: &IrFile, under: &Under) -> Vec<BoundParameter> {
             if ty.is_nullable() || !ty.is_ty_param() {
                 return None;
             }
+            // A receiver crosses `invoke` like any other parameter (`run`, `with`, `apply`).
             if !matches!(
                 ir.debug_local_provenance(declaration),
-                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+                Some(
+                    IrDebugLocalProvenance::InlineLambdaParameter { .. }
+                        | IrDebugLocalProvenance::InlineLambdaReceiver { .. }
+                )
             ) {
                 return None;
             }
