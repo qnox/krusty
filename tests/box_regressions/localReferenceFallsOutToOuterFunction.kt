@@ -9,4 +9,14 @@ fun c(): Int {
     val f: (Int) -> Int = ::id
     return f(1) + id()
 }
-fun box(): String = if (b() == 6 && c() == 6) "OK" else "fail"
+fun d(): Int {
+    fun id(x: Int) = 20
+    fun inner(): Int {
+        fun id() = 3
+        val f: (Int) -> Int = ::id
+        return f(1)
+    }
+    return inner()
+}
+
+fun box(): String = if (d() != 20) "enclosing local" else if (b() == 6 && c() == 6) "OK" else "fail"

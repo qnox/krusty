@@ -164,20 +164,30 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Option<Ty> {
         if let Some(TyKind::Fun(expected)) = expected.map(Ty::kind) {
-            if let Some(overloads) = self.lookup_local_fun_overloads(scope, name) {
+            // Each enclosing group of local functions is one scope level; a level without an
+            // applicable candidate hands the lookup to the next one outward.
+            let mut had_local_group = false;
+            for overloads in self.lookup_local_fun_overload_rungs(scope, name) {
                 let local_functions = overloads
                     .into_iter()
                     .filter(|(_, signature)| signature.source_receiver.is_none())
                     .collect::<Vec<_>>();
-                if !local_functions.is_empty() {
-                    return self.select_adapted_receiverless_local_reference(
-                        scope,
-                        expression,
-                        name,
-                        expected,
-                        &local_functions,
-                    );
+                if local_functions.is_empty() {
+                    continue;
                 }
+                had_local_group = true;
+                if let Some(selected) = self.select_adapted_receiverless_local_reference(
+                    scope,
+                    expression,
+                    name,
+                    expected,
+                    &local_functions,
+                ) {
+                    return Some(selected);
+                }
+            }
+            if had_local_group {
+                return None;
             }
         }
         let (statement, signature) = self.lookup_local_fun(scope, name)?;
