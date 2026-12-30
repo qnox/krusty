@@ -1446,14 +1446,18 @@ fn resolve_delegation<Module: SymbolSource>(
     let actual_symbols = actual_module
         .as_ref()
         .map(|module| CompositeSource::new(vec![module, platform]));
+    // A function-type supertype is delegated at the function classifier it is an instance of,
+    // which declares the `invoke` the class forwards.
+    let interface =
+        crate::libraries::function_classifiers::supertype_classifier(delegation.interface);
     let plan = delegation_members(
         actual_symbols.as_ref().unwrap_or(&source_symbols),
         index,
         delegating_classifier,
-        delegation.interface,
+        interface,
     )?;
     Some(ResolvedInterfaceDelegation {
-        interface: ResolvedTy::new(delegation.interface).ok()?,
+        interface: ResolvedTy::new(interface).ok()?,
         source: delegation.source,
         delegate_line: delegation.delegate_line,
         actual_surface_source,
