@@ -188,6 +188,9 @@ pub struct ParameterIr {
     pub ty: TypeIdentity,
     /// In source order.
     pub annotations: Vec<AnnotationIr>,
+    /// The expression a call that omits the argument evaluates. It reads the parameters before this
+    /// one by the [`ValueId`]s the body does.
+    pub default: Option<ExpressionIr>,
 }
 
 /// A block body: what kotlinc builds for an expression body too, its expression returned.

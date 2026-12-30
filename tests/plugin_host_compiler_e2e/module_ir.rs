@@ -190,6 +190,17 @@ fn modalities_path() -> &'static str {
     &PATH
 }
 
+fn defaults_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Defaults.kt"
+        )
+    });
+    &PATH
+}
+
 fn annotations_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -482,6 +493,7 @@ fn parameter(start: i32, end: i32, name: &str, ty: TypeIdentity) -> ParameterIr 
         name: name.into(),
         ty,
         annotations: Vec::new(),
+        default: None,
     }
 }
 
@@ -856,14 +868,25 @@ fn ir_a_plugin_leaves_that_the_plugin_ir_does_not_cover_refuses_the_module() {
     );
 }
 
-/// A default value is not part of the plugin IR's parameter, so the module is refused rather than
-/// returned with the parameter's default dropped.
+/// A parameter default a plugin adds comes back on its parameter.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
-fn a_parameter_default_a_plugin_adds_refuses_the_module() {
+fn a_parameter_default_a_plugin_adds_comes_back_on_its_parameter() {
+    let (runtime, _) = runtime();
+    let mut host = host_with(
+        &runtime,
+        &[rewrite_plugin(&runtime)],
+        &["plugin:fixture.rewrite:mode=default".to_string()],
+    );
+    let returned = host
+        .generate(&sample())
+        .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
-        rewrite_refusal("default"),
-        "a plugin produced a parameter with a default value, which krusty's plugin IR does not cover yet: VALUE_PARAMETER kind:Regular name:x index:0 type:kotlin.Int"
+        returned.files[0].functions[0].parameters[0].default,
+        Some(ExpressionIr {
+            span: Span::UNDEFINED,
+            kind: ExpressionKind::Constant(Constant::Int(0)),
+        })
     );
 }
 
@@ -1340,21 +1363,20 @@ fn krusty_builds_the_ir_of_const_properties_as_kotlinc_does() {
     assert_eq!(returned, module);
 }
 
-/// A constructor parameter's default is not in the plugin IR, so it is refused.
+/// A parameter's default value is its own expression body, which reads the values before it.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
-fn krusty_refuses_a_constructor_parameter_default() {
+fn krusty_builds_the_ir_of_parameter_defaults_as_kotlinc_does() {
     let (runtime, _) = runtime();
-    let source = temporary("krusty-constructor-default.kt");
-    std::fs::write(&source, "class Counter(val start: Int = 0)\n").unwrap();
-    let source = source.to_string_lossy().into_owned();
-    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
-    assert_eq!(module, None);
-    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
-    assert_eq!(
-        messages,
-        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the default value of the parameter `start` of `Counter`"]
-    );
+    let module = krusty_ir(&runtime, defaults_path());
+    let expected = kotlinc_dump(&runtime, defaults_path());
+    let out = temporary("krusty-defaults-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
 }
 
 /// An annotation is the call of its class's constructor, with the arguments it wrote.
@@ -1649,11 +1671,6 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
             "fun f(vararg xs: Int) {}\n",
             "vararg xs: Int",
             "the `vararg` modifier of the parameter `xs` of `f`",
-        ),
-        (
-            "fun f(n: Int = 1) {}\n",
-            "n: Int = 1",
-            "the default value of the parameter `n` of `f`",
         ),
         (
             "fun f(n: @Suppress(\"x\") Int) {}\n",

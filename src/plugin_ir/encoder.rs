@@ -22,6 +22,8 @@ use super::function::{
 };
 use super::property::{encode_declared_property, encode_property, PropertyDeclaration};
 use super::types::package_name;
+
+mod defaults;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
 
@@ -81,6 +83,7 @@ pub(crate) struct ModuleIrEncoder<'p> {
     class_slots: HashMap<DeclarationId, (u32, u32)>,
     primary_constructors: HashMap<DeclarationId, (u32, u32)>,
     property_positions: HashMap<DeclarationId, PropertyPosition>,
+    defaults: defaults::ParameterDefaults,
     refusal: Option<Refusal>,
 }
 
@@ -131,6 +134,7 @@ impl<'p> ModuleIrEncoder<'p> {
             class_slots: HashMap::default(),
             primary_constructors: HashMap::default(),
             property_positions: HashMap::default(),
+            defaults: defaults::ParameterDefaults::default(),
             refusal: None,
         }
     }
@@ -146,10 +150,11 @@ impl<'p> ModuleIrEncoder<'p> {
     }
 
     /// The module's IR paired with its checked module metadata, or why the plugin IR cannot spell it.
-    pub(crate) fn finish_encoded(self) -> Result<EncodedModule, Refusal> {
+    pub(crate) fn finish_encoded(mut self) -> Result<EncodedModule, Refusal> {
         if let Some(refusal) = self.refusal {
             return Err(refusal);
         }
+        self.attach_defaults()?;
         let mut ir_files = Vec::with_capacity(self.files.len());
         let mut meta_files = Vec::with_capacity(self.files.len());
         for file in self.files {
@@ -658,6 +663,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                 classes,
             });
         }
+        self.require_defaults(module.index);
     }
 
     fn observe_declaration_unit(&mut self, unit: ObservedDeclarationUnit<'_>) {
@@ -714,12 +720,14 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
         }
         let declaration = DeclarationId::from_raw(observed.owner.raw());
         if let Some(&(file, class)) = self.primary_constructors.get(&declaration) {
-            if !observed.body.is_default_fragment() {
+            if observed.body.is_default_fragment() {
+                self.observe_defaults(observed, declaration, file, true);
+            } else {
                 self.files[file as usize].classes[class as usize].constructor_declaration =
                     Some(declaration);
                 self.observe_primary_constructor(observed, file, class);
-                return;
             }
+            return;
         }
         if let Some(&position) = self.property_positions.get(&declaration) {
             self.observe_property(observed, declaration, position);
@@ -735,12 +743,11 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             return;
         };
         if observed.body.is_default_fragment() {
-            let name = observed.index.declaration_name(declaration).unwrap_or("");
-            self.refuse(Refusal {
-                source: observed.source,
-                span: Span::new(0, 0),
-                what: format!("a default value of a parameter of `{name}`"),
-            });
+            let (file, is_member) = match position {
+                ModuleFunctionPosition::TopLevel { file, .. } => (file, false),
+                ModuleFunctionPosition::Member { file, .. } => (file, true),
+            };
+            self.observe_defaults(observed, declaration, file, is_member);
             return;
         }
         let (file, owner_class_kind) = match position {

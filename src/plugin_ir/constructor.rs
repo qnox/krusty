@@ -121,6 +121,7 @@ pub(super) fn encode_primary_constructor(
             annotations,
             name: written.name.clone(),
             ty: ty.clone(),
+            default: None,
         });
         let Some(property) = property else {
             continue;
@@ -189,8 +190,6 @@ fn visibility(visibility: SourceVisibility) -> Option<Visibility> {
 fn parameter_shape(parameter: &PropParam) -> Option<&'static str> {
     if parameter.is_vararg {
         Some("the `vararg` modifier")
-    } else if parameter.default.is_some() {
-        Some("the default value")
     } else if parameter.is_actual {
         Some("the modifiers")
     } else {

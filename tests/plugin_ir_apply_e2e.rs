@@ -636,6 +636,7 @@ fn plugin_refusals_report_plugin_refusal_and_emit_nothing() {
             name: "extra".into(),
             ty: kotlin_type("Int", false),
             annotations: Vec::new(),
+            default: None,
         });
         Ok(out)
     });

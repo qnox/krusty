@@ -58,6 +58,7 @@ import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.types.isUnit
+import org.jetbrains.kotlin.ir.util.parentAsClass
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.util.render
@@ -455,8 +456,15 @@ internal class ModuleWriter(
     private fun DataOutputStream.writeParameters(function: IrFunction): Int {
         val regular = function.parameters.filter { it.kind == IrParameterKind.Regular }
         writeInt(regular.size)
+        // A default value reads what the body does: the class's `this` or the dispatch receiver,
+        // then the parameters.
+        val values = mutableListOf<IrValueDeclaration>()
+        if (function is IrConstructor) {
+            values += function.parentAsClass.thisReceiver
+                ?: throw uncovered(function, "a constructor of a class without a this receiver")
+        }
+        values += function.parameters
         for (parameter in regular) {
-            if (parameter.defaultValue != null) throw uncovered(parameter, "a parameter with a default value")
             if (parameter.varargElementType != null) throw uncovered(parameter, "a vararg parameter")
             if (parameter.isCrossinline || parameter.isNoinline) {
                 throw uncovered(parameter, "a crossinline or noinline parameter")
@@ -465,13 +473,14 @@ internal class ModuleWriter(
             writeString(parameter.name.asString())
             writeType(parameter.type, function)
             writeAnnotations(parameter.annotations)
+            writeOptionalExpression(parameter.defaultValue?.expression, function, values)
         }
         return regular.size
     }
 
     private fun DataOutputStream.writeBody(
         body: IrBlockBody,
-        function: IrSimpleFunction,
+        function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         writeOffsets(body)
@@ -480,7 +489,7 @@ internal class ModuleWriter(
 
     private fun DataOutputStream.writeStatements(
         statements: List<IrStatement>,
-        function: IrSimpleFunction,
+        function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         writeInt(statements.size)
@@ -510,7 +519,7 @@ internal class ModuleWriter(
 
     private fun DataOutputStream.writeVariable(
         variable: IrVariable,
-        function: IrSimpleFunction,
+        function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         if (variable.isConst || variable.isLateinit) throw uncovered(variable, "a const or lateinit variable")
@@ -526,7 +535,7 @@ internal class ModuleWriter(
 
     private fun DataOutputStream.writeOptionalExpression(
         expression: IrExpression?,
-        function: IrSimpleFunction,
+        function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         if (expression == null) {
@@ -539,7 +548,7 @@ internal class ModuleWriter(
 
     private fun DataOutputStream.writeExpression(
         expression: IrExpression,
-        function: IrSimpleFunction,
+        function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         writeOffsets(expression)
@@ -709,7 +718,7 @@ internal class ModuleWriter(
         return id
     }
 
-    private fun DataOutputStream.writeConstant(constant: IrConst, function: IrSimpleFunction?) {
+    private fun DataOutputStream.writeConstant(constant: IrConst, function: IrFunction?) {
         // An unsigned constant is its signed carrier's kind with the unsigned type.
         val unsigned = when (constant.type.classFqName?.asString()) {
             "kotlin.UByte" -> 10
@@ -786,7 +795,7 @@ internal class ModuleWriter(
 
     private fun DataOutputStream.writeCall(
         call: IrCall,
-        function: IrSimpleFunction,
+        function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         if (call.superQualifierSymbol != null) throw uncovered(call, "a super call")
@@ -902,7 +911,7 @@ internal class ModuleWriter(
     /** A call of one of the module's primary constructors, or of a dependency's constructor. */
     private fun DataOutputStream.writeConstructorCall(
         call: IrConstructorCall,
-        function: IrSimpleFunction,
+        function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
         val callee = call.symbol.owner

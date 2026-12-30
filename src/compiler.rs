@@ -26,8 +26,8 @@ use crate::frontend::StreamingSourceSetAnalysis;
 pub use crate::frontend::{check_frontend_only, FrontendCensus, FrontendFailure, FrontendStage};
 pub use artifact_origin::ArtifactOrigin;
 pub(crate) use checked_body_observer::{
-    CheckedBodyObserver, NoObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule,
-    ObservedSource,
+    observe_retained_defaults, CheckedBodyObserver, NoObserver, ObservedBody,
+    ObservedDeclarationUnit, ObservedModule, ObservedSource,
 };
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
 pub use module_transform::{
@@ -479,6 +479,14 @@ fn emit_analyzed_into<B: Backend>(
         let source = &reparse_sources[raw_source];
         let source_id = crate::fir::SourceFileId::from_raw(raw_source as u32);
         let diags = &mut report.checked;
+        // Lowering consumes the checked defaults, so an observer's are copied before it does.
+        let observed_defaults: Vec<crate::fir::FirBody> = match checked_bodies {
+            Some(_) => default_arguments
+                .retained_bodies_for_source(&module_index, source_id)
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
         let mut unobserved = NoObserver;
         let checked_bodies = checked_bodies.unwrap_or(&mut unobserved);
         let mut index = module_index.fork();
@@ -591,12 +599,20 @@ fn emit_analyzed_into<B: Backend>(
                     return;
                 }
             };
-            checked_bodies.observe_declaration_unit(ObservedDeclarationUnit {
+            let unit = || ObservedDeclarationUnit {
                 index: &index,
                 file: &active_file,
                 declarations: &active,
                 source: source_id,
-            });
+            };
+            checked_bodies.observe_declaration_unit(unit());
+            observe_retained_defaults(
+                &mut *checked_bodies,
+                unit(),
+                &symbols,
+                &source_map,
+                &observed_defaults,
+            );
             metadata_handoff::accept_active_debug_metadata(
                 &index,
                 &active_file,

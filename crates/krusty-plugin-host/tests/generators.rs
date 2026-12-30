@@ -312,6 +312,7 @@ fn an_ir_extension_finds_a_generated_function_by_its_declaration_key() {
             name: "prefix".into(),
             ty: kotlin("String"),
             annotations: vec![],
+            default: None,
         }],
         return_type: kotlin("String"),
         annotations: vec![],
