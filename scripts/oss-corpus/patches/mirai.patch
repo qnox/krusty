@@ -97,6 +97,14 @@ index 7067bcb..71755e2 100644
 @@ -12 +12 @@
 -distributionUrl=https\://services.gradle.org/distributions/gradle-8.0-bin.zip
 +distributionUrl=https\://services.gradle.org/distributions/gradle-8.2.1-bin.zip
+diff --git a/local.properties b/local.properties
+new file mode 100644
+index 0000000..cc793f8
+--- /dev/null
++++ b/local.properties
+@@ -0,0 +1,2 @@
++projects.mirai-core.targets=!android
++projects.mirai-console-intellij.enabled=false
 diff --git a/mirai-console/backend/mirai-console/build.gradle.kts b/mirai-console/backend/mirai-console/build.gradle.kts
 index ef5813f..5c69600 100644
 --- a/mirai-console/backend/mirai-console/build.gradle.kts
