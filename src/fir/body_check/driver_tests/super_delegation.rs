@@ -536,8 +536,19 @@ fn anonymous_inner_super_delegation_reads_checked_constructor_capture_parameters
                 } if owner == anonymous
             ))
             .count(),
-        2,
-        "both the implicit outer and the enclosing property receiver use the capture parameter",
+        1,
+        "the implicit outer uses the capture parameter",
+    );
+    // The property is read where the object is constructed, as kotlinc does, and forwarded.
+    assert_eq!(
+        (0..body.expression_count())
+            .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+            .filter(|expression| matches!(
+                expression.kind,
+                FirExprKind::ForwardedSuperArgument { slot: 0 }
+            ))
+            .count(),
+        1,
     );
 }
 

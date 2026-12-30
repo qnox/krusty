@@ -24,12 +24,17 @@ mod driver_entries;
 mod foreign_struct_calls;
 mod interop_type_of;
 mod ktype_arguments;
+mod values_ref_calls;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
+mod planned_unit;
+pub(crate) use lower::isa_for;
 mod reference_identity;
 mod struct_abi;
 mod target_call_rewrites;
+
+use planned_unit::PlannedUnit;
 
 use reference_identity::ReferenceDeclaration;
 
@@ -206,6 +211,8 @@ pub struct CodegenModule {
     /// The classes the files of the module being emitted laid out so far, which a later file's
     /// subclass extends.
     laid_out: super::laid_out_classes::LaidOutClasses,
+    /// The plans of the support units whose lowering is still to come, by module name.
+    planned_units: krusty::fx_hash::HashMap<String, PlannedUnit>,
 }
 
 impl CodegenModule {
@@ -242,6 +249,475 @@ impl CodegenModule {
                 return stem;
             }
         }
+    }
+}
+
+impl CraneliftBackend {
+    /// Plan one unit's classes: the common realizations its lowering reads, the exports and
+    /// instance links it defines, and the layouts, slots and interface numbers of its classes.
+    /// Made once per unit; a support unit's plan is published before the units its bodies select
+    /// are lowered, and its own lowering consumes it.
+    fn plan_unit(
+        &self,
+        file: &mut CheckedIrFile<'_>,
+        state: &mut CodegenModule,
+        diags: &mut DiagSink,
+    ) -> Option<PlannedUnit> {
+        krusty::backend::construction_entries::publish_constructors(
+            &mut file.ir,
+            (file.module_name, file.classifiers.module()),
+            &mut file.dependency_exports,
+        );
+        krusty::backend::construction_entries::realize(&mut file.ir, &mut file.dependency_exports);
+        if let Err(error) =
+            krusty::backend::property_entries::realize(&mut file.ir, &mut file.dependency_exports)
+        {
+            report_decline(&lower::Unsupported::from(error), file, diags);
+            return None;
+        }
+        krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
+        if let Err(target) = krusty::backend::local_properties::realize_with(
+            &mut file.ir,
+            krusty::backend::local_properties::MemberAccess::Resolved,
+        ) {
+            report_decline(
+                &lower::Unsupported::from(format!("a malformed property access of {target:?}")),
+                file,
+                diags,
+            );
+            return None;
+        }
+        // The common realizations above add type operations; record what each KLIB platform
+        // checks on them.
+        file.ir.record_klib_checks();
+        // A local or anonymous classifier arrives with an opaque identity; this target names it
+        // from its provenance as Kotlin/Native does. There is no facade class here, so a
+        // classifier local to a top-level function starts in the package: `box$MyLocalObject`,
+        // `box$1`. Everything below, the name a failed cast reports included, reads that name.
+        file.ir.realize_local_class_names_in_packages();
+        // The accessors a reference to a DEPENDENCY property is reached through, which the
+        // generator's own object is built from; see `native::dependency_references`.
+        let properties =
+            super::dependency_references::realize_properties(&mut file.ir, &file.callables);
+        if state.runtime_symbols.is_none() {
+            match super::linker::runtime_symbols(self.target) {
+                Ok(symbols) => {
+                    // A public top-level function's C spelling shares the final image's global
+                    // namespace with the prebuilt runtime. Reserve those definitions before the
+                    // first file records its human-readable exports, just as target symbol
+                    // allocation already does below.
+                    state.abi_symbols.extend(symbols.iter().cloned());
+                    state.runtime_symbols = Some(symbols);
+                }
+                Err(error) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!(
+                            "krusty: the native backend does not support a prebuilt runtime it \
+                             cannot read ({error}) yet"
+                        ),
+                    );
+                    return None;
+                }
+            }
+        }
+        // Which classifiers are value classes, read from the checked declarations: a file's own
+        // and its dependencies' alike. See `krusty::backend::value_classes`.
+        let value_classes =
+            match krusty::backend::value_classes::ValueClassInventory::inventory_carrying(
+                &file.ir,
+                &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_class(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
+            ) {
+                Ok(inventory) => inventory
+                    .carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    ))
+                    .declared_in_module(
+                        file.classifiers
+                            .module()
+                            .source_value_classes()
+                            .keys()
+                            .copied(),
+                    ),
+                Err(unsupported) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("krusty: the native backend does not support {unsupported} yet"),
+                    );
+                    return None;
+                }
+            };
+        if state
+            .slot_plan
+            .as_ref()
+            .is_none_or(|(module, _)| module != file.module_name)
+        {
+            let classes = file.classifiers.module().classes();
+            let plan = match krusty::backend::value_classes::ValueClassInventory::of_module_classes(
+                classes.iter().map(|(name, _)| name),
+                classes.carried_types(),
+                &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_class(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
+            ) {
+                Ok(values) => super::classes::module_plan(
+                    classes,
+                    &values.carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    )),
+                    &file.callables,
+                    &file.classifiers,
+                    &state.laid_out,
+                ),
+                Err(unsupported) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("krusty: the native backend does not support {unsupported} yet"),
+                    );
+                    return None;
+                }
+            };
+            state.slot_plan = Some((file.module_name.to_owned(), plan));
+        }
+        let slot_plan = &state.slot_plan.as_ref().expect("planned just above").1;
+        state.laid_out.enter_source_module(
+            file.module_name,
+            file.kind != krusty::backend::CheckedIrUnitKind::Source,
+        );
+        state.laid_out.bind_published_layouts(
+            file.classifiers
+                .module()
+                .classes()
+                .classifier_names()
+                .chain(file.callables.declaring_classifiers()),
+            &file.classifiers,
+            slot_plan,
+            &file.ir,
+            &file.dependency_exports,
+            &file.callables,
+        );
+        // Ordered by function: the object defines the exports in this order, and a hashed
+        // collection's order differs from one compilation to the next.
+        let mut dependency_exports: std::collections::BTreeMap<_, DependencyExportDefinition> =
+            std::collections::BTreeMap::new();
+        let mut exports = file.dependency_exports.callables().collect::<Vec<_>>();
+        // `DependencyExportSignatures` is a lookup map; target symbol allocation must not inherit
+        // its randomized iteration order or identical inputs would produce different objects.
+        exports.sort_unstable_by_key(|(callable, _)| *callable);
+        for (callable, identity) in exports {
+            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
+                &file.ir,
+                callable,
+                file.dependency_exports.member_receiver(callable),
+            ) {
+                Ok(signature) => signature,
+                Err(error) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("internal error: {error}"),
+                    );
+                    return None;
+                }
+            };
+            let symbol = format!("kt_klib_export_{}", state.next_dependency_symbol);
+            state.next_dependency_symbol += 1;
+            // A later module calling this declaration with arguments left out reaches the
+            // declaring file's default entry through an export of its own.
+            let default_entry =
+                krusty::backend::default_arguments::published_entry(&file.ir, callable)
+                    .map(|_| format!("{symbol}__defaults"));
+            // A later module's ordinary call to an overridable member dispatches on its receiver.
+            let dispatch_entry = file
+                .ir
+                .dispatch_entries()
+                .contains_key(&callable)
+                .then(|| format!("{symbol}__dispatch"));
+            let reference_declaration = match file.kind {
+                krusty::backend::CheckedIrUnitKind::Source => {
+                    match ReferenceDeclaration::source_export(
+                        &file.ir,
+                        file.module_name,
+                        callable,
+                        &file.dependency_exports,
+                        identity,
+                    ) {
+                        Ok(identity) => identity,
+                        Err(error) => {
+                            diags.error(krusty::diag::Span::new(0, 0), error);
+                            return None;
+                        }
+                    }
+                }
+                krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                    Some(ReferenceDeclaration::dependency(identity))
+                }
+            };
+            let export = DependencyExport {
+                symbol: symbol.clone(),
+                reference_declaration,
+                signature: signature.clone(),
+                member_receiver: file.dependency_exports.member_receiver(callable),
+                singleton_member_receiver: file
+                    .dependency_exports
+                    .singleton_member_receiver(callable),
+                singleton_extension_receiver: file
+                    .dependency_exports
+                    .singleton_extension_unread_receiver(callable),
+                default_entry: default_entry.clone(),
+                dispatch_entry: dispatch_entry.clone(),
+                forwards_receiver: file.ir.facts(callable).forwards_receiver,
+            };
+            if state
+                .dependency_symbols
+                .insert(identity.clone(), export)
+                .is_some()
+            {
+                diags.error(
+                    krusty::diag::Span::new(0, 0),
+                    "internal error: two source declarations export one module-qualified KLIB identity",
+                );
+                return None;
+            }
+            dependency_exports.insert(
+                callable,
+                DependencyExportDefinition {
+                    symbol,
+                    signature,
+                    member_receiver: file.dependency_exports.member_receiver(callable),
+                    default_entry,
+                    dispatch_entry,
+                    defines_body: true,
+                    aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
+                },
+            );
+        }
+        // A bodyless member exports no code, but a later module's call leaving an argument out
+        // needs its default entry: the entry-only fact the klib backend recorded names it.
+        let mut entry_only = file
+            .dependency_exports
+            .entry_only_callables()
+            .collect::<Vec<_>>();
+        entry_only.sort_unstable_by_key(|(callable, _)| *callable);
+        for (callable, identity) in entry_only {
+            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
+                &file.ir,
+                callable,
+                file.dependency_exports.member_receiver(callable),
+            ) {
+                Ok(signature) => signature,
+                Err(error) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("internal error: {error}"),
+                    );
+                    return None;
+                }
+            };
+            let symbol = format!("kt_klib_export_{}", state.next_dependency_symbol);
+            state.next_dependency_symbol += 1;
+            let default_entry = format!("{symbol}__defaults");
+            state.dependency_default_entries.insert(
+                identity.clone(),
+                DependencyExport {
+                    symbol: symbol.clone(),
+                    reference_declaration: None,
+                    signature: signature.clone(),
+                    member_receiver: file.dependency_exports.member_receiver(callable),
+                    singleton_member_receiver: None,
+                    singleton_extension_receiver: None,
+                    default_entry: Some(default_entry.clone()),
+                    dispatch_entry: None,
+                    forwards_receiver: false,
+                },
+            );
+            dependency_exports.insert(
+                callable,
+                DependencyExportDefinition {
+                    symbol,
+                    signature,
+                    member_receiver: file.dependency_exports.member_receiver(callable),
+                    default_entry: Some(default_entry),
+                    dispatch_entry: None,
+                    defines_body: false,
+                    aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
+                },
+            );
+        }
+        let instances = match krusty::backend::instance_links::link_entries(
+            &file.dependency_exports,
+            &mut state.instances,
+            || {
+                let symbol = format!("kt_klib_instance_{}", state.next_dependency_symbol);
+                state.next_dependency_symbol += 1;
+                symbol
+            },
+        ) {
+            Ok(instances) => instances,
+            Err(error) => {
+                diags.error(
+                    krusty::diag::Span::new(0, 0),
+                    format!("internal error: {error}"),
+                );
+                return None;
+            }
+        };
+        for (entry, symbol) in instances {
+            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
+                &file.ir, entry, None,
+            ) {
+                Ok(signature) => signature,
+                Err(error) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("internal error: {error}"),
+                    );
+                    return None;
+                }
+            };
+            match dependency_exports.entry(entry) {
+                std::collections::btree_map::Entry::Occupied(mut exported) => {
+                    let exported = exported.get_mut();
+                    exported.aliases.push(symbol);
+                    exported.initializes_file = false;
+                }
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    vacant.insert(DependencyExportDefinition {
+                        symbol,
+                        signature,
+                        member_receiver: None,
+                        default_entry: None,
+                        dispatch_entry: None,
+                        defines_body: true,
+                        aliases: Vec::new(),
+                        initializes_file: false,
+                    });
+                }
+            }
+        }
+        let mut instance_reads = krusty::backend::instance_links::link_reads(
+            &file.ir,
+            file.classifiers.module(),
+            &mut state.instances,
+            || {
+                let symbol = format!("kt_klib_instance_{}", state.next_dependency_symbol);
+                state.next_dependency_symbol += 1;
+                symbol
+            },
+        );
+        instance_reads.extend(krusty::backend::instance_links::link_constructor_reads(
+            &file.ir,
+            file.program_module_name,
+            file.classifiers.module(),
+            &mut state.instances,
+            || {
+                let symbol = format!("kt_klib_instance_{}", state.next_dependency_symbol);
+                state.next_dependency_symbol += 1;
+                symbol
+            },
+        ));
+        let mut dependency_interface_numbers = std::mem::take(
+            state
+                .dependency_interface_numbers
+                .entry(file.module_name.to_owned())
+                .or_default(),
+        );
+        let class_model = {
+            let slot_plan = &state.slot_plan.as_ref().expect("planned above").1;
+            match super::classes::build(
+                &file.ir,
+                &value_classes,
+                slot_plan,
+                &mut dependency_interface_numbers.extended,
+                &state.laid_out,
+                &file.callables,
+            ) {
+                Ok(model) => model,
+                Err(declined) => {
+                    report_decline(&lower::Unsupported::from(declined), file, diags);
+                    return None;
+                }
+            }
+        };
+        let extended = match lower::extended_elsewhere(
+            &file.ir,
+            file.kind,
+            file.classifiers.module(),
+            &file.classifiers,
+            &file.dependency_exports,
+        ) {
+            Ok(extended) => extended,
+            Err(declined) => {
+                report_decline(&declined, file, diags);
+                return None;
+            }
+        };
+        let mut class_slots = krusty::fx_hash::HashMap::default();
+        let mut classes = extended.iter().copied().collect::<Vec<_>>();
+        classes.sort_unstable();
+        for class in classes {
+            let slots = match lower::planned_class_slots(
+                &class_model,
+                class,
+                &file.dependency_exports,
+                &file.callables,
+            ) {
+                Ok(slots) => slots,
+                Err(reason) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("internal error: {reason}"),
+                    );
+                    return None;
+                }
+            };
+            let classifier_fact = krusty::backend::BackendClassifierSource::classifier(
+                &file.classifiers,
+                file.ir.classes[class as usize].fq_name,
+            );
+            match super::laid_out_classes::producer_class_identity(
+                file.kind,
+                file.dependency_exports.classifier(class),
+                classifier_fact
+                    .as_deref()
+                    .and_then(|fact| fact.klib_identity.as_ref()),
+            ) {
+                Ok(Some(identity)) => state
+                    .laid_out
+                    .publish_planned_slots(identity, slots.clone()),
+                Ok(None) => {}
+                Err(reason) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("internal error: {reason}"),
+                    );
+                    return None;
+                }
+            }
+            class_slots.insert(class, slots);
+        }
+        Some(PlannedUnit {
+            properties,
+            value_classes,
+            dependency_exports,
+            instance_reads,
+            dependency_interface_numbers,
+            class_model,
+            class_slots,
+            extended,
+            parked_slot_plan: None,
+        })
     }
 }
 
@@ -311,6 +787,8 @@ impl Backend for CraneliftBackend {
     ) -> bool {
         krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
             .is_some()
+            || krusty::backend::throwable_storage::StackAccessor::from_declaration(declaration)
+                .is_some()
             || declaration.native_c_integer_conversion().is_some()
             || declaration.native_memory_access().is_some()
             || declaration.is_native_pointer_size()
@@ -346,6 +824,28 @@ impl Backend for CraneliftBackend {
         &self,
     ) -> std::sync::Arc<dyn Fn(krusty::backend::DependencyClassifier) -> bool + Send + Sync> {
         std::sync::Arc::new(lower::represents_dependency_classifier)
+    }
+
+    fn plan_dependency_unit(
+        &self,
+        file: &mut CheckedIrFile<'_>,
+        state: &mut Self::State,
+        diags: &mut DiagSink,
+    ) {
+        if file.kind != krusty::backend::CheckedIrUnitKind::DependencySupport {
+            return;
+        }
+        // A class extending one that a unit this one selects lays out has no tables to plan until
+        // that unit is lowered: this unit is planned when it is lowered.
+        if super::classes::extends_a_class_not_laid_out(&file.ir, &state.laid_out) {
+            return;
+        }
+        if let Some(mut plan) = self.plan_unit(file, state, diags) {
+            plan.parked_slot_plan = state.slot_plan.take();
+            state
+                .planned_units
+                .insert(file.module_name.to_owned(), plan);
+        }
     }
 
     fn lower_ir_file(
@@ -384,377 +884,48 @@ impl Backend for CraneliftBackend {
             diags.error(krusty::diag::Span::new(0, 0), message.to_string());
             return Vec::new();
         }
-        krusty::backend::construction_entries::publish_constructors(
-            &mut file.ir,
-            (file.module_name, file.classifiers.module()),
-            &mut file.dependency_exports,
-        );
-        krusty::backend::construction_entries::realize(&mut file.ir, &mut file.dependency_exports);
-        if let Err(error) =
-            krusty::backend::property_entries::realize(&mut file.ir, &mut file.dependency_exports)
-        {
-            report_decline(&lower::Unsupported::from(error), &file, diags);
-            return Vec::new();
-        }
-        krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
-        if let Err(target) = krusty::backend::local_properties::realize_with(
-            &mut file.ir,
-            krusty::backend::local_properties::MemberAccess::Resolved,
-        ) {
-            report_decline(
-                &lower::Unsupported::from(format!("a malformed property access of {target:?}")),
-                &file,
-                diags,
-            );
-            return Vec::new();
-        }
-        // The common realizations above add type operations; record what each KLIB platform
-        // checks on them.
-        file.ir.record_klib_checks();
-        // A local or anonymous classifier arrives with an opaque identity; this target names it
-        // from its provenance as Kotlin/Native does. There is no facade class here, so a
-        // classifier local to a top-level function starts in the package: `box$MyLocalObject`,
-        // `box$1`. Everything below, the name a failed cast reports included, reads that name.
-        file.ir.realize_local_class_names_in_packages();
-        // The accessors a reference to a DEPENDENCY property is reached through, which the
-        // generator's own object is built from; see `native::dependency_references`.
-        let properties =
-            super::dependency_references::realize_properties(&mut file.ir, &file.callables);
-        if state.runtime_symbols.is_none() {
-            match super::linker::runtime_symbols(self.target) {
-                Ok(symbols) => {
-                    // A public top-level function's C spelling shares the final image's global
-                    // namespace with the prebuilt runtime. Reserve those definitions before the
-                    // first file records its human-readable exports, just as target symbol
-                    // allocation already does below.
-                    state.abi_symbols.extend(symbols.iter().cloned());
-                    state.runtime_symbols = Some(symbols);
-                }
-                Err(error) => {
-                    diags.error(
-                        krusty::diag::Span::new(0, 0),
-                        format!(
-                            "krusty: the native backend does not support a prebuilt runtime it \
-                             cannot read ({error}) yet"
-                        ),
-                    );
-                    return Vec::new();
-                }
-            }
-        }
-        let runtime_symbols = state.runtime_symbols.as_ref().expect("read just above");
-        // Which classifiers are value classes, read from the checked declarations: a file's own
-        // and its dependencies' alike. See `krusty::backend::value_classes`.
-        let value_classes =
-            match krusty::backend::value_classes::ValueClassInventory::inventory_carrying(
-                &file.ir,
-                &file.classifiers,
-                &|classifier| {
-                    krusty::backend::address_carriers::native_pointed_class(
-                        &file.classifiers,
-                        classifier,
-                    )
-                },
-            ) {
-                Ok(inventory) => inventory
-                    .carrying(krusty::backend::address_carriers::declarations(
-                        &file.classifiers,
-                    ))
-                    .declared_in_module(
-                        file.classifiers
-                            .module()
-                            .source_value_classes()
-                            .keys()
-                            .copied(),
-                    ),
-                Err(unsupported) => {
-                    diags.error(
-                        krusty::diag::Span::new(0, 0),
-                        format!("krusty: the native backend does not support {unsupported} yet"),
-                    );
-                    return Vec::new();
-                }
-            };
-        if state
-            .slot_plan
-            .as_ref()
-            .is_none_or(|(module, _)| module != file.module_name)
-        {
-            let classes = file.classifiers.module().classes();
-            let plan = match krusty::backend::value_classes::ValueClassInventory::of_module_classes(
-                classes.iter().map(|(name, _)| name),
-                classes.carried_types(),
-                &file.classifiers,
-                &|classifier| {
-                    krusty::backend::address_carriers::native_pointed_class(
-                        &file.classifiers,
-                        classifier,
-                    )
-                },
-            ) {
-                Ok(values) => super::classes::module_plan(
-                    classes,
-                    &values.carrying(krusty::backend::address_carriers::declarations(
-                        &file.classifiers,
-                    )),
-                    &file.callables,
-                    &file.classifiers,
-                    &state.laid_out,
-                ),
-                Err(unsupported) => {
-                    diags.error(
-                        krusty::diag::Span::new(0, 0),
-                        format!("krusty: the native backend does not support {unsupported} yet"),
-                    );
-                    return Vec::new();
-                }
-            };
-            state.slot_plan = Some((file.module_name.to_owned(), plan));
-        }
-        let slot_plan = &state.slot_plan.as_ref().expect("planned just above").1;
-        state.laid_out.enter_source_module(
-            file.module_name,
-            file.kind != krusty::backend::CheckedIrUnitKind::Source,
-        );
-        state.laid_out.bind_published_layouts(
-            file.classifiers
-                .module()
-                .classes()
-                .classifier_names()
-                .chain(file.callables.declaring_classifiers()),
-            &file.classifiers,
-            slot_plan,
-            &file.ir,
-            &file.dependency_exports,
-            &file.callables,
-        );
-        // Ordered by function: the object defines the exports in this order, and a hashed
-        // collection's order differs from one compilation to the next.
-        let mut dependency_exports: std::collections::BTreeMap<_, DependencyExportDefinition> =
-            std::collections::BTreeMap::new();
-        let mut exports = file.dependency_exports.callables().collect::<Vec<_>>();
-        // `DependencyExportSignatures` is a lookup map; target symbol allocation must not inherit
-        // its randomized iteration order or identical inputs would produce different objects.
-        exports.sort_unstable_by_key(|(callable, _)| *callable);
-        for (callable, identity) in exports {
-            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
-                &file.ir,
-                callable,
-                file.dependency_exports.member_receiver(callable),
-            ) {
-                Ok(signature) => signature,
-                Err(error) => {
-                    diags.error(
-                        krusty::diag::Span::new(0, 0),
-                        format!("internal error: {error}"),
-                    );
-                    return Vec::new();
-                }
-            };
-            let symbol = format!("kt_klib_export_{}", state.next_dependency_symbol);
-            state.next_dependency_symbol += 1;
-            // A later module calling this declaration with arguments left out reaches the
-            // declaring file's default entry through an export of its own.
-            let default_entry =
-                krusty::backend::default_arguments::published_entry(&file.ir, callable)
-                    .map(|_| format!("{symbol}__defaults"));
-            // A later module's ordinary call to an overridable member dispatches on its receiver.
-            let dispatch_entry = file
-                .ir
-                .dispatch_entries()
-                .contains_key(&callable)
-                .then(|| format!("{symbol}__dispatch"));
-            let reference_declaration = match file.kind {
-                krusty::backend::CheckedIrUnitKind::Source => {
-                    match ReferenceDeclaration::source_export(
-                        &file.ir,
-                        file.module_name,
-                        callable,
-                        &file.dependency_exports,
-                        identity,
-                    ) {
-                        Ok(identity) => identity,
-                        Err(error) => {
-                            diags.error(krusty::diag::Span::new(0, 0), error);
-                            return Vec::new();
-                        }
-                    }
-                }
-                krusty::backend::CheckedIrUnitKind::DependencySupport => {
-                    Some(ReferenceDeclaration::dependency(identity))
-                }
-            };
-            let export = DependencyExport {
-                symbol: symbol.clone(),
-                reference_declaration,
-                signature: signature.clone(),
-                member_receiver: file.dependency_exports.member_receiver(callable),
-                singleton_member_receiver: file
-                    .dependency_exports
-                    .singleton_member_receiver(callable),
-                singleton_extension_receiver: file
-                    .dependency_exports
-                    .singleton_extension_unread_receiver(callable),
-                default_entry: default_entry.clone(),
-                dispatch_entry: dispatch_entry.clone(),
-                forwards_receiver: file.ir.facts(callable).forwards_receiver,
-            };
-            if state
-                .dependency_symbols
-                .insert(identity.clone(), export)
-                .is_some()
-            {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    "internal error: two source declarations export one module-qualified KLIB identity",
-                );
-                return Vec::new();
-            }
-            dependency_exports.insert(
-                callable,
-                DependencyExportDefinition {
-                    symbol,
-                    signature,
-                    member_receiver: file.dependency_exports.member_receiver(callable),
-                    default_entry,
-                    dispatch_entry,
-                    defines_body: true,
-                    aliases: Vec::new(),
-                    initializes_file: !file.dependency_exports.is_class_member(callable),
-                },
-            );
-        }
-        // A bodyless member exports no code, but a later module's call leaving an argument out
-        // needs its default entry: the entry-only fact the klib backend recorded names it.
-        let mut entry_only = file
-            .dependency_exports
-            .entry_only_callables()
-            .collect::<Vec<_>>();
-        entry_only.sort_unstable_by_key(|(callable, _)| *callable);
-        for (callable, identity) in entry_only {
-            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
-                &file.ir,
-                callable,
-                file.dependency_exports.member_receiver(callable),
-            ) {
-                Ok(signature) => signature,
-                Err(error) => {
-                    diags.error(
-                        krusty::diag::Span::new(0, 0),
-                        format!("internal error: {error}"),
-                    );
-                    return Vec::new();
-                }
-            };
-            let symbol = format!("kt_klib_export_{}", state.next_dependency_symbol);
-            state.next_dependency_symbol += 1;
-            let default_entry = format!("{symbol}__defaults");
-            state.dependency_default_entries.insert(
-                identity.clone(),
-                DependencyExport {
-                    symbol: symbol.clone(),
-                    reference_declaration: None,
-                    signature: signature.clone(),
-                    member_receiver: file.dependency_exports.member_receiver(callable),
-                    singleton_member_receiver: None,
-                    singleton_extension_receiver: None,
-                    default_entry: Some(default_entry.clone()),
-                    dispatch_entry: None,
-                    forwards_receiver: false,
-                },
-            );
-            dependency_exports.insert(
-                callable,
-                DependencyExportDefinition {
-                    symbol,
-                    signature,
-                    member_receiver: file.dependency_exports.member_receiver(callable),
-                    default_entry: Some(default_entry),
-                    dispatch_entry: None,
-                    defines_body: false,
-                    aliases: Vec::new(),
-                    initializes_file: !file.dependency_exports.is_class_member(callable),
-                },
-            );
-        }
-        let instances = match krusty::backend::instance_links::link_entries(
-            &file.dependency_exports,
-            &mut state.instances,
-            || {
-                let symbol = format!("kt_klib_instance_{}", state.next_dependency_symbol);
-                state.next_dependency_symbol += 1;
-                symbol
+        let plan = match state.planned_units.remove(file.module_name) {
+            Some(plan) => plan,
+            None => match self.plan_unit(&mut file, state, diags) {
+                Some(plan) => plan,
+                None => return Vec::new(),
             },
-        ) {
-            Ok(instances) => instances,
-            Err(error) => {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("internal error: {error}"),
-                );
-                return Vec::new();
-            }
         };
-        for (entry, symbol) in instances {
-            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
-                &file.ir, entry, None,
-            ) {
-                Ok(signature) => signature,
-                Err(error) => {
-                    diags.error(
-                        krusty::diag::Span::new(0, 0),
-                        format!("internal error: {error}"),
-                    );
-                    return Vec::new();
-                }
-            };
-            match dependency_exports.entry(entry) {
-                std::collections::btree_map::Entry::Occupied(mut exported) => {
-                    let exported = exported.get_mut();
-                    exported.aliases.push(symbol);
-                    exported.initializes_file = false;
-                }
-                std::collections::btree_map::Entry::Vacant(vacant) => {
-                    vacant.insert(DependencyExportDefinition {
-                        symbol,
-                        signature,
-                        member_receiver: None,
-                        default_entry: None,
-                        dispatch_entry: None,
-                        defines_body: true,
-                        aliases: Vec::new(),
-                        initializes_file: false,
-                    });
-                }
-            }
+        let PlannedUnit {
+            properties,
+            value_classes,
+            dependency_exports,
+            instance_reads,
+            mut dependency_interface_numbers,
+            class_model,
+            class_slots,
+            extended,
+            parked_slot_plan,
+        } = plan;
+        if let Some(parked) = parked_slot_plan {
+            // The units this one selected were lowered after its plan; they replaced the module
+            // plan and the layouts bound to their names.
+            state.slot_plan = Some(parked);
+            let slot_plan = &state.slot_plan.as_ref().expect("restored just above").1;
+            state.laid_out.enter_source_module(file.module_name, true);
+            state.laid_out.bind_published_layouts(
+                file.classifiers
+                    .module()
+                    .classes()
+                    .classifier_names()
+                    .chain(file.callables.declaring_classifiers()),
+                &file.classifiers,
+                slot_plan,
+                &file.ir,
+                &file.dependency_exports,
+                &file.callables,
+            );
         }
-        let mut instance_reads = krusty::backend::instance_links::link_reads(
-            &file.ir,
-            file.classifiers.module(),
-            &mut state.instances,
-            || {
-                let symbol = format!("kt_klib_instance_{}", state.next_dependency_symbol);
-                state.next_dependency_symbol += 1;
-                symbol
-            },
-        );
-        instance_reads.extend(krusty::backend::instance_links::link_constructor_reads(
-            &file.ir,
-            file.program_module_name,
-            file.classifiers.module(),
-            &mut state.instances,
-            || {
-                let symbol = format!("kt_klib_instance_{}", state.next_dependency_symbol);
-                state.next_dependency_symbol += 1;
-                symbol
-            },
-        ));
-        let mut dependency_interface_numbers = std::mem::take(
-            state
-                .dependency_interface_numbers
-                .entry(file.module_name.to_owned())
-                .or_default(),
-        );
+        let runtime_symbols = state
+            .runtime_symbols
+            .as_ref()
+            .expect("planned with the unit");
+        let slot_plan = &state.slot_plan.as_ref().expect("planned with the unit").1;
         let lowered = lower::lower_file(
             lower::FileInput {
                 ir: &file.ir,
@@ -780,6 +951,9 @@ impl Backend for CraneliftBackend {
                 unimplementable_interface_members: &mut state.unimplementable_interface_members,
                 program_declarations: &mut state.program_declarations,
                 laid_out: &state.laid_out,
+                class_model,
+                class_slots,
+                extended,
                 #[cfg(feature = "test-support")]
                 driver_entries: self
                     .driver_exports

@@ -39,7 +39,7 @@ fn production_analysis(
 fn assert_production_frontend_accepts(source: &str) {
     let mut diagnostics = crate::diag::DiagSink::new();
     let analysis = production_analysis(source, &mut diagnostics);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }

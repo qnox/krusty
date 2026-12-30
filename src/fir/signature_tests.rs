@@ -417,7 +417,7 @@ fn receiver_and_top_level_overloads_match_lambda_literal_value_arity() {
             .unwrap_or_else(|| panic!("finalized signature for {name}"));
         assert_eq!(ret, expected, "{name}");
     }
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -463,7 +463,7 @@ fn multi_family_top_level_call_skips_inapplicable_mappings_in_signature_pass() {
             .unwrap_or_else(|| panic!("finalized signature for {fn_name}"));
         assert_eq!(ret, crate::types::Ty::String, "{fn_name}");
     }
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -642,7 +642,7 @@ fn constructor_call_with_open_nested_generic_argument_finalizes_signature() {
         .expect("finalized property b");
     assert_eq!(b_prop, crate::types::Ty::obj("Box"));
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -780,7 +780,7 @@ fn constructor_call_with_star_projected_lambda_result_finalizes_signature() {
         )
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
