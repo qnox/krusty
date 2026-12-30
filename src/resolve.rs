@@ -28572,7 +28572,7 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let reported = self.report_rejected_delegation(
+                let reported = self.report_rejected_secondary_delegation(
                     scope,
                     arguments,
                     &candidates,
@@ -31700,9 +31700,7 @@ impl<'a> Checker<'a> {
                 method_check_index += 1;
             }
             self.check_deferred_override_results(cl, deferred_results);
-            if body_local_class {
-                self.check_class_abstract_members(d, cl, current_owner);
-            }
+            self.check_abstract_members_after_methods(d, cl, current_owner, body_local_class);
             self.check_enum_entry_bodies(
                 scope,
                 enum_entries::EnumEntryCheckContext {

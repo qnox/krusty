@@ -134,7 +134,7 @@ impl Checker<'_> {
     /// A delegation no constructor accepted. The shared selector already mapped every candidate;
     /// this reports that mapping. Returns whether a diagnostic was emitted, so a caller can fall
     /// back to the call-shaped mapping error when none of these delegation forms apply.
-    pub(super) fn report_rejected_delegation(
+    pub(super) fn report_rejected_secondary_delegation(
         &mut self,
         scope: &CheckerScope<'_>,
         arguments: &CtorDelegationCall,
@@ -143,6 +143,21 @@ impl Checker<'_> {
         site: (DeclId, usize, Span),
     ) -> bool {
         let (class, secondary, span) = site;
+        let keyword = self
+            .delegation_keyword_span(class, secondary)
+            .unwrap_or(span);
+        self.report_rejected_delegation(scope, arguments, candidates, rejected, (class, keyword))
+    }
+
+    pub(super) fn report_rejected_delegation(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        arguments: &CtorDelegationCall,
+        candidates: &[CtorDelegationCandidate],
+        rejected: &[ConstructorCandidateRejection],
+        site: (DeclId, Span),
+    ) -> bool {
+        let (class, keyword) = site;
         let (candidates, rejected) = Self::rejections_keeping_type_mismatches(candidates, rejected);
         let reported_types = self.report_single_constructor_argument_mismatches(
             scope,
@@ -155,31 +170,16 @@ impl Checker<'_> {
         if reported_types || reported_excess {
             return true;
         }
-        if self.report_type_mismatch_candidates(
-            scope,
-            class,
-            secondary,
-            span,
-            &candidates,
-            &rejected,
-        ) {
+        if self.report_type_mismatch_candidates(scope, class, keyword, &candidates, &rejected) {
             return true;
         }
-        if self.report_single_delegation_mapping(
-            class,
-            secondary,
-            span,
-            arguments,
-            &candidates,
-            &rejected,
-        ) {
+        if self.report_single_delegation_mapping(keyword, arguments, &candidates, &rejected) {
             return true;
         }
         self.report_inapplicable_delegation_candidates(
             scope,
             class,
-            secondary,
-            span,
+            keyword,
             &candidates,
             &rejected,
         )
@@ -241,8 +241,7 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         class: DeclId,
-        secondary: usize,
-        span: Span,
+        keyword: Span,
         candidates: &[CtorDelegationCandidate],
         rejected: &[ConstructorCandidateRejection],
     ) -> bool {
@@ -279,10 +278,7 @@ impl Checker<'_> {
                 ));
             }
         }
-        let span = self
-            .delegation_keyword_span(class, secondary)
-            .unwrap_or(span);
-        self.diags.error(span, message);
+        self.diags.error(keyword, message);
         true
     }
 
@@ -341,9 +337,7 @@ impl Checker<'_> {
     /// One constructor rejected the call for a missing parameter or an unknown name.
     fn report_single_delegation_mapping(
         &mut self,
-        class: DeclId,
-        secondary: usize,
-        span: Span,
+        keyword: Span,
         arguments: &CtorDelegationCall,
         candidates: &[CtorDelegationCandidate],
         rejected: &[ConstructorCandidateRejection],
@@ -354,9 +348,6 @@ impl Checker<'_> {
         let Some(failure) = rejection.mapping_failure.as_ref() else {
             return false;
         };
-        let keyword = self
-            .delegation_keyword_span(class, secondary)
-            .unwrap_or(span);
         if failure
             .errors
             .iter()
@@ -409,18 +400,44 @@ impl Checker<'_> {
         true
     }
 
-    /// Every candidate rejected the call for a missing parameter or an unknown name.
+    /// Every candidate rejected the call for mapping errors (missing parameters, unknown names, or
+    /// excess arguments). Required parameters missing across every candidate are reported once as
+    /// shared `no value passed for parameter` diagnostics and omitted from individual candidates.
     fn report_inapplicable_delegation_candidates(
         &mut self,
         scope: &CheckerScope<'_>,
         class: DeclId,
-        secondary: usize,
-        span: Span,
+        keyword: Span,
         candidates: &[CtorDelegationCandidate],
         rejected: &[ConstructorCandidateRejection],
     ) -> bool {
         if candidates.len() < 2 || rejected.len() != candidates.len() {
             return false;
+        }
+        let mut shared_missing = Vec::new();
+        if let Some(first_failure) = rejected
+            .first()
+            .and_then(|rejection| rejection.mapping_failure.as_ref())
+        {
+            for error in &first_failure.errors {
+                if let CallArgMappingError::MissingRequired { name } = error {
+                    if !shared_missing.contains(name)
+                        && rejected.iter().all(|rejection| {
+                            rejection.mapping_failure.as_ref().is_some_and(|failure| {
+                                failure.errors.iter().any(|candidate_error| {
+                                matches!(
+                                    candidate_error,
+                                    CallArgMappingError::MissingRequired { name: candidate_name }
+                                        if candidate_name == name
+                                )
+                            })
+                            })
+                        })
+                    {
+                        shared_missing.push(name.clone());
+                    }
+                }
+            }
         }
         let mut entries = Vec::new();
         for rejection in rejected {
@@ -430,47 +447,59 @@ impl Checker<'_> {
             let Some(failure) = rejection.mapping_failure.as_ref() else {
                 return false;
             };
-            if failure.errors.iter().any(|error| {
-                !matches!(
-                    error,
-                    CallArgMappingError::MissingRequired { .. }
-                        | CallArgMappingError::NoParameterNamed { .. }
-                )
-            }) {
-                return false;
-            }
-            let mut reasons = Vec::new();
-            for error in &failure.errors {
-                match error {
-                    CallArgMappingError::MissingRequired { name } => {
-                        reasons.push(format!("No value passed for parameter '{name}'."));
-                    }
-                    CallArgMappingError::NoParameterNamed { name, .. } => {
-                        reasons.push(format!("No parameter with name '{name}' found."));
-                    }
-                    _ => return false,
-                }
-            }
-            if reasons.is_empty() {
+            if failure.errors.is_empty()
+                || failure.errors.iter().any(|error| {
+                    !matches!(
+                        error,
+                        CallArgMappingError::MissingRequired { .. }
+                            | CallArgMappingError::NoParameterNamed { .. }
+                            | CallArgMappingError::TooManyArguments { .. }
+                    )
+                })
+            {
                 return false;
             }
             let Some(signature) = self.constructor_candidate_signature(scope, class, candidate)
             else {
                 return false;
             };
+            let mut reasons = Vec::new();
+            for error in &failure.errors {
+                match error {
+                    CallArgMappingError::MissingRequired { name } => {
+                        if !shared_missing.contains(name) {
+                            reasons.push(format!("No value passed for parameter '{name}'."));
+                        }
+                    }
+                    CallArgMappingError::NoParameterNamed { name, .. } => {
+                        reasons.push(format!("No parameter with name '{name}' found."));
+                    }
+                    CallArgMappingError::TooManyArguments { .. } => {
+                        reasons.push(format!("Too many arguments for '{signature}'."));
+                    }
+                    _ => return false,
+                }
+            }
             entries.push((signature, reasons));
         }
         let mut message = String::from("none of the following candidates is applicable:");
         for (signature, reasons) in entries {
-            message.push_str(&format!("\n\n{signature}:"));
-            for reason in reasons {
-                message.push_str(&format!("\n  {reason}"));
+            if reasons.is_empty() {
+                message.push_str(&format!("\n\n{signature}"));
+            } else {
+                message.push_str(&format!("\n\n{signature}:"));
+                for reason in reasons {
+                    message.push_str(&format!("\n  {reason}"));
+                }
             }
         }
-        let span = self
-            .delegation_keyword_span(class, secondary)
-            .unwrap_or(span);
-        self.diags.error(span, message);
+        self.diags.error(keyword, message);
+        for name in shared_missing {
+            self.diags.report_error(
+                keyword,
+                crate::diagnostic_wording::no_value_for_parameter(&name),
+            );
+        }
         true
     }
 
