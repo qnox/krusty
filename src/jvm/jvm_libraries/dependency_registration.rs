@@ -62,6 +62,22 @@ impl JvmLibraries {
         // classifier declaration; re-homing it as a package callable would make its field
         // descriptor look like a method descriptor to the backend.
         let declaration_owner = callable.declaration_owner.or(declaration_owner);
+        // The mapped Java classifier's method behind a Kotlin builtin property (`length()` of
+        // `java/lang/CharSequence`) is that property's declaration, not a second one: a class
+        // below both has one member to implement.
+        let declaration_owner = match (kind, declaration_owner) {
+            (FnKind::Member, Some(SemanticCallableOwner::Classifier(classifier))) => {
+                Some(SemanticCallableOwner::Classifier(
+                    crate::jvm::mapped_builtin_declarations::property_realization_declaration(
+                        classifier,
+                        callable.physical_name(),
+                        &callable.descriptor,
+                    )
+                    .unwrap_or(classifier),
+                ))
+            }
+            (_, owner) => owner,
+        };
         callable.declaration_owner = declaration_owner;
         if let Some(identity) = callable.external_identity {
             if self

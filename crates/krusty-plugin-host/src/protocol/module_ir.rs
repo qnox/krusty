@@ -9,9 +9,10 @@ use super::{
     read_class_name, read_type, Payload,
 };
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
-    ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr,
-    ParameterIr, PropertyIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr,
+    AnnotationArgumentIr, AnnotationIr, BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin,
+    Callee, CatchIr, ClassIr, ClassKind, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
+    FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
+    StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr,
     WhenOrigin,
 };
 
@@ -37,21 +38,33 @@ fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {
     });
 }
 
+fn put_modality(payload: &mut Vec<u8>, modality: Modality) {
+    payload.push(match modality {
+        Modality::Final => 0,
+        Modality::Open => 1,
+        Modality::Abstract => 2,
+    });
+}
+
 fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
     put_span(payload, class.span);
     put_str(payload, &class.name);
+    // An `i32` of -1 is a top-level class.
+    put_u32(payload, class.outer.unwrap_or(u32::MAX));
+    payload.push(u8::from(class.companion));
     payload.push(match class.kind {
         ClassKind::Class => 0,
         ClassKind::Interface => 1,
         ClassKind::Object => 2,
     });
     put_visibility(payload, class.visibility);
-    payload.push(match class.modality {
-        Modality::Final => 0,
-        Modality::Open => 1,
-        Modality::Abstract => 2,
-    });
+    put_modality(payload, class.modality);
     put_list(payload, &class.super_types, put_type);
+    put_list(payload, &class.annotations, put_annotation);
+    payload.push(u8::from(class.constructor.is_some()));
+    if let Some(constructor) = &class.constructor {
+        put_constructor(payload, constructor);
+    }
     put_list(payload, &class.functions, put_function);
     put_list(payload, &class.properties, put_property);
 }
@@ -61,24 +74,53 @@ fn put_property(payload: &mut Vec<u8>, property: &PropertyIr) {
     put_span(payload, property.accessors);
     put_str(payload, &property.name);
     put_visibility(payload, property.visibility);
+    put_modality(payload, property.modality);
     payload.push(u8::from(property.mutable));
+    payload.push(u8::from(property.constant));
     put_type(payload, &property.ty);
-    put_expression(payload, &property.initializer);
+    put_optional_expression(payload, &property.initializer);
+    put_list(payload, &property.annotations, put_annotation);
+    put_list(payload, &property.field_annotations, put_annotation);
+    put_list(payload, &property.getter_annotations, put_annotation);
+    put_list(payload, &property.setter_annotations, put_annotation);
 }
 
 fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_span(payload, function.span);
     put_str(payload, &function.name);
     put_visibility(payload, function.visibility);
+    put_modality(payload, function.modality);
+    payload.push(u8::from(function.is_operator));
+    payload.push(u8::from(function.is_infix));
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
-    put_body(payload, &function.body);
+    put_list(payload, &function.annotations, put_annotation);
+    payload.push(u8::from(function.body.is_some()));
+    if let Some(body) = &function.body {
+        put_body(payload, body);
+    }
+}
+
+fn put_annotation(payload: &mut Vec<u8>, annotation: &AnnotationIr) {
+    put_class_name(payload, &annotation.class);
+    put_list(payload, &annotation.arguments, |payload, argument| {
+        put_str(payload, &argument.name);
+        put_expression(payload, &argument.value);
+    });
+}
+
+fn put_constructor(payload: &mut Vec<u8>, constructor: &ConstructorIr) {
+    put_span(payload, constructor.span);
+    put_visibility(payload, constructor.visibility);
+    put_list(payload, &constructor.parameters, put_parameter);
+    put_list(payload, &constructor.annotations, put_annotation);
 }
 
 fn put_parameter(payload: &mut Vec<u8>, parameter: &ParameterIr) {
     put_span(payload, parameter.span);
     put_str(payload, &parameter.name);
     put_type(payload, &parameter.ty);
+    put_list(payload, &parameter.annotations, put_annotation);
 }
 
 fn put_body(payload: &mut Vec<u8>, body: &BodyIr) {
@@ -104,7 +146,16 @@ fn put_variable(payload: &mut Vec<u8>, variable: &VariableIr) {
     put_str(payload, &variable.name);
     put_type(payload, &variable.ty);
     payload.push(u8::from(variable.mutable));
+    payload.push(u8::from(variable.temporary));
     put_optional_expression(payload, &variable.initializer);
+}
+
+fn put_heir(payload: &mut Vec<u8>, inherited_by: Option<(u32, u32)>) {
+    payload.push(u8::from(inherited_by.is_some()));
+    if let Some((file, class)) = inherited_by {
+        put_u32(payload, file);
+        put_u32(payload, class);
+    }
 }
 
 fn put_optional_expression(payload: &mut Vec<u8>, expression: &Option<ExpressionIr>) {
@@ -132,6 +183,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
             payload.push(12);
             put_u32(payload, value.0);
         }
+        ExpressionKind::GetInitializerParameter(value) => {
+            payload.push(13);
+            put_u32(payload, value.0);
+        }
         ExpressionKind::SetValue { value, to } => {
             payload.push(2);
             put_u32(payload, value.0);
@@ -157,11 +212,35 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                     file,
                     class,
                     function,
+                    inherited_by,
                 } => {
                     payload.push(2);
                     put_u32(payload, *file);
                     put_u32(payload, *class);
                     put_u32(payload, *function);
+                    put_heir(payload, *inherited_by);
+                }
+                Callee::ModuleAccessor {
+                    file,
+                    class,
+                    property,
+                    setter,
+                    inherited_by,
+                } => {
+                    payload.push(3);
+                    put_u32(payload, *file);
+                    payload.push(u8::from(class.is_some()));
+                    if let Some(class) = class {
+                        put_u32(payload, *class);
+                    }
+                    put_u32(payload, *property);
+                    payload.push(u8::from(*setter));
+                    put_heir(payload, *inherited_by);
+                }
+                Callee::ModuleConstructor { file, class } => {
+                    payload.push(4);
+                    put_u32(payload, *file);
+                    put_u32(payload, *class);
                 }
             }
             payload.push(call_origin_tag(call.origin));
@@ -172,6 +251,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
         ExpressionKind::Block(block) => {
             payload.push(5);
             put_type(payload, &block.ty);
+            payload.push(match block.origin {
+                BlockOrigin::None => 0,
+                BlockOrigin::When => 1,
+            });
             put_list(payload, &block.statements, put_statement);
         }
         ExpressionKind::StringConcatenation(parts) => {
@@ -217,6 +300,19 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                 None => payload.push(0),
             }
         }
+        ExpressionKind::TypeOperator(operation) => {
+            payload.push(14);
+            payload.push(match operation.operator {
+                TypeOperator::InstanceOf => 0,
+                TypeOperator::NotInstanceOf => 1,
+                TypeOperator::Cast => 2,
+                TypeOperator::SafeCast => 3,
+                TypeOperator::ImplicitCast => 4,
+            });
+            put_type(payload, &operation.type_operand);
+            put_type(payload, &operation.ty);
+            put_expression(payload, &operation.argument);
+        }
         ExpressionKind::GetObject(class) => {
             payload.push(11);
             put_class_name(payload, class);
@@ -241,6 +337,8 @@ fn call_origin_tag(origin: CallOrigin) -> u8 {
         CallOrigin::Mul => 12,
         CallOrigin::Div => 13,
         CallOrigin::Perc => 14,
+        CallOrigin::In => 15,
+        CallOrigin::NotIn => 16,
     }
 }
 
@@ -331,10 +429,21 @@ fn read_visibility(payload: &mut Payload) -> io::Result<Visibility> {
     })
 }
 
+fn read_modality(payload: &mut Payload) -> io::Result<Modality> {
+    Ok(match payload.byte()? {
+        0 => Modality::Final,
+        1 => Modality::Open,
+        2 => Modality::Abstract,
+        tag => return Err(malformed(format!("unknown modality {tag}"))),
+    })
+}
+
 fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
     Ok(ClassIr {
         span: read_span(payload)?,
         name: payload.string()?,
+        outer: u32::try_from(payload.i32()?).ok(),
+        companion: payload.byte()? != 0,
         kind: match payload.byte()? {
             0 => ClassKind::Class,
             1 => ClassKind::Interface,
@@ -342,13 +451,18 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
             tag => return Err(malformed(format!("unknown class kind {tag}"))),
         },
         visibility: read_visibility(payload)?,
-        modality: match payload.byte()? {
-            0 => Modality::Final,
-            1 => Modality::Open,
-            2 => Modality::Abstract,
-            tag => return Err(malformed(format!("unknown modality {tag}"))),
-        },
+        modality: read_modality(payload)?,
         super_types: payload.list(read_type)?,
+        annotations: payload.list(read_annotation)?,
+        constructor: match payload.byte()? {
+            0 => None,
+            _ => Some(ConstructorIr {
+                span: read_span(payload)?,
+                visibility: read_visibility(payload)?,
+                parameters: payload.list(read_parameter)?,
+                annotations: payload.list(read_annotation)?,
+            }),
+        },
         functions: payload.list(read_function)?,
         properties: payload.list(read_property)?,
     })
@@ -360,9 +474,15 @@ fn read_property(payload: &mut Payload) -> io::Result<PropertyIr> {
         accessors: read_span(payload)?,
         name: payload.string()?,
         visibility: read_visibility(payload)?,
+        modality: read_modality(payload)?,
         mutable: payload.byte()? != 0,
+        constant: payload.byte()? != 0,
         ty: read_type(payload)?,
-        initializer: read_expression(payload)?,
+        initializer: read_optional_expression(payload)?,
+        annotations: payload.list(read_annotation)?,
+        field_annotations: payload.list(read_annotation)?,
+        getter_annotations: payload.list(read_annotation)?,
+        setter_annotations: payload.list(read_annotation)?,
     })
 }
 
@@ -371,6 +491,7 @@ fn read_parameter(payload: &mut Payload) -> io::Result<ParameterIr> {
         span: read_span(payload)?,
         name: payload.string()?,
         ty: read_type(payload)?,
+        annotations: payload.list(read_annotation)?,
     })
 }
 
@@ -387,6 +508,7 @@ fn read_variable(payload: &mut Payload) -> io::Result<VariableIr> {
         name: payload.string()?,
         ty: read_type(payload)?,
         mutable: payload.byte()? != 0,
+        temporary: payload.byte()? != 0,
         initializer: read_optional_expression(payload)?,
     })
 }
@@ -396,9 +518,28 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
         span: read_span(payload)?,
         name: payload.string()?,
         visibility: read_visibility(payload)?,
+        modality: read_modality(payload)?,
+        is_operator: payload.byte()? != 0,
+        is_infix: payload.byte()? != 0,
         parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
-        body: read_body(payload)?,
+        annotations: payload.list(read_annotation)?,
+        body: match payload.byte()? {
+            0 => None,
+            _ => Some(read_body(payload)?),
+        },
+    })
+}
+
+fn read_annotation(payload: &mut Payload) -> io::Result<AnnotationIr> {
+    Ok(AnnotationIr {
+        class: read_class_name(payload)?,
+        arguments: payload.list(|payload| {
+            Ok(AnnotationArgumentIr {
+                name: payload.string()?,
+                value: read_expression(payload)?,
+            })
+        })?,
     })
 }
 
@@ -407,6 +548,13 @@ fn read_statement(payload: &mut Payload) -> io::Result<StatementIr> {
         0 => StatementIr::Variable(read_variable(payload)?),
         1 => StatementIr::Expression(read_expression(payload)?),
         tag => return Err(malformed(format!("unknown statement kind {tag}"))),
+    })
+}
+
+fn read_heir(payload: &mut Payload) -> io::Result<Option<(u32, u32)>> {
+    Ok(match payload.byte()? {
+        0 => None,
+        _ => Some((payload.u32()?, payload.u32()?)),
     })
 }
 
@@ -438,6 +586,21 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                     file: payload.u32()?,
                     class: payload.u32()?,
                     function: payload.u32()?,
+                    inherited_by: read_heir(payload)?,
+                },
+                3 => Callee::ModuleAccessor {
+                    file: payload.u32()?,
+                    class: match payload.byte()? {
+                        0 => None,
+                        _ => Some(payload.u32()?),
+                    },
+                    property: payload.u32()?,
+                    setter: payload.byte()? != 0,
+                    inherited_by: read_heir(payload)?,
+                },
+                4 => Callee::ModuleConstructor {
+                    file: payload.u32()?,
+                    class: payload.u32()?,
                 },
                 tag => return Err(malformed(format!("unknown callee kind {tag}"))),
             };
@@ -451,6 +614,11 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
         }
         5 => ExpressionKind::Block(Box::new(BlockIr {
             ty: read_type(payload)?,
+            origin: match payload.byte()? {
+                0 => BlockOrigin::None,
+                1 => BlockOrigin::When,
+                tag => return Err(malformed(format!("unknown block origin {tag}"))),
+            },
             statements: payload.list(read_statement)?,
         })),
         6 => ExpressionKind::StringConcatenation(payload.list(read_expression)?),
@@ -486,7 +654,21 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
             finally: read_optional_expression(payload)?.map(Box::new),
         })),
         11 => ExpressionKind::GetObject(read_class_name(payload)?),
+        14 => ExpressionKind::TypeOperator(Box::new(TypeOperatorIr {
+            operator: match payload.byte()? {
+                0 => TypeOperator::InstanceOf,
+                1 => TypeOperator::NotInstanceOf,
+                2 => TypeOperator::Cast,
+                3 => TypeOperator::SafeCast,
+                4 => TypeOperator::ImplicitCast,
+                tag => return Err(malformed(format!("unknown type operator {tag}"))),
+            },
+            type_operand: read_type(payload)?,
+            ty: read_type(payload)?,
+            argument: read_expression(payload)?,
+        })),
         12 => ExpressionKind::GetImplicitArgument(ValueId(payload.u32()?)),
+        13 => ExpressionKind::GetInitializerParameter(ValueId(payload.u32()?)),
         tag => return Err(malformed(format!("unknown expression kind {tag}"))),
     };
     Ok(ExpressionIr { span, kind })
@@ -509,6 +691,8 @@ fn read_call_origin(tag: u8) -> io::Result<CallOrigin> {
         12 => CallOrigin::Mul,
         13 => CallOrigin::Div,
         14 => CallOrigin::Perc,
+        15 => CallOrigin::In,
+        16 => CallOrigin::NotIn,
         _ => return Err(malformed(format!("unknown call origin {tag}"))),
     })
 }
@@ -582,9 +766,13 @@ mod tests {
                     span: Span { start: 0, end: 11 },
                     name: "f".into(),
                     visibility: Visibility::Private,
+                    modality: Modality::Final,
+                    is_operator: false,
+                    is_infix: false,
                     parameters: Vec::new(),
                     return_type: int(),
-                    body: BodyIr {
+                    annotations: Vec::new(),
+                    body: Some(BodyIr {
                         span: Span { start: 10, end: 11 },
                         statements: vec![StatementIr::Expression(ExpressionIr {
                             span: Span { start: 11, end: 11 },
@@ -593,7 +781,7 @@ mod tests {
                                 kind: ExpressionKind::Constant(Constant::Int(7)),
                             })),
                         })],
-                    },
+                    }),
                 }],
                 classes: Vec::new(),
             }],
@@ -609,13 +797,16 @@ mod tests {
         put_str(&mut expected, "/a.kt");
         put_str(&mut expected, "");
         put_str(&mut expected, "fun f() = 7");
-        // One function, its offsets, its name, private, no parameters.
+        // One function, its offsets, its name, private, final, neither operator nor infix, no
+        // parameters.
         expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 11]);
         put_str(&mut expected, "f");
-        expected.extend_from_slice(&[2, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]);
         put_type(&mut expected, &int);
-        // The body's offsets and one statement: an expression returning the constant 7.
-        expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
+        // No annotations.
+        expected.extend_from_slice(&[0, 0, 0, 0]);
+        // A body, its offsets and one statement: an expression returning the constant 7.
+        expected.extend_from_slice(&[1, 0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
         expected.extend_from_slice(&[1, 0, 0, 0, 11, 0, 0, 0, 11, 3]);
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 1, 0, 0, 0, 7]);
         // No properties.
@@ -631,13 +822,14 @@ mod tests {
     fn a_framed_module_reads_back_with_offsets_kotlinc_leaves_undefined() {
         let mut module = module();
         let function = &mut module.files[0].functions[0];
-        function.body.statements.insert(
+        function.body.as_mut().unwrap().statements.insert(
             0,
             StatementIr::Variable(VariableIr {
                 span: Span::UNDEFINED,
                 name: "tmp0".into(),
                 ty: int(),
                 mutable: true,
+                temporary: false,
                 initializer: Some(ExpressionIr {
                     span: Span::SYNTHETIC,
                     kind: ExpressionKind::Constant(Constant::Long(-1 << 40)),
@@ -646,6 +838,8 @@ mod tests {
         );
         function
             .body
+            .as_mut()
+            .unwrap()
             .statements
             .push(StatementIr::Expression(ExpressionIr {
                 span: Span::UNDEFINED,
@@ -666,11 +860,12 @@ mod tests {
                     ],
                 })),
             }));
-        function.body.statements.extend([
+        function.body.as_mut().unwrap().statements.extend([
             StatementIr::Expression(ExpressionIr {
                 span: Span::UNDEFINED,
                 kind: ExpressionKind::Block(Box::new(BlockIr {
                     ty: int(),
+                    origin: BlockOrigin::None,
                     statements: vec![StatementIr::Expression(ExpressionIr {
                         span: Span::UNDEFINED,
                         kind: ExpressionKind::StringConcatenation(vec![
@@ -695,6 +890,7 @@ mod tests {
                         span: Span::UNDEFINED,
                         name: "p".into(),
                         ty: int(),
+                        annotations: Vec::new(),
                     }],
                     return_type: int(),
                     body: BodyIr {
@@ -745,6 +941,7 @@ mod tests {
                             name: "e".into(),
                             ty: int(),
                             mutable: false,
+                            temporary: false,
                             initializer: None,
                         },
                         result: ExpressionIr {
@@ -798,18 +995,26 @@ mod tests {
             accessors: Span { start: 3, end: 8 },
             name: "count".into(),
             visibility: Visibility::Private,
+            modality: Modality::Final,
             mutable: true,
+            constant: false,
             ty: int.clone(),
-            initializer: ExpressionIr {
+            initializer: Some(ExpressionIr {
                 span: Span { start: 11, end: 12 },
                 kind: ExpressionKind::Constant(Constant::Int(1)),
-            },
+            }),
+            annotations: Vec::new(),
+            field_annotations: Vec::new(),
+            getter_annotations: Vec::new(),
+            setter_annotations: Vec::new(),
         };
         module.files[0].properties.push(property.clone());
         module.files[0].classes.push(ClassIr {
             properties: vec![property],
             span: Span { start: 0, end: 20 },
             name: "Boxer".into(),
+            outer: None,
+            companion: false,
             kind: ClassKind::Class,
             visibility: Visibility::Internal,
             modality: Modality::Open,
@@ -824,13 +1029,29 @@ mod tests {
                 nullable: false,
                 annotations: Vec::new(),
             }],
+            annotations: Vec::new(),
+            constructor: Some(ConstructorIr {
+                span: Span { start: 6, end: 9 },
+                annotations: Vec::new(),
+                visibility: Visibility::Private,
+                parameters: vec![ParameterIr {
+                    span: Span { start: 7, end: 8 },
+                    name: "held".into(),
+                    ty: int.clone(),
+                    annotations: Vec::new(),
+                }],
+            }),
             functions: vec![FunctionIr {
                 span: Span { start: 2, end: 18 },
                 name: "helper".into(),
                 visibility: Visibility::Protected,
+                modality: Modality::Final,
+                is_operator: false,
+                is_infix: false,
                 parameters: Vec::new(),
                 return_type: int.clone(),
-                body: BodyIr {
+                annotations: Vec::new(),
+                body: Some(BodyIr {
                     span: Span { start: 10, end: 18 },
                     statements: vec![
                         StatementIr::Expression(ExpressionIr {
@@ -847,6 +1068,7 @@ mod tests {
                                     file: 0,
                                     class: 0,
                                     function: 0,
+                                    inherited_by: None,
                                 },
                                 origin: CallOrigin::None,
                                 ty: int,
@@ -858,8 +1080,22 @@ mod tests {
                             })),
                         }),
                     ],
-                },
+                }),
             }],
+        });
+        module.files[0].classes.push(ClassIr {
+            span: Span { start: 12, end: 19 },
+            name: "Companion".into(),
+            outer: Some(0),
+            companion: true,
+            kind: ClassKind::Object,
+            visibility: Visibility::Public,
+            modality: Modality::Final,
+            super_types: Vec::new(),
+            annotations: Vec::new(),
+            constructor: None,
+            functions: Vec::new(),
+            properties: Vec::new(),
         });
         let mut framed = Vec::new();
         put_module(&mut framed, &module);

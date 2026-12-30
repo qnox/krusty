@@ -555,6 +555,25 @@ pub(super) fn is_property_realization(
     })
 }
 
+/// The Kotlin declaration of the property that the classfile method `physical_name` of the mapped
+/// Java classifier `physical_owner` realizes: `java/lang/CharSequence.length()` is
+/// `kotlin/CharSequence.length`.
+pub(super) fn property_realization_declaration(
+    physical_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+) -> Option<TypeName> {
+    special_realizations()
+        .iter()
+        .find(|realization| {
+            realization.kind == MappedBuiltinMemberKind::Property
+                && realization.physical_owner == physical_owner
+                && realization.physical_name == physical_name
+                && realization.descriptor == descriptor
+        })
+        .map(|realization| realization.declaration_owner)
+}
+
 /// Overlay source-semantic constructor facts onto the matching physical constructors.
 ///
 /// Constructors that exist only on the JVM remain available when the JVM class is also a face of

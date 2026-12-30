@@ -1950,8 +1950,7 @@ fn unexpected_failure_reason_report(
 }
 
 /// The panic message of a failed lane. It names every failed case and why, so the message alone
-/// explains the failure. Its rows start with `-`, unlike the report above it, so a merge-queue
-/// recipe that reads that report never matches the same entry twice.
+/// explains the failure. Its rows start with `-`, unlike those of the report above it.
 fn failure_message(label: &str, unexpected: &str, failed: &[(PathBuf, String)]) -> String {
     let mut message = format!(
         "{} {label} conformance failure(s): every applicable non-pass must match the committed \

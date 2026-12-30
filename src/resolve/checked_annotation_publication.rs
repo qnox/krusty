@@ -17,7 +17,7 @@ pub(crate) fn publish_checked_declaration_annotations(
     table: &mut SymbolTable,
     diags: &mut DiagSink,
 ) {
-    let mut constructor_properties = Vec::new();
+    let mut pending_properties = Vec::new();
     let mut application_retentions = Vec::new();
     let mut annotation_uses = Vec::new();
     // The header default is published once, here, before a declared `@Retention` replaces it.
@@ -180,7 +180,7 @@ pub(crate) fn publish_checked_declaration_annotations(
                 class,
                 &info,
                 file.language.property_annotation_default_target_mode,
-                &mut constructor_properties,
+                &mut pending_properties,
             );
             if let Some(defaults) = info.annotation_element_defaults(internal) {
                 index.publish_annotation_element_defaults(owner, defaults.to_vec());
@@ -215,6 +215,14 @@ pub(crate) fn publish_checked_declaration_annotations(
                 }
                 Decl::Property(property) => {
                     publish_accessor_annotations(index, stable, property, &info);
+                    pending_properties.extend(PendingPropertyAnnotations::of_body_property(
+                        index,
+                        stable,
+                        property,
+                        false,
+                        file.language.property_annotation_default_target_mode,
+                        &info,
+                    ));
                 }
                 Decl::Class(_) => {}
             }
@@ -233,7 +241,7 @@ pub(crate) fn publish_checked_declaration_annotations(
         };
         index.publish_checked_annotation_retention(classifier, retention);
     }
-    for property in constructor_properties {
+    for property in pending_properties {
         property.publish(index);
     }
     for class in table.class_declarations() {
@@ -351,35 +359,91 @@ fn checked_applications<'a>(
         .collect()
 }
 
-/// Retain checked values and declaration policy, not syntax or TypeInfo. Select destinations only
-/// after every source annotation classifier has published its target policy.
-struct PendingConstructorPropertyAnnotations {
+/// A property's applications until their destinations can be selected. Retain checked values and
+/// declaration policy, not syntax or TypeInfo: a destination depends on the target policy of each
+/// annotation classifier, which a later file may publish.
+struct PendingPropertyAnnotations {
     declaration: crate::fir::DeclarationId,
     host: crate::types::PropertyAnnotationHost,
     mode: crate::types::PropertyAnnotationDefaultTargetMode,
+    /// A constructor property's declaration lists the applications that land on the property;
+    /// any other property's already lists all it wrote.
+    constructor_parameter: bool,
     applications: Vec<(
         Option<crate::types::PropertyAnnotationSite>,
         crate::types::AppliedAnnotation,
     )>,
 }
 
-impl PendingConstructorPropertyAnnotations {
+impl PendingPropertyAnnotations {
+    /// The annotations of a property that is no constructor parameter, when it wrote any.
+    fn of_body_property(
+        index: &crate::fir::ResolvedModuleIndex,
+        declaration: crate::fir::DeclarationId,
+        property: &PropDecl,
+        in_annotation_class: bool,
+        mode: crate::types::PropertyAnnotationDefaultTargetMode,
+        info: &TypeInfo,
+    ) -> Option<Self> {
+        let header = index.declaration_header(declaration)?;
+        (!property.annotations.is_empty()).then(|| Self {
+            declaration,
+            host: crate::types::PropertyAnnotationHost {
+                constructor_parameter: false,
+                has_backing_field: !in_annotation_class
+                    && super::finalized_projection::has_backing_field(header.flags),
+            },
+            mode,
+            constructor_parameter: false,
+            applications: Self::applications(&property.annotations, info),
+        })
+    }
+
+    /// The applications `info` checked on a property that wrote `annotations`.
+    fn applications(
+        annotations: &[crate::ast::AnnotationRef],
+        info: &TypeInfo,
+    ) -> Vec<(
+        Option<crate::types::PropertyAnnotationSite>,
+        crate::types::AppliedAnnotation,
+    )> {
+        annotations
+            .iter()
+            .filter_map(|annotation| {
+                Some((
+                    annotation.property_site,
+                    info.applied_annotation(annotation)?.clone(),
+                ))
+            })
+            .collect()
+    }
+
     fn publish(self, index: &mut crate::fir::ResolvedModuleIndex) {
-        let applications: Vec<_> = self
+        use crate::types::PropertyAnnotationSite as Site;
+        let selected: Vec<_> = self
             .applications
             .into_iter()
-            .filter_map(|(explicit_site, annotation)| {
+            .map(|(explicit_site, annotation)| {
                 let targets = index
                     .annotation_targets()
                     .semantic(annotation.internal)
                     .unwrap_or(annotation.targets);
                 let sites = targets.property_declaration_sites(self.host, self.mode, explicit_site);
-                sites
-                    .contains(crate::types::PropertyAnnotationSite::Property)
-                    .then(|| annotation.resolved())
+                (sites, annotation.resolved())
             })
             .collect();
-        index.publish_declaration_applied_annotations(self.declaration, applications);
+        let on = |site| {
+            selected
+                .iter()
+                .filter(move |(sites, _)| sites.contains(site))
+                .map(|(_, annotation)| annotation.clone())
+        };
+        if self.constructor_parameter {
+            index.publish_declaration_applied_annotations(self.declaration, on(Site::Property));
+        }
+        for site in [Site::ValueParameter, Site::Property, Site::Field] {
+            index.publish_property_site_applied_annotations(self.declaration, site, on(site));
+        }
     }
 }
 
@@ -391,7 +455,7 @@ fn publish_classifier_member_annotations(
     class: &ClassDecl,
     info: &TypeInfo,
     default_target_mode: crate::types::PropertyAnnotationDefaultTargetMode,
-    constructor_properties: &mut Vec<PendingConstructorPropertyAnnotations>,
+    pending_properties: &mut Vec<PendingPropertyAnnotations>,
 ) {
     for (ordinal, entry) in class.enum_entries.iter().enumerate() {
         let Some(declaration) = u32::try_from(ordinal).ok().and_then(|ordinal| {
@@ -447,6 +511,14 @@ fn publish_classifier_member_annotations(
             checked_applications(info, &property.annotations),
         );
         publish_accessor_annotations(index, declaration, property, info);
+        pending_properties.extend(PendingPropertyAnnotations::of_body_property(
+            index,
+            declaration,
+            property,
+            class.kind == crate::ast::ClassKind::Annotation,
+            default_target_mode,
+            info,
+        ));
     }
     for (sibling, parameter) in class.props.iter().enumerate() {
         let Some(declaration) = u32::try_from(sibling)
@@ -476,23 +548,15 @@ fn publish_classifier_member_annotations(
         else {
             continue;
         };
-        constructor_properties.push(PendingConstructorPropertyAnnotations {
+        pending_properties.push(PendingPropertyAnnotations {
             declaration,
             host: crate::types::PropertyAnnotationHost {
                 constructor_parameter: true,
                 has_backing_field: class.kind != crate::ast::ClassKind::Annotation,
             },
             mode: default_target_mode,
-            applications: parameter
-                .annotations
-                .iter()
-                .filter_map(|annotation| {
-                    Some((
-                        annotation.property_site,
-                        info.applied_annotation(annotation)?.clone(),
-                    ))
-                })
-                .collect(),
+            constructor_parameter: true,
+            applications: PendingPropertyAnnotations::applications(&parameter.annotations, info),
         });
         publish_property_accessor_applications(
             index,
