@@ -8,8 +8,7 @@
 
 use super::serialization_test_support::both_compilers_box;
 
-const SHARED: &str =
-    include_str!("box_regressions/serialization/fileLevelGenericSerializer.kt");
+const SHARED: &str = include_str!("box_regressions/serialization/fileLevelGenericSerializer.kt");
 
 #[test]
 fn the_shared_file_level_serializer_program_runs_on_the_jvm() {
