@@ -540,7 +540,18 @@ fn unimplemented_abstract_members_in_source(
     let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
     let mut error_signature_delegations =
         crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
+    // The property declarations a delegation overrides, by identity, as for functions: a subclass
+    // states the property in its own type arguments, which its key does not follow. A
+    // superclass's forwarder also implements the same member of an interface the class adds.
+    let mut inherited_property_targets =
+        crate::fx_hash::HashSet::<crate::fir::ResolvedPropertyOverrideTarget>::default();
     if let Some(index) = resolved_index {
+        if let Some(declaration) = index.classifier_declaration(owner) {
+            for forwarder in index.inherited_forwarders(declaration) {
+                delegated_targets.extend(forwarder.function_targets());
+                inherited_property_targets.extend(forwarder.property_targets());
+            }
+        }
         for (classifier, _, _) in &hierarchy {
             let Some(declaration) = index.classifier_declaration(*classifier) else {
                 continue;
@@ -564,6 +575,8 @@ fn unimplemented_abstract_members_in_source(
                         }
                         crate::fir::ResolvedDelegatedMember::Property(property) => {
                             delegated_properties.insert(delegated_property_key(property));
+                            inherited_property_targets
+                                .extend(property.overridden.iter().map(|edge| edge.target));
                         }
                     }
                 }
@@ -682,7 +695,16 @@ fn unimplemented_abstract_members_in_source(
             });
             let missing_getter = requires_getter && !has_concrete_getter;
             let missing_setter = requires_setter && !has_concrete_setter;
-            if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {
+            let inherited_forwarder = resolved_index.is_some_and(|index| {
+                declarations.iter().any(|property| {
+                    super::override_plans::property_accessor_target(index, property, false)
+                        .is_some_and(|target| inherited_property_targets.contains(&target))
+                })
+            });
+            if (!missing_getter && !missing_setter)
+                || delegated_properties.contains(&key)
+                || inherited_forwarder
+            {
                 continue;
             }
             let obligation = if !missing_getter {

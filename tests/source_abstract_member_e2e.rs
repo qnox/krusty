@@ -53,3 +53,11 @@ fn abstract_classes_and_interfaces_owe_nothing() {
         "source_abstract_member_owes_nothing",
     );
 }
+
+#[test]
+fn an_inherited_delegation_implements_a_member_of_an_added_interface() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/inheritedDelegationImplementsAbstractMemberOfAddedInterface.kt"),
+        "source_abstract_member_inherited_delegation",
+    );
+}
