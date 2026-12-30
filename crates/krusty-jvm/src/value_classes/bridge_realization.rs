@@ -94,7 +94,8 @@ pub(super) fn realize(
                                 && matches!(
                                     parameter.check,
                                     krusty::ir::CollectionBarrierCheck::Instance {
-                                        admits_null: false
+                                        admits_null: false,
+                                        ..
                                     }
                                 )
                         })

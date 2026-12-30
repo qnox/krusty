@@ -106,7 +106,10 @@ fn bridge_semantics(bridge: &Bridge, semantic: &[Ty]) -> Option<CollectionBarrie
             let parameter = usize::from(index);
             let admits_null = admits_null(semantic[parameter]);
             let check = if narrow_parameter(bridge.concrete_params[parameter]) {
-                CollectionBarrierCheck::Instance { admits_null }
+                CollectionBarrierCheck::Instance {
+                    admits_null,
+                    tested: semantic[parameter],
+                }
             } else {
                 CollectionBarrierCheck::Presence { admits_null }
             };
@@ -297,7 +300,10 @@ mod tests {
             bridge_semantics(&not_found, &not_found.concrete_params).map(|plan| plan.parameters),
             Some(vec![CollectionBarrierParameter {
                 parameter: 0,
-                check: CollectionBarrierCheck::Instance { admits_null: false },
+                check: CollectionBarrierCheck::Instance {
+                    admits_null: false,
+                    tested: Ty::Nothing,
+                },
             }])
         );
         assert_eq!(
@@ -327,7 +333,10 @@ mod tests {
         assert_eq!(
             checks(&[string, any], &[string, Ty::nullable(any)]),
             Some(vec![
-                CollectionBarrierCheck::Instance { admits_null: false },
+                CollectionBarrierCheck::Instance {
+                    admits_null: false,
+                    tested: string,
+                },
                 CollectionBarrierCheck::Presence { admits_null: true },
             ])
         );
@@ -335,7 +344,10 @@ mod tests {
             checks(&[any, Ty::nullable(string)], &[any, Ty::nullable(string)]),
             Some(vec![
                 CollectionBarrierCheck::Presence { admits_null: false },
-                CollectionBarrierCheck::Instance { admits_null: true },
+                CollectionBarrierCheck::Instance {
+                    admits_null: true,
+                    tested: Ty::nullable(string),
+                },
             ])
         );
         assert_eq!(checks(&[any, any], &[any, any]), None);
@@ -354,7 +366,10 @@ mod tests {
                 bridge_semantics(&contains, &[unsigned]).map(|plan| plan.parameters),
                 Some(vec![CollectionBarrierParameter {
                     parameter: 0,
-                    check: CollectionBarrierCheck::Instance { admits_null: false },
+                    check: CollectionBarrierCheck::Instance {
+                        admits_null: false,
+                        tested: unsigned,
+                    },
                 }])
             );
         }

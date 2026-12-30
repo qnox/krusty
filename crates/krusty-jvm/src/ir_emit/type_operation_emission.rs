@@ -404,8 +404,7 @@ impl Emitter<'_> {
         code.bind(end);
     }
 
-    /// kotlinc's `TypeIntrinsics.instanceOf`: an `instanceof`, or the `TypeIntrinsics` check that
-    /// replaces it for a mutable collection or a function type. Leaves an `int` 0/1.
+    /// [`emit_instance_test`] of a type operand, whose class constant a written `is` names.
     pub(super) fn emit_instance_check(
         &mut self,
         internal: &str,
@@ -413,37 +412,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         match self.ir.type_check_role(type_operand) {
-            Some(role) => match instance_check(role) {
-                InstanceCheck::Call(call) => self.emit_type_intrinsic_call(&call, code),
-                InstanceCheck::SuspendFunction { arity } => {
-                    self.emit_suspend_function_instance_check(arity, code);
-                }
-            },
+            Some(role) => emit_intrinsic_instance_test(self.cw, code, role),
             None => {
                 let class = self.cw.type_operand_class_ref(internal);
                 code.instance_of(class);
             }
         }
-    }
-
-    /// `x is SuspendFunctionN` / `x is suspend (…) -> R`: the marker, then the JVM arity.
-    ///
-    /// kotlinc keeps the operand for the arity call only when the marker matches, and answers
-    /// `false` otherwise:
-    /// `dup; instanceof SuspendFunction; ifeq fail; isFunctionOfArity; goto end; fail: pop; iconst_0`.
-    fn emit_suspend_function_instance_check(&mut self, arity: u16, code: &mut CodeBuilder) {
-        let fail = code.new_label();
-        let end = code.new_label();
-        code.dup();
-        let marker = self.cw.class_ref(SUSPEND_FUNCTION_MARKER);
-        code.instance_of(marker);
-        code.ifeq(fail);
-        self.emit_type_intrinsic_call(&function_arity_check(arity), code);
-        code.goto(end);
-        code.bind(fail);
-        code.pop();
-        code.push_int(0, self.cw);
-        code.bind(end);
     }
 
     /// A value `!is`: kotlinc negates the 0/1 instance result with a branch, not an `ixor`.
@@ -522,7 +496,7 @@ impl Emitter<'_> {
     ) {
         match cast(intrinsic) {
             CastCheck::Call { call, checkcast } => {
-                self.emit_type_intrinsic_call(&call, code);
+                emit_type_intrinsic_call(self.cw, code, &call);
                 if checkcast {
                     let class = self.cw.type_operand_class_ref(internal);
                     code.checkcast(class);
@@ -605,16 +579,6 @@ impl Emitter<'_> {
         };
         krusty::jvm::names::instanceof_internal_name(*narrowed)
             != krusty::jvm::names::instanceof_internal_name(physical_arg)
-    }
-
-    fn emit_type_intrinsic_call(&mut self, call: &IntrinsicCall, code: &mut CodeBuilder) {
-        if let Some(arity) = call.arity {
-            code.push_int(i32::from(arity), self.cw);
-        }
-        let method = self
-            .cw
-            .methodref(call.owner(), &call.name, &call.descriptor);
-        code.invokestatic(method, if call.arity.is_some() { 2 } else { 1 }, 1);
     }
 
     /// Whether a reference-array cast of `semantic_arg` to `type_operand` is a plain coercion,
@@ -1452,6 +1416,72 @@ impl Emitter<'_> {
         self.emit_value(operand, code);
         (physical, semantic)
     }
+}
+
+/// kotlinc's `TypeIntrinsics.instanceOf`: an `instanceof` of `class`, or the `TypeIntrinsics`
+/// check that replaces it for a mutable collection or a function type. Leaves an `int` 0/1.
+pub(super) fn emit_instance_test(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    role: Option<krusty::ir::TypeCheckRole>,
+    class: &str,
+) {
+    match role {
+        Some(role) => emit_intrinsic_instance_test(cw, code, role),
+        None => {
+            let class = cw.class_ref(class);
+            code.instance_of(class);
+        }
+    }
+}
+
+fn emit_intrinsic_instance_test(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    role: krusty::ir::TypeCheckRole,
+) {
+    match instance_check(role) {
+        InstanceCheck::Call(call) => emit_type_intrinsic_call(cw, code, &call),
+        InstanceCheck::SuspendFunction { arity } => {
+            emit_suspend_function_instance_check(cw, code, arity);
+        }
+    }
+}
+
+/// `x is SuspendFunctionN` / `x is suspend (…) -> R`: the marker, then the JVM arity.
+///
+/// kotlinc keeps the operand for the arity call only when the marker matches, and answers
+/// `false` otherwise:
+/// `dup; instanceof SuspendFunction; ifeq fail; isFunctionOfArity; goto end; fail: pop; iconst_0`.
+fn emit_suspend_function_instance_check(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    arity: u16,
+) {
+    let fail = code.new_label();
+    let end = code.new_label();
+    code.dup();
+    let marker = cw.class_ref(SUSPEND_FUNCTION_MARKER);
+    code.instance_of(marker);
+    code.ifeq(fail);
+    emit_type_intrinsic_call(cw, code, &function_arity_check(arity));
+    code.goto(end);
+    code.bind(fail);
+    code.pop();
+    code.push_int(0, cw);
+    code.bind(end);
+}
+
+fn emit_type_intrinsic_call(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    call: &IntrinsicCall,
+) {
+    if let Some(arity) = call.arity {
+        code.push_int(i32::from(arity), cw);
+    }
+    let method = cw.methodref(call.owner(), &call.name, &call.descriptor);
+    code.invokestatic(method, if call.arity.is_some() { 2 } else { 1 }, 1);
 }
 
 #[cfg(test)]

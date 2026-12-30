@@ -117,6 +117,8 @@ pub(super) enum InheritedCollectionBridgeAccess {
 pub(super) struct InheritedCollectionCheck {
     pub(super) parameter: u16,
     pub(super) class_name: String,
+    /// The declared type, which decides whether kotlinc asks `TypeIntrinsics` instead.
+    pub(super) tested: Ty,
     pub(super) nullable: bool,
     /// A null argument jumps past the type test, instead of joining it as `null || is T`
     /// ([`Quirk::BoxedIntRemoveBridgeJoinsNullTest`] has the joined form).
@@ -1937,6 +1939,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
             Some(InheritedCollectionCheck {
                 parameter,
                 class_name: class_name(reference_of(semantic)),
+                tested: semantic,
                 nullable: specification
                     .parameter_accepts_null
                     .get(usize::from(parameter))
@@ -1962,6 +1965,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
         .map(|(index, (_, semantic))| InheritedCollectionCheck {
             parameter: u16::try_from(index).expect("bridge parameter count fits u16"),
             class_name: class_name(reference_of(*semantic)),
+            tested: *semantic,
             nullable: false,
             jumps_past_type_test: false,
             unbox: crate::value_classes::unboxed_value_class_parameter(ir, *semantic).is_some(),

@@ -5,6 +5,7 @@
 //! call, and the RETURN adapter — lives here rather than in the emitter facade, so the physical
 //! boxing and carrier decisions stay in one JVM-owned place.
 
+use super::type_operation_emission::emit_instance_test;
 use super::{
     box_prim_free, emit_num_conv, emit_return, emit_value_class_box_adapter,
     emit_value_class_unbox_adapter, jvm_declared_ty, jvm_function_params, jvm_tys, jvm_value_ty,
@@ -85,6 +86,7 @@ fn barrier_instanceof_name(semantic: Ty, jvm: Ty) -> String {
 /// the type admits `null`, or a presence test for a type that erases to `Object`, which a type
 /// admitting `null` reduces to a branch to the next instruction.
 pub(super) fn emit_barrier_check(
+    ir: &IrFile,
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     slot: u16,
@@ -95,8 +97,11 @@ pub(super) fn emit_barrier_check(
     let next = code.new_label();
     code.aload(slot);
     match check {
-        krusty::ir::CollectionBarrierCheck::Instance { admits_null } => {
-            let class = cw.class_ref(class);
+        krusty::ir::CollectionBarrierCheck::Instance {
+            admits_null,
+            tested: tested_ty,
+        } => {
+            let role = ir.type_check_role(tested_ty);
             if admits_null {
                 let present = code.new_label();
                 let tested = code.new_label();
@@ -106,10 +111,10 @@ pub(super) fn emit_barrier_check(
                 code.push_int(1, cw);
                 code.goto(tested);
                 code.bind(present);
-                code.instance_of(class);
+                emit_instance_test(cw, code, role, class);
                 code.bind(tested);
             } else {
-                code.instance_of(class);
+                emit_instance_test(cw, code, role, class);
             }
             code.ifne(next);
             emit_barrier_outcome(outcome, cw, code);
@@ -743,7 +748,15 @@ fn emit_bridge(
                 .unwrap_or_else(|| {
                     barrier_instanceof_name(b.concrete_params[parameter], cp[parameter])
                 });
-            emit_barrier_check(cw, &mut code, slot, checked.check, &class, barrier.outcome);
+            emit_barrier_check(
+                ir,
+                cw,
+                &mut code,
+                slot,
+                checked.check,
+                &class,
+                barrier.outcome,
+            );
         }
         // The erased parameters' classes enter the pool here, as kotlinc's frames intern them.
         for ty in &ep {
@@ -1296,7 +1309,12 @@ fn emit_inherited_collection_bridge(
                     code.pop();
                     code.goto(pass);
                     code.bind(tested);
-                    code.instance_of(cw.class_ref(&check.class_name));
+                    emit_instance_test(
+                        cw,
+                        &mut code,
+                        ir.type_check_role(check.tested),
+                        &check.class_name,
+                    );
                 } else if check.nullable {
                     // kotlinc's `null || is T` test: a null argument yields `true` where the type
                     // test would, and both reach the one branch on that value.
@@ -1308,10 +1326,20 @@ fn emit_inherited_collection_bridge(
                     code.push_int(1, cw);
                     code.goto(joined);
                     code.bind(tested);
-                    code.instance_of(cw.class_ref(&check.class_name));
+                    emit_instance_test(
+                        cw,
+                        &mut code,
+                        ir.type_check_role(check.tested),
+                        &check.class_name,
+                    );
                     code.bind(joined);
                 } else {
-                    code.instance_of(cw.class_ref(&check.class_name));
+                    emit_instance_test(
+                        cw,
+                        &mut code,
+                        ir.type_check_role(check.tested),
+                        &check.class_name,
+                    );
                 }
                 code.ifne(pass);
                 emit_inherited_failure(

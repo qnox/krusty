@@ -19,6 +19,7 @@ use super::super::{
 };
 use crate::bridge_adaptations::ValueClassAdapter;
 use crate::collection_barriers::BarrierOutcome;
+use crate::ir_emit::type_operation_emission::emit_instance_test;
 use crate::read_only_collection_stubs::{ReadOnlyStub, StubBarrier, StubBody};
 use krusty::ir::{IrClass, IrFile};
 use krusty::types::{wk, Ty, TyKind};
@@ -61,7 +62,7 @@ pub(super) fn emit_stubs(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env
         };
         emit_throwing::<0x0001>(env.run, class, cw, &method);
         if stub.is_renamed() && stub.bridge.is_some() {
-            emit_stub_bridge(env.run, class, cw, &formatter, stub);
+            emit_stub_bridge(ir, env.run, class, cw, &formatter, stub);
         }
     }
 }
@@ -72,6 +73,7 @@ pub(super) fn emit_stubs(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env
 /// because kotlinc appends the stubs after every other member.
 pub(super) struct StubBridges<'a> {
     pending: Vec<&'a ReadOnlyStub>,
+    ir: &'a IrFile,
     run: &'a EmitRun,
     formatter: JvmSignatureFormatter<'a>,
 }
@@ -96,6 +98,7 @@ impl<'a> StubBridges<'a> {
         });
         Self {
             pending,
+            ir,
             run: env.run,
             formatter: JvmSignatureFormatter::new(ir, env),
         }
@@ -112,32 +115,34 @@ impl<'a> StubBridges<'a> {
             )
             .count();
         for stub in self.pending.drain(..ready) {
-            emit_stub_bridge(self.run, class, cw, &self.formatter, stub);
+            emit_stub_bridge(self.ir, self.run, class, cw, &self.formatter, stub);
         }
     }
 
     /// Emit every bridge not yet emitted.
     pub(super) fn emit_rest(self, class: &IrClass, cw: &mut ClassWriter) {
         for stub in &self.pending {
-            emit_stub_bridge(self.run, class, cw, &self.formatter, stub);
+            emit_stub_bridge(self.ir, self.run, class, cw, &self.formatter, stub);
         }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct StubHost<'a> {
+    pub(super) ir: &'a IrFile,
     pub(super) run: &'a EmitRun,
     pub(super) class: &'a IrClass,
 }
 
 fn emit_stub_bridge(
+    ir: &IrFile,
     run: &EmitRun,
     class: &IrClass,
     cw: &mut ClassWriter,
     formatter: &JvmSignatureFormatter<'_>,
     stub: &ReadOnlyStub,
 ) {
-    let host = StubHost { run, class };
+    let host = StubHost { ir, run, class };
     if let StubBody::Implemented {
         target,
         target_result,
@@ -338,7 +343,7 @@ pub(super) fn emit_forwarding<const ACCESS: u16>(
     erased_result: Ty,
     barrier: Option<(StubBarrier, &[Ty])>,
 ) {
-    let StubHost { run, class } = host;
+    let StubHost { ir, run, class } = host;
     let targets = target.parameters;
     cw.reserve_method_pool(bridge.name, bridge.descriptor, bridge.signature, &[]);
     let words: u16 = bridge.parameters.iter().map(|ty| slot_words(*ty)).sum();
@@ -361,8 +366,11 @@ pub(super) fn emit_forwarding<const ACCESS: u16>(
                 cw,
                 &mut code,
                 slot,
-                declared[index],
-                checked,
+                CheckedType {
+                    role: ir.type_check_role(declared[index]),
+                    declared: declared[index],
+                    physical: checked,
+                },
                 barrier.outcome,
             );
         }
@@ -457,10 +465,14 @@ fn emit_type_check(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     slot: u16,
-    declared: Ty,
-    physical: Ty,
+    checked: CheckedType,
     outcome: BarrierOutcome,
 ) {
+    let CheckedType {
+        role,
+        declared,
+        physical,
+    } = checked;
     if is_any_or_nullable_any_bound(declared) {
         let next = code.new_label();
         code.aload(slot);
@@ -468,10 +480,10 @@ fn emit_type_check(
         code.bind(next);
         return;
     }
-    let class = cw.class_ref(&declared.jvm_boxed_ref().map_or_else(
+    let class = declared.jvm_boxed_ref().map_or_else(
         || krusty::jvm::names::instanceof_internal_name(physical),
         krusty::jvm::names::instanceof_internal_name,
-    ));
+    );
     let next = code.new_label();
     code.aload(slot);
     if declared.is_nullable() {
@@ -483,14 +495,22 @@ fn emit_type_check(
         code.push_int(1, cw);
         code.goto(tested);
         code.bind(present);
-        code.instance_of(class);
+        emit_instance_test(cw, code, role, &class);
         code.bind(tested);
     } else {
-        code.instance_of(class);
+        emit_instance_test(cw, code, role, &class);
     }
     code.ifne(next);
     super::emit_barrier_outcome(outcome, cw, code);
     code.bind(next);
+}
+
+/// The type a checked argument is tested against.
+struct CheckedType {
+    /// Set when kotlinc tests the type through `TypeIntrinsics`, not `instanceof`.
+    role: Option<krusty::ir::TypeCheckRole>,
+    declared: Ty,
+    physical: Ty,
 }
 
 /// A declared type every argument is an instance of: `Any?`, or a type parameter bounded by it.
