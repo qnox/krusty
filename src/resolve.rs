@@ -22468,36 +22468,34 @@ fn member_extension_function_with(
         candidates.push(member_extension_selection::candidate(&shape, instantiated));
     }
     member_extension_selection::retain_selected(&mut candidates, selection);
-    member_extension_selection::drop_outranked_low_priority(&mut candidates);
-    let mut maximal =
-        member_extension_selection::maximal_member_extensions(oracle, &candidates, |candidate| {
-            candidate.priority
-        });
-    if maximal.is_empty() {
-        return MemberExtensionFunctionSelection::None(Box::new(
-            member_extension_selection::MemberExtensionRejections {
-                convention_candidates,
-                call_candidates: member_extension_selection::finish_rejected_candidates(
-                    oracle,
-                    rejected_candidates,
-                ),
-            },
-        ));
-    }
-    let best = maximal
-        .iter()
-        .map(|index| candidates[*index].score.rank)
-        .max()
-        .unwrap_or_default();
-    maximal.retain(|index| candidates[*index].score.rank == best);
-    match maximal.as_slice() {
-        [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
-        _ => MemberExtensionFunctionSelection::Ambiguous(
-            maximal
-                .into_iter()
-                .map(|index| candidates[index].clone())
-                .collect(),
-        ),
+    let selected = crate::symbol_resolver::select_by_priority_tier(
+        &(0..candidates.len()).collect::<Vec<_>>(),
+        |index| &candidates[index].diagnostic_candidate,
+        |tier| member_extension_selection::select_maximal(oracle, &candidates, tier),
+    );
+    match selected {
+        crate::symbol_resolver::CandidateSelectionWithTies::None => {
+            MemberExtensionFunctionSelection::None(Box::new(
+                member_extension_selection::MemberExtensionRejections {
+                    convention_candidates,
+                    call_candidates: member_extension_selection::finish_rejected_candidates(
+                        oracle,
+                        rejected_candidates,
+                    ),
+                },
+            ))
+        }
+        crate::symbol_resolver::CandidateSelectionWithTies::Selected(index) => {
+            MemberExtensionFunctionSelection::Selected(Box::new(candidates[index].clone()))
+        }
+        crate::symbol_resolver::CandidateSelectionWithTies::Ambiguous(indices) => {
+            MemberExtensionFunctionSelection::Ambiguous(
+                indices
+                    .into_iter()
+                    .map(|index| candidates[index].clone())
+                    .collect(),
+            )
+        }
     }
 }
 

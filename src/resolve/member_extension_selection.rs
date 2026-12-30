@@ -1,5 +1,6 @@
 use super::member_extension_instantiation::ResultPreference;
 use super::*;
+use crate::symbol_resolver::CandidateSelectionWithTies;
 use crate::types::TyKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -406,14 +407,24 @@ fn inline_kind(shape: &MemberExtensionFunctionShape) -> InlineKind {
     )
 }
 
-/// `@LowPriorityInOverloadResolution` member extensions compete only when no other one applies,
-/// whichever dispatch receiver declares it.
-pub(super) fn drop_outranked_low_priority(candidates: &mut Vec<MemberExtensionFunctionCandidate>) {
-    let low_priority = |candidate: &MemberExtensionFunctionCandidate| {
-        crate::symbol_resolver::low_priority_in_overload_resolution(&candidate.diagnostic_candidate)
-    };
-    if candidates.iter().any(|candidate| !low_priority(candidate)) {
-        candidates.retain(|candidate| !low_priority(candidate));
+/// The maximal member extensions of one priority tier: nearest dispatch receiver, most specific,
+/// then best argument rank. Answers in the elements of `tier`.
+pub(super) fn select_maximal(
+    oracle: &dyn crate::assignable::TypeOracle,
+    candidates: &[MemberExtensionFunctionCandidate],
+    tier: &[usize],
+) -> CandidateSelectionWithTies<usize> {
+    let mut maximal = maximal_member_extensions(oracle, tier, |&index| candidates[index].priority);
+    let best = maximal
+        .iter()
+        .map(|&at| candidates[tier[at]].score.rank)
+        .max()
+        .unwrap_or_default();
+    maximal.retain(|&at| candidates[tier[at]].score.rank == best);
+    match maximal.as_slice() {
+        [] => CandidateSelectionWithTies::None,
+        &[at] => CandidateSelectionWithTies::Selected(tier[at]),
+        _ => CandidateSelectionWithTies::Ambiguous(maximal.iter().map(|&at| tier[at]).collect()),
     }
 }
 

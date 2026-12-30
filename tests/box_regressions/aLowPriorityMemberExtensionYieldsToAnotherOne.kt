@@ -1,3 +1,5 @@
+// PLATFORM-SPECIFIC: `@Jvm` is a JVM-only annotation; other targets have no equivalent.
+// TARGET_BACKEND: JVM
 // WITH_STDLIB
 
 @file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
