@@ -99,7 +99,7 @@ KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
 static KT_ABSTRACT(kt_type_abstract_mutable_list, "kotlin.collections.", "AbstractMutableList",
                    &kt_type_abstract_mutable_collection)
 /* The class of a list with elements that nothing can write, of its ranges, and of `E.entries`.
-   An empty `listOf` extends no class. */
+   See `kt_type_classless_list` for the lists that are not of it. */
 static KT_ABSTRACT(kt_type_abstract_list, "kotlin.collections.", "AbstractList",
                    &kt_type_abstract_collection)
 
@@ -113,8 +113,9 @@ const KType kt_type_list = {KT_ANONYMOUS("kotlin.collections.List"),
                             .interfaces = kt_list_interfaces,
                             .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *)};
 
-/* The list with no elements: `kt_type_list` but for the class it extends. */
-static const KType kt_type_empty_list = {KT_ANONYMOUS("kotlin.collections.List"),
+/* `kt_type_list` but for the class it extends, which is none: the list with no elements, and
+   `listOf(x)`, which kotlinc-native answers with an `ArrayList`. */
+static const KType kt_type_classless_list = {KT_ANONYMOUS("kotlin.collections.List"),
                                          .instance_size = sizeof(KList),
                                          .reference_count = 1,
                                          .reference_offsets = kt_list_offsets,
@@ -126,7 +127,7 @@ static const KType kt_type_empty_list = {KT_ANONYMOUS("kotlin.collections.List")
                                              sizeof(kt_list_interfaces) / sizeof(KType *)};
 
 static kt_boolean kt_is_list_of(const KType *type) {
-    return type == &kt_type_list || type == &kt_type_empty_list;
+    return type == &kt_type_list || type == &kt_type_classless_list;
 }
 
 /* `kotlin.enums.EnumEntries`, the interface `E.entries` is typed as. Like the collection
@@ -285,6 +286,19 @@ const KType kt_type_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
                                 .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *),
                                 .collection_size = kt_sub_list_collection_size};
 
+/* A range of a list of no class is of no class either. */
+static const KType kt_type_classless_sub_list = {
+    KT_NAMED("kotlin.collections.", "SubList"),
+    .instance_size = sizeof(KSubList),
+    .reference_count = 1,
+    .reference_offsets = kt_sub_list_offsets,
+    .super = &kt_type_any,
+    .vtable = kt_list_vtable,
+    .vtable_length = 3,
+    .interfaces = kt_list_interfaces,
+    .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *),
+    .collection_size = kt_sub_list_collection_size};
+
 /* A view of a growable list is also a `MutableList`, which the interface inventory says so that
    `is` and `as` agree with the mutators it answers. */
 const KType kt_type_mutable_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
@@ -301,6 +315,7 @@ const KType kt_type_mutable_sub_list = {KT_NAMED("kotlin.collections.", "SubList
 
 static kt_boolean kt_is_sub_list(KRef value) {
     return value != NULL && (value->header.type == &kt_type_sub_list ||
+                             value->header.type == &kt_type_classless_sub_list ||
                              value->header.type == &kt_type_mutable_sub_list);
 }
 
@@ -384,14 +399,18 @@ static kt_boolean kt_is_list_iterator(KRef value) {
                              value->header.type == &kt_type_abstract_list_iterator);
 }
 
-KRef kt_list_of(KRef elements) {
+static KRef kt_list_over(const KType *type, KRef elements) {
     /* The allocation can collect, so the array has to be reachable across it; it is, in this
        local, which the conservative root scan reads. */
-    const KType *type =
-        ((const KArray *)elements)->length == 0 ? &kt_type_empty_list : &kt_type_list;
     KList *list = (KList *)kt_gc_allocate(type, sizeof(KList));
     list->elements = elements;
     return (KRef)list;
+}
+
+KRef kt_list_of(KRef elements) {
+    return kt_list_over(
+        ((const KArray *)elements)->length == 0 ? &kt_type_classless_list : &kt_type_list,
+        elements);
 }
 
 KRef kt_list_empty(void) { return kt_list_of(kt_array_new(&kt_type_array, 0)); }
@@ -411,7 +430,7 @@ KRef kt_enum_entries_of(KRef values) {
 KRef kt_list_single(KRef value) {
     KRef elements = kt_array_new(&kt_type_array, 1);
     kt_elements_of(elements)[0] = value;
-    return kt_list_of(elements);
+    return kt_list_over(&kt_type_classless_list, elements);
 }
 
 /* Both list shapes answer here; see the note on `KMutableList` for why they share the entry point
@@ -556,8 +575,14 @@ KRef kt_list_sub_list(KRef list, kt_int from, kt_int to) {
         kt_throw(kt_throwable_new(&kt_type_illegal_argument_exception, message));
         return NULL;
     }
-    KSubList *view = (KSubList *)kt_gc_allocate(
-        kt_is_writable_list(list) ? &kt_type_mutable_sub_list : &kt_type_sub_list, sizeof(KSubList));
+    const KType *type = &kt_type_sub_list;
+    if (kt_is_writable_list(list)) {
+        type = &kt_type_mutable_sub_list;
+    } else if (list->header.type == &kt_type_classless_list ||
+               list->header.type == &kt_type_classless_sub_list) {
+        type = &kt_type_classless_sub_list;
+    }
+    KSubList *view = (KSubList *)kt_gc_allocate(type, sizeof(KSubList));
     view->parent = list;
     view->offset = from;
     view->size = to - from;

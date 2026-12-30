@@ -99,7 +99,9 @@ fn a_library_collection_is_an_instance_of_its_abstract_superclasses() {
 }
 
 /// A read-only list with elements is an `AbstractList`, and an empty one is not: the same six
-/// answers as above, as kotlinc-native gives them.
+/// answers as above, as kotlinc-native gives them. `listOf(x)` and a range of it are not either:
+/// kotlinc-native answers an `ArrayList`, where this runtime answers a read-only list of no class,
+/// so their `AbstractMutableList` answers differ and only the other four are asked.
 const READ_ONLY: &str = r#"
 enum class E { A, B }
 
@@ -125,6 +127,11 @@ fun box(): String {
     ).joinToString(" ") { classes(it) }
     val expected = "001010 001010 001010 001010 001010 001010 001010 001010 001010 000000 000000 000000"
     if (answers != expected) return answers
+    val singles = listOf(
+        listOf(1), listOf(1, 2).drop(1), mapOf(1 to 2).toList(), mutableListOf(1).toList(),
+        arrayOf(1).toList(), listOf(1).subList(0, 1),
+    ).joinToString(" ") { classes(it).drop(2) }
+    if (singles != "0000 0000 0000 0000 0000 0000") return singles
     val pair = listOf(1, 2) as Any as AbstractList<Int>
     val members = held(Seven()) + ";" + held(pair)
     if (members != "1 7 false -1 false 7;2 1 true 1 false 1") return members
@@ -136,4 +143,22 @@ fun box(): String {
 #[test]
 fn a_read_only_library_list_is_an_abstract_list() {
     expect_native_box(READ_ONLY, "ReadOnlyLibraryList", "OK");
+}
+
+/// Views of one element are `AbstractList`s all the same, so it is not the length that decides.
+const ONE_ELEMENT_VIEWS: &str = r#"
+enum class E { A, B }
+
+fun box(): String {
+    val views = listOf<Any>(
+        charArrayOf('a').asList(), uintArrayOf(1u).asList(), E.entries.subList(0, 1),
+        listOf(*arrayOf(1)),
+    ).joinToString(" ") { if (it is AbstractList<*>) "1" else "0" }
+    return if (views == "1 1 1 1") "OK" else views
+}
+"#;
+
+#[test]
+fn a_one_element_view_is_an_abstract_list() {
+    expect_native_box(ONE_ELEMENT_VIEWS, "OneElementViews", "OK");
 }
