@@ -1826,18 +1826,19 @@ impl Checker<'_> {
         InvokeResolution::Selected(ret)
     }
 
-    /// A public member property of function type is a member-level candidate: when its value can
-    /// take the arguments it outranks every local, implicit-receiver and imported extension of
-    /// the same name, exactly as a member function does. A value that cannot take them leaves
-    /// the call to the later levels; a postponed lambda or callable reference keeps the call on
+    /// An accessible member property whose value has an applicable member `invoke` operator (a
+    /// function type or a class with `operator fun invoke`) is a member-level candidate: it
+    /// outranks every local, implicit-receiver and imported extension of the same name, exactly as
+    /// a member function does. A property or value that cannot accept the arguments leaves the
+    /// call to the later tower levels; a postponed lambda or callable reference keeps the call on
     /// the planned-invoke path.
-    pub(super) fn record_applicable_member_property_invoke(
+    fn applicable_member_property_invoke(
         &mut self,
         scope: &CheckerScope<'_>,
         (call, args): (ExprId, &[ExprId]),
-        (callee, receiver, name): (ExprId, Ty, &str),
-        (span, expected): (Span, Option<Ty>),
-    ) -> Option<Ty> {
+        (receiver, name): (Ty, &str),
+        result_constraint: CallResultConstraint,
+    ) -> Option<CalleeProperty> {
         let (property_ty, selection) = self.callee_property(scope, receiver, name).ok()??;
         // Extension properties and associated properties stay on their own tower rungs.
         if !matches!(
@@ -1846,11 +1847,15 @@ impl Checker<'_> {
         ) {
             return None;
         }
-        let public = selection
-            .access()
-            .is_none_or(|(visibility, _)| visibility == Visibility::Public);
-        if !public
-            || !self.declared_function_semantic_type(property_ty).is_fun()
+        let accessible = selection.access().is_none_or(|(visibility, owner)| {
+            self.receiver_property_visible(
+                visibility,
+                owner,
+                receiver,
+                selection.callable_identity(),
+            )
+        });
+        if !accessible
             || args.iter().any(|&argument| {
                 matches!(
                     self.file.expr(argument),
@@ -1858,11 +1863,165 @@ impl Checker<'_> {
                 )
             })
             || !self.value_type_claims_call(scope, property_ty)
-            || self.lexical_invoke_rejects_arguments(scope, call, property_ty, args, None)
+            || !self.member_property_value_has_applicable_invoke(
+                scope,
+                call,
+                property_ty,
+                args,
+                result_constraint,
+            )
         {
             return None;
         }
+        Some(selection)
+    }
+
+    fn member_property_value_has_applicable_invoke(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        property_ty: Ty,
+        args: &[ExprId],
+        result_constraint: CallResultConstraint,
+    ) -> bool {
+        if crate::assignable::can_be_null(self, property_ty) {
+            return false;
+        }
+        if self.declared_function_semantic_type(property_ty).is_fun() {
+            return !self.lexical_invoke_rejects_arguments(scope, call, property_ty, args, None);
+        }
+        let overloads = self
+            .invoke_operator_candidates(property_ty)
+            .into_iter()
+            .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
+            .collect::<Vec<_>>();
+        if overloads.is_empty() {
+            return false;
+        }
+        let entry_flow = scope.flow_snapshot();
+        let diagnostics = self.diags.diags.len();
+        let probe_scope = scope.parameter_child();
+        let arg_tys = self.invoke_operator_arg_tys(&probe_scope, call, property_ty, args);
+        let explicit_type_args = self.resolved_explicit_type_args(&probe_scope, call);
+        let selection = self.select_callable_candidate(
+            &probe_scope,
+            CallArgs {
+                call,
+                args,
+                arg_tys: &arg_tys,
+            },
+            &explicit_type_args,
+            None,
+            result_constraint,
+            overloads,
+        );
+        scope.restore_flow(&entry_flow);
+        let argument_failed = self.diags.diags[diagnostics..]
+            .iter()
+            .any(|diagnostic| diagnostic.severity == crate::diag::Severity::Error);
+        self.diags.diags.truncate(diagnostics);
+        if argument_failed {
+            return false;
+        }
+        if matches!(selection, Some(CallableCandidateSelection::Ambiguous(..))) {
+            return true;
+        }
+        let Some(selected) = selection.and_then(CallableCandidateSelection::available) else {
+            return false;
+        };
+        let ret = selected.callable.ret;
+        let member = selected.member_with_return(ret);
+        let Some(owner) = member.owner else {
+            return true;
+        };
+        let access_probe = crate::symbol_resolver::ResolvedMember {
+            actualized_expect_member: false,
+            receiver: property_ty,
+            declaring_receiver: None,
+            member,
+            physical_params: selected.callable.physical_params.clone(),
+            context_args: Vec::new(),
+            ret,
+            projected_return_hazard: selected.projected_return_hazard,
+            suspend: selected.flags.suspend,
+            origin: selected.callable.origin.clone(),
+        };
+        self.selected_member_accessible(&access_probe, owner)
+    }
+
+    /// Resolve a member property invoke before scope-level and imported extension candidates when
+    /// the property is accessible and its value has an applicable member `invoke`.
+    pub(super) fn record_applicable_member_property_invoke(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, args): (ExprId, &[ExprId]),
+        (callee, receiver, name): (ExprId, Ty, &str),
+        (span, expected): (Span, Option<Ty>),
+    ) -> Option<Ty> {
+        let selection = self.applicable_member_property_invoke(
+            scope,
+            (call, args),
+            (receiver, name),
+            CallResultConstraint::direct(expected),
+        )?;
         self.record_member_property_invoke(scope, (call, args), callee, selection, (span, expected))
+    }
+
+    /// Safe-call counterpart to [`Self::record_applicable_member_property_invoke`].
+    pub(super) fn record_applicable_safe_member_property_invoke(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, args): (ExprId, &[ExprId]),
+        (receiver, name): (Ty, &str),
+        (span, expected): (Span, Option<Ty>),
+    ) -> Option<Ty> {
+        let selection = self.applicable_member_property_invoke(
+            scope,
+            (call, args),
+            (receiver, name),
+            CallResultConstraint::safe_lifted(expected),
+        )?;
+        self.record_safe_property_invoke(scope, (call, args), selection, (span, expected))
+    }
+
+    /// Read a callable property on `call` (`receiver?.prop(args)`) and invoke its value.
+    pub(super) fn record_safe_property_invoke(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, args): (ExprId, &[ExprId]),
+        selection: CalleeProperty,
+        (span, expected): (Span, Option<Ty>),
+    ) -> Option<Ty> {
+        let property_ty = self.record_callee_property(scope, call, selection);
+        let property_lowering = self.expr_lowers.remove(&call)?;
+        let invoke_arg_tys = self.invoke_operator_arg_tys(scope, call, property_ty, args);
+        if let InvokeResolution::Selected(selected_result) = self.record_invoke(
+            scope,
+            CallArgs {
+                call,
+                args,
+                arg_tys: &invoke_arg_tys,
+            },
+            call,
+            property_ty,
+            span,
+            CallResultConstraint::safe_lifted(expected),
+        ) {
+            if let Some(ExprLowering::Invoke { params, kind, .. }) = self.expr_lowers.remove(&call)
+            {
+                self.expr_lowers.insert(
+                    call,
+                    ExprLowering::SafePropertyInvoke {
+                        property: Box::new(property_lowering),
+                        property_ty,
+                        params,
+                        kind,
+                    },
+                );
+                return Some(selected_result);
+            }
+        }
+        None
     }
 
     /// Read the member property `selection` as the callee of `call` and invoke its value.

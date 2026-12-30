@@ -6,6 +6,30 @@ class Tagged(val tag: String, val run: (Int) -> String)
 
 class Taker(val run: (Taker.() -> String) -> String)
 
+class NullableHolder(val run: (Int) -> Int)
+
+fun safeRun(n: NullableHolder?): Int? = n?.run(6)
+
+class InternalHolder(internal val run: (Int) -> Int)
+
+fun internalRun(h: InternalHolder): Int = h.run(1)
+
+class PrivateHolder(private val run: (Int) -> Int) {
+    fun g(h: PrivateHolder): Int = h.run(1)
+}
+
+open class ProtectedHolder(protected val run: (Int) -> Int) {
+    fun g(h: ProtectedHolder): Int = h.run(1)
+}
+
+class Inv {
+    operator fun invoke(a: Int): Int = a * 100
+}
+
+class InvHolder(val run: Inv)
+
+fun invRun(h: InvHolder): Int = h.run(1)
+
 fun box(): String {
     val holder = Holder({ }, { it + "!" }, { a, b -> a + b })
     var seen = 0
@@ -25,6 +49,12 @@ fun box(): String {
     if (tagged.run { tag + 1 } != "t1") return "Fail lambda"
     val body: Taker.() -> String = { "arg" }
     if (Taker { "member" }.run(body) != "member") return "Fail value argument"
+    if (safeRun(NullableHolder { it * 10 }) != 60) return "Fail safe non-null"
+    if (safeRun(null) != null) return "Fail safe null"
+    if (internalRun(InternalHolder { it + 10 }) != 11) return "Fail internal"
+    if (PrivateHolder { it + 20 }.g(PrivateHolder { it + 30 }) != 31) return "Fail private"
+    if (ProtectedHolder { it + 40 }.g(ProtectedHolder { it + 50 }) != 51) return "Fail protected"
+    if (invRun(InvHolder(Inv())) != 100) return "Fail inv"
     return boxExtensionPropertyBesideFunction()
 }
 
