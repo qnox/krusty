@@ -97,6 +97,22 @@ impl IrFile {
         }
     }
 
+    /// Whether `frame`, the inlined copy of a lambda body, holds a `return` to the lambda's own
+    /// exit, so that control still arrives past the frame's last instruction.
+    pub fn returns_past_frame(&self, frame: ExprId) -> bool {
+        let mut found = matches!(
+            self.expr(frame),
+            IrExpr::Break {
+                inline_return: true,
+                ..
+            }
+        );
+        super::for_each_child(&self.exprs, frame, &mut |child| {
+            found = found || self.returns_past_frame(child);
+        });
+        found
+    }
+
     /// The exit of the inline lambda body `body`; `None` when common lowering recorded none, which
     /// no lambda that reaches a backend lacks. Lowering can rewrite a body after recording it: a
     /// labeled return of an enclosing lambda (`return@outer` in an inner lambda) becomes a `break`

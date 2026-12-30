@@ -148,7 +148,8 @@ pub(super) fn retain_joined_mapped_members(
                     physical_name(member),
                     physical_name(builtin),
                     &member.descriptor,
-                ) && member.descriptor == builtin.descriptor
+                ) && (member.descriptor == builtin.descriptor
+                    || overrides_builtin_declaration(member, builtin))
             })
     });
 }
@@ -165,6 +166,22 @@ pub(in crate::jvm) fn retain_visible_mapped_constructors(
             .iter()
             .any(|entry| entry.matches(kotlin_face, jvm_owner, constructor))
     });
+}
+
+/// Whether the physical member is the builtin declaration's override seen through Java types:
+/// `java.lang.Long.compareTo(Long!)` overrides `Comparable<Long>.compareTo`, which `kotlin.Long`
+/// restates as `compareTo(Long)`. kotlinc's mapped scope drops a JDK method that overrides a
+/// builtin-declared one, so the Kotlin declaration is the only candidate; the platform spelling of
+/// its parameters must not make the JDK method an exact match that outranks it.
+fn overrides_builtin_declaration(member: &LibraryMember, builtin: &LibraryMember) -> bool {
+    let semantic = |ty: crate::types::Ty| ty.canonical_semantic().platform_lower_bound();
+    member.name == builtin.name
+        && member.params.len() == builtin.params.len()
+        && member
+            .params
+            .iter()
+            .zip(&builtin.params)
+            .all(|(left, right)| semantic(*left) == semantic(*right))
 }
 
 fn physical_name(member: &LibraryMember) -> &str {
