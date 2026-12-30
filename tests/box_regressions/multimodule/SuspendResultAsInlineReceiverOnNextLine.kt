@@ -40,6 +40,12 @@ class Directory(private val values: List<String>) {
             .map(::toItem)
 }
 
+fun plainLocal(values: List<String>): List<Item> {
+    val local = values
+    return local
+        .map(::toItem)
+}
+
 fun <T> await(block: suspend () -> T): T {
     var outcome: Result<T>? = null
     block.startCoroutine(Continuation(EmptyCoroutineContext) { outcome = it })
@@ -54,5 +60,7 @@ fun box(): String {
     if (sizes != listOf(1, 3)) return "fail lengths: $sizes"
     val all = await { Directory(listOf("x", "yz")).all() }.map { it.name }
     if (all != listOf("x", "yz")) return "fail directory: $all"
+    val plain = plainLocal(listOf("p", "qr")).map { it.name }
+    if (plain != listOf("p", "qr")) return "fail plain: $plain"
     return "OK"
 }

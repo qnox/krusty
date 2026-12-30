@@ -59,6 +59,8 @@ pub(super) struct TransformedSuspensions {
     /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
     /// kotlinc writes the function's own closing line before it.
     owed_closing_nop: Option<usize>,
+    /// Unnamed local value slots bound directly from an erased suspension point in this function.
+    result_temporaries: HashSet<u32>,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -123,6 +125,32 @@ impl Emitter<'_> {
     /// The declared result of `e` when it is a suspension point the transformer takes.
     pub(super) fn transformed_result(&self, e: ExprId) -> Option<Ty> {
         self.transformed_suspensions.results.get(&e).copied()
+    }
+
+    /// Track whether local value `index` is currently bound from an unnamed erased suspension
+    /// point within the function being emitted.
+    pub(super) fn record_suspension_result_temporary(
+        &mut self,
+        index: u32,
+        named: bool,
+        initializer: Option<ExprId>,
+    ) {
+        if !named && initializer.is_some_and(|init| self.erased_suspension_point(init).is_some()) {
+            self.transformed_suspensions
+                .result_temporaries
+                .insert(index);
+        } else {
+            self.transformed_suspensions
+                .result_temporaries
+                .remove(&index);
+        }
+    }
+
+    /// Whether `index` was bound in this function as an unnamed suspension result temporary.
+    pub(super) fn is_suspension_result_temporary(&self, index: u32) -> bool {
+        self.transformed_suspensions
+            .result_temporaries
+            .contains(&index)
     }
 
     /// Write continuation read `e` as kotlinc's fake continuation, when it is one: the transformer
@@ -722,6 +750,7 @@ impl Emitter<'_> {
             kept_for_inlining: false,
             first_inlined_invoke: None,
             owed_closing_nop: None,
+            result_temporaries: HashSet::default(),
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda
