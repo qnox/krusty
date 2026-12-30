@@ -51,7 +51,11 @@ impl Checker<'_> {
             (Some(subject), false) if matches!(self.file.expr(cnd), Expr::Call { .. }) => {
                 self.equality_operand_type(scope, subject, cnd)
             }
-            (Some(subject), false) => self.expr_expected(scope, cnd, subject),
+            // No literal or name is made a type parameter's value by being compared with it, so it
+            // is typed by itself, as an `==` operand is.
+            (Some(subject), false) if !subject.non_null().is_ty_param() => {
+                self.expr_expected(scope, cnd, subject)
+            }
             _ => self.expr(scope, cnd),
         }
     }
@@ -158,7 +162,7 @@ impl Checker<'_> {
                             if ct != Ty::Null
                                 && st != Ty::Error
                                 && ct != Ty::Error
-                                && !self.when_values_comparable(st, ct) =>
+                                && !self.when_values_comparable(cond_scope, st, ct) =>
                         {
                             self.diags.error(
                                 self.span(cnd),

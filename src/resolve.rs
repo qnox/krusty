@@ -14572,6 +14572,7 @@ mod tests {
     mod local_initializer_nullability;
     mod range_membership;
     mod unknown_named_argument;
+    mod when_condition_comparability;
 
     fn initialized_jvm_libraries(
         classpath: std::sync::Arc<crate::jvm::classpath::Classpath>,

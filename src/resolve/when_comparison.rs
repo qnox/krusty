@@ -1,6 +1,8 @@
 //! Whether a `when` subject and a condition value can be compared with Kotlin equality.
 
 use super::*;
+use crate::fx_hash::HashSet;
+use crate::resolve::equality_bounds::equality_types_compatible;
 use crate::types::TyKind;
 
 impl Checker<'_> {
@@ -27,11 +29,32 @@ impl Checker<'_> {
     }
 
     /// Whether subject and condition values can be compared with Kotlin equality.
-    pub(super) fn when_values_comparable(&self, subject: Ty, condition: Ty) -> bool {
+    pub(super) fn when_values_comparable(
+        &self,
+        scope: &CheckerScope<'_>,
+        subject: Ty,
+        condition: Ty,
+    ) -> bool {
         let subject = subject.non_null();
         let condition = condition.non_null();
-        subject == condition
-            || Ty::promote(subject, condition).is_some()
-            || self.when_objs_comparable(subject, condition)
+        if subject == condition {
+            return true;
+        }
+        // A type parameter is compared as the types its bounds admit, by the rule `==` uses.
+        let is_bounded = |ty: Ty| {
+            matches!(
+                ty.kind(),
+                TyKind::TyParam(..)
+                    | TyKind::Var(..)
+                    | TyKind::DefinitelyNotNull(_)
+                    | TyKind::Intersection(_)
+            )
+        };
+        if is_bounded(subject) || is_bounded(condition) {
+            let [subject, condition] = [subject, condition]
+                .map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
+            return equality_types_compatible(self, subject, condition);
+        }
+        Ty::promote(subject, condition).is_some() || self.when_objs_comparable(subject, condition)
     }
 }
