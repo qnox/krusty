@@ -134,10 +134,21 @@ pub(super) fn approximate_reference_types(types: HashMap<ExprId, Ty>) -> HashMap
 }
 
 impl Checker<'_> {
+    /// Whether `call` selected a member without type parameters of its own, whose captured result
+    /// is its receiver's capture rather than a type variable's solution.
+    fn declares_no_type_parameters(&self, call: ExprId) -> bool {
+        let signature = match self.resolved_calls.get(&call) {
+            Some(ResolvedCall::Member(member)) => member.member.generic_sig.as_ref(),
+            Some(ResolvedCall::MemberExtension { generic_sig, .. }) => generic_sig.as_deref(),
+            _ => return false,
+        };
+        signature.is_none_or(|signature| signature.formals.is_empty())
+    }
+
     /// A call completes before its consumer reads it: kotlinc approximates a captured type its
     /// result mentions, so a capture never leaves the call that introduced it. A call written as
-    /// another call's argument completes with that call: a result that is itself a capture stays
-    /// one there, so the taking call relates it to the same capture elsewhere. A property read
+    /// another call's argument completes with that call: a member's result that is itself its
+    /// receiver's capture stays one there, so the taking call relates it to the same receiver. A property read
     /// keeps the capture, which is how two members of one receiver share it. A result checked
     /// against an expectation naming a capture is that capture's to relate: `mc.addAll(
     /// arrayListOf())` solves `arrayListOf`'s variable to the capture. A result that does not fit
@@ -154,13 +165,17 @@ impl Checker<'_> {
             Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
         ) && t.mentions_capture()
             && !(t.non_null().is_captured()
-                && self.receiver_captures.is_call_argument(self.file, e))
+                && self.declares_no_type_parameters(e)
+                && self.receiver_captures.keep_as_argument(self.file, e))
             && !expected.is_some_and(|expected| expected.mentions_capture())
         {
             let approximated = t.approximate_result_captures_with(&|classifier, index| {
                 crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
             });
+            // A capture that came in through an argument was solved into this result, and reads
+            // through its projection like any other solution.
             if declared
+                && !self.receiver_captures.kept_an_argument(self.file, e)
                 && expected
                     .is_some_and(|expected| !self.receiver_is_assignable(approximated, expected))
             {
