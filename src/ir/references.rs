@@ -190,6 +190,9 @@ pub enum IrClassifierCallable {
 /// carrier, storage, calling convention, and reflection descriptor.
 #[derive(Clone, Debug)]
 pub struct IrCallableReference {
+    /// The place a source `::` reference holds in its lifting sequence. It takes a number there
+    /// only where a target inlines the reference. `None` for a reference no source writes.
+    pub lifting: Option<Box<super::IrLiftingRoot>>,
     pub target: IrCallableReferenceTarget,
     pub adapter: FunId,
     pub captures: Vec<ExprId>,
@@ -916,6 +919,7 @@ mod reflective_classifier_tests {
 
     fn reference(function_type: Ty) -> IrCallableReference {
         IrCallableReference {
+            lifting: None,
             target: IrCallableReferenceTarget::FunctionInvoke,
             adapter: 0,
             captures: Vec::new(),

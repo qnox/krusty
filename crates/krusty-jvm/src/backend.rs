@@ -487,6 +487,7 @@ fn run_backend_passes_after_plugins(
         ir,
         &facts.local_delegate_access,
         &facts.physical_top_lambda_ordinals,
+        callables,
     );
     // Generic erasure and value-class projection have now fixed every declaration parameter's JVM
     // carrier. Consume and retarget the exact call-owned adapters before default/suspend/inline

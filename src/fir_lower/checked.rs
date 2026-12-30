@@ -665,6 +665,7 @@ impl BodyLowering<'_> {
         Ok(Some(
             self.ir.add_expr(IrExpr::CallableReference(Box::new(
                 crate::ir::IrCallableReference {
+                    lifting: None,
                     target: crate::ir::IrCallableReferenceTarget::Module(callable.id),
                     adapter: function,
                     bound_contexts: u32::try_from(context_captures.len())

@@ -259,6 +259,62 @@ fn each_local_class_numbers_its_own_lambdas_across_top_level_declarations() {
 /// an ASCII digit with `_`, while the declared function keeps its name. The Arabic-Indic digit and
 /// Roman numeral distinguish kotlinc's predicate from Rust's broader `char::is_alphanumeric`.
 #[test]
+fn a_reference_an_inline_call_takes_numbers_like_a_local_function() {
+    let source =
+        include_str!("box_regressions/aReferenceAnInlineCallTakesNumbersLikeALocalFunction.kt");
+    let Some(classes) = lifted_methods_of(source, &["LiftedNamesKt"]) else {
+        eprintln!("skipping: reference kotlinc unavailable");
+        return;
+    };
+    for (class, reference, ours) in classes {
+        assert!(!reference.is_empty(), "{class}: kotlinc lifted something");
+        assert_eq!(ours, reference, "{class}");
+    }
+}
+
+/// The same rule through the standard library's inline comparators and `sortedBy`: function,
+/// property and bound references, each name counted once before it takes a number.
+#[test]
+fn a_reference_a_library_inline_call_takes_numbers_like_a_local_function() {
+    let source = r#"class Word(val text: String) {
+    val size: Int get() = text.length
+    fun last(): Char = text[text.length - 1]
+}
+
+fun length(text: String): Int = text.length
+
+class Shift(val by: Int) {
+    fun of(text: String): Int = by * text.length
+}
+
+fun sorted(): Boolean {
+    val words = listOf("ccc", "a", "bb")
+    var reads = 0
+    fun shift(): Shift {
+        reads++
+        return Shift(-1)
+    }
+    var out = words.sortedWith(compareBy(String::length)).joinToString()
+    out += "; " + words.sortedWith(compareByDescending(::length)).joinToString()
+    out += "; " + words.sortedBy(String::length).joinToString()
+    out += "; " + words.sortedWith(compareBy(shift()::of)).joinToString()
+    val boxed = listOf(Word("xy"), Word("z"), Word("aaa"))
+    out += "; " + boxed.sortedWith(compareBy(Word::size)).joinToString { it.text }
+    out += "; " + boxed.sortedWith(compareBy<Word>(Word::last).thenBy(Word::size)).joinToString { it.text }
+    return reads == 1 && out == "a, bb, ccc; ccc, bb, a; a, bb, ccc; ccc, bb, a; z, xy, aaa; aaa, xy, z"
+}
+"#;
+    let Some(classes) = lifted_methods_of(source, &["LiftedNamesKt"]) else {
+        eprintln!("skipping: reference kotlinc unavailable");
+        return;
+    };
+    for (class, reference, ours) in classes {
+        assert!(!reference.is_empty(), "{class}: kotlinc lifted something");
+        assert_eq!(ours, reference, "{class}");
+    }
+}
+
+#[test]
 fn backticked_names_lift_with_identifier_characters() {
     let source = "fun `my test-é9٢Ⅷ`(): Int {\n\
             \x20   val first = { 1 }\n\

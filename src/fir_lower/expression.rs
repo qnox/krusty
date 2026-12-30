@@ -1550,6 +1550,13 @@ impl BodyLowering<'_> {
                 },
             );
         }
+        super::local_callables::record_reference_lifting(
+            self.body,
+            self.index,
+            self.ir,
+            expression_id,
+            first_generated,
+        );
         self.set_expression_state(expression_id, LoweringState::Lowered(lowered));
         Ok(lowered)
     }

@@ -184,6 +184,7 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
         .then(|| writer(ir, &reference, &shape, captured))
         .flatten();
     Some(IrExpr::CallableReference(Box::new(IrCallableReference {
+        lifting: None,
         target: IrCallableReferenceTarget::Property(Box::new(IrPropertyFunctionReference {
             target: reference.target,
             binding: reference.binding,

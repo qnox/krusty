@@ -32,7 +32,8 @@
 use krusty::fx_hash::{HashMap, HashSet};
 use unicode_general_category::{get_general_category, GeneralCategory};
 
-use krusty::ir::{IrEnclosure, IrFile, IrLiftingRoot, IrLiftingSequence};
+use krusty::backend::CheckedBackendCallables;
+use krusty::ir::{IrEnclosure, IrExpr, IrFile, IrLiftingRoot, IrLiftingSequence};
 
 /// Lifted names of declarations a realized lambda class owns, each with that lambda's function.
 /// The names apply only when the declaration actually moved into that exact class.
@@ -83,6 +84,29 @@ impl PhysicalTopLambdaOrdinals {
     }
 }
 
+/// The source `::` references passed to inline parameters, by the place each holds, with the name
+/// of the declaration it denotes.
+fn inlined_references<'ir>(
+    ir: &'ir IrFile,
+    callables: &CheckedBackendCallables,
+) -> HashMap<(&'ir IrLiftingSequence, u32), Option<Box<str>>> {
+    crate::inline_parameters::inlined_arguments(ir)
+        .into_iter()
+        .filter_map(|argument| match ir.exprs.get(argument as usize) {
+            Some(IrExpr::CallableReference(reference)) => {
+                let place = reference.lifting.as_deref()?;
+                Some((
+                    (&place.sequence, place.position),
+                    crate::function_references::referenced_declaration_name(
+                        ir, callables, reference,
+                    ),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Number every lifting sequence of the file and record kotlinc's lifted name of each function
 /// lowered from a lambda or local function. A callable inside a suspend lambda, which is not
 /// lifted, is named within that lambda's class and returned apart.
@@ -90,6 +114,7 @@ pub(super) fn number(
     ir: &mut IrFile,
     helper_access: &super::local_delegate_accessors::HelperAccess,
     physical_top_lambda_ordinals: &PhysicalTopLambdaOrdinals,
+    callables: &CheckedBackendCallables,
 ) -> LambdaClassScopedNames {
     // Lambda scopes that take no place among the lifted callables, by stable sequence position.
     // Suspend lambda scopes are already recorded in lifting provenance; ordinary class-mode
@@ -97,6 +122,7 @@ pub(super) fn number(
     // A suspend lambda passed to an inline parameter becomes no class: kotlinc lifts it as it
     // lifts any lambda, so it takes its place in the numbering.
     let inlined = crate::inline_parameters::inlined_lambda_implementations(ir);
+    let inlined_references = inlined_references(ir, callables);
     let inlined_suspend_lambdas = ir
         .lifted_functions
         .iter()
@@ -174,13 +200,27 @@ pub(super) fn number(
         });
         for &(sequence, position, entry) in &ordered {
             containers.insert((sequence, position), container.clone());
-            if !entry.lifted && !inlined_suspend_lambdas.contains(&(sequence.clone(), position)) {
+            let reference = inlined_references.get(&(sequence, position));
+            if !entry.lifted
+                && reference.is_none()
+                && !inlined_suspend_lambdas.contains(&(sequence.clone(), position))
+            {
                 continue;
             }
             let (next, used) = scopes
                 .entry(entry.scope.map(|scope| (sequence, scope)))
                 .or_default();
+            if let Some(name) = reference {
+                // The inlined reference leaves no method, only the name or number it took.
+                if !name.as_deref().is_some_and(|name| used.insert(name)) {
+                    take(next);
+                }
+                continue;
+            }
             let segment = match entry.kind {
+                krusty::lifting_provenance::LiftingCallableKind::CallableReference => {
+                    unreachable!("a reference takes a place only where it is inlined")
+                }
                 krusty::lifting_provenance::LiftingCallableKind::Lambda
                 | krusty::lifting_provenance::LiftingCallableKind::LocalDelegatedPropertyAccessor =>
                 {

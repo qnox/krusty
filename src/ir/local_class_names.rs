@@ -2365,6 +2365,7 @@ mod tests {
         let names = HashMap::from_iter([(source, target)]);
 
         let mut callable = IrExpr::CallableReference(Box::new(IrCallableReference {
+            lifting: None,
             target: IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 },
             adapter: 0,
             captures: Vec::new(),

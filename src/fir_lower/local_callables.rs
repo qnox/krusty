@@ -969,6 +969,7 @@ impl BodyLowering<'_> {
         Ok(Some(
             self.ir.add_expr(IrExpr::CallableReference(Box::new(
                 crate::ir::IrCallableReference {
+                    lifting: None,
                     target: crate::ir::IrCallableReferenceTarget::Local {
                         owner: realization.owner,
                         name: realization.source_name.clone(),
@@ -2148,6 +2149,42 @@ pub(super) fn record_lifting_sites(
         );
     }
     Ok(())
+}
+
+/// Put the place `expression`, a source `::` reference, holds in its lifting sequence on the
+/// reference value its lowering built among the nodes from `first_generated`.
+pub(super) fn record_reference_lifting(
+    body: &FirBody,
+    index: &crate::fir::ResolvedModuleIndex,
+    ir: &mut crate::ir::IrFile,
+    expression: crate::fir::FirExprId,
+    first_generated: usize,
+) {
+    let Some(site) = body.reference_lifting_site(expression) else {
+        return;
+    };
+    let declaration = crate::fir::DeclarationId::from_raw(body.owner().raw());
+    let (Some(anchor), Some(step)) = (index.declaration_anchor(declaration), site.path.last())
+    else {
+        return;
+    };
+    let reference = ir.exprs[first_generated..]
+        .iter_mut()
+        .rev()
+        .find_map(|node| match node {
+            crate::ir::IrExpr::CallableReference(reference) => Some(reference),
+            _ => None,
+        });
+    if let Some(reference) = reference.filter(|reference| reference.lifting.is_none()) {
+        reference.lifting = Some(Box::new(crate::ir::IrLiftingRoot {
+            sequence: crate::ir::IrLiftingSequence {
+                source: anchor.source,
+                owner: site.owner.clone(),
+                container: site.container.clone(),
+            },
+            position: step.position,
+        }));
+    }
 }
 
 /// What a checked local callable reference binds at its own site.

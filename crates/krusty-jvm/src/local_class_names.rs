@@ -565,6 +565,7 @@ mod tests {
         });
 
         let default_expr = ir.add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+            lifting: None,
             target: krusty::ir::IrCallableReferenceTarget::Local {
                 owner: Some(owner_name),
                 name: "helper".into(),

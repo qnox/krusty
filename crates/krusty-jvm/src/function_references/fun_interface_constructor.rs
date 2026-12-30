@@ -156,6 +156,7 @@ mod tests {
         });
         let reference_expr = ir.add_expr(IrExpr::CallableReference(Box::new(
             krusty::ir::IrCallableReference {
+                lifting: None,
                 target: krusty::ir::IrCallableReferenceTarget::Classifier {
                     classifier: type_name("demo/KRunnable"),
                     operation: IrClassifierCallable::SamConstructor,
