@@ -1463,7 +1463,11 @@ impl Checker<'_> {
         else {
             return false;
         };
-        let unconstrained = receiver.non_null().ty_param_name().and_then(|formal| {
+        let receiver_var = match receiver.non_null().kind() {
+            TyKind::DefinitelyNotNull(inner) => inner.ty_param_name(),
+            _ => receiver.non_null().ty_param_name(),
+        };
+        let unconstrained = receiver_var.and_then(|formal| {
             let formal = crate::types::TyParamName::new(formal);
             let open = frame.formals.contains(&formal)
                 && !frame.bare_inputs.contains(&formal)
@@ -1484,6 +1488,29 @@ impl Checker<'_> {
             frame.deferred_member_errors.push(diagnostic);
         }
         true
+    }
+
+    /// Defer or silence a member-call failure during the constraint-collection visit of a
+    /// postponed builder call. The enclosing invocation rechecks the lambda after solving its
+    /// variables, while a call on a still-unconstrained bare variable fails even if solved later.
+    pub(super) fn defer_postponed_receiver_call_error(
+        &mut self,
+        receiver: Ty,
+        arg_tys: &[Ty],
+        call: ExprId,
+        name: &str,
+        has_rejected_candidates: bool,
+    ) -> bool {
+        if self.postponed_call_mentions(receiver) {
+            if !has_rejected_candidates {
+                let span = self.call_callee_name_span(call);
+                self.defer_postponed_member_error(receiver, Some(call), span, name);
+            }
+            return true;
+        }
+        arg_tys
+            .iter()
+            .any(|argument| self.postponed_call_mentions(*argument))
     }
 
     pub(super) fn apply_postponed_call_bindings(&self, ty: Ty) -> Ty {

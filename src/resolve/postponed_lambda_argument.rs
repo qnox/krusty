@@ -315,7 +315,12 @@ impl Checker<'_> {
             let message = match &error.unconstrained {
                 Some(variable) => crate::diagnostic_wording::unresolved_reference_on(
                     &error.name,
-                    Some(&format!("TypeVariable({variable})")),
+                    self.file
+                        .language
+                        .reference
+                        .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+                        .then(|| format!("TypeVariable({variable})"))
+                        .as_deref(),
                 ),
                 None if self.expr_types[error.expression.0 as usize] == Ty::Error => {
                     unresolved_reference(&error.name)

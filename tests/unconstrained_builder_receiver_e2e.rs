@@ -9,6 +9,11 @@ const DECLARATIONS: &str = r#"interface Controller<F> {
     fun put(value: F)
 }
 
+class Box(val n: Int) {
+    fun m() = 1
+    fun self() = this
+}
+
 fun <E> generate(block: Controller<E>.() -> Unit): E = TODO()
 fun <E> seeded(seed: E, block: Controller<E>.() -> Unit): E = TODO()
 fun <T> measure(size: (T) -> Int, make: () -> T): Int = size(make())
@@ -24,9 +29,38 @@ fun rejected() {{
         get().length
         put("")
     }}
+    generate {{
+        get().m()
+        put(Box(1))
+    }}
+    generate {{
+        val x = get().m()
+        put(Box(1))
+    }}
+    generate {{
+        val x = get()
+        x.m()
+        put(Box(1))
+    }}
+    generate {{
+        get().self().n
+        put(Box(1))
+    }}
+    generate {{
+        get()?.m()
+        put(Box(1))
+    }}
+    generate {{
+        get()?.n
+        put(Box(1))
+    }}
     both {{
         it.length
         put("")
+    }}
+    both {{
+        it.m()
+        put(Box(1))
     }}
 }}
 
@@ -35,13 +69,24 @@ fun accepted() {{
         put("")
         get().length
     }}
+    generate {{
+        put(Box(1))
+        get().m()
+    }}
     seeded("") {{
         get().length
+    }}
+    seeded(Box(1)) {{
+        get().m()
     }}
     val expected: String = generate {{
         get().length
     }}
+    val boxExpected: Box = generate {{
+        get().m()
+    }}
     measure({{ it.length }}, {{ "four" }})
+    measure({{ it.m() }}, {{ Box(1) }})
 }}
 "#
     );
