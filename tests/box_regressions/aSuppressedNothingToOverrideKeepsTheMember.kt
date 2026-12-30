@@ -1,3 +1,5 @@
+// PLATFORM-SPECIFIC: `java.util` reaches a JDK or JVM-only API; other targets have no equivalent.
+// TARGET_BACKEND: JVM
 // WITH_STDLIB
 
 import java.util.function.BiFunction
