@@ -69,6 +69,7 @@ mod ranges;
 mod references;
 mod reified_templates;
 mod representation;
+mod scalar_handover;
 mod scope;
 mod static_c_function;
 mod statics;
@@ -139,7 +140,7 @@ fn trusted() -> MemFlagsData {
 /// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
 /// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
-fn isa_for(
+pub(crate) fn isa_for(
     target: NativeTarget,
     verify: bool,
 ) -> Result<cranelift_codegen::isa::OwnedTargetIsa, Unsupported> {
@@ -153,6 +154,8 @@ fn isa_for(
         ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "true"),
+        // A throwable's stack is found by following frame pointers: there is no unwinder.
+        ("preserve_frame_pointers", "true"),
     ] {
         flags
             .set(name, value)
@@ -1032,11 +1035,9 @@ impl<'a> FileLowering<'a> {
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
                     scope: krusty::ir::IrEnclosure::File,
-                    frame_objects: krusty::fx_hash::HashMap::default(),
+                    frame: frame_objects::FrameFacts::default(),
                     unboxed_from: krusty::fx_hash::HashMap::default(),
-                    frame_iterators: krusty::fx_hash::HashSet::default(),
-                    frame_iterator_site: false,
-                    frame_fields: krusty::fx_hash::HashMap::default(),
+                    scalar_reads: scalar_handover::ScalarReads::default(),
                     enum_base: None,
                 };
                 let params = body.builder.block_params(entry).to_vec();
@@ -1152,9 +1153,8 @@ impl<'a> FileLowering<'a> {
                 if let Some(class) = initialized_enum {
                     lowering.root_class_static_storage(class)?;
                 }
-                let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
-                lowering.frame_objects = lowering.frame_constructions(body, &locals);
-                lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
+                lowering.frame = lowering.frame_facts(body);
+                lowering.scalar_reads = lowering.scalar_reads(body);
                 lowering.statement(body)
             },
         );
@@ -1264,23 +1264,16 @@ struct BodyLowering<'a, 'b, 'c> {
     /// parameter the scope's own declaration introduces is that declaration's template, which
     /// [`krusty::ir::IrFile::is_reified_template_operation`] identifies for every backend.
     scope: krusty::ir::IrEnclosure,
-    /// The constructions of this body whose object lives in this frame, each with the local it
-    /// initializes; see `frame_objects`.
-    frame_objects: krusty::fx_hash::HashMap<u32, u32>,
+    /// The objects and iterators of this body that live in this frame.
+    frame: frame_objects::FrameFacts,
     /// The scalar each unboxing of this body produced, with the box it read and its type. Boxing
     /// that scalar again, with nothing changed in between, hands back the same box: Kotlin does
     /// not promise a box's identity, and `a[i] = b[j]` over generic containers would otherwise
     /// allocate on every move. The unboxing dominates every use of its scalar, and so does the
     /// box it read, so the reuse is valid wherever the scalar is.
     unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
-    /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
-    frame_iterators: krusty::fx_hash::HashSet<u32>,
-    /// Whether the interface call being lowered is an `iterator()` call of `frame_iterators`: the
-    /// runtime arm of that call builds its iterator in the frame, the arm of a program's own class
-    /// answers through its stub as before.
-    frame_iterator_site: bool,
-    /// The field variables of each local that holds a frame object.
-    frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
+    /// The locals and calls of this body that answer a scalar in place of a reference.
+    scalar_reads: scalar_handover::ScalarReads,
     /// The enum constant whose construction is being lowered, taken by that construction: its
     /// object, and the `kotlin.Enum` storage filled on it before any constructor runs.
     enum_base: Option<enums::EnumBase>,
@@ -1603,6 +1596,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .ir
                         .erased_inline_declaration_type(id)
                         .or_else(|| self.guarded_inline_primitive_boxes.get(&index).copied())
+                        .or_else(|| self.scalar_reads.local(index))
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
@@ -2097,7 +2091,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 callee,
                 dispatch_receiver,
                 args,
-            } => self.call(id, &callee, dispatch_receiver, &args),
+            } => {
+                let callee = self.asked_callee(id, callee);
+                self.call(id, &callee, dispatch_receiver, &args)
+            }
             IrExpr::TypeOp {
                 op,
                 arg,
@@ -2174,7 +2171,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .iter()
                     .map(|ordinal| ordinal + default_prefix_count)
                     .collect();
-                let placement = match self.frame_objects.get(&id) {
+                let placement = match self.frame.objects.get(&id) {
                     Some(&local) => frame_objects::Placement::Frame { local },
                     None => frame_objects::Placement::Heap,
                 };
