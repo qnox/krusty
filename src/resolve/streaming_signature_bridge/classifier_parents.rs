@@ -218,6 +218,10 @@ pub(super) fn compact_classifier_parents(
             .non_null()
             .kotlin_class_internal()
             .is_some_and(|owner| {
+                // `kotlin.Any` is in no cycle, and the collected hierarchy leaves it implicit.
+                if owner == crate::types::wk::any() {
+                    return true;
+                }
                 if resolved_local.is_some() {
                     // A body-local alias is visible only while its bounded Pass-1 unit is live. The
                     // compact graph has already expanded and resolved that edge; the transitional

@@ -284,6 +284,7 @@ const MODELED_FEATURES: &[&str] = &[
     "FunctionalTypeWithExtensionAsSupertype",
     "ImplicitSignedToUnsignedIntegerConversion",
     "ImprovedCapturedTypeApproximationInInference",
+    "ImprovedResolutionInSecondaryConstructors",
     "JvmInlineScopesNumbers",
     "JvmSupportRecursiveTypeOf",
     "MultiDollarInterpolation",

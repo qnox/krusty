@@ -1846,7 +1846,7 @@ fn emit_module_with_module_ir_plugin_transforms_before_klib_metadata_and_wasm_em
     )])
     .expect("open WasmJs stdlib KLIB");
     let backend = WasmBackend::new(WasmTarget::Js).with_entry(Entry::Box);
-    let metadata = krusty::klib::backend::KlibBackend::new(
+    let metadata = krusty::klib_writer::backend::KlibBackend::new(
         krusty::klib::write::KlibPlatform::WasmJs,
         krusty::klib::write::KlibStamp::new(
             krusty::kotlin_version::environment_release(),

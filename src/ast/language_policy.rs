@@ -74,6 +74,10 @@ pub struct FileLanguagePolicy {
     /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
     /// declaration. With the legacy feature disabled, the companion rung is considered first.
     pub prioritized_enum_entries: bool,
+    /// `-ImprovedResolutionInSecondaryConstructors`: a constructor header resolves a name against
+    /// the class under construction first, so a member it cannot read yet is reported even when an
+    /// enclosing scope has an applicable candidate.
+    pub legacy_constructor_header_resolution: bool,
     /// `+LateinitVals` permits a read-only lateinit property with a default accessor.
     pub lateinit_vals: bool,
     /// Whether signed integer constant expressions may adapt to unsigned parameters explicitly

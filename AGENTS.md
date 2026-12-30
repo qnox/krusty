@@ -38,6 +38,29 @@ account opened the pull request. Dependabot's commits and pull request text are 
 upstream release notes, which can name an assistant that contributed upstream. The lefthook
 `commit-msg` hook runs it on each local commit, including the identity the commit is about to get.
 
+## Third-party code and licenses (hard rule)
+
+krusty is Apache 2.0, and its releases redistribute what it contains. Code under another license is
+used only on that license's terms.
+
+- **No copyleft sources.** Never copy, translate, adapt, or closely follow GPL, LGPL, or AGPL code
+  (glibc, OpenJDK, GCC, and the like), and do not read their source while writing the krusty code
+  that does the same job. Specify behavior from standards, documentation, and observed output of the
+  real program, and pin it with a differential test. Code without a license is the same case.
+- **Permissive sources are allowed with their notice.** MIT, BSD, Apache 2.0, Zlib, and Unicode
+  code (musl, FreeBSD, kotlinc, Kotlin/Native, ASM, LLVM) may be ported when the file names its
+  origin and license, the full upstream license text is in `THIRD_PARTY_NOTICES.md`, and the file's
+  own copyright lines stay. A port of Apache 2.0 code says that it was modified.
+- **A comment states the true origin.** A file that is a port says so, with the source and its
+  license. Never reword a comment to hide an origin; rewrite the code instead.
+- **CI checks the list.** `scripts/check-third-party-notices.py` fails when a tracked file names an
+  outside origin that the notices file does not list.
+- **Dependencies** that ship in a release (Rust crates, jars, bundled npm packages) must be
+  permissive. A copyleft package may appear only in a dev-only or build-time tree that no release
+  contains.
+- **A rights holder's removal request** is answered by replacing the named code with a fresh
+  implementation and releasing it; `THIRD_PARTY_NOTICES.md` is the map of what to replace.
+
 ## Review guidelines
 
 - **Attribution is checked by CI on the pull request's own commits, not by a reviewer.** A review

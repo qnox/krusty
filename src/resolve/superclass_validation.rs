@@ -628,17 +628,94 @@ impl Checker<'_> {
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) {
+        if self.class_abstract_members_are_checked(declaration, class, current_owner) {
+            self.report_unimplemented_abstract_members(declaration, class, current_owner);
+        }
+    }
+
+    /// Whether the class's abstract-member obligations are checked at its own declaration: those
+    /// of a supertype emitted elsewhere, and those of a class whose supertypes are all Kotlin
+    /// declarations. A Java supertype is left out until the obligation check receives Java's
+    /// override equivalence from the provider (a raw supertype's erased slots, a built-in renamed
+    /// by its JVM name); the checker would reject programs kotlinc accepts. A body-local class
+    /// waits for its methods and is covered by [`Self::check_abstract_members_after_methods`].
+    fn class_abstract_members_are_checked(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
+            || !(self.file.is_local_declaration(declaration)
+                || self.file.is_anonymous_object_class(declaration))
+                && current_owner.is_some_and(|owner| {
+                    let source = self.fed_source();
+                    crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
+                        .iter()
+                        .all(|(classifier, _, _)| {
+                            crate::types::same(*classifier, crate::types::wk::any())
+                                || crate::types::same(*classifier, crate::types::wk::java_object())
+                                || self
+                                    .resolved_type_name(*classifier)
+                                    .is_none_or(|shape| shape.is_kotlin)
+                        })
+                })
+    }
+
+    /// The abstract-member checks that wait for the class's methods: a body-local class's own
+    /// check, and the members a rejected override leaves open.
+    pub(super) fn check_abstract_members_after_methods(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+        body_local_class: bool,
+    ) {
+        if body_local_class {
+            self.check_class_abstract_members(declaration, class, current_owner);
+        }
+        self.check_abstract_members_left_by_unmatched_overrides(declaration, class, current_owner);
+    }
+
+    /// The abstract members a class leaves unimplemented once an override of its own has been
+    /// reported as overriding nothing: the program is rejected either way, and kotlinc reports the
+    /// member the wrong signature left open beside it. A class that
+    /// [`Self::check_class_abstract_members`] already covered is not reported twice.
+    pub(super) fn check_abstract_members_left_by_unmatched_overrides(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) {
+        let reported_by_the_class_check =
+            self.class_abstract_members_are_checked(declaration, class, current_owner);
+        let overrides_nothing = self.diags.diags.iter().any(|diagnostic| {
+            diagnostic.file == self.file_index
+                && class.span.lo <= diagnostic.span.lo
+                && diagnostic.span.hi <= class.span.hi
+                && diagnostic.name == Some(crate::diag::names::NOTHING_TO_OVERRIDE)
+        });
+        if !reported_by_the_class_check && overrides_nothing {
+            self.report_unimplemented_abstract_members(declaration, class, current_owner);
+        }
+    }
+
+    fn report_unimplemented_abstract_members(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) {
         let Some(owner) = current_owner else {
             return;
         };
-        let checks_abstract_members = !class.is_enum()
+        let reports_abstract_members = !class.is_enum()
             && !class.is_interface()
             && !class.is_annotation()
-            && self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
             // `sealed` is abstract: its own subclasses discharge members the sealed class leaves
             // open, including members inherited from a superclass emitted in another unit.
             && !class.modality.is_abstract();
-        if !checks_abstract_members {
+        if !reports_abstract_members {
             return;
         }
         let (invisible, unimplemented): (Vec<_>, Vec<_>) = self
@@ -647,24 +724,35 @@ impl Checker<'_> {
             .partition(|member| member.is_invisible_from(owner));
         let source = self.fed_source();
         // kotlinc reports the members a class declares, then those an interface declares.
-        let rendered = [(false, "abstract base class "), (true, "abstract ")]
-            .into_iter()
-            .filter_map(|(in_interface, kind)| {
-                let members = unimplemented
-                    .iter()
-                    .filter(|member| member.in_interface == in_interface)
-                    .map(|member| match &member.declaration {
-                        UnimplementedDeclaration::Function(function) => {
-                            declaration_rendering::declared_function(&source, function)
-                        }
-                        UnimplementedDeclaration::Property(property) => {
-                            declaration_rendering::declared_property(&source, property)
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                (!members.is_empty()).then_some((kind, members))
-            })
-            .collect::<Vec<_>>();
+        let rendered = [
+            (
+                false,
+                "abstract base class ",
+                crate::diag::names::ABSTRACT_CLASS_MEMBER_NOT_IMPLEMENTED,
+            ),
+            (
+                true,
+                "abstract ",
+                crate::diag::names::ABSTRACT_MEMBER_NOT_IMPLEMENTED,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(in_interface, kind, name)| {
+            let members = unimplemented
+                .iter()
+                .filter(|member| member.in_interface == in_interface)
+                .map(|member| match &member.declaration {
+                    UnimplementedDeclaration::Function(function) => {
+                        declaration_rendering::declared_function(&source, function)
+                    }
+                    UnimplementedDeclaration::Property(property) => {
+                        declaration_rendering::declared_property(&source, property)
+                    }
+                })
+                .collect::<Vec<_>>();
+            (!members.is_empty()).then_some((kind, name, members))
+        })
+        .collect::<Vec<_>>();
         // kotlinc reports an abstract member no class of this package can implement as inherited
         // but invisible, instead of as unimplemented.
         let invisible = invisible
@@ -683,7 +771,14 @@ impl Checker<'_> {
         let span = if self.file.is_anonymous_object_class(declaration) {
             class.span
         } else {
-            self.classifier_signature_span(class)
+            let signature = self.classifier_signature_span(class);
+            // kotlinc reports a nameless `companion object` at its `object` keyword.
+            match self.file.declaration_prefixes.at(class.name_span.lo) {
+                Some(prefix) if prefix.classifier_keyword == Some(class.name_span) => {
+                    Span::new(class.name_span.lo, signature.hi)
+                }
+                _ => signature,
+            }
         };
         if !invisible.is_empty() {
             self.diags.error(
@@ -699,12 +794,13 @@ impl Checker<'_> {
                 ),
             );
         }
-        for (kind, members) in rendered {
+        let declaration_kind = if class.singleton { "Object" } else { "Class" };
+        for (kind, name, members) in rendered {
             self.diags.error_named(
                 span,
-                crate::diag::names::ABSTRACT_MEMBER_NOT_IMPLEMENTED,
+                name,
                 format!(
-                    "Class '{label}' is not abstract and does not implement {kind}{}:\n{}",
+                    "{declaration_kind} '{label}' is not abstract and does not implement {kind}{}:\n{}",
                     if members.len() == 1 {
                         "member"
                     } else {
