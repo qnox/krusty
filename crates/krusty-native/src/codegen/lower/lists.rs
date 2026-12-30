@@ -901,11 +901,15 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
         args: &[u32],
         ret: Ty,
+        stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let ty = self.checked_type(receiver)?;
-        if self.file.implements_unwalkable_collection_of(ty) {
-            return None;
-        }
+        // With a class of this file the runtime cannot walk behind the type, the object says who
+        // answers: the runtime for one it made, the member's interface stub for any other.
+        let stub = match self.file.implements_unwalkable_collection_of(ty) {
+            true => Some(stub.filter(|_| args.is_empty())?),
+            false => None,
+        };
         // A receiver typed by a runtime-known collection type, or by a CLASS OF THIS FILE whose
         // own members answer for one — the runtime walks either. The two are the same walk, and a
         // program that wrote `xs.withIndex()` over a collection of its own is entitled to the same
@@ -932,6 +936,17 @@ impl BodyLowering<'_, '_, '_> {
         )?;
         if carried.len() != args.len() + 1 {
             return None;
+        }
+        if let Some((identity, params)) = stub {
+            let runtime = RuntimeEntry {
+                symbol,
+                carried: &carried,
+                answer,
+            };
+            self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
+            let produced = self.member_by_stub(identity, params, signature, runtime, receiver, ret);
+            self.frame.iterator_site = false;
+            return Some(produced);
         }
         if symbol == "kt_iterable_iterator"
             && args.is_empty()

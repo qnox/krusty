@@ -1058,13 +1058,19 @@ impl<'a> FileLowering<'a> {
                     .ok_or_else(|| "a function bridge slot outside the class table".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let walk = self.define_walk_members(class, &base)?;
-        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
+        let mut implementations = Vec::new();
         if instantiable {
-            self.record_dependency_implementations(descriptor, &base, class, (&vtable, &itable))?;
+            implementations = self.record_dependency_implementations(
+                descriptor,
+                &base,
+                class,
+                (&vtable, &itable),
+            )?;
         } else if self.exported.contains(&class) {
             self.publish_dependency_bridges(class)?;
         }
+        let walk = self.define_walk_members(class, &base, &implementations)?;
+        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
         self.define_type_descriptor(
             descriptor,
             &base,
