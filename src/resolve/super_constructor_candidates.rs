@@ -85,6 +85,13 @@ impl Checker<'_> {
             if !self.include_super_delegation_constructor(constructor, owner) {
                 continue;
             }
+            // An inaccessible constructor stays a candidate ranked below every accessible one,
+            // so a call that only it can take reports the access error instead of finding none.
+            let visible = self.constructor_visible(
+                owner,
+                constructor.visibility,
+                constructor.external_identity,
+            ) || self.suppresses_diagnostic("INVISIBLE_REFERENCE");
             let realized = match &actual {
                 Some((actual_owner, target)) => {
                     let Some(paired) = constructor
@@ -126,7 +133,7 @@ impl Checker<'_> {
                 || realized_constructor.defaults_from_declaration;
             let (owner, selected) = realized.unwrap_or((owner, constructor));
             candidates.push(CtorDelegationCandidate {
-                visible: true,
+                visible,
                 target: ResolvedCtorDelegationTarget::Super {
                     owner,
                     params: params.clone(),

@@ -28569,6 +28569,15 @@ impl<'a> Checker<'a> {
                         .error(span, "there's a cycle in the delegation calls chain.");
                     return;
                 }
+                let keyword = self
+                    .delegation_keyword_span(class, secondary)
+                    .unwrap_or(span);
+                if !delegates_to_this
+                    && self
+                        .report_invisible_super_constructor(keyword, &candidates[candidate_index])
+                {
+                    return;
+                }
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {

@@ -536,7 +536,8 @@ impl Checker<'_> {
             ..
         } = site;
         let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
-        let candidates = self.super_ctor_delegation_candidates(owner);
+        let mut candidates = self.super_ctor_delegation_candidates(owner);
+        candidates.retain(|candidate| candidate.visible);
         let SourceConstructorSelection::Selected {
             resolved: selected, ..
         } = self.select_source_constructor(scope, &arguments, &candidates, true)

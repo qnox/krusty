@@ -167,9 +167,16 @@ impl Checker<'_> {
                         }
                     }
                     if let SourceConstructorSelection::Selected {
-                        resolved: selected, ..
+                        candidate_index,
+                        resolved: selected,
                     } = selection
                     {
+                        if let Some(keyword) = cl.base_class_span {
+                            c.report_invisible_super_constructor(
+                                keyword,
+                                &candidates[candidate_index],
+                            );
+                        }
                         let mut selected = *selected;
                         if let (true, ResolvedCtorDelegationTarget::Super { owner, .. }) =
                             (is_anonymous_object, &selected.target)
