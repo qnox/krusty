@@ -66,9 +66,96 @@ fn platform_library_arguments() -> Option<Vec<String>> {
     )
 }
 
+// PLATFORM-SPECIFIC: `Worker`, `pthread_create` and `iconv` exist only on Native. `iconv` is the
+// C library's, so the program is linked dynamically and the C library starts its threads and owns
+// their thread pointers. Workers and a thread the program starts itself run loops that leave the
+// lock, allocate and catch their own exceptions; each must get the answer it gets alone.
+const DYNAMIC_THREADS_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.concurrent.AtomicLong
+import kotlin.native.concurrent.TransferMode
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun cString(text: String): CPointer<ByteVar> {
+    val p = malloc((text.length + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in text.indices) p[i] = text[i].code.toByte()
+    p[text.length] = 0
+    return p
+}
+
+fun work(seed: Int): Long {
+    val values = LongArray(64) { (seed + it).toLong() }
+    var sum = 0L
+    for (round in 0 until 3_000) {
+        for (i in 0 until 2_000) sum = sum * 31 + values[i and 63]
+        try {
+            if (round % 3 == 0) throw IllegalStateException("${seed + round}")
+        } catch (e: IllegalStateException) {
+            sum += e.message!!.toInt()
+        }
+        values[round and 63] = "$sum".length.toLong()
+    }
+    return sum
+}
+
+val fromTheCLibrary = AtomicLong(0L)
+
+fun threadBody(argument: COpaquePointer?): COpaquePointer? {
+    fromTheCLibrary.value = work(20)
+    return null
+}
+
+fun main() {
+    iconv_close(iconv_open(cString("UTF-8"), cString("UTF-8")))
+    val workers = List(3) { Worker.start() }
+    val jobs = workers.mapIndexed { i, worker ->
+        worker.execute(TransferMode.SAFE, { i }) { work(it) }
+    }
+    val thread = nativeHeap.alloc<pthread_tVar>()
+    pthread_create(thread.ptr, null, staticCFunction(::threadBody), null)
+    val mine = work(10)
+    pthread_join(thread.value, null)
+    println(mine == work(10))
+    println(fromTheCLibrary.value == work(20))
+    for ((i, job) in jobs.withIndex()) println(job.result == work(i))
+    for (worker in workers) worker.requestTermination().result
+}
+"#;
+
+#[test]
+fn threads_of_a_dynamic_program_keep_their_own_state_under_the_parallel_switch() {
+    let libraries = platform_library_arguments().map(|mut arguments| {
+        let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE").expect("checked with the libraries");
+        let iconv = Path::new(&root)
+            .join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.iconv");
+        arguments.extend(["-l".to_string(), iconv.to_string_lossy().into_owned()]);
+        arguments
+    });
+    expect_with_libraries(
+        libraries,
+        DYNAMIC_THREADS_PROGRAM,
+        &[&[], &["-Xnative-parallel"]],
+        "true\ntrue\ntrue\ntrue\ntrue\n",
+    );
+}
+
 /// `program` run by krusty with each of `switches` and by kotlinc-native: all must print `expected`.
 fn expect_the_same_as_kotlinc_native(program: &str, switches: &[&[&str]], expected: &str) {
-    let Some(libraries) = platform_library_arguments() else {
+    expect_with_libraries(platform_library_arguments(), program, switches, expected);
+}
+
+/// The same, with krusty given `libraries` as its `-l` arguments.
+fn expect_with_libraries(
+    libraries: Option<Vec<String>>,
+    program: &str,
+    switches: &[&[&str]],
+    expected: &str,
+) {
+    let Some(libraries) = libraries else {
         eprintln!("skipping: no Kotlin/Native distribution with platform libraries");
         return;
     };

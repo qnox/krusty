@@ -862,6 +862,8 @@ void kt_callback_enter(KThreadEntry *entry, void *stack_bottom) {
     if (thread == NULL) {
         thread = kt_thread_new((uintptr_t)stack_bottom, tid);
         thread->number = kt_numbered_threads++;
+        /* A thread the C library started in a dynamic image gets its block here. */
+        kt_os_thread_bind(thread);
     } else if (entry->outer_dormant) {
         thread->stack_bottom = (uintptr_t)stack_bottom;
         thread->dormant = false;
@@ -892,6 +894,7 @@ void kt_callback_leave(KThreadEntry *entry) {
     if (entry->attached) {
         /* The thread leaves the runtime: its stack is about to be returned to whoever owns it, and
            nothing on it is a root any more. */
+        kt_os_thread_bind(NULL);
         kt_thread_remove(thread);
         kt_running = NULL;
         kt_unlock();
