@@ -43,6 +43,8 @@ pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
 pub(crate) mod actualization;
+mod generated_members;
+use generated_members::spells_out_any_member;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub(crate) use actualization::PlainAlias;
@@ -1196,12 +1198,7 @@ fn extract_file_stub_inventory(
                     .into_iter()
                     .enumerate()
             {
-                if class.methods.iter().any(|method| {
-                    method.receiver.is_none()
-                        && method.name == name
-                        && method.params.len() == parameter_count
-                        && method.is_override()
-                }) {
+                if spells_out_any_member(class, name, parameter_count) {
                     continue;
                 }
                 out.push(generated_function_stub(

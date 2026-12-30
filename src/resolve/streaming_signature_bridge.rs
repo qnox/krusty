@@ -35,6 +35,7 @@ mod diagnostics;
 use diagnostics::ProductionSignatureDiagnostic;
 mod file_import_scopes;
 mod generated_member_header;
+use super::signature_collection::suppressed_generated_callables;
 mod header_projection;
 mod header_star_bounds;
 mod header_type_resolution;
@@ -2277,113 +2278,6 @@ pub(crate) fn finalized_streamed_signature_index(
         }
     }
 
-    fn generated_data_object_method_is_suppressed(
-        headers: &crate::fir::StreamedHeaderModule,
-        table: &SymbolTable,
-        classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
-        stub: &crate::fir::DeclarationStub,
-    ) -> bool {
-        if stub.kind != crate::fir::DeclarationKind::Function
-            || !stub
-                .flags
-                .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
-        {
-            return false;
-        }
-        let Some(name) = stub
-            .lookup_name
-            .and_then(|name| headers.lookup_names.get(name))
-        else {
-            return false;
-        };
-        let Some(owner) = headers
-            .declarations
-            .anchor(stub.id)
-            .and_then(|anchor| anchor.owner)
-        else {
-            return false;
-        };
-        let Some(class) = classifier_types
-            .get(&owner)
-            .and_then(|classifier| table.class_with_declaration(*classifier, owner))
-        else {
-            return false;
-        };
-        let Some((generated, _)) =
-            stable_function_signature(table, headers, classifier_types, stub.id)
-        else {
-            return false;
-        };
-        let mut current = class.super_internal;
-        let mut visited = HashSet::default();
-        while let Some(classifier) = current {
-            if !visited.insert(classifier) {
-                return false;
-            }
-            let Some(class) = table.class_in_source(classifier, Some(stub.source.raw())) else {
-                return false;
-            };
-            if let Some(inherited) = class
-                .methods_named(name)
-                .iter()
-                .find(|candidate| candidate.params == generated.params)
-            {
-                return inherited.is_final();
-            }
-            current = class.super_internal;
-        }
-        false
-    }
-
-    /// `equals`/`hashCode`/`toString` stubs are recorded for every final `value`/`inline` class. A
-    /// boxed or an unboxed value class generates them; a rejected one (`FullValueClasses` off, a
-    /// bad constructor shape) is an ordinary class and keeps `Any`'s members.
-    fn generated_value_keyword_method_is_suppressed(
-        headers: &crate::fir::StreamedHeaderModule,
-        table: &SymbolTable,
-        classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
-        stub: &crate::fir::DeclarationStub,
-    ) -> bool {
-        if stub.kind != crate::fir::DeclarationKind::Function
-            || !stub
-                .flags
-                .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
-        {
-            return false;
-        }
-        let Some(owner) = headers
-            .declarations
-            .anchor(stub.id)
-            .and_then(|anchor| anchor.owner)
-        else {
-            return false;
-        };
-        let Some(owner_stub) = headers.stubs.iter().find(|candidate| candidate.id == owner) else {
-            return false;
-        };
-        let owner_flags = owner_stub.flags;
-        if !(owner_flags.has(crate::fir::DeclarationFlags::VALUE_KEYWORD)
-            || owner_flags.has(crate::fir::DeclarationFlags::VALUE))
-            || owner_flags.has(crate::fir::DeclarationFlags::DATA)
-        {
-            return false;
-        }
-        let classifier = classifier_types.get(&owner).unwrap_or_else(|| {
-            panic!(
-                "value-keyword owner {owner:?} must have a compact classifier identity before generated method finalization"
-            )
-        });
-        let class = table
-            .class_with_declaration(*classifier, owner)
-            .unwrap_or_else(|| {
-                panic!(
-                "value-keyword owner {owner:?} ({}) must have one collected classifier declaration",
-                classifier.render(),
-            )
-            });
-        !class.full_value && class.value_field.is_none()
-    }
-
     // A body inferred below may pass a value of a type variable with several bounds; the module
     // provider answers those bounds from this index.
     table.index_callable_type_parameter_bounds();
@@ -2408,20 +2302,8 @@ pub(crate) fn finalized_streamed_signature_index(
         })
         .collect::<Vec<_>>();
     let classifier_types = classifier_identities::compact_classifier_identities(headers);
-    let suppressed_generated_callables = headers
-        .stubs
-        .iter()
-        .filter(|stub| {
-            generated_data_object_method_is_suppressed(headers, table, &classifier_types, stub)
-                || generated_value_keyword_method_is_suppressed(
-                    headers,
-                    table,
-                    &classifier_types,
-                    stub,
-                )
-        })
-        .map(|stub| stub.id)
-        .collect::<HashSet<_>>();
+    let suppressed_generated_callables =
+        suppressed_generated_callables(headers, table, &classifier_types);
     for class in table.classes.values_mut() {
         class.methods.retain(|_, overloads| {
             overloads.retain(|signature| {
