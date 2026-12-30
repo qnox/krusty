@@ -196,10 +196,15 @@ impl Checker<'_> {
     /// lambda's receiver, recorded as this expression's use of it.
     pub(super) fn receiver_marks(&self, expression: ExprId) -> Option<(Ty, TypeEnhancement)> {
         if let Some(receiver) = self.checked_call_receiver(expression) {
-            return Some((
-                self.expr_types[receiver.0 as usize],
-                self.value_enhancement(receiver),
-            ));
+            let ty = self.expr_types[receiver.0 as usize];
+            let marks = self.value_enhancement(receiver);
+            return Some(
+                if matches!(self.file.expr(expression), Expr::SafeCall { .. }) {
+                    (ty.non_null(), marks.proven_present())
+                } else {
+                    (ty, marks)
+                },
+            );
         }
         let used = self
             .enhanced_locals
