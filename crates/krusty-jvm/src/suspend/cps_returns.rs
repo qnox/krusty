@@ -2,6 +2,8 @@
 //! ends in one.
 
 use super::{object_ty, stmt_diverges};
+use krusty::backend::coroutines::expr_calls_suspend;
+use krusty::fx_hash::HashSet;
 use krusty::ir::{for_each_child, ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::types::Ty;
 
@@ -80,7 +82,7 @@ pub(super) fn ensure_tail_return(ir: &mut IrFile, body: ExprId, unit_ret: bool) 
     added_returns
 }
 
-/// Put a `Unit` return into each live arm of a terminal safe call.
+/// Put a `Unit` return into each live arm of a terminal safe call whose other arm returns.
 ///
 /// The frontend's null-guard identity is the semantic distinction from an arbitrary conditional;
 /// wrapper blocks and checked coercions merely carry that identity to the function tail.
@@ -100,6 +102,15 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
     let IrExpr::When { branches, origin } = ir.exprs[expression as usize].clone() else {
         return None;
     };
+    // Only a selected arm that already returns, the tail suspension call kotlinc's tail-call
+    // lowering returns, makes the other arm return on its own. A safe call without one joins its
+    // arms ahead of a shared return.
+    let suspend_set: HashSet<u32> = ir.suspend_funs.iter().copied().collect();
+    if !branches.iter().any(|(_, branch)| {
+        stmt_diverges(ir, *branch) || expr_calls_suspend(ir, *branch, &suspend_set)
+    }) {
+        return None;
+    }
     let mut returns = Vec::with_capacity(branches.len());
     let branches = branches
         .into_iter()
@@ -363,13 +374,26 @@ mod tests {
     fn return_unit_from_safe_call_arms_skips_elvis_guards() {
         let mut ir = IrFile::with_package(None);
         let cond_plain = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
-        let arm_plain = ir.add_expr(IrExpr::UnitInstance);
+        let selected_unit = ir.add_expr(IrExpr::UnitInstance);
+        let arm_plain = ir.add_expr(IrExpr::Return(Some(selected_unit)));
         let fallback_plain = ir.add_expr(IrExpr::UnitInstance);
         let plain_when = ir.add_expr(IrExpr::When {
             branches: vec![(Some(cond_plain), arm_plain), (None, fallback_plain)],
             origin: IrWhenOrigin::Synthesized,
         });
         ir.null_guards.insert(plain_when);
+
+        let joined_arm = ir.add_expr(IrExpr::UnitInstance);
+        let joined_fallback = ir.add_expr(IrExpr::UnitInstance);
+        let joined_when = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond_plain), joined_arm), (None, joined_fallback)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.null_guards.insert(joined_when);
+        assert!(
+            return_unit_from_safe_call_arms(&mut ir, joined_when).is_none(),
+            "arms that neither return join ahead of one shared return"
+        );
 
         let cond_elvis = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
         let arm_elvis = ir.add_expr(IrExpr::UnitInstance);
@@ -384,7 +408,11 @@ mod tests {
         assert!(return_unit_from_safe_call_arms(&mut ir, elvis_when).is_none());
         let plain_returns = return_unit_from_safe_call_arms(&mut ir, plain_when)
             .expect("plain safe call guard adds terminal returns");
-        assert_eq!(plain_returns.len(), 2);
+        assert_eq!(
+            plain_returns.len(),
+            1,
+            "the arm that does not return gets one"
+        );
     }
 
     #[test]
