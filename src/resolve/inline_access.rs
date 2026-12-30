@@ -102,6 +102,9 @@ impl Checker<'_> {
             let Some(class) = self.resolver().classifier(enclosing) else {
                 return false;
             };
+            if self.is_enum_entry_class(class.stable_declaration) {
+                return false;
+            }
             match class.access {
                 crate::libraries::ClassifierAccess::Public
                 | crate::libraries::ClassifierAccess::Protected => true,
@@ -118,14 +121,6 @@ impl Checker<'_> {
     /// Whether the class whose body is being checked is public API: not anonymous, not an enum
     /// entry body, and not private or package-private.
     fn innermost_class_is_public_api(&self) -> bool {
-        // An enum entry body is an anonymous subclass; its label sits above the enum's own.
-        if self
-            .this_labels
-            .last()
-            .is_some_and(|(_, ty, _, _)| self.enum_entry_supertype(*ty).is_some())
-        {
-            return false;
-        }
         let Some(internal) = self
             .this_labels
             .iter()
@@ -141,6 +136,9 @@ impl Checker<'_> {
         let Some(class) = self.resolver().classifier(internal) else {
             return false;
         };
+        if self.is_enum_entry_class(class.stable_declaration) {
+            return false;
+        }
         match class.access {
             crate::libraries::ClassifierAccess::Public
             | crate::libraries::ClassifierAccess::Protected => true,
@@ -151,6 +149,17 @@ impl Checker<'_> {
             crate::libraries::ClassifierAccess::Private
             | crate::libraries::ClassifierAccess::PackagePrivate => false,
         }
+    }
+
+    /// An enum entry body is an anonymous class, though it is declared under the entry's name.
+    fn is_enum_entry_class(&self, declaration: Option<crate::fir::DeclarationId>) -> bool {
+        declaration
+            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+            .is_some_and(|header| {
+                header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+            })
     }
 
     fn enter_inline_body_with(
