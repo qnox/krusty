@@ -176,6 +176,52 @@ pub(super) fn complete_constructor_result_bindings(
     }
 }
 
+/// Select the constructor declaration best matching `args` after specializing against `type_args`.
+pub(crate) fn select_constructor_declaration_from_type_with_type_arguments(
+    lib: &dyn crate::libraries::SemanticPlatform,
+    src: &dyn SymbolSource,
+    classifier: &LibraryType,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> Option<LibraryMember> {
+    let classifier_bindings = classifier
+        .type_parameters
+        .type_params
+        .iter()
+        .map(TyParamName::from)
+        .zip(type_args.iter().copied())
+        .collect::<GSigBinds>();
+    let candidates = classifier
+        .constructors
+        .iter()
+        .map(|constructor| {
+            let mut declaration = constructor.clone();
+            declaration.params =
+                specialized_constructor_params(src, constructor, classifier, args, type_args);
+            if !classifier_bindings.is_empty() {
+                declaration.params = declaration
+                    .params
+                    .iter()
+                    .map(|parameter| super::ty_subst_keep_unbound(*parameter, &classifier_bindings))
+                    .collect();
+            }
+            // Overload selection below runs with `type_args = &[]`; clearing `generic_sig`
+            // keeps `specialized_params` from overwriting the already-specialized lambda slots
+            // back to open class formals.
+            declaration.generic_sig = None;
+            declaration
+        })
+        .collect::<Vec<_>>();
+    let selected =
+        super::best_callable_member_overload(lib, src, candidates.iter(), "<init>", args, &[])?;
+    let index = candidates
+        .iter()
+        .position(|candidate| std::ptr::eq(candidate, selected))?;
+    let mut result = selected.clone();
+    result.generic_sig = classifier.constructors[index].generic_sig.clone();
+    Some(result)
+}
+
 pub(crate) fn capture(
     declaration: LibraryMember,
     classifier: &LibraryType,

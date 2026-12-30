@@ -456,30 +456,15 @@ impl Checker<'_> {
     }
 
     /// The function type a candidate expecting `expected` gives the argument `argument`, when that
-    /// argument is a lambda literal: a function type itself, or the method of a functional
-    /// interface.
+    /// argument is a lambda literal: a function type itself, a `FunctionN` classifier, or the
+    /// method of a functional interface.
     fn eager_lambda_expectation(&self, argument: ExprId, expected: Ty) -> Option<&'static FnSig> {
         if !matches!(self.file.expr(argument), Expr::Lambda { .. })
             || self.file.anon_fun_lambdas.contains(&argument.0)
         {
             return None;
         }
-        let function = {
-            let interface = expected.non_null();
-            match interface.kind() {
-                TyKind::Fun(function) => return Some(function),
-                _ => self.semantic_sam_signature(interface)?,
-            }
-        };
-        match Ty::fun_with_shape(
-            function.params,
-            function.ret,
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
-        )
-        .kind()
-        {
+        match self.functional_parameter_shape(expected)?.kind() {
             TyKind::Fun(function) => Some(function),
             _ => None,
         }

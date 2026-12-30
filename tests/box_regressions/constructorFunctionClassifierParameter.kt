@@ -34,7 +34,25 @@ class ExplicitFirstLambda<T>(val f: Function1<T, T>, val t: T) {
     fun r() = f(t)
 }
 
+class SameParamGeneric<T>(val t: T, val f: Function1<T, T>) {
+    fun r() = f(t)
+}
+
+class UnitGeneric<T>(val t: T, val f: Function1<T, Unit>) {
+    fun run() = f(t)
+}
+
 fun function(f: Function1<String, Int>) = f("xy")
+
+fun one(x: Any?) = x
+
+fun inferredExplicitGeneric() = ExplicitGeneric<Int, Any>(1) { it }
+
+val inferredExplicitGenericProp = ExplicitGeneric<Int, Any>(1) { 2 }
+
+fun inferredSameParamGeneric() = SameParamGeneric<Int>(1) { it }
+
+fun inferredUnitGeneric() = UnitGeneric<Int>(1) { 42 }
 
 fun box(): String {
     if (Primary { it.length }.result != 3) return "Primary"
@@ -43,6 +61,12 @@ fun box(): String {
     if (Generic(7) { "v$it" }.result != "v7") return "Generic"
     if (ExplicitGeneric<Int, Any>(1) { it }.r() != 1) return "ExplicitGeneric"
     if (ExplicitFirstLambda<Int>({ it + 1 }, 2).r() != 3) return "ExplicitFirstLambda"
+    if (inferredExplicitGeneric().r() != 1) return "inferredExplicitGeneric"
+    if (inferredExplicitGenericProp.r() != 2) return "inferredExplicitGenericProp"
+    if (inferredSameParamGeneric().r() != 1) return "inferredSameParamGeneric"
+    inferredUnitGeneric().run()
+    if (one(ExplicitGeneric<Int, Any>(1) { it }.r()) != 1) return "one"
+    println(ExplicitGeneric<Int, Any>(1) { it }.r())
     if (Receiver { s, n -> s.repeat(n) }.result != "xxx") return "Receiver"
     if (Defaulted(f = { it.length * 2 }).result != 2) return "Defaulted"
     if (Defaulted("zz") { it.length }.result != 2) return "Defaulted trailing"

@@ -209,11 +209,15 @@ impl SamSignature {
 }
 
 /// The function type a lambda has against `target`: `target` itself when it is a function type,
-/// otherwise the function shape of the functional interface's abstract method.
+/// its normalized function shape when it is a `FunctionN` classifier, otherwise the function shape
+/// of the functional interface's abstract method.
 pub(crate) fn function_shape(source: &dyn SymbolSource, target: Ty) -> Option<Ty> {
     let target = target.non_null();
     if target.is_fun() {
         return Some(target);
+    }
+    if let Some(function) = super::declared_function_type(source, target) {
+        return Some(function);
     }
     Some(semantic_sam_signature(source, target)?.function_shape())
 }
