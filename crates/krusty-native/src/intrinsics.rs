@@ -2001,7 +2001,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             ("reversed", []) if signature.ret == Ty::String => return Some("kt_string_reversed"),
             // `appendLine` is Kotlin's own, declared beside the builder rather than on it, so it
             // arrives as a member of the facade with the builder as its receiver.
-            ("appendLine", [value]) => return string_builder_append_symbol(true, *value),
+            ("appendLine", [value]) => return string_builders::append_symbol(true, *value),
             ("appendLine", []) => return Some("kt_string_builder_append_new_line"),
             // Every `append` the facade declares is `vararg`, so its one slot is an ARRAY of
             // operands; the builder's own one-operand `append` is a member of the builder and is
@@ -2068,7 +2068,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             // every other overload renders its boxed operand through `kt_to_string`.
             // The builder's override of `Any.toString`: the text it holds.
             ("toString", []) => Some("kt_to_string"),
-            ("append", [value]) => string_builder_append_symbol(false, *value),
+            ("append", [value]) => string_builders::append_symbol(false, *value),
             // The range form, `append(value: CharSequence?, startIndex, endIndex)`, the builder's one
             // three-operand `append`: its bounds cross boxed like every operand here.
             ("append", [_, Ty::Int, Ty::Int]) => Some("kt_string_builder_append_range"),
@@ -2081,37 +2081,13 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             {
                 Some("kt_string_builder_append_range")
             }
-            ("appendLine", [value]) => string_builder_append_symbol(true, *value),
+            ("appendLine", [value]) => string_builders::append_symbol(true, *value),
             ("appendLine", []) => Some("kt_string_builder_append_new_line"),
             ("reverse", []) => Some("kt_string_builder_reverse"),
             _ => None,
         };
     }
     None
-}
-
-fn string_builder_append_symbol(newline: bool, param: Ty) -> Option<&'static str> {
-    if string_builders::is_char_sequence(param) {
-        Some(if newline {
-            "kt_string_builder_append_line_sequence"
-        } else {
-            "kt_string_builder_append_sequence"
-        })
-    } else if param == Ty::array(Ty::Char) {
-        Some(if newline {
-            "kt_string_builder_append_line_chars"
-        } else {
-            "kt_string_builder_append_chars"
-        })
-    } else if param.is_array() {
-        None
-    } else {
-        Some(if newline {
-            "kt_string_builder_append_line"
-        } else {
-            "kt_string_builder_append"
-        })
-    }
 }
 
 /// The runtime function realizing the selected declaration when it is one of `Any`'s three

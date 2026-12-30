@@ -10,6 +10,31 @@ pub(super) fn is_char_sequence(param: Ty) -> bool {
         if super::classifier_matches(owner, "kotlin/CharSequence"))
 }
 
+/// The runtime function realizing `append` or, with `newline`, `appendLine` of one operand.
+pub(super) fn append_symbol(newline: bool, param: Ty) -> Option<&'static str> {
+    if is_char_sequence(param) {
+        Some(if newline {
+            "kt_string_builder_append_line_sequence"
+        } else {
+            "kt_string_builder_append_sequence"
+        })
+    } else if param == Ty::array(Ty::Char) {
+        Some(if newline {
+            "kt_string_builder_append_line_chars"
+        } else {
+            "kt_string_builder_append_chars"
+        })
+    } else if param.is_array() {
+        None
+    } else {
+        Some(if newline {
+            "kt_string_builder_append_line"
+        } else {
+            "kt_string_builder_append"
+        })
+    }
+}
+
 pub(super) fn scalar_member(
     owner: DeclarationOwner,
     name: &str,
