@@ -287,9 +287,7 @@ pub fn jvm_to_kotlin_builtin_metadata_name(internal: TypeName) -> Option<TypeNam
 /// Every Kotlin declaration represented by one mapped JVM owner. Collection read-only/mutable
 /// siblings intentionally share a JVM interface, so a physical member target must be matched
 /// against this complete declaration family before its semantic owner is known.
-pub(crate) fn jvm_to_kotlin_builtin_metadata_declarations(
-    internal: TypeName,
-) -> &'static [TypeName] {
+pub fn jvm_to_kotlin_builtin_metadata_declarations(internal: TypeName) -> &'static [TypeName] {
     let ids = builtin_ids();
     let Some(group) = ids.erasure_group.get(&internal).copied() else {
         return &[];

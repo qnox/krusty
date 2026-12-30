@@ -688,12 +688,9 @@ pub(super) fn overridden_declaration_policy<T>(
 ) -> Option<T> {
     let mut pending = std::collections::VecDeque::from([owner]);
     pending.extend(
-        [
-            krusty::jvm::jvm_class_map::jvm_collection_to_kotlin_type_name(owner),
-            krusty::jvm::jvm_class_map::jvm_collection_to_kotlin_mutable_type_name(owner),
-        ]
-        .into_iter()
-        .flatten(),
+        krusty::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_declarations(owner)
+            .iter()
+            .copied(),
     );
     let mut seen = HashSet::default();
     while let Some(current) = pending.pop_front() {

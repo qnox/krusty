@@ -14,7 +14,7 @@ use krusty::types::TypeName;
 
 use super::member_dispatch::{CheckedDispatchClassifiers, MissingClassifier};
 use krusty::jvm::mapped_builtin_declarations::{
-    type_safe_override_realization, OverriddenSignature,
+    overridden_builtin_realization, type_safe_override_realization, OverriddenSignature,
 };
 
 fn callable_candidates(
@@ -80,7 +80,7 @@ fn function_candidates(
                     }
                     // A module record keeps any extension receiver among its parameters, so the
                     // policy signature never matches one.
-                    candidates.extend(type_safe_override_realization(OverriddenSignature {
+                    candidates.extend(overridden_builtin_realization(OverriddenSignature {
                         owner: declaration.owner,
                         name: &declaration.name,
                         receiver: None,

@@ -192,6 +192,43 @@ pub struct OverriddenSignature<'a> {
 pub fn type_safe_override_realization(
     declaration: OverriddenSignature<'_>,
 ) -> Option<crate::libraries::OverriddenCallRealization> {
+    realization(&declaration, |descriptor| {
+        collection_bridge_policy_for_declaration(
+            declaration.owner,
+            declaration.name,
+            descriptor,
+            MappedBuiltinMemberKind::Function,
+        )
+        .map(|_| declaration.name)
+    })
+}
+
+/// The call-site realization kotlinc gives a Kotlin override of a builtin declaration the JVM has
+/// under another signature: a type-safe collection member's ([`type_safe_override_realization`]),
+/// or the name of a member the JVM type names differently
+/// (`getOverriddenBuiltinWithDifferentJvmName`), as `override fun get(index: Int)` of a
+/// `CharSequence` is invoked as `charAt(I)C`. A Java method keeps its own name whatever it
+/// overrides, so only its type-safe realization applies to one.
+pub fn overridden_builtin_realization(
+    declaration: OverriddenSignature<'_>,
+) -> Option<crate::libraries::OverriddenCallRealization> {
+    realization(&declaration, |descriptor| {
+        realization_for_declaration(
+            declaration.owner,
+            declaration.name,
+            descriptor,
+            MappedBuiltinMemberKind::Function,
+        )
+        .map(|(_, renamed)| renamed)
+    })
+    .or_else(|| type_safe_override_realization(declaration))
+}
+
+/// The realization of `declaration` under the JVM name `physical_name` gives its erased signature.
+fn realization<'a>(
+    declaration: &OverriddenSignature<'a>,
+    physical_name: impl FnOnce(&str) -> Option<&'a str>,
+) -> Option<crate::libraries::OverriddenCallRealization> {
     if declaration.receiver.is_some() {
         return None;
     }
@@ -204,16 +241,10 @@ pub fn type_safe_override_realization(
         &parameters,
         crate::jvm::bridge_erasure::bridge_erasure(declaration.result),
     );
-    collection_bridge_policy_for_declaration(
-        declaration.owner,
-        declaration.name,
-        &descriptor,
-        MappedBuiltinMemberKind::Function,
-    )?;
     Some(crate::libraries::OverriddenCallRealization {
         kind: crate::libraries::OverriddenCallKind::Function,
         declaration_owner: declaration.owner,
-        physical_name: declaration.name.to_string(),
+        physical_name: physical_name(&descriptor)?.to_string(),
         descriptor,
     })
 }
