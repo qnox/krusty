@@ -35,6 +35,9 @@ pub struct ClassNames {
     function_type_kinds: FunctionTypeKinds,
     /// The span of each segment of this file's qualified type names, by the type's anchor span.
     type_segment_spans: crate::ast::TypeSegmentSpans,
+    /// The whole span of this file's written types by anchor span, kept when a plugin registers
+    /// a kind, whose conflicts are reported on the whole type.
+    written_type_spans: crate::fx_hash::HashMap<crate::diag::Span, crate::diag::Span>,
 }
 
 pub(super) enum ClassifierBindingError<'a> {
@@ -60,6 +63,21 @@ impl ClassNames {
             .into_iter()
             .filter(|(_, annotations)| !annotations.is_empty())
             .collect();
+    }
+
+    /// Record where this file's written types begin and end, if a registered kind needs them.
+    pub(super) fn record_written_type_spans(&mut self, file: &crate::ast::File) {
+        if !self.function_type_kinds.is_empty() {
+            self.written_type_spans = file.written_type_spans.clone();
+        }
+    }
+
+    /// The whole written type that begins at `anchor`.
+    pub(super) fn written_type_span(&self, anchor: crate::diag::Span) -> crate::diag::Span {
+        self.written_type_spans
+            .get(&anchor)
+            .copied()
+            .unwrap_or(anchor)
     }
 
     /// Record the segment spans of this file's qualified type names.
@@ -113,6 +131,7 @@ impl ClassNames {
             type_use_annotations: HashMap::default(),
             function_type_kinds: FunctionTypeKinds::default(),
             type_segment_spans: Default::default(),
+            written_type_spans: Default::default(),
         }
     }
 
@@ -244,6 +263,7 @@ impl ClassNames {
             type_use_annotations,
             function_type_kinds,
             type_segment_spans,
+            written_type_spans,
         } = self;
         let merged = if base.is_empty() {
             user
@@ -264,6 +284,7 @@ impl ClassNames {
             type_use_annotations,
             function_type_kinds,
             type_segment_spans,
+            written_type_spans,
         }
     }
 

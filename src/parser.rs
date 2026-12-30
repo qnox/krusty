@@ -2876,13 +2876,8 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_atom(&mut self) -> TypeRef {
-        let span = self.parse_leading_type_annotations();
-        // `suspend` modifier on a function type: `suspend (A) -> B` — consume and parse as function type.
-        let mut fun_suspend = false;
-        if self.at(TokenKind::Ident) && self.keyword_text("suspend") {
-            self.bump(); // 'suspend'
-            fun_suspend = true;
-        }
+        // `suspend` modifies a function type: `suspend (A) -> B`.
+        let (span, fun_suspend) = self.parse_type_modifiers();
         // Context-receiver function type (`+ContextParameters`): `context(A, B) (params) -> R`. A context
         // receiver is modeled as a LEADING function-type parameter — identical to `(A, B, params) -> R`,
         // matching how context parameters lower (and so a plain function type converts to a context one).

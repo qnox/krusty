@@ -16,6 +16,7 @@ pub(super) fn bind(
     for (file_index, names) in file_class_names.iter_mut().enumerate() {
         if let Some(file) = files.get(file_index) {
             names.record_type_segment_spans(file.type_segment_spans.clone());
+            names.record_written_type_spans(file);
         }
         let bound = |span: crate::diag::Span| {
             table
