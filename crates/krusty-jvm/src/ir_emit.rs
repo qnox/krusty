@@ -3983,6 +3983,9 @@ struct Emitter<'a> {
     /// Safe-call guards that share one null exit (`a?.b?.c`), by guard `When`: the label, and whether
     /// this guard is the chain's outermost one, which binds it and yields the null result.
     safe_call_null_exits: HashMap<u32, (Label, bool)>,
+    /// The chain selector whose line a folded safe-call comparison's declaration marks, by the
+    /// comparison's `when`.
+    folded_answer_lines: HashMap<u32, u32>,
     /// An inline return frame's result already on the operand stack at its landing label. The one
     /// read of this value consumes it in place instead of loading a slot that was never stored.
     stack_resident_value: Option<u32>,
@@ -4210,6 +4213,7 @@ impl<'a> Emitter<'a> {
             label_unassigned_values: HashMap::default(),
             label_stack_resident_values: HashMap::default(),
             safe_call_null_exits: HashMap::default(),
+            folded_answer_lines: HashMap::default(),
             stack_resident_value: None,
             active_safe_call_selector: None,
             safe_call_chains: safe_calls::SafeCallChainState::default(),

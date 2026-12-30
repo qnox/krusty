@@ -30,8 +30,8 @@ mod intrinsic_calls;
 mod sites;
 
 pub(crate) use sites::{
-    visit_break_continue, visit_const, visit_discarded_const, visit_try, visit_when, NodeLines,
-    SiteMark,
+    visit_break_continue, visit_const, visit_discarded_const, visit_folded_answer, visit_try,
+    visit_when, NodeLines, SiteMark,
 };
 
 pub(crate) use intrinsic_calls::{
