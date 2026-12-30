@@ -77,9 +77,9 @@ struct SavedStackLayout {
     /// The nodes of a splice that restore a stack saved before it opened, with the result stores
     /// around them: their slots belong to the caller and no body local is numbered onto them.
     pinned: BTreeMap<LabelId, BTreeSet<usize>>,
-    /// Splices around a stack FixStack saved inside them are numbered in plain access order, the
-    /// order FixStack's own slots were handed out in, and are not sorted again later.
-    in_access_order: BTreeSet<LabelId>,
+    /// Splices around a stack FixStack saved inside them: sorted here, in the folded body's order,
+    /// and not sorted again later.
+    saved_inside: BTreeSet<LabelId>,
 }
 
 fn remap_range(
@@ -232,8 +232,7 @@ fn sort_ranges(
         }) {
             continue;
         }
-        let order = (preprocess && !layout.in_access_order.contains(&scope.start))
-            .then(|| preprocessed_slot_order(method, &scope));
+        let order = preprocess.then(|| preprocessed_slot_order(method, &scope));
         let Some(remap) = remap_range(
             method,
             &positions,
@@ -432,6 +431,19 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
     changed
 }
 
+/// For each node of `body`, whether it lies inside a structurally spliced inline body.
+pub(super) fn nodes_in_splices(body: &EditableMethod) -> Vec<bool> {
+    let method = body.snapshot();
+    let positions = Positions::new(&method);
+    let mut inside = vec![false; method.nodes.len()];
+    for range in &method.inline_local_ranges {
+        for index in positions.nodes(range.start, range.end) {
+            inside[index] = true;
+        }
+    }
+    inside
+}
+
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
 /// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
 /// inserted to save a live operand stack.
@@ -469,7 +481,7 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
                 .pinned
                 .insert(range.start, inside.into_iter().collect());
         } else {
-            layout.in_access_order.insert(range.start);
+            layout.saved_inside.insert(range.start);
         }
     }
     // A splice around saved slots is laid out once here. Every other splice stays
@@ -478,9 +490,8 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
     let ranges = std::mem::take(&mut body.method.inline_local_ranges);
     method.inline_local_ranges = ranges.clone();
     let (changed, boundaries) = sort_ranges(&mut method, true, &layout);
-    let laid_out = |start: LabelId| {
-        layout.pinned.contains_key(&start) || layout.in_access_order.contains(&start)
-    };
+    let laid_out =
+        |start: LabelId| layout.pinned.contains_key(&start) || layout.saved_inside.contains(&start);
     let closed: BTreeSet<LabelId> = ranges
         .iter()
         .filter(|range| laid_out(range.start))

@@ -283,7 +283,15 @@ fn reserved_first_local(method: &EditableMethod, opening: NodeId, words: u16) ->
 /// `FixStackMethodTransformer.transform`, for the inline-call markers.
 pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
     let existing: std::collections::HashSet<NodeId> = method.insns.ids().into_iter().collect();
-    normalize_inline_stacks(method, owner)?;
+    // kotlinc's inliner has already saved the stacks inside an inlined body when the caller's
+    // FixStack runs, so the stacks the caller saves itself sit above all of them. A trial run
+    // over a copy finds where the bodies' own stacks end.
+    let mut inner_high = 0;
+    {
+        let mut trial = EditableMethod::new(method.snapshot());
+        normalize_inline_stacks(&mut trial, owner, 0, &mut inner_high)?;
+    }
+    normalize_inline_stacks(method, owner, inner_high, &mut 0)?;
     let saved: std::collections::HashSet<NodeId> = method
         .insns
         .ids()
@@ -294,7 +302,12 @@ pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), 
     Ok(())
 }
 
-fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
+fn normalize_inline_stacks(
+    method: &mut EditableMethod,
+    owner: &str,
+    top_floor: u16,
+    inner_high: &mut u16,
+) -> Result<(), FixStackError> {
     let ids = method.insns.ids();
     // FixStackContext: pair each closing inline marker with its opening one, and check for try-stack
     // markers.
@@ -391,6 +404,8 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
     // brackets keep a LIFO range while live; `try`/`catch` saves monotonically advance a
     // high-water mark matching kotlinc's `LocalVariablesManager`.
     let initial_max_locals = method.method.max_locals;
+    let in_splice = super::spliced_locals::nodes_in_splices(method);
+    let mut top_level: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
     let mut try_high_water = initial_max_locals;
     let mut try_saved: Vec<Option<SavedStack>> = vec![None; snapshot.nodes.len()];
     let mut live: Vec<(NodeId, SavedStack)> = Vec::new();
@@ -438,6 +453,7 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                 continue;
             }
             let words = values.iter().map(|value| value.size() as u16).sum::<u16>();
+            let is_top_level = !in_splice[index];
             let first_local = if has_reserved_inline_locals(&node) {
                 let Some(reserved) = reserved_first_local(method, id, words) else {
                     return Err(FixStackError::ReservedLocalLayout(index));
@@ -457,13 +473,26 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                     return Err(FixStackError::ReservedLocalLayout(index));
                 }
                 reserved
+            } else if is_top_level {
+                first_unused(&live, try_high_water).max(top_floor)
             } else {
-                first_unused(&live, try_high_water)
+                // A body's own stacks do not see the caller's, which are numbered after them.
+                let visible: Vec<_> = live
+                    .iter()
+                    .filter(|(opening, _)| !top_level.contains(opening))
+                    .cloned()
+                    .collect();
+                first_unused(&visible, try_high_water)
             };
             let saved = SavedStack {
                 values,
                 first_local,
             };
+            if is_top_level {
+                top_level.insert(id);
+            } else {
+                *inner_high = (*inner_high).max(saved.first_unused_local());
+            }
             method.method.max_locals = method.method.max_locals.max(saved.first_unused_local());
             live.push((id, saved.clone()));
             actions.push(Box::new(move |method| {
@@ -487,7 +516,18 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                 Some(stack) if !saved.values.is_empty() => match stack {
                     [result] => {
                         let result = *result;
-                        let result_local = first_unused(&live, try_high_water);
+                        let result_local = if top_level.contains(before) {
+                            first_unused(&live, try_high_water).max(top_floor)
+                        } else {
+                            let visible: Vec<_> = live
+                                .iter()
+                                .filter(|(opening, _)| !top_level.contains(opening))
+                                .cloned()
+                                .collect();
+                            let local = first_unused(&visible, try_high_water);
+                            *inner_high = (*inner_high).max(local + result.size() as u16);
+                            local
+                        };
                         method.method.max_locals = method
                             .method
                             .max_locals
