@@ -67,6 +67,11 @@ impl Emitter<'_> {
         })
     }
 
+    /// kotlinc's `visitFieldAccess` marks a field store's line before its receiver and value.
+    pub(super) fn mark_field_store_start(&mut self, statement: u32, code: &mut CodeBuilder) {
+        self.mark_expression_start(statement, code);
+    }
+
     pub(super) fn emit_set_field(
         &mut self,
         statement: u32,
@@ -76,8 +81,7 @@ impl Emitter<'_> {
         value: u32,
         code: &mut CodeBuilder,
     ) {
-        // kotlinc's `visitFieldAccess` marks a field store's line before its receiver.
-        self.mark_expression_start(statement, code);
+        self.mark_field_store_start(statement, code);
         if self.diverges(receiver) {
             self.emit_value(receiver, code);
             return;
