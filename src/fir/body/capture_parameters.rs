@@ -5,8 +5,8 @@
 //! the body reads itself, where it first reads them: `prefix + count` in a member captures `this`
 //! first, `count + prefix` captures `count` first, and `if (length > 0) "" + count + prefix` in a
 //! member extension takes the extension receiver, then `count`, then `this`. After those come the
-//! captures of each nested lambda, called local function, created anonymous object and
-//! constructed local class, in the order the body meets them and each in that callee's own order: `plainIt { prefix } + count`
+//! captures of each nested lambda, called local function, accessed delegated local, created
+//! anonymous object and constructed local class, in the order the body meets them and each in that callee's own order: `plainIt { prefix } + count`
 //! captures `count`, then `this`.
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -15,6 +15,7 @@ use super::{
     DeclarationId, FirBody, FirCaptureSource, FirExprId, FirExprKind, FirStatementKind,
     LocalCallableId, OriginStore,
 };
+use crate::fir::FirConstructorCaptureSite;
 use crate::fir::FirLocalClassCaptureSource;
 
 /// One lifted capture parameter, by its ordinal among the body's values or receivers.
@@ -235,19 +236,62 @@ fn closure_of(
             depth: *depth,
             path: path.clone(),
         }),
+        // A value this body captures out of class storage, or out of the constructor parameter
+        // that will fill it, is read here like any other capture.
+        FirExprKind::ClassStorageCaptureRead {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        }
+        | FirExprKind::ClassStorageCaptureSharedWrite {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        } => Some(CaptureKey::Value {
+            supplier: supplier(*enclosing_depth)?,
+            source: FirCaptureSource::ClassStorage {
+                owner: *owner,
+                field: *field,
+            },
+        }),
+        FirExprKind::ConstructorCaptureRead {
+            owner,
+            field,
+            site: FirConstructorCaptureSite::Captured { enclosing_depth },
+            ..
+        }
+        | FirExprKind::ConstructorCaptureSharedWrite {
+            owner,
+            field,
+            site: FirConstructorCaptureSite::Captured { enclosing_depth },
+            ..
+        } => Some(CaptureKey::Value {
+            supplier: supplier(*enclosing_depth)?,
+            source: FirCaptureSource::ConstructorPrefix {
+                owner: *owner,
+                field: *field,
+            },
+        }),
         _ => None,
     };
     // A local class declared outside this body takes its captures as operands of the
-    // construction: those reads are the class's closure, not ones the source writes here.
+    // construction, and a delegated local's delegate is the operand of each access: those reads
+    // belong to the class's closure and the accessor's, not ones the source writes here.
     let operands = body
         .expressions
         .iter()
-        .filter_map(|expression| match &expression.kind {
-            FirExprKind::ConstructorCall(call) => call.external_capture_arguments.as_deref(),
-            _ => None,
+        .flat_map(|expression| match &expression.kind {
+            FirExprKind::ConstructorCall(call) => call
+                .external_capture_arguments
+                .iter()
+                .flat_map(|arguments| arguments.iter())
+                .map(|argument| argument.value)
+                .collect(),
+            FirExprKind::LocalDelegateAccess { delegate, .. } => vec![*delegate],
+            _ => Vec::new(),
         })
-        .flatten()
-        .map(|argument| argument.value)
         .collect::<HashSet<_>>();
     let mut reads = Vec::new();
     let mut includes = Vec::new();
@@ -274,6 +318,12 @@ fn closure_of(
                     .filter_map(|argument| {
                         read_key(&body.expressions[argument.value.raw() as usize].kind)
                     })
+                    .collect();
+                includes.push((position, Include::Object(keys)));
+            }
+            FirExprKind::LocalDelegateAccess { delegate, .. } => {
+                let keys = read_key(&body.expressions[delegate.raw() as usize].kind)
+                    .into_iter()
                     .collect();
                 includes.push((position, Include::Object(keys)));
             }
