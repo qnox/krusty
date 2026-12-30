@@ -581,19 +581,17 @@ impl Checker<'_> {
             .map(|receiver| receiver.declared_ty);
         let enclosing_instance_role =
             enclosing_receiver.and_then(|receiver| receiver.receiver_role);
-        if implicit_receiver_capture.is_some() {
-            // Receiver properties are reached through the captured receiver coordinate below; they
-            // are not independent lexical values. Keeping both creates an impossible constructor
-            // capture for `Receiver.() -> Unit { class Local { val x = receiverProperty } }`.
-            outer.retain(|name| {
-                !self.lookup(scope, name).is_some_and(|binding| {
-                    matches!(
-                        binding.origin,
-                        ReceiverFnValueOrigin::DispatchProperty { .. }
-                    )
-                })
-            });
-        }
+        // Receiver properties are reached through their receiver: the captured receiver coordinate
+        // below, or the enclosing instances of a class member. They are not independent lexical
+        // values, and a capture of one would have no binding to construct it from.
+        outer.retain(|name| {
+            !self.lookup(scope, name).is_some_and(|binding| {
+                matches!(
+                    binding.origin,
+                    ReceiverFnValueOrigin::DispatchProperty { .. }
+                )
+            })
+        });
         let mut through_outer: crate::fx_hash::HashSet<String> = crate::fx_hash::HashSet::default();
         if let Some(internal) = enclosing_instance.and_then(Ty::obj_internal) {
             if let Some(class) = self.resolver().classifier(internal) {
