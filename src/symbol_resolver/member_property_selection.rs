@@ -3,6 +3,7 @@
 use super::{
     direct_supertypes, hierarchy_projection,
     hierarchy_projection::{override_ordered_hierarchy, AnyRung},
+    inherited_property::InheritedProperties,
     member_hierarchy::declared_callables,
     member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo,
     SelectedMemberProperty, SymbolResolver, Ty,
@@ -113,6 +114,7 @@ impl SymbolResolver<'_> {
         let mut synthetic_fallback: Option<(SelectedMemberProperty, bool)> = None;
         let mut inaccessible_declaration: Option<SelectedMemberProperty> = None;
         let mut hiding_kotlin_property: Option<ShadowingKotlinProperty> = None;
+        let mut inherited = InheritedProperties::new(&self.src);
         let hierarchy = override_ordered_hierarchy(recv, AnyRung::Nearest, |ty| {
             let shape = ty
                 .kotlin_class_internal()
@@ -123,6 +125,9 @@ impl SymbolResolver<'_> {
             let (Some(internal), Some(shape)) = (current.kotlin_class_internal(), shape) else {
                 continue;
             };
+            if inherited.overrides(current) {
+                continue;
+            }
             let (_, mut local_properties) =
                 declared_callables(&self.src, &shape, current, name).into_parts();
             local_properties.overloads.extend(
@@ -289,7 +294,11 @@ impl SymbolResolver<'_> {
                 if accessor_derived {
                     synthetic_fallback.get_or_insert((selected, accessible));
                 } else if accessible {
-                    return Some(selected);
+                    if depth == 0 {
+                        return Some(selected);
+                    }
+                    // Another supertype may declare the property with a narrower type.
+                    inherited.add(current, selected);
                 } else if synthetic_fallback
                     .as_ref()
                     .is_some_and(|(_, accessible)| *accessible)
@@ -301,7 +310,7 @@ impl SymbolResolver<'_> {
                     inaccessible_declaration.get_or_insert(selected);
                 }
             }
-            if shape.hidden_member_properties.contains(name) {
+            if inherited.is_empty() && shape.hidden_member_properties.contains(name) {
                 return synthetic_fallback
                     .filter(|(_, accessible)| *accessible)
                     .map(|(property, _)| property)
@@ -309,9 +318,13 @@ impl SymbolResolver<'_> {
             }
             nearer.push((shape, current));
         }
-        synthetic_fallback
-            .filter(|(_, accessible)| *accessible)
-            .map(|(property, _)| property)
+        inherited
+            .into_selected()
+            .or_else(|| {
+                synthetic_fallback
+                    .filter(|(_, accessible)| *accessible)
+                    .map(|(property, _)| property)
+            })
             .or(inaccessible_declaration)
     }
 

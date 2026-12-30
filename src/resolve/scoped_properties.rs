@@ -30,7 +30,7 @@ impl Checker<'_> {
             &mut crate::fx_hash::HashSet::default(),
             &mut properties,
         );
-        effective_properties(properties)
+        effective_properties(&source, properties)
     }
 }
 
@@ -176,15 +176,30 @@ fn collect_scoped_properties(
 }
 
 /// One entry per name. The walk visits supertypes before the classifier that declares or
-/// overrides, so the last entry is the effective one; a consumer that binds names in order
-/// and keeps the first binding must not see the declarations it overrides.
-fn effective_properties(properties: Vec<ScopedProperty>) -> Vec<ScopedProperty> {
-    let mut names = crate::fx_hash::HashSet::default();
-    let mut effective = properties
-        .into_iter()
-        .rev()
-        .filter(|property| names.insert(property.name.clone()))
-        .collect::<Vec<_>>();
-    effective.reverse();
+/// overrides, so a later declaration replaces an earlier one, unless the earlier one is strictly
+/// narrower, as it is when two supertypes that do not override one another both declare the
+/// name. An override is never wider than what it overrides, so it always replaces.
+fn effective_properties(
+    source: &dyn SymbolSource,
+    properties: Vec<ScopedProperty>,
+) -> Vec<ScopedProperty> {
+    let subtype = |one: &ScopedProperty, other: &ScopedProperty| {
+        crate::symbol_resolver::resolution_subtype(source, one.ty, other.ty)
+    };
+    let mut effective = Vec::<ScopedProperty>::with_capacity(properties.len());
+    let mut positions = crate::fx_hash::HashMap::default();
+    for property in properties {
+        let Some(&position) = positions.get(&property.name) else {
+            positions.insert(property.name.clone(), effective.len());
+            effective.push(property);
+            continue;
+        };
+        let held = &effective[position];
+        let narrower_stays = subtype(held, &property)
+            && (!subtype(&property, held) || (held.is_var && !property.is_var));
+        if !narrower_stays {
+            effective[position] = property;
+        }
+    }
     effective
 }

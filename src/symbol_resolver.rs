@@ -46,6 +46,7 @@ mod indexed_convention_selection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;
 pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
+mod inherited_property;
 mod member_hierarchy;
 mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
