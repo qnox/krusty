@@ -306,7 +306,8 @@ fn owns_reified_parameter(ir: &IrFile, function: FunId) -> bool {
 }
 
 fn in_reified_body(ir: &IrFile, enclosure: Option<IrEnclosure>) -> bool {
-    super::ir_emit::enclosure::enclosing_functions(ir, enclosure)
+    // A declaration inside a lambda is code of the function the lambda is written in.
+    super::ir_emit::enclosure::enclosing_functions_with_literal_code(ir, enclosure)
         .any(|(function, _)| owns_reified_parameter(ir, function))
 }
 
