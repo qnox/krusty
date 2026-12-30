@@ -1,3 +1,5 @@
+// WITH_STDLIB
+
 class Option<out T>(val value: T?) {
     fun <R> fold(ifEmpty: () -> R, ifSome: (T) -> R): R =
         if (value == null) ifEmpty() else ifSome(value)

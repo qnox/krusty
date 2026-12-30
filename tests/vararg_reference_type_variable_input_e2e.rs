@@ -140,13 +140,8 @@ fn a_nullable_input_is_rejected_where_the_vararg_takes_the_whole_array() {
 /// and the program has no error: `flatten` is `List<T>`, not `List<Any?>`.
 #[test]
 fn an_enclosing_type_parameter_input_is_not_a_variable_of_the_call() {
-    const PROGRAM: &str = "\
-class Option<out T> {
-    fun <R> fold(ifEmpty: () -> R, ifSome: (T) -> R): R = TODO()
-}
-
-fun <T> List<Option<T>>.flatten(): List<T> = flatMap { it.fold(::emptyList, ::listOf) }
-";
+    const PROGRAM: &str =
+        include_str!("box_regressions/varargReferenceEnclosingTypeParameterInput.kt");
     let result = common::compiler_diagnostics_with_reference_args(
         &[("Flatten.kt", PROGRAM)],
         &[common::stdlib_jar()],
