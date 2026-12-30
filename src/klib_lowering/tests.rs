@@ -18,6 +18,7 @@ mod constructor_exports;
 mod continuation_intrinsics;
 mod control_forms;
 mod demo_package;
+mod demo_references;
 mod elvis_blocks;
 mod enum_entries;
 mod enum_entry_frames;
@@ -1879,11 +1880,9 @@ pub(super) fn checked_backend_klib_facts(
 // --- The Kotlin/Native stdlib -----------------------------------------------------------------
 
 pub(super) fn distribution_root() -> Option<PathBuf> {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let root = crate::toolchain::environment_kotlin_native_distribution();
     if root.is_none() && std::env::var_os("KRUSTY_REQUIRE_KLIB").is_some() {
-        panic!("KRUSTY_REQUIRE_KLIB is set but KRUSTY_KOTLIN_NATIVE is not");
+        panic!("KRUSTY_REQUIRE_KLIB is set but no Kotlin/Native distribution is provisioned");
     }
     root
 }

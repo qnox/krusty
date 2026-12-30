@@ -26,8 +26,11 @@ impl Emitter<'_> {
                 // `size` consumes its receiver at its own dispatch slot: `[Ljava/lang/Object;` for
                 // `Array<T>`, the array itself for a primitive array. A generic result reaches it
                 // in its declaration's erased slot, cast only when that slot is not an array.
+                // `arraylength` takes any array, so a smart cast of one array to another writes no
+                // cast of its own: the receiver is read at the slot below.
                 let value = self.array_operand_ty(receiver);
-                let stack = self.emit_consumed_operand(receiver, code);
+                let operand = self.slot_operand(receiver);
+                let stack = self.emit_consumed_operand(operand, code);
                 if type_descriptor(stack).starts_with('[') {
                     self.coerce_array_dispatch_receiver(stack, code);
                 } else {

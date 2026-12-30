@@ -90,16 +90,19 @@ fn reload(body: &Body, from: Option<NodeId>, slot: u16) -> Option<(NodeId, Optio
 /// jumps reaches it: a switch, a protected range, or the fall-through of the instruction in front
 /// of it. Also that instruction. A return is followed by kotlinc's dead `nop`, which counts as the
 /// fall-through into the target, unless the constant-condition analysis already deleted it
-/// (`allow_return_termination`); a transformed coroutine's generated safe-call temporary has no such
-/// `nop` either, unlike kotlinc's pre-transform input.
+/// (`allow_return_termination`), or the inliner did (the return came out of an inlined body); a
+/// transformed coroutine's body has no such `nop` either, unlike kotlinc's pre-transform input.
 fn only_jumps_to(
     body: &Body,
     target: LabelId,
     allow_return_termination: bool,
 ) -> Option<(NodeId, Vec<NodeId>)> {
     let start = body.insn_at(target)?;
+    let returns_end_flow = allow_return_termination || body.follows_inlined_return(start);
     if !body.prev_insn(start).is_some_and(|prev| {
-        ends_flow(body.insn(prev)) || allow_return_termination && is_terminator(body.insn(prev))
+        ends_flow(body.insn(prev))
+            || is_terminator(body.insn(prev))
+                && (returns_end_flow || body.flow_ended_before(target))
     }) {
         return None;
     }
@@ -209,9 +212,7 @@ pub(super) fn fold(
         let Some((op, target)) = null_jump(body.insn(jump)) else {
             continue;
         };
-        let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-        let Some((start, jumps)) =
-            only_jumps_to(body, target, generated_receiver || dead_code_removed)
+        let Some((start, jumps)) = only_jumps_to(body, target, post_coroutine || dead_code_removed)
         else {
             continue;
         };
@@ -379,8 +380,7 @@ fn kotlinc_could_rewrite(
     let Some((op, target)) = null_jump(body.insn(jump)) else {
         return false;
     };
-    let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-    let Some((start, jumps)) = only_jumps_to(body, target, generated_receiver || dead_code_removed)
+    let Some((start, jumps)) = only_jumps_to(body, target, post_coroutine || dead_code_removed)
     else {
         // A protected range's bound at the target may be a rewrite kotlinc makes, but its matcher
         // still needs the reload to follow the check: an instruction in between (the `nop` that
@@ -447,6 +447,9 @@ pub(super) fn place_after_pops(
         for (k, &at) in run.iter().enumerate() {
             match body.list.node(at).clone() {
                 Node::Label(label) if held.contains(&label) => {}
+                // A line of removed dead code starts nowhere: it stands in front of the jump's
+                // label in kotlinc's list, so the `pop` goes after it.
+                Node::Line { start, .. } if !body.places(start) => {}
                 line @ Node::Line { start, .. } if held.contains(&start) => {
                     late.push(line);
                     body.list.remove(at);

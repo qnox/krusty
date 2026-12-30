@@ -236,6 +236,7 @@ fn continuation_under_callable_reference_or_lambda_inherits_local_status() {
         bound_contexts: 0,
         field_capture_count: 0,
         capture_fields: Vec::new(),
+        capture_parameters: Vec::new(),
         arity: 1,
         is_suspend: true,
         declaration_suspend: true,

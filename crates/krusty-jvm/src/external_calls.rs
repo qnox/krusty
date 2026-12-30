@@ -1295,6 +1295,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
+                | krusty::libraries::CompilerIntrinsic::StringReplaceChar
                 | krusty::libraries::CompilerIntrinsic::ArrayCopy { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArrayGet { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArraySet { .. }
@@ -2753,6 +2754,7 @@ mod tests {
             signature_polymorphic: false,
             contract: None,
             klib_compiled_function_parameters: None,
+            collection_barrier: None,
         };
 
         assert!(super::is_array_clone(

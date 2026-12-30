@@ -116,9 +116,14 @@ fn type_matches(
                     .zip(declared)
                     .all(|(argument, ty)| argument_matches(argument, ty, callable, chain))
         }
-        (Classifier::TypeParameter { owner, index }, TypeView::Parameter { id, nullable }) => {
-            nullable == identity.nullable && chain.parameter_matches(callable, owner, *index, id)
-        }
+        (
+            Classifier::TypeParameter {
+                owner,
+                index,
+                definitely_non_null: false,
+            },
+            TypeView::Parameter { id, nullable },
+        ) => nullable == identity.nullable && chain.parameter_matches(callable, owner, *index, id),
         _ => false,
     }
 }
@@ -217,7 +222,7 @@ pub fn bind_external_callees(
     packages: &dyn ClasspathPackages,
 ) -> Result<ExternalCallees, String> {
     let mut table = ExternalCallees::none();
-    for statement in &function.body.statements {
+    for statement in function.body.iter().flat_map(|body| &body.statements) {
         match statement {
             StatementIr::Variable(variable) => {
                 if let Some(initializer) = &variable.initializer {
@@ -241,10 +246,14 @@ fn bind_expression(
         ExpressionKind::Constant(_)
         | ExpressionKind::GetValue(_)
         | ExpressionKind::GetImplicitArgument(_)
+        | ExpressionKind::GetInitializerParameter(_)
         | ExpressionKind::GetObject(_) => Ok(()),
         ExpressionKind::SetValue { to: inner, .. }
         | ExpressionKind::Return(inner)
         | ExpressionKind::Throw(inner) => bind_expression(table, inner, packages),
+        ExpressionKind::TypeOperator(operation) => {
+            bind_expression(table, &operation.argument, packages)
+        }
         ExpressionKind::Call(call) => {
             if let Callee::External(callee) = &call.callee {
                 if table.symbol(callee).is_none() {
@@ -805,7 +814,11 @@ mod tests {
 
     fn parameter(owner: TypeParameterOwner, index: u32) -> TypeIdentity {
         TypeIdentity {
-            classifier: Classifier::TypeParameter { owner, index },
+            classifier: Classifier::TypeParameter {
+                owner,
+                index,
+                definitely_non_null: false,
+            },
             nullable: false,
             annotations: Vec::new(),
         }
