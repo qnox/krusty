@@ -13,7 +13,7 @@ use crate::fir::{
 };
 use crate::types::{EqualityMode, Ty};
 
-use super::function::{plugin_span, BodyEncoder};
+use super::function::{arguments_reordered, plugin_span, BodyEncoder};
 use super::Refusal;
 
 impl BodyEncoder<'_, '_> {
@@ -24,6 +24,15 @@ impl BodyEncoder<'_, '_> {
         result_ty: Ty,
         span: Span,
     ) -> Result<ExpressionIr, Refusal> {
+        if operation == FirUnaryOperation::BooleanNot && self.calls.is_negated_membership(span) {
+            if let Some(FirExprKind::ContainmentCall {
+                call,
+                negated: false,
+            }) = self.observed.body.expr(operand).map(|expr| &expr.kind)
+            {
+                return self.containment(call, true, span);
+            }
+        }
         let fn_name = match operation {
             FirUnaryOperation::BooleanNot => "not",
             FirUnaryOperation::Negate => "unaryMinus",
@@ -76,6 +85,38 @@ impl BodyEncoder<'_, '_> {
                 type_arguments: Vec::new(),
                 arguments: vec![Some(operand_ir)],
             })),
+        })
+    }
+
+    /// `x in c` is `c.contains(x)`, and `x !in c` is `not` over that call.
+    pub(super) fn containment(
+        &mut self,
+        call: &FirCall,
+        negated: bool,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        if arguments_reordered(&call.arguments) {
+            return Err(self.refuse(span, "an `in` check whose operands are reordered"));
+        }
+        let ir_span = plugin_span(self.offsets, self.calls.expanded_span(span));
+        let origin = if negated {
+            CallOrigin::NotIn
+        } else {
+            CallOrigin::In
+        };
+        let mut contains = self.call(call, Ty::Boolean, span)?;
+        contains.origin = origin;
+        let contains = ExpressionIr {
+            span: ir_span,
+            kind: ExpressionKind::Call(Box::new(contains)),
+        };
+        Ok(if negated {
+            ExpressionIr {
+                span: ir_span,
+                kind: ExpressionKind::Call(Box::new(boolean_not_call(contains, origin))),
+            }
+        } else {
+            contains
         })
     }
 

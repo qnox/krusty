@@ -347,6 +347,10 @@ pub enum CallOrigin {
     Mul,
     Div,
     Perc,
+    /// The `contains` call `x in c` selected.
+    In,
+    /// The `contains` call `x !in c` selected, and the `not` over it.
+    NotIn,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

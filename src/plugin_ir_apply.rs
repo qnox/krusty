@@ -5,9 +5,9 @@ mod external_calls;
 mod lambdas;
 
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, CallIr, CallableKind, Callee, ClassIr, ClassName, Constant, ExpressionIr,
-    ExpressionKind, FunctionIr, ModuleIr, StatementIr, TryIr, TypeOperator, TypeOperatorIr,
-    ValueId, VariableIr, WhenIr, WhenOrigin,
+    BlockIr, BodyIr, CallIr, CallOrigin, CallableKind, Callee, ClassIr, ClassName, Constant,
+    ExpressionIr, ExpressionKind, FunctionIr, ModuleIr, StatementIr, TryIr, TypeOperator,
+    TypeOperatorIr, ValueId, VariableIr, WhenIr, WhenOrigin,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 
@@ -30,8 +30,8 @@ use crate::fir_lower::{
 };
 use crate::frontend::StreamingSourceSetAnalysis;
 use crate::ir::{
-    ExprId, FunId, IrCatch, IrCheckedArgument, IrCheckedOperation, IrConcatForm, IrConst, IrExpr,
-    IrTypeOp, IrWhenOrigin, SafeCastShape,
+    ExprId, FunId, IrCallOperator, IrCatch, IrCheckedArgument, IrCheckedOperation, IrConcatForm,
+    IrConst, IrExpr, IrTypeOp, IrWhenOrigin, SafeCastShape,
 };
 use crate::kt_string::KtString;
 use crate::libraries::{SemanticPlatform, TypeKind};
@@ -810,6 +810,9 @@ impl BodyDecoder<'_, '_> {
             }
             ExpressionKind::Call(call) => {
                 let (produced, ty) = self.call(call, expression.span.start)?;
+                if matches!(call.origin, CallOrigin::In | CallOrigin::NotIn) {
+                    self.mark_containment(produced);
+                }
                 // A `Nothing` call that returns all the same fails, as in source code.
                 let completed = crate::ir::complete_bottom_value(self.ir, produced, ty);
                 self.ir.set_logical_type(completed, ty);
@@ -989,6 +992,16 @@ impl BodyDecoder<'_, '_> {
             self.ir.set_end_line(constant, end_line);
         }
         lowered.push(constant);
+    }
+
+    /// Marks a library `contains` that `in` wrote, as source lowering does: a target folds only
+    /// that call into its range check, never an explicit one.
+    fn mark_containment(&mut self, call: ExprId) {
+        if let IrExpr::Call { callee, .. } = &mut self.ir.exprs[call as usize] {
+            if let crate::ir::Callee::External { operator, .. } = &mut **callee {
+                *operator = Some(IrCallOperator::In);
+            }
+        }
     }
 
     fn type_operator(&mut self, operation: &TypeOperatorIr) -> Result<(ExprId, Ty), String> {
