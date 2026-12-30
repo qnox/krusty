@@ -5,6 +5,7 @@
 //! consumes these edges; it never re-derives an override by matching names.
 
 use super::{FunId, IrFile, Ty, TypeName};
+use crate::types::stored_value_ty;
 
 /// The property that implements an override, in the phase that owns its declaration.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -41,6 +42,8 @@ pub struct IrPropertyOverride {
     pub overridden_owner: TypeName,
     pub overridden_is_interface: bool,
     pub name: String,
+    /// The property's types as its accessors carry them: a property typed `Unit` answers the
+    /// singleton, so these name its class and never the absence of a result.
     pub declared_type: Ty,
     pub applied_type: Ty,
     pub implementation_type: Ty,
@@ -72,9 +75,9 @@ impl IrPropertyOverride {
             overridden_owner: edge.overridden_owner,
             overridden_is_interface: edge.overridden_is_interface,
             name: edge.name.to_string(),
-            declared_type: edge.declared_type.get(),
-            applied_type: edge.applied_type.get(),
-            implementation_type: edge.implementation_type.get(),
+            declared_type: stored_value_ty(edge.declared_type.get()),
+            applied_type: stored_value_ty(edge.applied_type.get()),
+            implementation_type: stored_value_ty(edge.implementation_type.get()),
             declared_receiver: edge.declared_receiver.map(crate::fir::ResolvedTy::get),
             implementation_receiver: edge
                 .implementation_receiver
@@ -137,7 +140,7 @@ impl IrPropertyOverride {
             return Vec::new();
         };
         let implementation = first.target;
-        let ty = property.ty.get();
+        let ty = stored_value_ty(property.ty.get());
         let extension_receiver = property
             .getter
             .extension_receiver_parameter
@@ -160,8 +163,8 @@ impl IrPropertyOverride {
                 overridden_owner: overridden.owner,
                 overridden_is_interface: overridden.interface,
                 name: name.clone(),
-                declared_type: overridden.ty.get(),
-                applied_type: overridden.applied_ty.get(),
+                declared_type: stored_value_ty(overridden.ty.get()),
+                applied_type: stored_value_ty(overridden.applied_ty.get()),
                 implementation_type: ty,
                 declared_receiver: overridden.receiver.map(crate::fir::ResolvedTy::get),
                 implementation_receiver: extension_receiver,

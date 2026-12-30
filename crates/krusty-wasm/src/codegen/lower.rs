@@ -2691,7 +2691,8 @@ impl<'a> Body<'a> {
                 Callee::Virtual { .. } | Callee::Super { .. }
             ) =>
             {
-                self.member_call(call_callee, receiver, &args)?
+                self.member_call(call_callee, receiver, &args)?;
+                self.discard_unread_result(id, call_callee)?;
             }
             IrExpr::BottomValue {
                 producer,
