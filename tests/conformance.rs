@@ -23,6 +23,8 @@ mod box_byte_ratchet;
 #[path = "box_byte_score.rs"]
 mod box_byte_score;
 mod box_inventory;
+#[path = "box_junit.rs"]
+mod box_junit;
 #[path = "box_jvm_compile.rs"]
 mod box_jvm_compile;
 mod box_klib_bytes;

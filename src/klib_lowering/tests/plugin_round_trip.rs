@@ -3,7 +3,7 @@
 
 use krusty_plugin_api::ir::{
     BodyIr, CallIr, CallOrigin, Callee, ClassName, Classifier, ExpressionIr, ExpressionKind,
-    FunctionIr, ParameterIr, Span, StatementIr, TypeIdentity, ValueId, Visibility,
+    FunctionIr, Modality, ParameterIr, Span, StatementIr, TypeIdentity, ValueId, Visibility,
 };
 
 use super::super::*;
@@ -42,18 +42,23 @@ fn function(name: &str, value: ExpressionKind) -> FunctionIr {
         span: SPAN,
         name: name.to_string(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: vec![ParameterIr {
             span: SPAN,
             name: "a".to_string(),
             ty: int(),
+            annotations: Vec::new(),
         }],
         return_type: int(),
-        body: BodyIr {
+        annotations: Vec::new(),
+        body: Some(BodyIr {
             span: SPAN,
             statements: vec![StatementIr::Expression(expression(ExpressionKind::Return(
                 Box::new(expression(value)),
             )))],
-        },
+        }),
     }
 }
 
