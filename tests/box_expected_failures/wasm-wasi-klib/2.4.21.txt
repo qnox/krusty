@@ -44,7 +44,6 @@ coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
-coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
