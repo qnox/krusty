@@ -1,7 +1,7 @@
 // kotlinc makes a local function, named after the referenced declaration, of every `::` reference
 // an inline call takes as a literal. It takes a number in the sequence lambdas are numbered in
 // when that name is already taken, and always for a constructor. A reference kept as a value
-// takes nothing.
+// takes nothing, and nor does one invoked where it is written.
 
 class Word(val text: String)
 
@@ -36,7 +36,15 @@ fun nested(): Int {
     return first + inner + measure(::length) + keep { it.length }
 }
 
+fun scoped(): Int {
+    val word = "ab"
+    val values = word.let(::length) + word.run(::length) + with(word, ::length)
+    word.also(::length)
+    word.apply(::length)
+    return values + (::length)("abc") + keep { it.length }
+}
+
 fun box(): String {
-    val results = listOf(constructed(), declared(), kept(), nested())
-    return if (results == listOf(7, 8, 15, 14)) "OK" else results.toString()
+    val results = listOf(constructed(), declared(), kept(), nested(), scoped())
+    return if (results == listOf(7, 8, 15, 14, 13)) "OK" else results.toString()
 }

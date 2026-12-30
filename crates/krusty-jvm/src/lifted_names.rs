@@ -85,13 +85,15 @@ impl PhysicalTopLambdaOrdinals {
 }
 
 /// The source `::` references passed to inline parameters, by the place each holds, with the name
-/// of the declaration it denotes.
+/// of the declaration it denotes. A library body common lowering expands itself (`let`, `with`)
+/// leaves no call, so it records the references it spliced.
 fn inlined_references<'ir>(
     ir: &'ir IrFile,
     callables: &CheckedBackendCallables,
 ) -> HashMap<(&'ir IrLiftingSequence, u32), Option<Box<str>>> {
     crate::inline_parameters::inlined_arguments(ir)
         .into_iter()
+        .chain(ir.inline_callable_reference_arguments.iter().copied())
         .filter_map(|argument| match ir.exprs.get(argument as usize) {
             Some(IrExpr::CallableReference(reference)) => {
                 let place = reference.lifting.as_deref()?;
