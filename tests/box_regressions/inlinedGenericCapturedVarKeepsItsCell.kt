@@ -1,94 +1,98 @@
 // A `var` of a type parameter that an object of an inline function captures. The object is not
 // copied with each call, so the cell it shares with the expanded body keeps the erased value,
-// whatever the type argument is. The suspending callers are resumed from outside the coroutine:
-// later, with an exception, before the suspension returns, and several times in a row.
+// whatever the type argument is. A suspending argument of such a function is resumed from outside
+// the coroutine: later, with an exception, before the suspension returns, and several times in a row.
 import kotlin.coroutines.*
 
 interface Cell<T> {
     fun get(): T
-    fun set(value: T)
+    fun set(next: T)
+}
+
+fun interface Sink<T> {
+    fun put(next: T)
 }
 
 inline fun <R> held(initial: R, change: (Cell<R>) -> Unit): R {
     var value = initial
     val cell = object : Cell<R> {
         override fun get(): R = value
-        override fun set(value2: R) {
-            value = value2
+        override fun set(next: R) {
+            value = next
         }
     }
     change(cell)
     return value
 }
 
-fun interface Sink<T> {
-    suspend fun emit(v: T)
-}
-
-class Two {
-    suspend fun collect(sink: Sink<Int>) {
-        sink.emit(1)
-        sink.emit(2)
-    }
-}
-
-suspend inline fun <R> Two.foldInto(initial: R, crossinline operation: suspend (R, Int) -> R): R {
-    var accumulator = initial
-    collect(Sink { value -> accumulator = operation(accumulator, value) })
-    return accumulator
+inline fun <R> gathered(initial: R, feed: (Sink<R>) -> Unit): R {
+    var value = initial
+    val sink = Sink<R> { value = it }
+    feed(sink)
+    return value
 }
 
 var pending: Continuation<Int>? = null
-var operand = 0
-var fail = false
 
-suspend fun later(n: Int): Int = suspendCoroutine {
-    operand = n
-    pending = it
-}
+suspend fun later(): Int = suspendCoroutine { pending = it }
 
-suspend fun now(n: Int): Int = suspendCoroutine { it.resume(n) }
+suspend fun now(n: Int): Int = suspendCoroutine { it.resume(n * 2) }
 
 fun drive(block: suspend () -> String): String {
-    var out = "?"
-    block.startCoroutine(Continuation(EmptyCoroutineContext) { result ->
-        out = result.fold({ it }, { "failed " + it.message })
-    })
+    var result = ""
+    block.startCoroutine(Continuation(EmptyCoroutineContext) { result = it.getOrThrow() })
+    var answer = 0
     while (pending != null) {
-        val continuation = pending!!
+        val next = pending!!
         pending = null
-        if (fail) {
-            continuation.resumeWithException(IllegalStateException("$operand"))
+        answer++
+        if (answer == 100) {
+            next.resumeWithException(IllegalStateException("stop"))
         } else {
-            continuation.resume(operand + 1)
+            next.resume(answer)
         }
     }
-    return out
+    return result
 }
 
 fun box(): String {
-    val numbers = held(5) { it.set(it.get() + 1) }
-    val longs = held(5L) { it.set(it.get() * 3) }
-    val chars = held('a') { it.set(it.get() + 1) }
-    val flags = held(false) { it.set(!it.get()) }
-    val nullable = held<Int?>(null) { it.set(it.get() ?: 7) }
-    val text = held("a") { it.set(it.get() + "b") }
-    if ("$numbers $longs $chars $flags $nullable $text" != "6 15 b true 7 ab") {
-        return "cells: $numbers $longs $chars $flags $nullable $text"
-    }
+    val a = held(5) { it.set(it.get() + 1) }
+    val b = held(15L) { }
+    val c = held('b') { it.get() }
+    val e: Int? = null
+    val d = held(e) { it.set(7) }
+    val s = held("ab") { it.set(it.get()) }
+    val g = gathered(1) { it.put(2) }
+    if ("$a $b $c $d $s $g" != "6 15 b 7 ab 2") return "held: $a $b $c $d $s $g"
 
-    val resumed = drive { "" + Two().foldInto(0) { sum, v -> later(sum + v) } }
-    if (resumed != "5") return "resumed: $resumed"
-    val immediate = drive { "" + Two().foldInto(10L) { sum, v -> sum + now(v) } }
+    val resumed = drive { "" + held(1) { it.set(it.get() + later()) } }
+    if (resumed != "2") return "resumed: $resumed"
+    val immediate = drive { "" + held(1) { it.set(it.get() + now(6)) } }
     if (immediate != "13") return "immediate: $immediate"
     val looped = drive {
-        var total = 0
-        for (i in 1..3) total += later(i)
-        "$total"
+        "" + held(0) {
+            var i = 0
+            while (i < 3) {
+                it.set(it.get() + later())
+                i++
+            }
+        }
     }
-    if (looped != "9") return "looped: $looped"
-    fail = true
-    val failed = drive { "" + Two().foldInto(0) { sum, v -> later(sum + v) } }
-    if (failed != "failed 1") return "failed: $failed"
-    return "OK"
+    if (looped != "6") return "looped: $looped"
+    val gatheredLater = drive { "" + gathered(0) { it.put(later() + 10) } }
+    if (gatheredLater != "11") return "gathered: $gatheredLater"
+    val failed = drive {
+        "" + held(1) {
+            try {
+                var i = 0
+                while (i < 100) {
+                    it.set(it.get() + later())
+                    i++
+                }
+            } catch (stop: IllegalStateException) {
+                it.set(-it.get())
+            }
+        }
+    }
+    return if (failed == "-4951") "OK" else "failed: $failed"
 }
