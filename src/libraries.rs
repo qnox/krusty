@@ -1286,6 +1286,10 @@ pub struct CallSig {
     /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
     /// collects the input as one element, but the reference reports no vararg conversion.
     pub vararg_element_mapped_whole: bool,
+    /// The declaration is a concrete member of a Java interface, which its class file realizes as
+    /// a JVM default method: calling it through `super` from a Kotlin interface needs the
+    /// `AllowSuperCallToJavaInterface` language feature or an enabled `-jvm-default` mode.
+    pub jvm_default_member: bool,
     /// The declaration's parameter names are not stable, so a call cannot pass an argument by
     /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
     /// publish it at their boundary; consumers never ask where a callable came from.

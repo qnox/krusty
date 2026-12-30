@@ -7797,10 +7797,10 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return Ty::Error;
                                 }
-                                if self.reject_suspend_super_call(
-                                    m.suspend(),
+                                if self.reject_unsupported_super_call(
+                                    &m,
                                     &dispatch_receiver,
-                                    span,
+                                    call,
                                     &name,
                                 ) {
                                     return Ty::Error;
@@ -7879,10 +7879,10 @@ impl<'a> Checker<'a> {
                             ) {
                                 return Ty::Error;
                             }
-                            if self.reject_suspend_super_call(
-                                member.suspend(),
+                            if self.reject_unsupported_super_call(
+                                &member,
                                 &dispatch_receiver,
-                                span,
+                                call,
                                 &name,
                             ) {
                                 return Ty::Error;

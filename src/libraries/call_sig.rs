@@ -84,6 +84,7 @@ impl CallSig {
             vararg_index: self.vararg_index.and_then(|index| index.checked_sub(start)),
             result_is_own_type_parameter: self.result_is_own_type_parameter,
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            jvm_default_member: self.jvm_default_member,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
@@ -129,6 +130,7 @@ impl CallSig {
             vararg_index,
             result_is_own_type_parameter: self.result_is_own_type_parameter,
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            jvm_default_member: self.jvm_default_member,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }

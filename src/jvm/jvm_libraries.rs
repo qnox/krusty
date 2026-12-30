@@ -1427,6 +1427,10 @@ impl JvmLibraries {
                             vararg: m.is_vararg(),
                             java_semantics: uses_java_type_semantics,
                             java_declaration: !has_kotlin_metadata && m.name != "<init>",
+                            jvm_default: !has_kotlin_metadata
+                                && ci.is_interface()
+                                && !m.is_abstract()
+                                && !m.is_static(),
                         },
                     );
                 }

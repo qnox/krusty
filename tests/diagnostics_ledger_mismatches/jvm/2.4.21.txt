@@ -2947,7 +2947,6 @@ compiler/testData/diagnostics/tests/j+k/computeIfAbsentConcurrent.kt
 compiler/testData/diagnostics/tests/j+k/contravariantIterable.kt
 compiler/testData/diagnostics/tests/j+k/defaultMethods.kt
 compiler/testData/diagnostics/tests/j+k/defaultMethodsIndirectInheritance_before.kt
-compiler/testData/diagnostics/tests/j+k/defaultMethods_before.kt
 compiler/testData/diagnostics/tests/j+k/deprecations/forFakeOverrides.kt
 compiler/testData/diagnostics/tests/j+k/deprecations/forMixedOverride.kt
 compiler/testData/diagnostics/tests/j+k/deprecations/forOverrides.kt

@@ -572,6 +572,36 @@ impl Checker<'_> {
         true
     }
 
+    /// The refusals every selected `super` member passes through before a target is recorded: a
+    /// suspend member, and a JVM default member of a Java interface that a Kotlin interface may not
+    /// call through `super` (`INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER`, at the call) while
+    /// neither the `AllowSuperCallToJavaInterface` feature nor an enabled `-jvm-default` mode is on.
+    pub(super) fn reject_unsupported_super_call(
+        &mut self,
+        member: &crate::libraries::LibraryMember,
+        receiver: &ImplicitReceiverSelection,
+        call: ExprId,
+        name: &str,
+    ) -> bool {
+        if self.reject_suspend_super_call(member.suspend(), receiver, self.span(call), name) {
+            return true;
+        }
+        if !member.call_sig.jvm_default_member
+            || !self.file.language.forbid_java_default_super_call
+            || !receiver
+                .ty
+                .obj_internal()
+                .is_some_and(|class| self.classifier_is_interface(class) == Some(true))
+        {
+            return false;
+        }
+        self.diags.report_error(
+            self.call_callee_name_span(call),
+            crate::diagnostic_wording::interface_cant_call_default_method_via_super(),
+        );
+        true
+    }
+
     /// A selected `super` member the subclass may call. Protected members of the supertype stay
     /// reachable: the dispatch receiver is the supertype, so the protected-receiver constraint does
     /// not apply. A private member of that supertype is not.

@@ -65,6 +65,10 @@ pub struct FileLanguagePolicy {
     pub forbid_array_of_nothing_in_lhs_of_class_literal: bool,
     /// `+EnumEntries`: expose the synthetic classifier property `E.entries` on enum classes.
     pub enum_entries_enabled: bool,
+    /// `-AllowSuperCallToJavaInterface -JvmDefaultEnableByDefault`: a Kotlin interface cannot call
+    /// a JVM default member of a Java interface through `super`, which its compatibility
+    /// (`$DefaultImpls`) mode has no way to forward.
+    pub forbid_java_default_super_call: bool,
     /// The missing-feature diagnostic for collection literal declarations. Enabling the feature
     /// also accepts uses of `kotlin.ExperimentalCollectionLiteralsApi` without an opt-in.
     pub unsupported_collection_literals: Option<crate::diag::NamedMessage>,

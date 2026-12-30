@@ -459,6 +459,16 @@ pub fn abstract_super_call() -> NamedMessage {
     }
 }
 
+/// `INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER`: a Kotlin interface's `super.f()` that selects a
+/// JVM default member of a Java interface, with the language feature and `-jvm-default` mode that
+/// would allow it both off.
+pub(crate) fn interface_cant_call_default_method_via_super() -> NamedMessage {
+    NamedMessage {
+        name: names::INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER,
+        message: "Calling JVM-default members via super is supported only in Kotlin 2.1 and later, or with -jvm-default=enable/no-compatibility.".to_string(),
+    }
+}
+
 /// `DSL_SCOPE_VIOLATION`: a call or read that binds an implicit receiver a nearer receiver of the
 /// same `@DslMarker` shadows. `symbol` is the rendered declaration it selected.
 pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
