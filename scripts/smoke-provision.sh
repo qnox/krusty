@@ -47,7 +47,7 @@ if [ "$code" = 124 ]; then
 elif [ "$code" != 0 ]; then
   reported=0
   while IFS= read -r url; do
-    environment "${url##*/} at $url" "$(grep -F "$url answered" "$log" | tail -n 1 | sed 's/.* answered /status /' | grep . || echo 'no answer')"
+    environment "${url##*/} at $url" "$(grep -a -F "$url answered" "$log" | tail -n 1 | sed 's/.* answered /status /' | grep . || echo 'no answer')"
     reported=1
   done < <(sed -n 's/^cannot fetch //p' "$log")
   if [ "$reported" = 0 ]; then
@@ -68,7 +68,7 @@ elif [ "$code" != 0 ]; then
     detail="${detail%)}"
     environment "${detail%% (*}" "${detail#* (}"
     reported=1
-  done < <(grep '^environment: could not download .* (.*)$' "$log")
+  done < <(grep -a '^environment: could not download .* (.*)$' "$log")
   if [ "$reported" = 0 ]; then
     environment "the lib test downloads" "the provisioning test failed: $(tail -n 3 "$log" | tr '\n' ' ')"
   fi

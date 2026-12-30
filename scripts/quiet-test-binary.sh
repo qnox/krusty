@@ -89,7 +89,7 @@ test_binary_report() {
 
 # The log without its passing-test lines.
 test_binary_replay() {
-  grep -v -E '^test .* \.\.\. ok( <[0-9.]+s>)?$' "$1" || true
+  grep -a -v -E '^test .* \.\.\. ok( <[0-9.]+s>)?$' "$1" || true
 }
 
 run_test_binary() {

@@ -96,6 +96,22 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 [ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/failing.err")" = "$expected" ] \
     || fail "failing run printed:"$'\n'"$(cat "$fixture/failing.err")"
 
+# A case's output can hold a NUL or a byte no encoding accepts. The replay is the only record of
+# what failed, so none of it may be dropped.
+cat >"$fixture/bytes" <<'EOF'
+#!/usr/bin/env bash
+echo
+echo "running 1 test"
+printf 'source with \0 and \377 in it\n'
+echo "test a::bytes ... FAILED"
+exit 101
+EOF
+chmod +x "$fixture/bytes"
+LC_ALL=C.UTF-8 run bytes 101 10 "$fixture/bytes"
+grep -a -q -x 'test a::bytes ... FAILED' "$fixture/bytes.err" \
+    && grep -a -q '^source with .* in it$' "$fixture/bytes.err" \
+    || fail "a log holding non-text bytes lost its failure:"$'\n'"$(cat -v "$fixture/bytes.err")"
+
 KRUSTY_TEST_PROGRESS_SECONDS=1 run slow 124 3 "$fixture/slow"
 grep -q -x 'probe: slow 1/2 tests in [0-9]*s' "$fixture/slow.err" \
     || fail "slow run printed no progress line:"$'\n'"$(cat "$fixture/slow.err")"
