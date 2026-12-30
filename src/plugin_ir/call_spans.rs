@@ -196,8 +196,11 @@ fn compute_expression_spans(file: &File) -> (Vec<Option<Span>>, Vec<Option<Span>
                 let expr_id = ExprId(id as u32);
                 if let Some(mut eff) = file.expr_span(expr_id) {
                     let (left, right) = edge_children(file, expr_id);
-                    if let Some(left) =
-                        left.and_then(|child| outer.get(child.0 as usize).copied().flatten())
+                    // The operand of a `when (x) { is T -> }` condition is the subject, which is
+                    // written before the condition and is no part of its span.
+                    if let Some(left) = left
+                        .and_then(|child| outer.get(child.0 as usize).copied().flatten())
+                        .filter(|left| left.hi > eff.lo)
                     {
                         eff.lo = eff.lo.min(left.lo);
                     }

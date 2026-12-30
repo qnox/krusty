@@ -13,6 +13,7 @@ mod encoder;
 mod function;
 mod operators;
 mod property;
+mod type_operator;
 pub(crate) mod types;
 mod when;
 

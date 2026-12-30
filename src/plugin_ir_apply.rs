@@ -6,8 +6,8 @@ mod lambdas;
 
 use krusty_plugin_api::ir::{
     BlockIr, BodyIr, CallIr, CallableKind, Callee, ClassIr, ClassName, Constant, ExpressionIr,
-    ExpressionKind, FunctionIr, ModuleIr, StatementIr, TryIr, ValueId, VariableIr, WhenIr,
-    WhenOrigin,
+    ExpressionKind, FunctionIr, ModuleIr, StatementIr, TryIr, TypeOperator, TypeOperatorIr,
+    ValueId, VariableIr, WhenIr, WhenOrigin,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 
@@ -31,7 +31,7 @@ use crate::fir_lower::{
 use crate::frontend::StreamingSourceSetAnalysis;
 use crate::ir::{
     ExprId, FunId, IrCatch, IrCheckedArgument, IrCheckedOperation, IrConcatForm, IrConst, IrExpr,
-    IrWhenOrigin,
+    IrTypeOp, IrWhenOrigin, SafeCastShape,
 };
 use crate::kt_string::KtString;
 use crate::libraries::{SemanticPlatform, TypeKind};
@@ -832,6 +832,7 @@ impl BodyDecoder<'_, '_> {
             }
             ExpressionKind::Try(try_ir) => self.try_expr(try_ir),
             ExpressionKind::GetObject(class_name) => self.get_object(class_name),
+            ExpressionKind::TypeOperator(operation) => self.type_operator(operation),
         }?;
         if let Some(line) = self.line_of(expression.span.start) {
             self.ir.set_source_line_if_absent(expr, line);
@@ -988,6 +989,57 @@ impl BodyDecoder<'_, '_> {
             self.ir.set_end_line(constant, end_line);
         }
         lowered.push(constant);
+    }
+
+    fn type_operator(&mut self, operation: &TypeOperatorIr) -> Result<(ExprId, Ty), String> {
+        let ty = ty_from_identity(&operation.ty, self.platform)?;
+        let type_operand = ty_from_identity(&operation.type_operand, self.platform)?;
+        let (mut argument, argument_ty) = self.expression(&operation.argument)?;
+        // As in source code, a safe cast handles a `Unit` operand itself.
+        if argument_ty == Ty::Unit && operation.operator != TypeOperator::SafeCast {
+            let (unit, block) = self.ir.unit_after_effect(argument);
+            self.ir.set_logical_type(unit, Ty::Unit);
+            self.ir.set_logical_type(block, Ty::Unit);
+            argument = block;
+        }
+        let expr = match operation.operator {
+            TypeOperator::InstanceOf => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::InstanceOf,
+                argument,
+                type_operand,
+            )),
+            TypeOperator::NotInstanceOf => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::NotInstanceOf,
+                argument,
+                type_operand,
+            )),
+            TypeOperator::Cast => {
+                let cast = self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::cast_to(type_operand),
+                    argument,
+                    type_operand,
+                ));
+                self.ir.written_casts.insert(cast);
+                cast
+            }
+            TypeOperator::SafeCast => {
+                let temporary = self.alloc_ir_slot()?;
+                let shape = SafeCastShape {
+                    erased: None,
+                    same_erased_upper_bound: false,
+                    reified_target: false,
+                };
+                self.ir
+                    .safe_cast(argument, argument_ty, type_operand, shape, || temporary)
+            }
+            TypeOperator::ImplicitCast => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::smart_cast(type_operand),
+                argument,
+                type_operand,
+            )),
+        };
+        self.ir.set_logical_type(expr, ty);
+        Ok((expr, ty))
     }
 
     fn when_expr(&mut self, when: &WhenIr) -> Result<(ExprId, Ty), String> {

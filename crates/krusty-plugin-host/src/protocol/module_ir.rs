@@ -12,7 +12,8 @@ use krusty_plugin_api::ir::{
     AnnotationArgumentIr, AnnotationIr, BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin,
     Callee, CatchIr, ClassIr, ClassKind, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
     FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
-    StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr,
+    WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -298,6 +299,19 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                 }
                 None => payload.push(0),
             }
+        }
+        ExpressionKind::TypeOperator(operation) => {
+            payload.push(14);
+            payload.push(match operation.operator {
+                TypeOperator::InstanceOf => 0,
+                TypeOperator::NotInstanceOf => 1,
+                TypeOperator::Cast => 2,
+                TypeOperator::SafeCast => 3,
+                TypeOperator::ImplicitCast => 4,
+            });
+            put_type(payload, &operation.type_operand);
+            put_type(payload, &operation.ty);
+            put_expression(payload, &operation.argument);
         }
         ExpressionKind::GetObject(class) => {
             payload.push(11);
@@ -638,6 +652,19 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
             finally: read_optional_expression(payload)?.map(Box::new),
         })),
         11 => ExpressionKind::GetObject(read_class_name(payload)?),
+        14 => ExpressionKind::TypeOperator(Box::new(TypeOperatorIr {
+            operator: match payload.byte()? {
+                0 => TypeOperator::InstanceOf,
+                1 => TypeOperator::NotInstanceOf,
+                2 => TypeOperator::Cast,
+                3 => TypeOperator::SafeCast,
+                4 => TypeOperator::ImplicitCast,
+                tag => return Err(malformed(format!("unknown type operator {tag}"))),
+            },
+            type_operand: read_type(payload)?,
+            ty: read_type(payload)?,
+            argument: read_expression(payload)?,
+        })),
         12 => ExpressionKind::GetImplicitArgument(ValueId(payload.u32()?)),
         13 => ExpressionKind::GetInitializerParameter(ValueId(payload.u32()?)),
         tag => return Err(malformed(format!("unknown expression kind {tag}"))),

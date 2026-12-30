@@ -430,8 +430,8 @@ value arguments. A `const val` has its evaluated value as the initializer and a 
 property's visibility, and a read of a constant is the value. An
 abstract property is its accessors without bodies, and an accessor called through a class that
 inherits the property names that class's fake override. A
-`when` is the branches kotlinc makes of it, its subject in a variable; `is` and `in` conditions are
-not covered yet. A test compiles the same source with kotlinc and an IR plugin that dumps the module
+`when` is the branches kotlinc makes of it, its subject in a variable. `is`, `!is`, `as`, `as?`
+and the casts smart casts insert are type operators; `in` conditions are not covered yet. A test compiles the same source with kotlinc and an IR plugin that dumps the module
 with its offsets, then builds krusty's IR for it in the host under the same plugin, and requires the
 two dumps to be identical.
 
