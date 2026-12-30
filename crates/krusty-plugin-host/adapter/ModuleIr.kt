@@ -58,6 +58,7 @@ import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -117,44 +118,15 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             val fileClasses = pending.classes.map { pendingClass ->
                 val irClass = pendingClass.irClass
                 irClass.superTypes = pendingClass.superTypes.map { it(null) }
-                if (irClass.kind == ClassKind.CLASS || irClass.kind == ClassKind.OBJECT) {
-                    val constructor = factory.buildConstructor {
-                        startOffset = irClass.startOffset
-                        endOffset = irClass.endOffset
-                        origin = IrDeclarationOrigin.DEFINED
-                        visibility = if (irClass.kind == ClassKind.OBJECT) {
-                            DescriptorVisibilities.PRIVATE
-                        } else {
-                            DescriptorVisibilities.PUBLIC
-                        }
-                        returnType = irClass.symbol.defaultType
-                        isPrimary = true
-                    }
-                    constructor.parent = irClass
-                    val anyConstructor = builtIns.anyClass.owner.constructors.single().symbol
-                    constructor.body = factory.createBlockBody(
-                        irClass.startOffset,
-                        irClass.endOffset,
-                    ).also { block ->
-                        block.statements += IrDelegatingConstructorCallImpl(
-                            irClass.startOffset,
-                            irClass.endOffset,
-                            builtIns.unitType,
-                            anyConstructor,
-                            0,
-                            null,
-                        )
-                        block.statements += IrInstanceInitializerCallImpl(
-                            irClass.startOffset,
-                            irClass.endOffset,
-                            irClass.symbol,
-                            builtIns.unitType,
-                        )
-                    }
+                // As kotlinc has it, a class's initializers see its `this`, then its constructor's parameters.
+                val scope = mutableListOf<IrValueDeclaration>(irClass.thisReceiver!!)
+                pendingClass.constructor?.let { pending ->
+                    val constructor = buildPrimaryConstructor(pending, irClass)
+                    scope += constructor.parameters
                     irClass.declarations += constructor
                 }
                 val classProperties = pendingClass.properties.map { pending ->
-                    val property = buildPropertyShell(pending, irClass, irClass, initializers)
+                    val property = buildPropertyShell(pending, irClass, irClass, scope, initializers)
                     irClass.declarations += property
                     property
                 }
@@ -173,7 +145,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             memberFunctions += fileMemberFunctions
             memberProperties += fileMemberProperties
             val fileProperties = pending.properties.map { property ->
-                buildPropertyShell(property, pending.file, null, initializers)
+                buildPropertyShell(property, pending.file, null, emptyList(), initializers)
             }
             properties += fileProperties
             pending.file.declarations +=
@@ -222,6 +194,45 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         return function
     }
 
+    /** The primary constructor kotlinc builds: it calls `Any`'s, then runs the class's initializers. */
+    private fun buildPrimaryConstructor(pending: PendingConstructor, irClass: IrClass): IrConstructor {
+        val constructor = factory.buildConstructor {
+            startOffset = pending.start
+            endOffset = pending.end
+            origin = IrDeclarationOrigin.DEFINED
+            visibility = pending.visibility
+            returnType = irClass.symbol.defaultType
+            isPrimary = true
+        }
+        constructor.parent = irClass
+        for (parameter in pending.parameters) {
+            constructor.addValueParameter {
+                startOffset = parameter.start
+                endOffset = parameter.end
+                name = Name.identifier(parameter.name)
+                type = parameter.type(null)
+            }
+        }
+        val anyConstructor = builtIns.anyClass.owner.constructors.single().symbol
+        constructor.body = factory.createBlockBody(pending.start, pending.end).also { block ->
+            block.statements += IrDelegatingConstructorCallImpl(
+                irClass.startOffset,
+                irClass.endOffset,
+                builtIns.unitType,
+                anyConstructor,
+                0,
+                null,
+            )
+            block.statements += IrInstanceInitializerCallImpl(
+                irClass.startOffset,
+                irClass.endOffset,
+                irClass.symbol,
+                builtIns.unitType,
+            )
+        }
+        return constructor
+    }
+
     /**
      * A property with a backing field and the default accessors fir2ir gives it, its initializer
      * left to [initializers] so it can read any declaration of the module.
@@ -230,6 +241,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         pending: PendingProperty,
         parent: org.jetbrains.kotlin.ir.declarations.IrDeclarationParent,
         ownerClass: IrClass?,
+        scope: List<IrValueDeclaration>,
         initializers: MutableList<PendingInitializer>,
     ): IrProperty {
         val property = factory.buildProperty {
@@ -292,7 +304,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             property.setter = setter
         }
-        initializers += PendingInitializer(field, getter, pending.initializer)
+        initializers += PendingInitializer(field, getter, scope, pending.initializer)
         return property
     }
 
@@ -332,10 +344,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private inner class PendingInitializer(
         private val field: org.jetbrains.kotlin.ir.declarations.IrField,
         private val getter: IrSimpleFunction,
+        private val scope: List<IrValueDeclaration>,
         private val initializer: Node,
     ) {
         fun build() {
-            val value = initializer.expression(getter, mutableListOf())
+            val value = initializer.expression(getter, scope.toMutableList())
             // As fir2ir has it, what the initializer declares belongs to the backing field, not the getter.
             value.patchDeclarationParents(field)
             field.initializer = factory.createExpressionBody(value.startOffset, value.endOffset, value)
@@ -369,8 +382,16 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private class PendingClass(
         val irClass: IrClass,
         val superTypes: List<(IrSimpleFunction?) -> IrType>,
+        val constructor: PendingConstructor?,
         val functions: List<PendingFunction>,
         val properties: List<PendingProperty>,
+    )
+
+    private class PendingConstructor(
+        val start: Int,
+        val end: Int,
+        val visibility: DescriptorVisibility,
+        val parameters: List<Parameter>,
     )
 
     private class PendingFunction(
@@ -418,6 +439,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val visibility = readVisibility()
         val modality = readModality()
         val superTypes = readList { readTypeNode() }
+        val constructor = if (readBoolean()) {
+            PendingConstructor(readInt(), readInt(), readVisibility(), readParameters())
+        } else {
+            null
+        }
         val pendingFunctions = readList { readPendingFunction() }
         val pendingProperties = readList { readPendingProperty() }
         val irClass = factory.buildClass {
@@ -432,7 +458,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         irClass.parent = file
         irClass.createThisReceiverParameter()
         classesById[ClassId(FqName(packageName), Name.identifier(name))] = irClass.symbol
-        return PendingClass(irClass, superTypes, pendingFunctions, pendingProperties)
+        return PendingClass(irClass, superTypes, constructor, pendingFunctions, pendingProperties)
     }
 
     private fun DataInputStream.readPendingFunction(): PendingFunction {
@@ -630,6 +656,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             12 -> {
                 val id = readInt()
                 Node { _, values -> IrGetValueImpl(start, end, value(values, id).symbol, IrStatementOrigin.IMPLICIT_ARGUMENT) }
+            }
+            13 -> {
+                val id = readInt()
+                Node { _, values ->
+                    IrGetValueImpl(start, end, value(values, id).symbol, IrStatementOrigin.INITIALIZE_PROPERTY_FROM_PARAMETER)
+                }
             }
             else -> throw Refused("unknown expression kind $tag")
         }

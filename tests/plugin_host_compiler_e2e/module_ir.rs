@@ -8,9 +8,9 @@ use std::sync::OnceLock;
 
 use krusty_plugin_api::ir::{
     BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassIr, ClassKind,
-    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
-    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TypeArgument,
-    TypeIdentity, ValueId, VariableIr, Visibility,
+    ClassName, Classifier, Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr,
+    FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
+    StatementIr, TypeArgument, TypeIdentity, ValueId, VariableIr, Visibility,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 use krusty_plugin_host::{Host, HostError, HostRuntime, SessionRequest};
@@ -64,6 +64,17 @@ fn members_path() -> &'static str {
             "{}{}",
             krusty::toolchain::checkout_root(),
             "/crates/krusty-plugin-host/tests/fixtures/module_ir/Members.kt"
+        )
+    });
+    &PATH
+}
+
+fn constructors_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Constructors.kt"
         )
     });
     &PATH
@@ -550,6 +561,11 @@ fn members() -> ModuleIr {
                 visibility: Visibility::Public,
                 modality: Modality::Final,
                 super_types: vec![kotlin("Any", false)],
+                constructor: Some(ConstructorIr {
+                    span: span(68, 134),
+                    visibility: Visibility::Public,
+                    parameters: Vec::new(),
+                }),
                 functions: Vec::new(),
                 properties: vec![
                     property(
@@ -913,6 +929,40 @@ fn krusty_builds_the_ir_of_properties_as_kotlinc_does() {
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
     assert_eq!(returned, module);
+}
+
+/// Primary constructors with their parameters, the properties `val` and `var` ones declare, and
+/// initializers that read plain ones, as kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_primary_constructors_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, constructors_path());
+    let expected = kotlinc_dump(&runtime, constructors_path());
+    let out = temporary("krusty-constructors-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A constructor parameter's default is not in the plugin IR, so it is refused.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_constructor_parameter_default() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-constructor-default.kt");
+    std::fs::write(&source, "class Counter(val start: Int = 0)\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the default value of the parameter `start` of `Counter`"]
+    );
 }
 
 /// A read and a write of the module's own property are the calls of its accessors, as kotlinc's IR

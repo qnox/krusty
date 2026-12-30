@@ -194,6 +194,22 @@ fn krusty_cli_runs_power_assert_over_a_file_with_properties_as_kotlinc_does() {
     );
 }
 
+/// The module IR carries primary constructors to the plugin, and the classes still construct.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn krusty_cli_runs_power_assert_over_a_file_with_constructors_as_kotlinc_does() {
+    let source = format!(
+        "{}{}",
+        krusty::toolchain::checkout_root(),
+        "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertConstructors.kt"
+    );
+    assert_power_assert_box_matches_kotlinc(
+        "power-assert-constructors",
+        &source,
+        "powerassert.PowerAssertConstructorsKt",
+    );
+}
+
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_cli_refuses_hosted_fir_plugin_with_exit_code_3_and_emits_nothing() {

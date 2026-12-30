@@ -79,8 +79,18 @@ pub struct ClassIr {
     pub visibility: Visibility,
     pub modality: Modality,
     pub super_types: Vec<TypeIdentity>,
+    /// The primary constructor, which a class or an object has whether or not it declares one.
+    pub constructor: Option<ConstructorIr>,
     pub functions: Vec<FunctionIr>,
     pub properties: Vec<PropertyIr>,
+}
+
+/// A primary constructor: it calls `Any`'s and runs the class's initializers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstructorIr {
+    pub span: Span,
+    pub visibility: Visibility,
+    pub parameters: Vec<ParameterIr>,
 }
 
 /// A `val` or `var` with a backing field and the default accessors over it.
@@ -156,6 +166,8 @@ pub enum ExpressionKind {
     GetValue(ValueId),
     /// Implicit value read (`IrGetValue` with `IrStatementOrigin.IMPLICIT_ARGUMENT`), e.g. an implicit `<this>` dispatch receiver.
     GetImplicitArgument(ValueId),
+    /// A primary constructor's parameter as the initializer of the property it declares.
+    GetInitializerParameter(ValueId),
     /// A plain assignment, `value = to`.
     SetValue {
         value: ValueId,
