@@ -1233,6 +1233,34 @@ fn specialized_params(
     specialized
 }
 
+/// Whether two override input types are subtype-equivalent and agree on every type parameter's
+/// face, reading which of a classifier's parameters are declared flexible, and the read-only face
+/// of a flexible collection, from `source`.
+pub(super) fn override_types_equivalent(
+    source: &dyn SymbolSource,
+    inherited: Ty,
+    implementation: Ty,
+) -> bool {
+    super::resolution_subtype(source, inherited, implementation)
+        && super::resolution_subtype(source, implementation, inherited)
+        && crate::assignable::parameter_faces_agree(inherited, implementation, &|owner, index| {
+            classifier_parameter_is_flexible(source, owner, index)
+        })
+}
+
+/// Whether the `index`th type parameter of `owner` is declared flexible, as a Java classifier's
+/// parameters are (`Any!`), so that an `out` projection of its argument admits either face.
+fn classifier_parameter_is_flexible(
+    source: &dyn SymbolSource,
+    owner: crate::types::TypeName,
+    index: usize,
+) -> bool {
+    source
+        .classifier(owner)
+        .and_then(|class| class.type_parameters.type_param_bounds.get(index).cloned())
+        .is_some_and(|bounds| bounds.iter().any(|bound| bound.is_platform_nullable()))
+}
+
 #[cfg(test)]
 mod projected_member_view_tests {
     use super::{
@@ -1497,32 +1525,4 @@ mod projected_member_view_tests {
         );
         assert_eq!(ret, boxed_t);
     }
-}
-
-/// Whether two override input types are subtype-equivalent and agree on every type parameter's
-/// face, reading which of a classifier's parameters are declared flexible, and the read-only face
-/// of a flexible collection, from `source`.
-pub(super) fn override_types_equivalent(
-    source: &dyn SymbolSource,
-    inherited: Ty,
-    implementation: Ty,
-) -> bool {
-    super::resolution_subtype(source, inherited, implementation)
-        && super::resolution_subtype(source, implementation, inherited)
-        && crate::assignable::parameter_faces_agree(inherited, implementation, &|owner, index| {
-            classifier_parameter_is_flexible(source, owner, index)
-        })
-}
-
-/// Whether the `index`th type parameter of `owner` is declared flexible, as a Java classifier's
-/// parameters are (`Any!`), so that an `out` projection of its argument admits either face.
-fn classifier_parameter_is_flexible(
-    source: &dyn SymbolSource,
-    owner: crate::types::TypeName,
-    index: usize,
-) -> bool {
-    source
-        .classifier(owner)
-        .and_then(|class| class.type_parameters.type_param_bounds.get(index).cloned())
-        .is_some_and(|bounds| bounds.iter().any(|bound| bound.is_platform_nullable()))
 }
