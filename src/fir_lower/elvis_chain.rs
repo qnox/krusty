@@ -99,6 +99,14 @@ impl BodyLowering<'_> {
         self.safe_call_selector_nodes(safe_call).any(|node| {
             self.ir.inline_call_sites.contains(&node)
                 || self.ir.external_inline_expansions.contains(&node)
+                || self.ir.compiled_inline_call(node).is_some()
+                || matches!(
+                    self.ir.expr(node),
+                    IrExpr::Call { callee, .. }
+                        if callee
+                            .source_function()
+                            .is_some_and(|function| self.ir.inline_fns.contains(&function))
+                )
         })
     }
 
