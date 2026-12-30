@@ -53,6 +53,10 @@ impl Checker<'_> {
         value: ExprId,
         actual: Ty,
     ) -> Ty {
+        // Only a read copies the local's smart cast; `value as T?` states its own type.
+        if !matches!(self.file.expr(value), Expr::Name(_)) {
+            return actual;
+        }
         self.expr_access_path(value)
             .filter(|path| path.segments.is_empty())
             .and_then(|path| {
