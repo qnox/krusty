@@ -67,6 +67,9 @@ pub(super) enum ParameterAdapter {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ResultAdapter {
     Box(BoxAdapter),
+    /// The member answers a scalar where the implementation answers a reference (a `T` the
+    /// inheriting class binds to `Int`): read it out of its box.
+    Unbox(BoxAdapter),
     /// The existing runtime singleton, for a Unit body with no physical result.
     Unit(u32),
 }

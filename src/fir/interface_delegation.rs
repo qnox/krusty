@@ -60,6 +60,20 @@ pub enum DelegatedPropertyLookup {
     External(super::ExternalPropertyId),
 }
 
+impl DelegatedPropertyLookup {
+    /// Whether a declaration with these recorded identities is the property this one looks up.
+    pub(super) fn names(
+        self,
+        target: ResolvedPropertyOverrideTarget,
+        external: Option<super::ExternalPropertyId>,
+    ) -> bool {
+        match self {
+            Self::Module(property) => target == ResolvedPropertyOverrideTarget::Module(property),
+            Self::External(property) => external == Some(property),
+        }
+    }
+}
+
 /// Stable identity of one already-selected delegated accessor/function invocation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResolvedDelegatedModuleTarget {
@@ -424,43 +438,68 @@ impl super::ResolvedModuleIndex {
         receiver: TypeName,
         target: ResolvedFunctionOverrideTarget,
     ) -> Option<ResolvedDelegatedMemberId> {
+        let forwarder = self.function_forwarder(receiver, target)?;
+        let function = self.delegated_function(forwarder)?;
+        let special = function
+            .overridden
+            .iter()
+            .any(|edge| edge.collection_barrier.is_some())
+            || function
+                .overridden
+                .first()
+                .is_some_and(|edge| edge.platform.name.as_ref() != function.name.as_ref());
+        (!special).then_some(forwarder)
+    }
+
+    /// The interface-delegation forwarder that answers `target` on `receiver`: one the receiver or
+    /// a module superclass generates, unless a closer declaration overrides `target`.
+    pub(crate) fn function_forwarder(
+        &self,
+        receiver: TypeName,
+        target: ResolvedFunctionOverrideTarget,
+    ) -> Option<ResolvedDelegatedMemberId> {
+        self.nearest_forwarder(receiver, |classifier, header| {
+            if self
+                .function_overrides(classifier)
+                .iter()
+                .any(|edge| edge.overridden == target)
+            {
+                return Some(None);
+            }
+            if let Some(inherited) = self
+                .inherited_forwarders(classifier)
+                .iter()
+                .find(|inherited| inherited.implements_function(target))
+            {
+                return Some(Some(inherited.forwarder));
+            }
+            forwarder_of(classifier, header, |member| match member {
+                ResolvedDelegatedMember::Function(function) => {
+                    function.overridden.iter().any(|edge| edge.target == target)
+                }
+                ResolvedDelegatedMember::Property(_) => false,
+            })
+            .map(Some)
+        })
+    }
+
+    /// The answer `at` gives for the nearest of `receiver` and its module superclasses that has
+    /// one: a forwarder, or `None` where that class implements the member another way.
+    fn nearest_forwarder(
+        &self,
+        receiver: TypeName,
+        at: impl Fn(
+            DeclarationId,
+            &super::ResolvedClassifierHeader,
+        ) -> Option<Option<ResolvedDelegatedMemberId>>,
+    ) -> Option<ResolvedDelegatedMemberId> {
         let start = self.classifier_declaration(receiver)?;
         for class in std::iter::once(receiver)
             .chain(self.superclass_chain(start).into_iter().flatten().copied())
         {
-            let class_decl = self.classifier_declaration(class)?;
-            if self
-                .function_overrides(class_decl)
-                .iter()
-                .any(|edge| edge.overridden == target)
-            {
-                return None;
-            }
-            let header = self.classifier_header(class_decl)?;
-            for (delegation_idx, delegation) in header.interface_delegations.iter().enumerate() {
-                for (member_idx, member) in delegation.members.iter().enumerate() {
-                    let ResolvedDelegatedMember::Function(function) = member else {
-                        continue;
-                    };
-                    if !function.overridden.iter().any(|edge| edge.target == target) {
-                        continue;
-                    }
-                    if function
-                        .overridden
-                        .iter()
-                        .any(|edge| edge.collection_barrier.is_some())
-                        || function.overridden.first().is_some_and(|edge| {
-                            edge.platform.name.as_ref() != function.name.as_ref()
-                        })
-                    {
-                        return None;
-                    }
-                    return Some(ResolvedDelegatedMemberId {
-                        classifier: class_decl,
-                        delegation: u32::try_from(delegation_idx).ok()?,
-                        member: u32::try_from(member_idx).ok()?,
-                    });
-                }
+            let declaration = self.classifier_declaration(class)?;
+            if let Some(answer) = at(declaration, self.classifier_header(declaration)?) {
+                return answer;
             }
         }
         None
@@ -475,64 +514,73 @@ impl super::ResolvedModuleIndex {
         target: DelegatedPropertyLookup,
         write: bool,
     ) -> Option<ResolvedDelegatedMemberId> {
-        let start = self.classifier_declaration(receiver)?;
-        for class in std::iter::once(receiver)
-            .chain(self.superclass_chain(start).into_iter().flatten().copied())
-        {
-            let class_decl = self.classifier_declaration(class)?;
-            if self
-                .property_overrides(class_decl)
-                .iter()
-                .any(|edge| match target {
-                    DelegatedPropertyLookup::Module(id) => {
-                        edge.overridden == ResolvedPropertyOverrideTarget::Module(id)
-                    }
-                    DelegatedPropertyLookup::External(id) => {
-                        edge.overridden_external_property == Some(id)
-                    }
-                })
-            {
-                return None;
-            }
-            let header = self.classifier_header(class_decl)?;
-            for (delegation_idx, delegation) in header.interface_delegations.iter().enumerate() {
-                for (member_idx, member) in delegation.members.iter().enumerate() {
-                    let ResolvedDelegatedMember::Property(property) = member else {
-                        continue;
-                    };
-                    if !property.overridden.iter().any(|edge| match target {
-                        DelegatedPropertyLookup::Module(id) => {
-                            edge.target == ResolvedPropertyOverrideTarget::Module(id)
-                        }
-                        DelegatedPropertyLookup::External(id) => edge.external_property == Some(id),
-                    }) {
-                        continue;
-                    }
-                    if write && property.setter.is_none() {
-                        return None;
-                    }
-                    if let Some(overridden) = property.overridden.first() {
-                        if write {
-                            if overridden.setter_platform.as_ref().is_some_and(|platform| {
-                                platform.name.as_ref()
-                                    != crate::names::property_setter_name(&property.name)
-                            }) {
-                                return None;
-                            }
-                        } else if overridden.getter_platform.name.as_ref()
-                            != crate::names::property_getter_name(&property.name)
-                        {
-                            return None;
-                        }
-                    }
-                    return Some(ResolvedDelegatedMemberId {
-                        classifier: class_decl,
-                        delegation: u32::try_from(delegation_idx).ok()?,
-                        member: u32::try_from(member_idx).ok()?,
-                    });
-                }
-            }
+        let forwarder = self.property_forwarder(receiver, target)?;
+        let property = self.delegated_property(forwarder)?;
+        if write && property.setter.is_none() {
+            return None;
         }
-        None
+        let renamed = property.overridden.first().is_some_and(|overridden| {
+            if write {
+                overridden.setter_platform.as_ref().is_some_and(|platform| {
+                    platform.name.as_ref() != crate::names::property_setter_name(&property.name)
+                })
+            } else {
+                overridden.getter_platform.name.as_ref()
+                    != crate::names::property_getter_name(&property.name)
+            }
+        });
+        (!renamed).then_some(forwarder)
     }
+
+    /// As [`Self::function_forwarder`], for a property's accessors.
+    pub(crate) fn property_forwarder(
+        &self,
+        receiver: TypeName,
+        target: DelegatedPropertyLookup,
+    ) -> Option<ResolvedDelegatedMemberId> {
+        self.nearest_forwarder(receiver, |classifier, header| {
+            if self
+                .property_overrides(classifier)
+                .iter()
+                .any(|edge| target.names(edge.overridden, edge.overridden_external_property))
+            {
+                return Some(None);
+            }
+            if let Some(inherited) = self
+                .inherited_forwarders(classifier)
+                .iter()
+                .find(|inherited| inherited.implements_property(target))
+            {
+                return Some(Some(inherited.forwarder));
+            }
+            forwarder_of(classifier, header, |member| match member {
+                ResolvedDelegatedMember::Property(property) => property
+                    .overridden
+                    .iter()
+                    .any(|edge| target.names(edge.target, edge.external_property)),
+                ResolvedDelegatedMember::Function(_) => false,
+            })
+            .map(Some)
+        })
+    }
+}
+
+/// The first forwarder the delegations of `classifier` generate that `selected` accepts.
+fn forwarder_of(
+    classifier: DeclarationId,
+    header: &super::ResolvedClassifierHeader,
+    selected: impl Fn(&ResolvedDelegatedMember) -> bool,
+) -> Option<ResolvedDelegatedMemberId> {
+    header
+        .interface_delegations
+        .iter()
+        .enumerate()
+        .find_map(|(delegation, resolved)| {
+            let member = resolved.members.iter().position(&selected)?;
+            Some(ResolvedDelegatedMemberId {
+                classifier,
+                delegation: u32::try_from(delegation).ok()?,
+                member: u32::try_from(member).ok()?,
+            })
+        })
 }

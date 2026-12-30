@@ -1417,6 +1417,24 @@ impl CheckedBackendCallables {
                     }
                 }
             }
+            for inherited in &members.inherited_forwarders {
+                identities.extend(
+                    inherited
+                        .function_targets()
+                        .filter_map(|target| match target {
+                            ResolvedFunctionOverrideTarget::External(identity) => Some(identity),
+                            ResolvedFunctionOverrideTarget::Module(_) => None,
+                        }),
+                );
+                identities.extend(
+                    inherited
+                        .property_targets()
+                        .filter_map(|target| match target {
+                            ResolvedPropertyOverrideTarget::External(identity) => Some(identity),
+                            ResolvedPropertyOverrideTarget::Module(_) => None,
+                        }),
+                );
+            }
             for default in &members.inherited_defaults {
                 if let InheritedDefaultBody::DependencyInterfaceMethod(identity)
                 | InheritedDefaultBody::DependencyHolder(identity) = default.body

@@ -1492,6 +1492,7 @@ mod tests {
         krusty::ir::IrFunctionOverride {
             implementation: krusty::fir::ResolvedFunctionOverrideTarget::Module(implementation),
             implementation_function: None,
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: krusty::fir::ResolvedFunctionOverrideTarget::Module(
                 krusty::fir::CallableId::from_raw(99),

@@ -758,6 +758,7 @@ fn record_override(
         .push(crate::ir::IrFunctionOverride {
             implementation: ResolvedFunctionOverrideTarget::Module(implementation),
             implementation_function: None,
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: ResolvedFunctionOverrideTarget::Module(overridden),
             overridden_owner: type_name("demo/Base"),

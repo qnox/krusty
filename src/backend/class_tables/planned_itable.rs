@@ -19,7 +19,7 @@ use crate::types::{Ty, TypeName};
 use super::class_vtable::same_representation;
 use super::members::function_key;
 use super::module_interfaces::{MemberDeclaration, ModuleInterfaces};
-use super::module_slots::PlanKey;
+use super::module_slots::{DelegatedForwarderKey, ModuleSlotPlan, PlanKey};
 use super::AccessorRole;
 use super::{ClassTable, LaidOutSuperclass, Representation, Slot, ThrowableMember, Unsupported};
 
@@ -117,6 +117,7 @@ enum Implementation {
 pub(super) fn interface_tables(
     representation: &dyn Representation,
     ir: &IrFile,
+    plan: &ModuleSlotPlan,
     numbers: &ModuleInterfaces,
     order: &[ClassId],
     tables: &[ClassTable],
@@ -178,6 +179,7 @@ pub(super) fn interface_tables(
         (filled[id as usize], members[id as usize]) = Filler {
             representation,
             ir,
+            plan,
             numbers,
             tables,
             implemented: &implemented,
@@ -195,6 +197,7 @@ pub(super) fn interface_tables(
 struct Filler<'a> {
     representation: &'a dyn Representation,
     ir: &'a IrFile,
+    plan: &'a ModuleSlotPlan,
     numbers: &'a ModuleInterfaces,
     tables: &'a [ClassTable],
     implemented: &'a [Vec<TypeName>],
@@ -287,6 +290,37 @@ impl Filler<'_> {
         Ok((table, members))
     }
 
+    /// The slot the superclass another file laid out holds the accessor `edge` names as the
+    /// implementation at.
+    fn laid_out_accessor(
+        &self,
+        superclass: &LaidOutSuperclass,
+        edge: &crate::ir::IrPropertyOverride,
+        setter: bool,
+    ) -> Option<u32> {
+        match edge.implementation_forwarder {
+            Some(forwarder) => self.forwarder_slot(
+                edge.implementation_owner,
+                if setter {
+                    DelegatedForwarderKey::PropertySetter(forwarder)
+                } else {
+                    DelegatedForwarderKey::PropertyGetter(forwarder)
+                },
+            ),
+            None => superclass
+                .members
+                .get(&PlanKey::accessor(edge.implementation.checked()?, setter))
+                .copied(),
+        }
+    }
+
+    /// The slot the delegating class `owner` holds `forwarder` at, which every class extending it
+    /// keeps. No callable of the module names a forwarder, so its number is the module plan's.
+    fn forwarder_slot(&self, owner: TypeName, forwarder: DelegatedForwarderKey) -> Option<u32> {
+        let key = self.plan.delegated_forwarder_key(forwarder)?;
+        self.plan.table(owner)?.ok()?.slots.get(&key).copied()
+    }
+
     /// How the superclass another file laid out implements the interface member `key` with the
     /// member `edge` names: at the slot its table holds it at when that member carries what the
     /// interface's number expects, else through a bridge that converts between the two and
@@ -297,9 +331,15 @@ impl Filler<'_> {
         edge: &crate::ir::IrFunctionOverride,
         key: PlanKey,
     ) -> Option<Implementation> {
-        let slot = *superclass
-            .members
-            .get(&PlanKey::function(edge.implementation))?;
+        let slot = match edge.implementation_forwarder {
+            Some(forwarder) => self.forwarder_slot(
+                edge.implementation_owner,
+                DelegatedForwarderKey::Function(forwarder),
+            )?,
+            None => *superclass
+                .members
+                .get(&PlanKey::function(edge.implementation))?,
+        };
         let (parameters, result) = self.numbers.function_carriers(key)?;
         let (implemented, implemented_result) = super::module_slots::carried(
             &edge.implementation_parameters,
@@ -508,13 +548,11 @@ impl Filler<'_> {
                                         ir.class_id_by_name(edge.implementation_owner).is_none()
                                     })
                                     .and_then(|superclass| {
-                                        self.laid_out[&superclass]
-                                            .members
-                                            .get(&PlanKey::accessor(
-                                                edge.implementation.checked()?,
-                                                setter,
-                                            ))
-                                            .copied()
+                                        self.laid_out_accessor(
+                                            &self.laid_out[&superclass],
+                                            edge,
+                                            setter,
+                                        )
                                     })
                                     .or_else(|| {
                                         if setter {

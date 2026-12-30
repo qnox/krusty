@@ -1163,6 +1163,7 @@ fn publish_overrides(
                     external.target(),
                 ),
                 implementation_function: Some(function),
+                implementation_forwarder: None,
                 implementation_owner: owner,
                 overridden: crate::fir::ResolvedFunctionOverrideTarget::External(external.target()),
                 overridden_owner: edge.owner,

@@ -446,6 +446,7 @@ mod tests {
             vec![IrFunctionOverride {
                 implementation: ResolvedFunctionOverrideTarget::Module(same_file_override),
                 implementation_function: None,
+                implementation_forwarder: None,
                 implementation_owner: same_file_owner,
                 overridden: ResolvedFunctionOverrideTarget::External(ext_any),
                 overridden_owner: wk::any(),

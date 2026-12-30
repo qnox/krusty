@@ -9,9 +9,11 @@ use crate::fx_hash::HashSet;
 use std::collections::VecDeque;
 
 mod delegate_calls;
+mod inherited_forwarders;
 mod inherited_superclass_members;
 
 pub(super) use delegate_calls::delegate_member_calls;
+pub(super) use inherited_forwarders::inherited_forwarders;
 
 use crate::fir::{
     PlatformMember, ResolvedDelegatedCall, ResolvedDelegatedCallTarget,

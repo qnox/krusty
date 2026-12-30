@@ -12,6 +12,7 @@
 //! mangled name once mangling is known.
 
 mod inherited;
+mod inherited_forwarders;
 
 use crate::backend::SkipReason;
 use krusty::ir::{
@@ -877,6 +878,15 @@ fn superclass_method_bridges(
                 Ty::nullable(edge.implementation_result)
             }
             (None, _)
+                if superclasses.forwarder_boxes_result(
+                    edge.implementation_owner,
+                    edge.implementation_forwarder,
+                    edge.implementation_result,
+                ) =>
+            {
+                Ty::nullable(edge.implementation_result)
+            }
+            (None, _)
                 if !edge.suspend
                     && target.active_cid.is_none()
                     && declared_here
@@ -1166,11 +1176,7 @@ fn property_bridges(
     superclasses: &SuperclassSources<'_>,
     sink: &mut DerivedBridgeSink<'_>,
 ) -> Result<(), SkipReason> {
-    let OverrideBridgeFacts {
-        callables,
-        override_results,
-        ..
-    } = *facts;
+    let OverrideBridgeFacts { callables, .. } = *facts;
     let internal_name = target.fq_name;
     for &edge in property_overrides {
         let implementation_property = match edge.implementation.checked() {
@@ -1260,8 +1266,7 @@ fn property_bridges(
         );
         let declared_receiver = edge.declared_receiver.map(bridge_erasure);
         let implementation_receiver = edge.implementation_receiver.map(bridge_erasure);
-        let getter_results =
-            PropertyGetterResults::of(ir, callables, target, edge, override_results)?;
+        let getter_results = PropertyGetterResults::of(ir, target, edge, facts, superclasses)?;
         let contexts = if target.active_cid.is_some() {
             implementation_context_parameter_types(ir, edge)
         } else {
@@ -1784,11 +1789,16 @@ struct PropertyGetterResults {
 impl PropertyGetterResults {
     fn of(
         ir: &IrFile,
-        callables: &krusty::backend::CheckedBackendCallables,
         target: &BridgeTargetClass<'_>,
         edge: &krusty::ir::IrPropertyOverride,
-        override_results: &crate::override_results::OverrideResults,
+        facts: &OverrideBridgeFacts<'_>,
+        superclasses: &SuperclassSources<'_>,
     ) -> Result<Self, SkipReason> {
+        let OverrideBridgeFacts {
+            callables,
+            override_results,
+            ..
+        } = *facts;
         let boxes = |property, declared| match property {
             krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => Ok(override_results
                 .boxed_property_result(ir, property)
@@ -1804,7 +1814,11 @@ impl PropertyGetterResults {
                 boxes(
                     edge.implementation.checked().ok_or(SkipReason::Bridges)?,
                     edge.implementation_type,
-                )? || (target.active_cid.is_none()
+                )? || superclasses.forwarder_boxes_result(
+                    edge.implementation_owner,
+                    edge.implementation_forwarder,
+                    edge.implementation_type,
+                ) || (target.active_cid.is_none()
                     && edge.implementation_owner == target.fq_name
                     && target.property_overrides.iter().any(|other| {
                         other.implementation_owner == target.fq_name

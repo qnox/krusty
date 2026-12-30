@@ -777,6 +777,18 @@ impl FileRecorder<'_, '_, '_> {
                     self.program.runtime.unit_object(self.program.module),
                 ));
             }
+            ([scalar], [reference])
+                if *reference == REFERENCE && !matches!(scalar, ValType::Ref { .. }) =>
+            {
+                adapters.result = Some(ResultAdapter::Unbox(
+                    self.box_of(declared.1, *scalar)?
+                        .ok_or_else(unadapted)?
+                        .adapter(),
+                ));
+            }
+            // An implementation answering a type argument bound to `Unit` leaves the object, which
+            // a member returning `Unit` does not answer.
+            ([], [ValType::Ref { .. }]) if declared.1 == Ty::Unit => {}
             // An override returning `Nothing` never returns, so whatever carrier the declared result has
             // is never produced.
             ([_], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
@@ -923,6 +935,15 @@ impl FileRecorder<'_, '_, '_> {
                     (signature.0.len() + locals.len() - 1) as u32
                 });
                 form.emit_box(&mut code, scratch);
+            }
+            ([_], [ValType::Ref { .. }]) => {
+                let Some(ResultAdapter::Unbox(form)) = adapters.result else {
+                    return Err(unadapted());
+                };
+                form.emit_unbox(&mut code);
+            }
+            ([], [ValType::Ref { .. }]) => {
+                code.drop_();
             }
             ([_], []) if adapters.diverges => {
                 code.unreachable();

@@ -500,6 +500,7 @@ pub fn build_numbered(
     let interface_tables = planned_itable::interface_tables(
         representation,
         ir,
+        plan,
         &numbers,
         &order,
         &tables,

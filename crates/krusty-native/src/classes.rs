@@ -1428,6 +1428,7 @@ mod tests {
                     2000 + implementation,
                 )),
                 implementation_function: Some(implementation),
+                implementation_forwarder: None,
                 implementation_owner: owner,
                 overridden: ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(
                     1,
