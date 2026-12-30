@@ -30,27 +30,10 @@ fn javap(_jh: &str, class_file: &std::path::Path) -> String {
         .expect("pooled JavaRunner unavailable")
 }
 
-/// Locate a real `kotlin-stdlib.jar` (the coroutine intrinsics — `Continuation`, `ContinuationImpl`,
-/// `IntrinsicsKt`, `ResultKt` — live there) for the compile + run classpath. Mirrors how the box
-/// harness finds it: a provisioned `target/cache/kotlinc/<v>/.../lib/kotlin-stdlib.jar`.
+/// The `kotlin-stdlib.jar` of the Kotlin release under test (the coroutine intrinsics live there),
+/// for the compile and run classpath.
 fn stdlib_jar() -> String {
-    // Walk up from CWD looking for `target/cache/kotlinc/*/kotlinc/lib/kotlin-stdlib.jar`; fall back
-    // to the shared accessor, which panics with the provisioning instructions when it is absent. An
-    // unprovisioned toolchain is a FAILURE here, never a skip.
-    let mut dir = std::env::current_dir().expect("a current directory");
-    loop {
-        if let Ok(versions) = fs::read_dir(dir.join("target/cache/kotlinc")) {
-            for v in versions.flatten() {
-                let jar = v.path().join("kotlinc/lib/kotlin-stdlib.jar");
-                if jar.exists() {
-                    return jar.to_string_lossy().into_owned();
-                }
-            }
-        }
-        if !dir.pop() {
-            return common::stdlib_jar().to_string_lossy().into_owned();
-        }
-    }
+    common::stdlib_jar().to_string_lossy().into_owned()
 }
 
 fn jdk_modules_path() -> PathBuf {
@@ -315,9 +298,6 @@ fn suspend_lambda_two_suspensions_async_resume() {
         j
     };
     let stdlib = stdlib_jar();
-    let Some(_kotlinc) = kotlinc_bin() else {
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("krusty_susp_lam2as_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -607,9 +587,6 @@ fn suspend_lambda_internal_suspension_async_resume() {
         j
     };
     let stdlib = stdlib_jar();
-    let Some(_kotlinc) = kotlinc_bin() else {
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("krusty_susp_laminas_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -1355,24 +1332,6 @@ fn suspend_fun_calls_cross_file_suspend_member() {
     );
 }
 
-/// Locate the vendored real `kotlinc` launcher (same `target/cache/kotlinc/<v>/…` tree as `stdlib_jar`).
-fn kotlinc_bin() -> Option<String> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        if let Ok(versions) = fs::read_dir(dir.join("target/cache/kotlinc")) {
-            for v in versions.flatten() {
-                let bin = v.path().join("kotlinc/bin/kotlinc");
-                if bin.exists() {
-                    return Some(bin.to_string_lossy().into_owned());
-                }
-            }
-        }
-        if !dir.pop() {
-            return None;
-        }
-    }
-}
-
 #[test]
 fn suspend_fun_calls_classpath_suspend_fun() {
     // The callee is a REAL classpath dependency: `helper` is compiled by kotlinc into a jar (so its
@@ -1389,9 +1348,6 @@ fn suspend_fun_calls_classpath_suspend_fun() {
         j
     };
     let stdlib = stdlib_jar();
-    let Some(_kotlinc) = kotlinc_bin() else {
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("krusty_susp_cp_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -1618,9 +1574,6 @@ fn toplevel_suspend_fun_with_param_survives_async_resume() {
         j
     };
     let stdlib = stdlib_jar();
-    let Some(_kotlinc) = kotlinc_bin() else {
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("krusty_susp_tlp_async_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -1706,9 +1659,6 @@ fn member_suspend_fun_with_param_survives_async_resume() {
         j
     };
     let stdlib = stdlib_jar();
-    let Some(_kotlinc) = kotlinc_bin() else {
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("krusty_susp_memp_async_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -1965,9 +1915,6 @@ fn suspend_fun_actually_suspends_and_resumes_async() {
         j
     };
     let stdlib = stdlib_jar();
-    let Some(_kotlinc) = kotlinc_bin() else {
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("krusty_susp_async_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -2431,9 +2378,6 @@ fun box(): String = runBlocking {{ go() }}\n"
 fn suspend_default_callee_whose_argument_writes_a_local_runs() {
     let stdlib = stdlib_jar();
     let jdk = common::jdk_modules();
-    let Some(_kotlinc) = kotlinc_bin() else {
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("krusty_susp_default_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
