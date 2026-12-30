@@ -574,7 +574,6 @@ compiler/testData/diagnostics/tests/cfg/initializationInAnonymousForbidden.kt
 compiler/testData/diagnostics/tests/cfg/inlineLambdasAreInplace.kt
 compiler/testData/diagnostics/tests/cfg/innerClassInAnonymousObject.kt
 compiler/testData/diagnostics/tests/cfg/jumps.kt
-compiler/testData/diagnostics/tests/cfg/localClassesWithImplicit.kt
 compiler/testData/diagnostics/tests/cfg/postponedLambdaInReturn.kt
 compiler/testData/diagnostics/tests/cfg/postponedLambdas.kt
 compiler/testData/diagnostics/tests/cfg/propertiesAndInitBlocks.kt
