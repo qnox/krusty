@@ -1154,6 +1154,8 @@ pub(super) fn compact(file: &mut File) {
     );
     file.call_arg_name_spans =
         remap_u32_map(std::mem::take(&mut file.call_arg_name_spans), &expressions);
+    file.index_bracket_spans =
+        remap_u32_map(std::mem::take(&mut file.index_bracket_spans), &expressions);
     file.empty_call_open_paren_spans = remap_u32_map(
         std::mem::take(&mut file.empty_call_open_paren_spans),
         &expressions,
