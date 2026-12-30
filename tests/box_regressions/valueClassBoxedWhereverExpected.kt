@@ -8,6 +8,9 @@ value class Id(val raw: Int)
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Name(val text: String)
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Wide(val n: Long)
+
 fun assignedLater(n: Int): String {
     val id: Id?
     id = if (n == 0) Id(1) else if (n == 1) Id(2) else null
@@ -18,6 +21,44 @@ fun assignedNull(): String {
     var id: Id?
     id = null
     return "$id"
+}
+
+fun assignedNonNull(): Id {
+    val id: Id
+    id = Id(5)
+    return id
+}
+
+fun assignedBranches(first: Boolean): String {
+    val id: Id
+    if (first) id = Id(5) else id = Id(6)
+    return "$id"
+}
+
+fun assignedReference(named: Boolean): String {
+    val name: Name?
+    name = if (named) Name("q") else null
+    return "$name"
+}
+
+fun assignedEitherReference(named: Boolean): Name? {
+    val name: Name?
+    if (named) name = Name("r") else name = null
+    return name
+}
+
+fun capturedNullable(wide: Boolean): Wide? {
+    var held: Wide? = null
+    if (wide) held = Wide(1L)
+    val read = { held }
+    return read()
+}
+
+fun writtenInLambda(wide: Boolean): Wide? {
+    var held: Wide? = null
+    val write = { if (wide) held = Wide(2L) }
+    write()
+    return held
 }
 
 fun elements(id: Id?): Any =
@@ -84,6 +125,11 @@ fun suspended(): String {
 fun box(): String {
     val got = listOf(
         assignedLater(0), assignedLater(1), assignedLater(2), assignedNull(),
+        assignedNonNull(), assignedBranches(true), assignedBranches(false),
+        assignedReference(true), assignedReference(false),
+        assignedEitherReference(true), assignedEitherReference(false),
+        capturedNullable(true), capturedNullable(false),
+        writtenInLambda(true), writtenInLambda(false),
         elements(null), elements(Id(9)),
         letResult(0), letResult(1),
         mappedIf(0), mappedIf(1),
@@ -97,6 +143,8 @@ fun box(): String {
         suspended(),
     ).joinToString(";")
     val want = "Id(raw=1);Id(raw=2);null;null;" +
+        "Id(raw=5);Id(raw=5);Id(raw=6);Name(text=q);null;Name(text=r);null;" +
+        "Wide(n=1);null;Wide(n=2);null;" +
         "[Id(raw=1), Id(raw=2), Id(raw=4)];[Id(raw=9), Id(raw=3), Id(raw=4)];" +
         "Id(raw=1);Name(text=m);" +
         "[Id(raw=1)];[Name(text=m)];" +

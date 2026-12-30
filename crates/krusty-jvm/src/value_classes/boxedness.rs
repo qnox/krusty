@@ -129,6 +129,11 @@ impl ReprCtx<'_> {
             {
                 is_x(ret)
             }
+            // A captured local's cell holds what its element type says: the box for a nullable value
+            // class over a primitive.
+            IrExpr::RefGet { elem, .. } => {
+                matches!(repr_of_ty(elem, under), Repr::Boxed(c) if c == x)
+            }
             // A function-value invocation (`fn.invoke(..)`) whose logical return is a value class `x`: the
             // generated `Function{N}.invoke` adapter returns a boxed `x` (the underlying `box-impl`'d back —
             // a `Function`'s reference type argument is the box), so a `.field` on the result `unbox-impl`s it.

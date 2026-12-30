@@ -133,3 +133,12 @@ pub(super) fn erased_type_parameter_boxes(
         })
         .collect()
 }
+
+/// A local declared without an initializer keeps its declaration's type for the slot, beside the
+/// type of the variable node. A value class there erases as it does on the node, or the slot would
+/// hold the box of a value that is stored as its carrier.
+pub(super) fn erase_deferred_declarations(ir: &mut IrFile, under: &super::Under) {
+    for declared in ir.deferred_local_types.values_mut() {
+        *declared = super::erase(declared, under);
+    }
+}
