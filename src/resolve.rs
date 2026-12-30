@@ -28557,16 +28557,11 @@ impl<'a> Checker<'a> {
                 candidate_index,
                 resolved: selected,
             } => {
-                if Self::selected_constructor_is_delegating(
-                    &candidates,
-                    candidate_index,
+                if self.report_rejected_selected_delegation(
+                    (class, secondary, span),
+                    &candidates[candidate_index],
                     delegating,
                 ) {
-                    let span = self
-                        .delegation_keyword_span(class, secondary)
-                        .unwrap_or(span);
-                    self.diags
-                        .error(span, "there's a cycle in the delegation calls chain.");
                     return;
                 }
                 *selected

@@ -364,6 +364,40 @@ impl<'a> Checker<'a> {
         site_callable_accessible(&UnsuppressedVisibility(self), visibility, owner, identity)
     }
 
+    /// Report a selected superclass constructor the site cannot see, as kotlinc's
+    /// `INVISIBLE_REFERENCE` at the call. Returns whether it was reported.
+    pub(super) fn report_invisible_super_constructor(
+        &mut self,
+        span: Span,
+        candidate: &CtorDelegationCandidate,
+    ) -> bool {
+        if candidate.visible {
+            return false;
+        }
+        let ResolvedCtorDelegationTarget::Super {
+            owner,
+            stable_declaration,
+            external_identity,
+            ..
+        } = &candidate.target
+        else {
+            return false;
+        };
+        let Some(base) = self.resolved_type_name(*owner) else {
+            return false;
+        };
+        let Some(member) = base.constructors.iter().find(|member| {
+            stable_declaration.is_some() && member.stable_declaration == *stable_declaration
+                || external_identity.is_some() && member.external_identity == *external_identity
+        }) else {
+            return false;
+        };
+        let message = diagnostics::constructor_message(&self.fed_source(), *owner, member);
+        self.diags
+            .error_named(span, crate::diag::names::INVISIBLE_REFERENCE, message);
+        true
+    }
+
     /// Report a selected constructor that no later tower level displaced.
     pub(super) fn report_invisible_constructor(
         &mut self,

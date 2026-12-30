@@ -4,18 +4,14 @@ use super::*;
 
 impl Checker<'_> {
     /// A superclass constructor a `super(...)` delegation may name. A hidden constructor is not a
-    /// candidate; visibility is unchanged from every other callable.
+    /// candidate; an inaccessible one is, ranked below the accessible ones and reported when it
+    /// is the one selected.
     pub(super) fn include_super_delegation_constructor(
         &self,
         constructor: &crate::libraries::LibraryMember,
-        owner: TypeName,
+        _owner: TypeName,
     ) -> bool {
         !constructor.deprecated_hidden()
-            && self.callable_accessible(
-                constructor.visibility,
-                owner,
-                constructor.external_identity,
-            )
     }
 
     pub(super) fn this_ctor_delegation_candidates(

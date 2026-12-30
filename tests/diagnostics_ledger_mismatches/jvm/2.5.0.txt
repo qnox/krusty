@@ -4456,14 +4456,11 @@ compiler/testData/diagnostics/tests/sealed/inheritorInDifferentModule.kt
 compiler/testData/diagnostics/tests/sealed/interfaces/inheritorInDifferentModule.kt
 compiler/testData/diagnostics/tests/sealed/interfaces/sealedFunInterface.kt
 compiler/testData/diagnostics/tests/sealed/interfaces/triangleHierarchy.kt
-compiler/testData/diagnostics/tests/sealed/privateSealedConstructors_error.kt
-compiler/testData/diagnostics/tests/sealed/privateSealedConstructors_warning.kt
 compiler/testData/diagnostics/tests/sealed/privateTypeInConstructor.kt
 compiler/testData/diagnostics/tests/sealed/protectedConstructors.kt
 compiler/testData/diagnostics/tests/sealed/sealedInheritorErrorMessage.kt
 compiler/testData/diagnostics/tests/sealed/sealedJavaClass.kt
 compiler/testData/diagnostics/tests/sealed/sealedJavaClassEnabled.kt
-compiler/testData/diagnostics/tests/sealedClass.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/argumentsResolveInBodyAndDelegationCall.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/companionObjectScope.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/constructorCallType.kt

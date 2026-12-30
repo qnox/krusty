@@ -536,7 +536,8 @@ impl Checker<'_> {
             ..
         } = site;
         let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
-        let candidates = self.super_ctor_delegation_candidates(owner);
+        let mut candidates = self.super_ctor_delegation_candidates(owner);
+        candidates.retain(|candidate| candidate.visible);
         let SourceConstructorSelection::Selected {
             resolved: selected, ..
         } = self.select_source_constructor(scope, &arguments, &candidates, true)
@@ -572,6 +573,26 @@ impl Checker<'_> {
             span,
             "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.".to_string(),
         );
+    }
+
+    /// A selected delegation that cannot stand: a `this(...)` that selects its own constructor
+    /// is a cycle, and a `super(...)` that selects a constructor the site cannot see is an access
+    /// error. Returns whether one was reported.
+    pub(super) fn report_rejected_selected_delegation(
+        &mut self,
+        (class, secondary, span): (DeclId, usize, Span),
+        selected: &CtorDelegationCandidate,
+        delegating: Option<usize>,
+    ) -> bool {
+        let keyword = self
+            .delegation_keyword_span(class, secondary)
+            .unwrap_or(span);
+        if Self::selected_constructor_is_delegating(std::slice::from_ref(selected), 0, delegating) {
+            self.diags
+                .error(keyword, "there's a cycle in the delegation calls chain.");
+            return true;
+        }
+        delegating.is_none() && self.report_invisible_super_constructor(keyword, selected)
     }
 
     /// The delegating constructor, when `delegating` is that secondary's index.
