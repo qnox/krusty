@@ -434,15 +434,11 @@ impl KlibArchive {
         // One read of the file is both digested and parsed, so the identity names exactly the
         // generation this archive serves, however the path changes afterwards.
         let (bytes, witness) = digests.witness(path, || {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|mut file| file.read_to_end(&mut bytes))
-                .map_err(|source| KlibError::Io {
-                    operation: "read",
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-            Ok::<Arc<[u8]>, KlibError>(bytes.into())
+            read_shared_file(path).map_err(|source| KlibError::Io {
+                operation: "read",
+                path: path.to_path_buf(),
+                source,
+            })
         })?;
         let fingerprint = digests.digest(&witness).unwrap_or_else(|| {
             let fingerprint = archive_host::archive_host().sha256(&bytes);
@@ -723,6 +719,22 @@ impl KlibArchive {
     }
 }
 
+/// A file's bytes read straight into the shared buffer the archive keeps, without a second copy.
+fn read_shared_file(path: &Path) -> std::io::Result<Arc<[u8]>> {
+    let mut file = std::fs::File::open(path)?;
+    let length = usize::try_from(file.metadata()?.len())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::FileTooLarge))?;
+    let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
+    file.read_exact(Arc::get_mut(&mut bytes).expect("the buffer is not shared yet"))?;
+    if file.read(&mut [0])? != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file grew while it was read",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// The package a fragment declares into, from its entry path.
 ///
 /// Three spellings the serializer writes are accepted. A named package lives in its own directory
@@ -943,6 +955,15 @@ impl KlibManifest {
     /// silent about the library graph, not that the library stands alone.
     pub fn depends(&self) -> Vec<&str> {
         self.words("depends")
+    }
+
+    /// The C types this library forward-declares without defining, as dotted class names
+    /// (`cnames.structs.__dirstream`): what it exports to its dependents and what it includes
+    /// from its headers. Kotlin/Native synthesizes a class for each one.
+    pub fn forward_declarations(&self) -> Vec<&str> {
+        let mut names = self.words("exportForwardDeclarations");
+        names.extend(self.words("includedForwardDeclarations"));
+        names
     }
 
     /// The concrete targets this library was compiled for.
