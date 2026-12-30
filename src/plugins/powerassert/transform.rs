@@ -4,7 +4,8 @@
 //! A condition form this does not cover yet is rejected, never compiled without its diagram.
 
 use crate::ir::{
-    Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrTypeOp, IrWhenOrigin,
+    Callee, ExprId, IrBinOp, IrBuiltinCallKind, IrCheckedOperation, IrConst, IrExpr, IrFile,
+    IrTypeOp, IrWhenOrigin,
 };
 use crate::parser::comment_binding::skip_trivia;
 use crate::plugins::PluginSourceView;
@@ -504,6 +505,15 @@ impl<'a, 'b> Extraction<'a, 'b> {
                     Some(token) => self.token_after(arg, expression, token)?,
                     None => None,
                 };
+                // A written `toLong()` and the like is drawn under its name.
+                if self
+                    .ir
+                    .builtin_calls
+                    .get(&expression)
+                    .is_some_and(|call| call.kind == IrBuiltinCallKind::NumericConversion)
+                {
+                    return Ok(Draw::At(self.selector(expression)?));
+                }
                 if let Some(narrowed) = narrowed_operand {
                     self.store_narrowed_operand(expression, narrowed)?;
                 }
