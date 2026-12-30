@@ -242,22 +242,9 @@ impl CodeBuilder {
             let first_local = frame_locals()
                 .find(|(_, (_, placement))| !nested(placement))
                 .map(|(position, _)| position);
-            first_local.unwrap_or_else(|| {
-                let after_nested = frame_locals().next_back().map(|(position, _)| position + 1);
-                let after_catch = self
-                    .local_entry_placements
-                    .iter()
-                    .rposition(|placement| {
-                        matches!(
-                            placement,
-                            LocalEntryPlacement::FrameBeforeMarker(owner) if *owner == frame
-                        )
-                    })
-                    .map(|position| position + 1);
-                after_nested
-                    .max(after_catch)
-                    .unwrap_or(self.local_entries.len())
-            })
+            // With none, every row recorded so far closed ahead of that outermost scope: nested
+            // blocks' locals, catch parameters and the markers of calls inlined into them.
+            first_local.unwrap_or(self.local_entries.len())
         } else {
             self.function_marker_position(frame, marker_end)
         };
