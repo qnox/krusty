@@ -122,9 +122,10 @@ impl Checker<'_> {
     /// one.
     fn is_private_class(&self, class: TypeName) -> bool {
         !self.exact_anonymous_class_roots.contains(&class)
-            && self.resolver().classifier(class).is_some_and(|class| {
-                class.access == crate::libraries::ClassifierAccess::Private
-            })
+            && self
+                .resolver()
+                .classifier(class)
+                .is_some_and(|class| class.access == crate::libraries::ClassifierAccess::Private)
     }
 
     pub(super) fn report_private_types_exposed_by_inline(&mut self) {
