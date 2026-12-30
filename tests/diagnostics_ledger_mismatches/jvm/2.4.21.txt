@@ -4373,7 +4373,6 @@ compiler/testData/diagnostics/tests/samConversions/starProjectedTypesAndExplicit
 compiler/testData/diagnostics/tests/samConversions/typeMismatchOnGenericSam.kt
 compiler/testData/diagnostics/tests/scopes/AmbiguousNonExtensions.kt
 compiler/testData/diagnostics/tests/scopes/VisibilityInClassObject.kt
-compiler/testData/diagnostics/tests/scopes/VisibilityInheritModifier.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/annotationOnClass.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/annotationOnConstructors.kt
 compiler/testData/diagnostics/tests/scopes/classHeader/classParents.kt
@@ -4408,7 +4407,6 @@ compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeri
 compiler/testData/diagnostics/tests/scopes/invisibleSetter.kt
 compiler/testData/diagnostics/tests/scopes/kotlinAccessorsLikeFunctionsThrowJavaClass.kt
 compiler/testData/diagnostics/tests/scopes/kt1080.kt
-compiler/testData/diagnostics/tests/scopes/kt151.kt
 compiler/testData/diagnostics/tests/scopes/kt1579.kt
 compiler/testData/diagnostics/tests/scopes/kt1579_map_entry.kt
 compiler/testData/diagnostics/tests/scopes/kt1580.kt
