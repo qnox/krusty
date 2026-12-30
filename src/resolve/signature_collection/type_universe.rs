@@ -152,6 +152,7 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
 pub(in crate::resolve) struct SourceTypeUniverse {
     /// Type aliases declared per source file, in declaration order.
     pub(in crate::resolve) file_type_aliases: Vec<Vec<(String, Vec<String>, TypeRef)>>,
+    pub(in crate::resolve) selected_source_aliases: Vec<HashMap<String, TypeName>>,
     /// Each file's package spelling, empty for the root package.
     pub(in crate::resolve) source_packages: Vec<String>,
     /// Each file's package identity, parallel to [`Self::source_packages`]. Declaration
@@ -795,12 +796,15 @@ pub(in crate::resolve) fn source_type_universe(
         .collect();
     seed_source_alias_expansions(
         &mut file_class_names,
-        &file_type_aliases,
-        &source_package_ids,
-        &selected_source_aliases,
+        SourceAliasModule {
+            file_type_aliases: &file_type_aliases,
+            source_package_ids: &source_package_ids,
+            selected: &selected_source_aliases,
+        },
     );
     SourceTypeUniverse {
         file_type_aliases,
+        selected_source_aliases,
         source_packages,
         source_package_ids,
         source_imports,
@@ -813,10 +817,10 @@ pub(in crate::resolve) fn source_type_universe(
 }
 
 /// Selected aliases visible while their templates are typed and then published.
-struct SourceAliasModule<'a> {
-    file_type_aliases: &'a [Vec<(String, Vec<String>, TypeRef)>],
-    source_package_ids: &'a [TypeName],
-    selected: &'a [HashMap<String, TypeName>],
+pub(super) struct SourceAliasModule<'a> {
+    pub(super) file_type_aliases: &'a [Vec<(String, Vec<String>, TypeRef)>],
+    pub(super) source_package_ids: &'a [TypeName],
+    pub(super) selected: &'a [HashMap<String, TypeName>],
 }
 
 pub(in crate::resolve) enum SourceAliasSeed {
@@ -893,17 +897,12 @@ struct NestedSourceAlias {
     target: TypeRef,
 }
 
-fn seed_source_alias_expansions(
+pub(super) fn seed_source_alias_expansions(
     file_class_names: &mut [ClassNames],
-    file_type_aliases: &[Vec<(String, Vec<String>, TypeRef)>],
-    source_package_ids: &[TypeName],
-    selected: &[HashMap<String, TypeName>],
+    module: SourceAliasModule<'_>,
 ) {
-    let module = SourceAliasModule {
-        file_type_aliases,
-        source_package_ids,
-        selected,
-    };
+    let file_type_aliases = module.file_type_aliases;
+    let source_package_ids = module.source_package_ids;
     let mut seeded: Vec<Vec<Option<crate::libraries::AliasExpansion>>> = file_type_aliases
         .iter()
         .map(|aliases| vec![None; aliases.len()])
