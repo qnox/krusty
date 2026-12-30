@@ -1,6 +1,7 @@
 //! Receiver views committed after selection from a semantic intersection.
 
 use super::scope::PathRoot;
+use super::stable_path::StablePathRead;
 use super::*;
 use crate::types::TyKind;
 
@@ -327,8 +328,35 @@ impl Checker<'_> {
         write: bool,
     ) -> Option<Ty> {
         let path = self.flow_read_path(receiver)?;
-        let bounds = self.lookup_intersection_narrowing(scope, &path);
-        self.intersection_property_receiver(&bounds, name, write)
+        let mut bounds = self.lookup_intersection_narrowing(scope, &path);
+        if let Some(declared) = StablePathRead::new(self).declared_ty(scope, &path) {
+            // The proofs in the order they were made, then the declaration.
+            bounds.sort_by_key(|&bound| bound == declared.non_null());
+        }
+        self.first_of_unrelated_mutable_properties(&bounds, name)
+            .or_else(|| self.intersection_property_receiver(&bounds, name, write))
+    }
+
+    /// The first constituent declaring `name` where every one that does declares a `var` and their
+    /// types differ. A `var` is invariant in its type, so none of them overrides the others and
+    /// kotlinc keeps the first: after `k as A`, `k.p` is `A`'s even where `K` declares a `p` of
+    /// another type.
+    fn first_of_unrelated_mutable_properties(&self, bounds: &[Ty], name: &str) -> Option<Ty> {
+        let resolver = self.resolver();
+        let mut properties = bounds.iter().filter_map(|&bound| {
+            let selected = resolver.select_member_property(bound, name)?;
+            let mutable = selected.property.as_ref()?.setter.is_some();
+            Some((bound, selected.ty, mutable))
+        });
+        let (first, ty, mutable) = properties.next()?;
+        let mut differs = false;
+        for (_, other, other_mutable) in properties {
+            if !other_mutable {
+                return None;
+            }
+            differs |= other != ty;
+        }
+        (mutable && differs).then_some(first)
     }
 
     /// The receiver view of a bare property `name` read through an implicit receiver whose flow
