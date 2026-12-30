@@ -1,0 +1,26 @@
+# Kotlin 2.5.0 serialization box cases that pass and are part of the corpus on jvm, relative to
+# the upstream corpus directory. Later releases with no file of their own read this one.
+# Regenerate with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local run.
+constValInSerialName.kt
+customFixedNonSerializableArguments.kt
+enumsAreCached.kt
+externalSerialierJava.kt
+externalSerializerForClassWithNonSerializableType.kt
+generatedClassifiersViaLibraryDependency.kt
+genericWithClassUpperBoundMultiModule.kt
+inlineClasses.kt
+kt88571.kt
+kt88571SerializerFunction.kt
+mpp.kt
+multiFileInheritanceJs.kt
+multimoduleInheritance.kt
+multipleGenericsPolymorphic.kt
+sealedInterfaces.kt
+serializableFromAnotherModule.kt
+serializableFromAnotherModule_multipleFields.kt
+serializerFactory.kt
+singleFileInheritanceJs.kt
+starProjections.kt
+suspendLambdaInDefault.kt
+typealiasesInContextualTest.kt
+typealiasesTest.kt

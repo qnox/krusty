@@ -19,6 +19,7 @@
 //! | `plugin-option` | `<plugin id>:<option>=<value>`, passed as `-P plugin:<id>:<option>`; repeatable |
 //! | `case-option` | `<DIRECTIVE> <plugin id>:<option>=<value>`: the option of a case that carries `// <DIRECTIVE>`, as the upstream test configurator turns its own directives into plugin options; repeatable |
 //! | `runtime` | a jar the case compiles and runs against, an [artifact](Artifact); repeatable |
+//! | `upstream-runtime` | `<min>..<max> <artifact>`: a jar the upstream cases of those releases compile and run against, in place of every `runtime` jar, where upstream runs them on an older runtime than krusty's own cases use; repeatable |
 //! | `klib-runtime` | `[<repository>:]<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. A repository publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none, and a library no repository publishes for a target (the Compose runtime has no `wasm-wasi` KLIB) is a target its cases name through `// TARGET_BACKEND:`. The repository is `maven` (Maven Central, the default) or `google` (Google's Maven repository). Repeatable |
 //! | `upstream` | a `JetBrains/kotlin` directory holding the plugin's cases, read at the tag `v<Kotlin version>`; repeatable |
 //! | `support` | a `JetBrains/kotlin` source file every case compiles with, as another file of its module; repeatable |
@@ -374,6 +375,8 @@ pub struct PluginCorpus {
     /// The options a case's own directive adds, as (directive, option).
     pub case_options: Vec<(String, PluginOption)>,
     pub runtime: Vec<Artifact>,
+    /// The runtimes upstream cases of particular releases run on instead of `runtime`.
+    pub upstream_runtime: Vec<(KotlinBracket, Artifact)>,
     pub klib_runtime: Vec<KlibRuntime>,
     pub upstream: Vec<String>,
     pub support: Vec<String>,
@@ -391,6 +394,7 @@ impl PluginCorpus {
         let mut options = Vec::new();
         let mut case_options = Vec::new();
         let mut runtime = Vec::new();
+        let mut upstream_runtime = Vec::new();
         let mut klib_runtime = Vec::new();
         let mut upstream = Vec::new();
         let mut support = Vec::new();
@@ -436,6 +440,16 @@ impl PluginCorpus {
                     case_options.push((directive.to_string(), PluginOption::parse(option.trim())?));
                 }
                 "runtime" => runtime.push(Artifact::parse(value)?),
+                "upstream-runtime" => {
+                    let (bracket, artifact) =
+                        value.split_once(char::is_whitespace).ok_or_else(|| {
+                            format!("upstream runtime `{value}` is not `<min>..<max> <artifact>`")
+                        })?;
+                    upstream_runtime.push((
+                        KotlinBracket::parse(bracket)?,
+                        Artifact::parse(artifact.trim())?,
+                    ));
+                }
                 "klib-runtime" => klib_runtime.push(KlibRuntime::parse(value)?),
                 "upstream" => upstream.push(value.to_string()),
                 other => return Err(format!("unknown descriptor key `{other}`")),
@@ -474,6 +488,7 @@ impl PluginCorpus {
             options,
             case_options,
             runtime,
+            upstream_runtime,
             klib_runtime,
             upstream,
             support,
@@ -498,6 +513,18 @@ impl PluginCorpus {
     /// The runtime jars, provisioned on first use; `None` when any one fails to provision.
     pub fn runtime_jars(&self) -> Option<Vec<PathBuf>> {
         self.runtime.iter().map(Artifact::resolve).collect()
+    }
+
+    /// The runtime jars that replace [`Self::runtime_jars`] for the upstream cases of `release`;
+    /// `None` when the descriptor names none for it, `Some(None)` when one fails to provision.
+    pub fn upstream_runtime_jars(&self, release: KotlinVersion) -> Option<Option<Vec<PathBuf>>> {
+        let artifacts: Vec<&Artifact> = self
+            .upstream_runtime
+            .iter()
+            .filter(|(bracket, _)| bracket.contains(release))
+            .map(|(_, artifact)| artifact)
+            .collect();
+        (!artifacts.is_empty()).then(|| artifacts.into_iter().map(Artifact::resolve).collect())
     }
 
     /// The runtime KLIBs `target` links, provisioned on first use; empty for the targets without a
@@ -672,7 +699,7 @@ mod tests {
         let corpus = PluginCorpus::parse(
             "# comment\nplugin = demo\ndirective = WITH_DEMO\nplugin-jar = dist:demo.jar\n\
              native-plugin-jar = dist:demo-embeddable.jar\n\
-             plugin-option = demo.id:flag=true\nruntime = maven:g:a:1.0 | dist:a.jar\nklib-runtime = g:a:1.0\n\
+             plugin-option = demo.id:flag=true\nruntime = maven:g:a:1.0 | dist:a.jar\nupstream-runtime = ..2.4.0 maven:g:a:0.9\nklib-runtime = g:a:1.0\n\
              upstream = plugins/demo/testData/box\nsupport = plugins/demo/testData/lib.kt\n\
              stubs = stubs\ncheck = classes\nkotlin = 2.4.0..2.4.20\n",
         )
@@ -704,6 +731,19 @@ mod tests {
                         ArtifactSource::Dist("a.jar".into())
                     ]
                 }],
+                upstream_runtime: vec![(
+                    KotlinBracket {
+                        min: None,
+                        max: Some(KotlinVersion::new(2, 4, 0))
+                    },
+                    Artifact {
+                        sources: vec![ArtifactSource::Maven {
+                            group: "g".into(),
+                            artifact: "a".into(),
+                            version: "0.9".into()
+                        }]
+                    }
+                )],
                 klib_runtime: vec![KlibRuntime {
                     repository: KlibRepository::MavenCentral,
                     group: "g".into(),
@@ -723,6 +763,10 @@ mod tests {
         assert!(corpus.enabled_by("// WITH_DEMO\nfun box() = \"OK\""));
         assert!(!corpus.enabled_by("fun box() = \"OK\""));
         assert_eq!(corpus.runtime_version("a"), Some("1.0"));
+        assert_eq!(
+            corpus.upstream_runtime_jars(KotlinVersion::new(2, 4, 20)),
+            None
+        );
     }
 
     #[test]

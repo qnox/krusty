@@ -6,8 +6,9 @@
 //! Java stubs. The reference compiler runs each case first: a case it cannot compile and pass under
 //! this runtime is not applicable (`expected_not_applicable`), never a krusty failure. A corpus
 //! starts clean: only cases krusty passes are `included`, and each must keep passing. A case that
-//! does not pass yet is simply not included; it joins the list in the change that makes it pass.
-//! A case that passes without being included is an error, so the list only ever catches up.
+//! does not pass yet, or passes with classes that differ from the reference compiler's, is simply
+//! not included; it joins the list in the change that makes it byte-identical. A byte-identical
+//! case that is not included is an error, so the list only ever catches up.
 //! Both lists live beside the descriptor.
 //!
 //! Every applicable case then runs once more with the plugin's own jar in krusty's plugin host,
@@ -134,31 +135,31 @@ struct Case {
 /// byte-identical to the reference compiler's.
 type CaseResult = Result<(Outcome, bool), String>;
 
-fn run_case(case: &Case, check: CaseCheck, stubs: &[PathBuf]) -> CaseResult {
+fn run_case(case: &Case, corpus: &PluginCorpus, stubs: &[PathBuf]) -> CaseResult {
     let prepared = krusty::conformance::prepare_test_source(
         &case.source,
         krusty::conformance::TestTarget::Jvm,
     );
-    match check {
-        CaseCheck::Box => run_box_case(case, &prepared, stubs),
-        CaseCheck::Classes => run_classes_case(case, &prepared, stubs),
+    let mut classpath = krusty::toolchain::upstream_case_classpath(corpus, &prepared);
+    classpath.extend_from_slice(stubs);
+    match corpus.check {
+        CaseCheck::Box => run_box_case(case, &prepared, &classpath),
+        CaseCheck::Classes => run_classes_case(case, &prepared, &classpath),
     }
 }
 
 /// The case compiles with krusty and returns `"OK"` from `box()`.
-fn run_box_case(case: &Case, prepared: &str, stubs: &[PathBuf]) -> CaseResult {
+fn run_box_case(case: &Case, prepared: &str, classpath: &[PathBuf]) -> CaseResult {
     let Ok(reference) =
-        box_reference_classes::checked_prepared_box_with(prepared, &case.stem, stubs)
+        box_reference_classes::checked_prepared_box_on(prepared, &case.stem, classpath)
     else {
         return Ok((Outcome::NotApplicable, true));
     };
-    let mut classpath = common::classpath_jars_for(prepared);
-    classpath.extend_from_slice(stubs);
     let jdk = common::jdk_modules();
     let compiled = match compile_box_case(
         prepared,
         &case.stem,
-        &classpath,
+        classpath,
         Some(jdk.as_path()),
         &|_| {},
     ) {
@@ -168,12 +169,12 @@ fn run_box_case(case: &Case, prepared: &str, stubs: &[PathBuf]) -> CaseResult {
     let Some(box_class) = compiled.box_class() else {
         return Err("no box() in the final module".to_string());
     };
-    match common::run_box(&compiled.flat, &box_class, &classpath).as_deref() {
+    match common::run_box(&compiled.flat, &box_class, classpath).as_deref() {
         Some("OK") => {
             // The case just compiled and passed, so failing to compile it again is a harness
             // fault, never a byte difference.
             let identical =
-                krusty_classes_against_reference(prepared, &case.stem, &classpath, &reference)
+                krusty_classes_against_reference(prepared, &case.stem, classpath, &reference)
                     .unwrap_or_else(|failure| panic!("{}: {failure}", case.key))
                     .is_ok();
             Ok((Outcome::Pass, identical))
@@ -184,14 +185,13 @@ fn run_box_case(case: &Case, prepared: &str, stubs: &[PathBuf]) -> CaseResult {
 
 /// The case compiles to exactly the classes the reference compiler emits. A case the reference
 /// itself rejects is not applicable.
-fn run_classes_case(case: &Case, prepared: &str, stubs: &[PathBuf]) -> CaseResult {
-    let Ok(reference) = box_reference_classes::reference_classes_with(prepared, &case.stem, stubs)
+fn run_classes_case(case: &Case, prepared: &str, classpath: &[PathBuf]) -> CaseResult {
+    let Ok(reference) =
+        box_reference_classes::reference_classes_on(prepared, &case.stem, classpath)
     else {
         return Ok((Outcome::NotApplicable, true));
     };
-    let mut classpath = common::classpath_jars_for(prepared);
-    classpath.extend_from_slice(stubs);
-    krusty_classes_matching_reference(prepared, &case.stem, &classpath, &reference)
+    krusty_classes_matching_reference(prepared, &case.stem, classpath, &reference)
         .map(|_| (Outcome::Pass, true))
 }
 
@@ -212,6 +212,38 @@ fn render(
         text.push('\n');
     }
     text
+}
+
+/// What blessing records: the `included` list and the byte-non-identical rows that remain. A case
+/// joins `included` byte-identical, and blessing never adds a non-identical row. A case that was
+/// included stays, so one whose classes now differ fails the next run instead of leaving the list.
+fn recorded_lists(
+    passing: &BTreeSet<String>,
+    non_identical: &BTreeSet<String>,
+    included_before: &BTreeSet<String>,
+    listed_before: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let included = passing
+        .iter()
+        .filter(|key| !non_identical.contains(*key) || included_before.contains(*key))
+        .cloned()
+        .collect();
+    let listed = non_identical.intersection(listed_before).cloned().collect();
+    (included, listed)
+}
+
+#[test]
+fn blessing_adds_only_byte_identical_cases_and_no_non_identical_row() {
+    let set = |keys: &[&str]| -> BTreeSet<String> { keys.iter().map(|k| k.to_string()).collect() };
+    assert_eq!(
+        recorded_lists(
+            &set(&["same", "listed", "new-differs", "now-differs"]),
+            &set(&["listed", "new-differs", "now-differs"]),
+            &set(&["listed", "now-differs"]),
+            &set(&["listed", "fixed"]),
+        ),
+        (set(&["same", "listed", "now-differs"]), set(&["listed"]))
+    );
 }
 
 /// One corpus's line of the summary the metrics page reads (`site/scripts/metrics.mjs`):
@@ -251,7 +283,7 @@ fn host_summary_line(
             stem: case.stem.clone(),
         })
         .collect();
-    let results = run_cases(&applicable, corpus.check, stubs);
+    let results = run_cases(&applicable, corpus, stubs);
     for line in not_passing_report(
         &format!("{} host", corpus.plugin),
         &failure_reasons(&results),
@@ -271,12 +303,16 @@ fn host_summary_line(
 }
 
 /// Run every case; a compiler panic fails the run.
-fn run_cases(cases: &[Case], check: CaseCheck, stubs: &[PathBuf]) -> Vec<(String, CaseResult)> {
+fn run_cases(
+    cases: &[Case],
+    corpus: &PluginCorpus,
+    stubs: &[PathBuf],
+) -> Vec<(String, CaseResult)> {
     let results: Vec<(String, CaseResult)> = cases
         .par_iter()
         .map(|case| {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_case(case, check, stubs)
+                run_case(case, corpus, stubs)
             }))
             .unwrap_or_else(|_| Err("compiler panic".to_string()));
             (case.key.clone(), result)
@@ -357,6 +393,11 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
                 .into_owned();
             let text = std::fs::read_to_string(&file)
                 .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
+            // The same directives as the box lanes: a case upstream writes for another backend,
+            // or mutes on this one, is not a case of this corpus.
+            if !krusty::conformance::backend_applicable(&text, krusty::conformance::BACKENDS) {
+                continue;
+            }
             cases.push(Case {
                 key: file
                     .strip_prefix(&dir)
@@ -375,7 +416,7 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         root.display()
     );
     let stubs = compile_stubs(corpus);
-    let results = run_cases(&cases, corpus.check, &stubs);
+    let results = run_cases(&cases, corpus, &stubs);
     let outcomes: BTreeMap<String, Outcome> = results
         .iter()
         .map(|(key, result)| {
@@ -437,14 +478,23 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
             "{} corpus: included cases no longer pass, so blessing is refused: {regressed:?}",
             corpus.plugin
         );
+        let (recorded, listed_non_identical) = recorded_lists(
+            &passing,
+            &non_identical,
+            &included_before,
+            &box_ratchet::load_path(
+                &box_ratchet::read_path_in(&dir, BYTE_NON_IDENTICAL, LANE, version),
+                false,
+            ),
+        );
         let mut inventories = vec![
-            (INCLUDED, &passing, "pass and are part of the corpus"),
+            (INCLUDED, &recorded, "pass and are part of the corpus"),
             (NOT_APPLICABLE, &not_applicable, "be not-applicable"),
         ];
         if corpus.check == CaseCheck::Box {
             inventories.push((
                 BYTE_NON_IDENTICAL,
-                &non_identical,
+                &listed_non_identical,
                 "pass with classes that are not byte-identical to the reference compiler's",
             ));
         }
@@ -462,7 +512,7 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         eprintln!(
             "{} corpus: recorded {} included and {} not-applicable of {} upstream cases",
             corpus.plugin,
-            passing.len(),
+            recorded.len(),
             not_applicable.len(),
             outcomes.len()
         );
@@ -486,21 +536,24 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
         true,
     );
     let mut problems = Vec::new();
-    if corpus.check == CaseCheck::Box {
-        let expected = box_ratchet::load_path(
+    let listed = if corpus.check == CaseCheck::Box {
+        box_ratchet::load_path(
             &box_ratchet::read_path_in(&root, BYTE_NON_IDENTICAL, LANE, version),
             true,
-        );
-        for key in non_identical.difference(&expected) {
-            problems.push(format!(
-                "{key}: passes with classes that differ from the reference compiler's, and is not in {BYTE_NON_IDENTICAL}"
-            ));
-        }
-        for key in expected.difference(&non_identical) {
-            problems.push(format!(
-                "{key}: listed in {BYTE_NON_IDENTICAL} but byte-identical or not passing; remove it"
-            ));
-        }
+        )
+    } else {
+        BTreeSet::new()
+    };
+    let differing: BTreeSet<String> = non_identical.intersection(&included).cloned().collect();
+    for key in differing.difference(&listed) {
+        problems.push(format!(
+            "{key}: included, but its classes differ from the reference compiler's"
+        ));
+    }
+    for key in listed.difference(&differing) {
+        problems.push(format!(
+            "{key}: listed in {BYTE_NON_IDENTICAL} but byte-identical, not passing or not included; remove it"
+        ));
     }
     for key in &included {
         match outcomes.get(key) {
@@ -512,7 +565,11 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
             None => problems.push(format!("{key}: included but not in the upstream corpus")),
         }
     }
+    // A case that passes with different classes joins the corpus once it is byte-identical.
     for key in passing.difference(&included) {
+        if non_identical.contains(key) {
+            continue;
+        }
         problems.push(format!(
             "{key}: passes but is not included; add it to {INCLUDED}"
         ));

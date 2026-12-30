@@ -915,6 +915,26 @@ fn classpath_jars_uncached(src: &str) -> Vec<PathBuf> {
     jars
 }
 
+/// The classpath of an upstream plugin corpus case: [`classpath_jars_for`], with the corpus's
+/// runtime replaced by the one upstream runs this Kotlin release's cases on, where its descriptor
+/// names one.
+pub fn upstream_case_classpath(
+    corpus: &crate::conformance::plugin_corpus::PluginCorpus,
+    src: &str,
+) -> Vec<PathBuf> {
+    let mut jars = classpath_jars_for(src);
+    let release = crate::kotlin_version::environment_release();
+    if let Some(upstream) = corpus.upstream_runtime_jars(release) {
+        let own = corpus.runtime_jars().unwrap_or_default();
+        jars.retain(|jar| !own.contains(jar));
+        for jar in upstream.into_iter().flatten() {
+            note_plugin_runtime_jar(&jar);
+            jars.push(jar);
+        }
+    }
+    jars
+}
+
 /// Locate a `kotlin-test` jar (`// WITH_STDLIB` adds it so `kotlin.test.*` resolves), from the dist,
 /// local caches, or Maven Central.
 pub fn kotlin_test_jar() -> Option<PathBuf> {
