@@ -310,12 +310,18 @@ impl Checker<'_> {
         // formal and re-check the call, so a member error the finalized recheck could not answer
         // remains outside the shared sink until the statement commits.
         let deferred_mark = expected.is_none().then_some(self.diags.diags.len());
-        for (expression, diagnostic_span, name) in state.aggregate.deferred_member_errors.drain(..)
-        {
-            if self.expr_types[expression.0 as usize] != Ty::Error {
-                continue;
-            }
-            let message = unresolved_reference(&name);
+        for error in state.aggregate.deferred_member_errors.drain(..) {
+            let diagnostic_span = error.span;
+            let message = match &error.unconstrained {
+                Some(variable) => crate::diagnostic_wording::unresolved_reference_on(
+                    &error.name,
+                    Some(&format!("TypeVariable({variable})")),
+                ),
+                None if self.expr_types[error.expression.0 as usize] == Ty::Error => {
+                    unresolved_reference(&error.name)
+                }
+                None => continue,
+            };
             let already_reported = self.postponed_diagnostics.contains(
                 self.diags,
                 self.file_index,
