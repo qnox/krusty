@@ -277,16 +277,21 @@ pub(super) fn module_member_lambda_shape(
         // the lambda on the ordinary path would hide that mismatch.
         let argument_parameters =
             postponed_argument_parameters(&plan.method.signature.params, &indices, &packed);
+        // A variable only the expected type solved stays open to the lambdas that produce it.
+        let mut fixed_input_bindings = plan.call_bindings.clone();
+        for formal in &plan.expected_only {
+            fixed_input_bindings.remove(formal.as_str());
+        }
         LambdaCallShape {
             generic_formals: plan
                 .method
                 .signature
                 .formals
                 .iter()
-                .filter(|formal| !plan.call_bindings.contains_key(formal.as_str()))
+                .filter(|formal| !fixed_input_bindings.contains_key(formal.as_str()))
                 .cloned()
                 .collect(),
-            fixed_input_bindings: plan.call_bindings.clone(),
+            fixed_input_bindings,
             argument_parameters,
             // An argument whose parameter is not function-typed has no lambda inputs.
             param_types: Some(
@@ -298,7 +303,7 @@ pub(super) fn module_member_lambda_shape(
             ),
             expected_types: Some(shape.expected_types.clone()),
             fixed_expected_types: None,
-            expected_only_formals: Vec::new(),
+            expected_only_formals: plan.expected_only.clone(),
             bounded_results: None,
             receivers: Some(shape.receivers.clone()),
             // The context parameters of each expected function type; a parameter that is not

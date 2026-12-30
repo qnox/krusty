@@ -17,6 +17,8 @@ fun box(): String {
     val next = Runner().run({ 1 }) { x -> try { x + 1 } catch (e: Exception) { -1 } }.value
     val text = Runner().run({ "ab" }) { x -> try { x } catch (e: Exception) { "" } }.value
     val first = Runner().run({ "cd" }) { x -> try { x.first() } catch (e: Exception) { 'z' } }.value
-    val result = "$length $next ${text.length} $first"
-    return if (result == "3 2 2 c") "OK" else result
+    val maybe: Runner? = Runner()
+    val safe = maybe?.run({ "abcd" }) { x -> try { x.length } catch (e: Exception) { -1 } }?.value
+    val result = "$length $next ${text.length} $first $safe"
+    return if (result == "3 2 2 c 4") "OK" else result
 }

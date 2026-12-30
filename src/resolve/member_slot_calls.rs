@@ -13,8 +13,9 @@ impl Checker<'_> {
         (rt, name): (Ty, &str),
         args: &[ExprId],
         tower_rung: MemberCallTowerRung,
-        expected: Option<Ty>,
+        result_constraint: CallResultConstraint,
     ) -> MemberSlotCall {
+        let expected = result_constraint.expected();
         let type_arguments = self.resolved_explicit_type_args(scope, call);
         let arg_tys = args
             .iter()
@@ -146,7 +147,7 @@ impl Checker<'_> {
             },
             &type_arguments,
             Some(rt),
-            CallResultConstraint::direct(expected),
+            result_constraint,
             RecordedFamily {
                 overloads,
                 mapping: Some(&mut mapping),

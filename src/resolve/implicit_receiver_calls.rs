@@ -87,7 +87,7 @@ impl Checker<'_> {
                 (rt, name),
                 args,
                 tower_rung,
-                expected,
+                CallResultConstraint::direct(expected),
             ) {
                 MemberSlotCall::Resolved(ret) => {
                     self.mark_implicit_receiver_selection(call, receiver);

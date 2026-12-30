@@ -189,11 +189,20 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             .filter(|formal| !self.known.contains_key(formal.as_str()))
             .cloned()
             .collect::<Vec<_>>();
-        if !PostponedCallConstraints::lambda_collects(
-            checker.postponed_call_site(self.call, argument),
-            &open_formals,
-            &types,
-        ) {
+        // A lambda whose result only the expected type bounded is checked here even when its body
+        // constrains nothing else: it keeps its own result type, which solves the variable.
+        let bounded = shape
+            .argument_parameters
+            .get(index)
+            .and_then(|declared| declared.fun_ret())
+            .is_some_and(|result| ty_mentions_param(result, &shape.expected_only_formals));
+        if !bounded
+            && !PostponedCallConstraints::lambda_collects(
+                checker.postponed_call_site(self.call, argument),
+                &open_formals,
+                &types,
+            )
+        {
             return None;
         }
         // The selected parameter's modifier says whether the body shares the caller's frame; a
@@ -227,11 +236,9 @@ impl<'a> ExplicitReceiverPostponed<'a> {
         checker: &mut Checker<'_>,
         scope: &CheckerScope<'_>,
         (name, expected): (&str, Option<Ty>),
+        args: &[ExprId],
         arg_tys: &mut [Ty],
     ) {
-        let Expr::Call { args, .. } = checker.file.expr(self.call).clone() else {
-            return;
-        };
         let shape = self.shape;
         checker.settle_postponed_call_arguments(
             scope,
@@ -239,7 +246,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 call: self.call,
                 name,
                 label: Some(name),
-                arguments: &args,
+                arguments: args,
                 shape: shape.or(self.references.map(|references| &references.postponed)),
                 known_signature: None,
                 parameter_by_argument: None,

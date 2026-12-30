@@ -648,6 +648,9 @@ pub struct GenericMethod {
 pub(super) struct GenericMemberPlan {
     pub(super) method: GenericMethod,
     pub(super) call_bindings: crate::types::TyParamBindings,
+    /// The method's variables only the call's expected type solved: it bounds them from above,
+    /// and a lambda producing one keeps its own result type.
+    pub(super) expected_only: Vec<crate::types::TyParamName>,
 }
 
 pub(super) struct GenericMemberQuery<'a> {
