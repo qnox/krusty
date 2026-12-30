@@ -7,7 +7,8 @@
 //! and a receiver family (the members and extensions at one tower rank) are both selected here.
 
 use super::declaration_specificity::{
-    discriminate_generics, fixed_arity_then_fewer_omitted_defaults, open_type_parameters,
+    declaration_dominance_maxima, discriminate_generics, fixed_arity_then_fewer_omitted_defaults,
+    mapped_call_shape, open_type_parameters,
 };
 use super::overload_selection::select_by_priority_tier;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
@@ -244,7 +245,28 @@ fn most_specific_separately_mapped(
             .formals
             .is_empty()
     };
-    match discriminate_generics(
+    // Declarations still tied compare by their own declared receiver and the parameters this call
+    // maps to, the one rule every selection shares (`declaration_dominance_maxima`).
+    let by_declaration = |selection: CandidateSelectionWithTies<usize>| match selection {
+        CandidateSelectionWithTies::Ambiguous(tied) => {
+            let shapes = tied
+                .iter()
+                .map(|&index| {
+                    let (projected, ..) = shaped.iter().find(|(_, other, _)| *other == index)?;
+                    Some(mapped_call_shape(
+                        &entries[index].function.semantic_signature(),
+                        projected.clone(),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            match declaration_dominance_maxima(src, &shapes).as_slice() {
+                [selected] => CandidateSelectionWithTies::Selected(tied[*selected]),
+                _ => CandidateSelectionWithTies::Ambiguous(tied),
+            }
+        }
+        decided => decided,
+    };
+    match by_declaration(discriminate_generics(
         integer_literal_overload_with_ties(
             preferred.iter().cloned(),
             source,
@@ -257,11 +279,11 @@ fn most_specific_separately_mapped(
             distinct_declarations,
         ),
         generic,
-    ) {
+    )) {
         CandidateSelectionWithTies::None => {}
         selection => return selection,
     }
-    discriminate_generics(
+    by_declaration(discriminate_generics(
         unique_most_specific_with_conflicts_and_ties(
             preferred,
             |position, left, right| {
@@ -277,5 +299,5 @@ fn most_specific_separately_mapped(
             distinct_declarations,
         ),
         generic,
-    )
+    ))
 }
