@@ -57,11 +57,31 @@ impl Checker<'_> {
         else {
             return;
         };
-        let parents = written.filter_map(|span| {
-            let key = (span.lo, span.hi);
-            let ty = self.resolved_type_tys.get(&key).copied()?;
-            (!ty.mentions_error()).then_some(ty)
-        });
+        let parents = written
+            .filter_map(|span| {
+                let key = (span.lo, span.hi);
+                let ty = self.resolved_type_tys.get(&key).copied()?;
+                (!ty.mentions_error()).then_some((span, ty))
+            })
+            .collect::<Vec<_>>();
+        let extension_supertypes_allowed = self
+            .session
+            .features()
+            .has("FunctionalTypeWithExtensionAsSupertype");
+        for (span, parent) in &parents {
+            if let crate::types::TyKind::Fun(function) = parent.non_null().kind() {
+                if (function.has_receiver || function.context_count > 0)
+                    && !extension_supertypes_allowed
+                {
+                    self.diags.error_named(
+                        *span,
+                        crate::diag::names::SUPERTYPE_IS_EXTENSION_OR_CONTEXT_FUNCTION_TYPE,
+                        "Extension or contextual function type is not allowed as a supertype.",
+                    );
+                }
+            }
+        }
+        let parents = parents.into_iter().map(|(_, ty)| ty);
         // Expect declarations keep the common hierarchy. Platform diagnostics on every other
         // declaration see the leaf's actualized hierarchy, including classes written in common.
         let mixed = if let (Some(index), CheckerModuleSymbols::Streamed(lexical_module)) =
@@ -149,13 +169,32 @@ impl Checker<'_> {
                 // A supertype counts when it names a classifier with the arguments it declares: an
                 // argument that does not resolve (`List<Unres>`) leaves the classifier's
                 // obligations, a wrong number of arguments (`Comparable`) names no usable type.
-                crate::symbol_resolver::direct_supertypes(&self.fed_source(), Ty::obj_name(owner))
+                // Through the superclasses this module declares too: their abstract members are
+                // left open to the subclass that is concrete. A superclass a dependency declares
+                // owns its hierarchy's obligations, so only the direct supertypes count then.
+                let hierarchy = crate::symbol_resolver::applied_hierarchy(
+                    &self.fed_source(),
+                    Ty::obj_name(owner),
+                );
+                let through_dependency_class = hierarchy.iter().any(|(ancestor, _, _)| {
+                    *ancestor != owner
+                        && *ancestor != crate::types::wk::any()
+                        && self.resolver().classifier(*ancestor).is_some_and(|shape| {
+                            shape.kind != crate::libraries::TypeKind::Interface
+                        })
+                        && self
+                            .resolved_type_name(*ancestor)
+                            .is_none_or(|shape| shape.source_file.is_none())
+                });
+                hierarchy
                     .into_iter()
-                    .filter_map(|supertype| {
-                        let internal = supertype.non_null().kotlin_class_internal()?;
+                    .filter(|(ancestor, _, depth)| {
+                        *ancestor != owner && (*depth == 1 || !through_dependency_class)
+                    })
+                    .filter_map(|(internal, applied, _)| {
                         let shape = self.resolver().classifier(internal)?;
                         (shape.kind == crate::libraries::TypeKind::Interface
-                            && supertype.non_null().type_args().len() == shape.type_params.len())
+                            && applied.type_args().len() == shape.type_params.len())
                         .then_some(internal)
                     })
                     .any(declared_by_a_dependency)

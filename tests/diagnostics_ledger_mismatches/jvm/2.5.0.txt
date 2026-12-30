@@ -3087,7 +3087,6 @@ compiler/testData/diagnostics/tests/j+k/sam/enhancedSamConstructor.kt
 compiler/testData/diagnostics/tests/j+k/sam/javaKotlinSamConflict.kt
 compiler/testData/diagnostics/tests/j+k/sam/lambdaParameterRemainFlexible.kt
 compiler/testData/diagnostics/tests/j+k/sam/lambdaParameterRemainFlexibleRegularConstructor.kt
-compiler/testData/diagnostics/tests/j+k/sam/recursiveSamsAndInvoke.kt
 compiler/testData/diagnostics/tests/j+k/sam/referenceToSamFunctionAgainstExpectedType.kt
 compiler/testData/diagnostics/tests/j+k/samByProjectedType/genericInReturnType.kt
 compiler/testData/diagnostics/tests/j+k/samByProjectedType/javaSamTypeWithRecursionInBounds.kt
@@ -4031,7 +4030,6 @@ compiler/testData/diagnostics/tests/platformTypes/rawTypes/typeEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/starProjectionToFlexibleVariable.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/buildFlexibleEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/overriddenExtensions.kt
-compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/supertypeDifferentParameterNullability.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/supertypeDifferentReturnNullability.kt
 compiler/testData/diagnostics/tests/primaryVsSecondaryConstructorAfter.kt
 compiler/testData/diagnostics/tests/privateInFile/topLevelAnnotationCall.kt
@@ -5047,7 +5045,6 @@ compiler/testData/diagnostics/tests/typealias/conflictingProjections.kt
 compiler/testData/diagnostics/tests/typealias/constructorCallThroughPrivateAlias.kt
 compiler/testData/diagnostics/tests/typealias/cyclicInheritanceViaTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/expansionToCompilerRequiredAnnotation.kt
-compiler/testData/diagnostics/tests/typealias/functionalTypeWithParameterNameVisibility.kt
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/import.kt
 compiler/testData/diagnostics/tests/typealias/inSupertypesList.kt
