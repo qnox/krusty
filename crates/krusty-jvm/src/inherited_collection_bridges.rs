@@ -9,7 +9,7 @@ use krusty::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use krusty::ir::{IrClass, IrFile};
+use krusty::ir::{IrAppliedClassifier, IrClass, IrFile};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::{ClassInfo, MethodSig};
 use krusty::jvm::mapped_builtin_declarations::{
@@ -19,6 +19,9 @@ use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys};
 use krusty::jvm::names::{method_descriptor, owned_classfile_internal_name};
 use krusty::names::property_getter_name;
 use krusty::types::{ty_subst, ty_subst_all, Ty, TyKind, TypeName};
+
+mod superclass_finals;
+pub(super) use superclass_finals::source_superclass_finals;
 
 #[derive(Default)]
 pub(super) struct InheritedCollectionBridges {
@@ -641,17 +644,23 @@ fn source_superclass_depth(ir: &IrFile, class: &IrClass) -> usize {
 }
 
 /// The mapped builtin faces a source superclass implements, at the arguments its subclass applies
-/// to it, nearest first: the classifiers of its checked hierarchy the classpath maps.
+/// to it, nearest first.
 fn source_builtin_faces(
     ir: &IrFile,
     classpath: &Classpath,
     superclass: &SourceSuperclass<'_>,
 ) -> Vec<Ty> {
-    let mut entries: Vec<_> = ir
-        .classifier_hierarchies
-        .get(&superclass.class.fq_name_id())
+    builtin_faces_of(classpath, hierarchy_of(ir, superclass.class.fq_name_id()))
         .into_iter()
-        .flatten()
+        .map(|face| ty_subst(face, &superclass.bindings))
+        .collect()
+}
+
+/// The classifiers of a checked `hierarchy` the classpath maps, nearest first, over the type
+/// parameters of the classifier it belongs to.
+fn builtin_faces_of(classpath: &Classpath, hierarchy: &[IrAppliedClassifier]) -> Vec<Ty> {
+    let mut entries: Vec<_> = hierarchy
+        .iter()
         .filter(|entry| {
             entry.depth > 0
                 && classpath
@@ -660,10 +669,13 @@ fn source_builtin_faces(
         })
         .collect();
     entries.sort_by_key(|entry| entry.depth);
-    entries
-        .into_iter()
-        .map(|entry| ty_subst(entry.applied, &superclass.bindings))
-        .collect()
+    entries.into_iter().map(|entry| entry.applied).collect()
+}
+
+fn hierarchy_of(ir: &IrFile, classifier: TypeName) -> &[IrAppliedClassifier] {
+    ir.classifier_hierarchies
+        .get(&classifier)
+        .map_or(&[], |hierarchy| hierarchy.as_slice())
 }
 
 /// The concrete instance methods `superclass` declares under the JVM names and descriptors the
@@ -1631,6 +1643,7 @@ fn member_bridges(
         &specialized_descriptor,
     );
     if inherits_final(
+        ir,
         facts,
         classpath,
         class,
@@ -1770,6 +1783,7 @@ fn member_bridges(
         && member.method.descriptor != substituted_descriptor
         && !narrowed_by_superclass(ir, classpath, facts, &member.method, specification)
         && !inherits_final(
+            ir,
             facts,
             classpath,
             class,
@@ -2083,6 +2097,7 @@ fn declares(
 
 /// Whether a superclass of `class` publishes the final special bridge `name` `descriptor`.
 fn inherits_final(
+    ir: &IrFile,
     facts: &SuperclassFacts<'_, '_>,
     classpath: &Classpath,
     class: &IrClass,
@@ -2096,14 +2111,21 @@ fn inherits_final(
         ..
     } = *facts;
     sources.iter().any(|superclass| {
-        planned
-            .for_class(superclass.class.fq_name_id())
-            .iter()
-            .any(|bridge| {
-                matches!(bridge.body, InheritedCollectionBridgeBody::Checked { .. })
-                    && bridge.name == name
-                    && descriptor(&bridge.parameters, bridge.result) == descriptor_
-            })
+        source_superclass_finals(
+            ir,
+            classpath,
+            hierarchy_of(ir, superclass.class.fq_name_id()),
+        )
+        .iter()
+        .any(|(final_name, final_descriptor)| final_name == name && final_descriptor == descriptor_)
+            || planned
+                .for_class(superclass.class.fq_name_id())
+                .iter()
+                .any(|bridge| {
+                    matches!(bridge.body, InheritedCollectionBridgeBody::Checked { .. })
+                        && bridge.name == name
+                        && descriptor(&bridge.parameters, bridge.result) == descriptor_
+                })
             || abstract_overrides
                 .final_bridges(superclass.class.fq_name_id())
                 .iter()

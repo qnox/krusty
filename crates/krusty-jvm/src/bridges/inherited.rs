@@ -7,6 +7,7 @@
 
 use super::{BridgeTargetClass, DerivedBridgeMeta, OverrideBridgeFacts, SuperclassSources};
 use crate::backend::SkipReason;
+use crate::inherited_collection_bridges::source_superclass_finals;
 use krusty::backend::SourceClassMembers;
 use krusty::fir::ResolvedDelegatedMember;
 use krusty::fx_hash::{HashMap, HashSet};
@@ -46,6 +47,14 @@ pub(super) fn finalize_inherited_bridges(
         .map(|(cid, class)| (class.fq_name, cid))
         .collect();
 
+    let builtin_finals = |class: TypeName| {
+        let hierarchy = ir.classifier_hierarchies.get(&class);
+        source_superclass_finals(
+            ir,
+            superclasses.classpath,
+            hierarchy.map_or(&[], |hierarchy| hierarchy.as_slice()),
+        )
+    };
     let file_specials: HashMap<TypeName, Vec<BridgeSignature>> = ir
         .classes
         .iter()
@@ -60,6 +69,7 @@ pub(super) fn finalize_inherited_bridges(
                         .abstract_overrides
                         .final_bridges(class.fq_name_id()),
                 )
+                .chain(builtin_finals(class.fq_name_id()))
                 .collect::<Vec<_>>();
             (class.fq_name, methods)
         })
@@ -88,6 +98,7 @@ pub(super) fn finalize_inherited_bridges(
                         .abstract_overrides
                         .final_bridges(class.fq_name_id()),
                 )
+                .chain(builtin_finals(class.fq_name_id()))
                 .collect::<Vec<_>>();
             (class.fq_name, methods)
         })
@@ -340,6 +351,11 @@ fn other_file_class_bridges(
         .filter(|bridge| bridge.special)
         .map(published_special_signature)
         .chain(superclasses.abstract_overrides.final_bridges(superclass))
+        .chain(source_superclass_finals(
+            ir,
+            superclasses.classpath,
+            members.hierarchy.as_deref().unwrap_or_default(),
+        ))
         .collect();
     let all_bridges = bridges
         .iter()
@@ -348,6 +364,11 @@ fn other_file_class_bridges(
             physical_bridge_signature(ir, bridge, bridge_meta, superclasses.module_name)
         })
         .chain(superclasses.abstract_overrides.final_bridges(superclass))
+        .chain(source_superclass_finals(
+            ir,
+            superclasses.classpath,
+            members.hierarchy.as_deref().unwrap_or_default(),
+        ))
         .collect();
     Ok(SuperclassBridgeInventory {
         specials,
