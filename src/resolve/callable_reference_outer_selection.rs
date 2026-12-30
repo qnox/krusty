@@ -317,25 +317,29 @@ impl Checker<'_> {
             scope,
             self.implicit_receivers(scope),
         );
-        let candidates =
-            member_extension_function_shapes_in(&self.fed_source(), &receivers, receiver, name)
-                .into_iter()
-                .filter(|shape| {
-                    // Accessible as the member it is, not as a file's extension.
-                    let candidate = &shape.diagnostic_candidate;
-                    self.receiver_callable_accessible(
-                        candidate.visibility,
-                        shape.owner,
-                        shape.dispatch_receiver.ty,
-                        candidate.callable.external_identity,
-                    )
-                })
-                .map(|shape| {
-                    let signature = signature_from_resolved_function(&shape.diagnostic_candidate);
-                    (shape.priority, signature)
-                })
-                .filter(|(_, signature)| applies(signature, receiver))
-                .collect::<Vec<_>>();
+        let candidates = member_extension_function_shapes_in(
+            &self.fed_source(),
+            &receivers,
+            (receiver, &self.postponed_type_variables_in(receiver)),
+            name,
+        )
+        .into_iter()
+        .filter(|shape| {
+            // Accessible as the member it is, not as a file's extension.
+            let candidate = &shape.diagnostic_candidate;
+            self.receiver_callable_accessible(
+                candidate.visibility,
+                shape.owner,
+                shape.dispatch_receiver.ty,
+                candidate.callable.external_identity,
+            )
+        })
+        .map(|shape| {
+            let signature = signature_from_resolved_function(&shape.diagnostic_candidate);
+            (shape.priority, signature)
+        })
+        .filter(|(_, signature)| applies(signature, receiver))
+        .collect::<Vec<_>>();
         let maximal = member_extension_selection::maximal_member_extensions(
             self,
             &candidates,

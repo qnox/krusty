@@ -147,7 +147,7 @@ pub(crate) struct ReceiverMro {
     type_variables: Vec<crate::types::TyParamName>,
 }
 
-fn bind_receiver_type_variables(
+pub(crate) fn bind_receiver_type_variables(
     src: &dyn SymbolSource,
     decl_recv: Ty,
     recv: Ty,

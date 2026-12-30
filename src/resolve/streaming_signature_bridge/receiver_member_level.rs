@@ -78,7 +78,7 @@ impl ProductionSignatureSemantics<'_> {
         super::super::member_extension_function_shapes_in(
             &source,
             &receivers,
-            extension_receiver,
+            (extension_receiver, &[]),
             spelling,
         )
         .into_iter()

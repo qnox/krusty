@@ -3873,11 +3873,12 @@ fn applied_symbol_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeNam
 fn member_extension_function_shapes_in(
     source: &dyn SymbolSource,
     receivers: &[ImplicitReceiver],
-    extension_receiver: Ty,
+    (extension_receiver, open_variables): (Ty, &[crate::types::TyParamName]),
     name: &str,
 ) -> Vec<MemberExtensionFunctionShape> {
     let mut shapes = Vec::new();
-    let receiver_mro = crate::symbol_resolver::ReceiverMro::new(source, extension_receiver);
+    let receiver_mro = crate::symbol_resolver::ReceiverMro::new(source, extension_receiver)
+        .with_type_variables(open_variables);
     for (dispatch_rank, dispatch_receiver) in receivers.iter().copied().enumerate() {
         for (owner, owner_ty, dispatch_depth) in
             applied_symbol_hierarchy(source, dispatch_receiver.ty)
@@ -22374,25 +22375,6 @@ pub(crate) fn context_argument_types(
         .collect()
 }
 
-impl<'a> Checker<'a> {
-    fn member_extension_function_shapes(
-        &self,
-        scope: &CheckerScope<'_>,
-        extension_receiver: Ty,
-        name: &str,
-    ) -> Vec<MemberExtensionFunctionShape> {
-        member_extension_function_shapes_in(
-            &self.fed_source(),
-            &member_extension_selection::ordinary_dispatch_first(
-                scope,
-                self.implicit_receivers(scope),
-            ),
-            extension_receiver,
-            name,
-        )
-    }
-}
-
 /// Select one member-extension function using caller-owned source, receivers, and call probes.
 fn member_extension_function_with(
     source: &dyn SymbolSource,
@@ -22416,7 +22398,8 @@ fn member_extension_function_with(
     let (mut candidates, mut convention_candidates, mut rejected_candidates) =
         (Vec::new(), Vec::new(), Vec::new());
     let full_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
-    for shape in member_extension_function_shapes_in(source, receivers, extension_receiver, name) {
+    let receiver = (extension_receiver, probes.deferred_type_variables);
+    for shape in member_extension_function_shapes_in(source, receivers, receiver, name) {
         if member_extension_selection::exclude_delegate_convention(
             &shape,
             selection,

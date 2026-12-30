@@ -1886,6 +1886,7 @@ impl ProductionSignatureSemantics<'_> {
         )];
         let selected = super::super::member_extension_properties::select(
             super::super::member_extension_properties::MemberExtensionPropertySources {
+                open_variables: &[],
                 source: &source,
                 oracle: &oracle,
                 implicit_receivers: &receivers,

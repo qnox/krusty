@@ -162,7 +162,7 @@ use overload_selection::{
     SelectionMode,
 };
 use property_candidates::source_property_visible;
-pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
+pub(crate) use receiver_mro::{bind_receiver_type_variables, function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,

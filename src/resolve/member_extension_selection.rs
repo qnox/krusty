@@ -89,6 +89,28 @@ impl MemberExtensionConventionDiagnosticCandidate {
     }
 }
 
+impl super::Checker<'_> {
+    pub(super) fn member_extension_function_shapes(
+        &self,
+        scope: &CheckerScope<'_>,
+        extension_receiver: Ty,
+        name: &str,
+    ) -> Vec<MemberExtensionFunctionShape> {
+        member_extension_function_shapes_in(
+            &self.fed_source(),
+            &member_extension_selection::ordinary_dispatch_first(
+                scope,
+                self.implicit_receivers(scope),
+            ),
+            (
+                extension_receiver,
+                &self.postponed_type_variables_in(extension_receiver),
+            ),
+            name,
+        )
+    }
+}
+
 pub(super) enum MemberExtensionFunctionSelection {
     /// Boxed: the candidate is ~950 bytes while the diagnostic variants carry only a `Vec`.
     Selected(Box<MemberExtensionFunctionCandidate>),
@@ -695,9 +717,8 @@ pub(super) fn member_extension_lambda_shape_with(
 ) -> MemberExtensionLambdaShape {
     let arguments = call.args.len();
     let mut plans = Vec::new();
-    for shape in
-        member_extension_function_shapes_in(source, receivers, call.extension_receiver, call.name)
-    {
+    let receiver = (call.extension_receiver, probes.deferred_type_variables);
+    for shape in member_extension_function_shapes_in(source, receivers, receiver, call.name) {
         let Some(instantiated) = instantiate_member_extension_with(
             source,
             probes,
