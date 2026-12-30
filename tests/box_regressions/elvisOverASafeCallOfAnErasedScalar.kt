@@ -39,9 +39,26 @@ fun d3(e: E?) {
     println()
 }
 
+fun o1(e: E?) {
+    do {
+        e?.i ?: break
+    } while (false)
+}
+
+fun o6(e: E?, x: Int) {
+    for (k in 0..x) {
+        println()
+        e?.i ?: return
+    }
+}
+
 fun boxSecond(): String {
     d3(E(1))
     d3(null)
+    o1(E(1))
+    o1(null)
+    o6(E(1), 1)
+    o6(null, 1)
     val ok = excludedByLet("a", "x") && !excludedByLet("a", "y") && !excludedByLet("b", "x") &&
         parsedFlag("true") && !parsedFlag(null) && blankOrTrue(Triple("a", "b", null)) &&
         !blankOrTrue(Triple("a", "b", " ")) && chained(mapOf("k" to ("v" to 7)), "k") == 7 &&

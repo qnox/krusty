@@ -1237,7 +1237,7 @@ impl BodyLowering<'_> {
                     })
                     .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
                 let finally = finally
-                    .map(|finally| self.expression(finally))
+                    .map(|finally| self.discarded_expression(finally))
                     .transpose()?;
                 self.ir.add_expr(IrExpr::Try {
                     body,

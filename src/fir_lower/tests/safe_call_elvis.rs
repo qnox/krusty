@@ -58,6 +58,26 @@ fn discarded_statement_elvis_keeps_its_nullable_temporary() {
         unnamed_temporaries_of_type(&drop_only, Ty::nullable(Ty::Int)),
         1
     );
+
+    let do_while_break = lower_single_source(
+        "class E(val i: Int)\n\
+         fun o1(e: E?) { do { e?.i ?: break } while (false) }\n",
+        "SafeCallElvisDoWhileBreak",
+    );
+    assert_eq!(
+        unnamed_temporaries_of_type(&do_while_break, Ty::nullable(Ty::Int)),
+        1
+    );
+
+    let for_range_return = lower_single_source(
+        "class E(val i: Int)\n\
+         fun o6(e: E?, x: Int) { for (k in 0..x) { val y = k; e?.i ?: return } }\n",
+        "SafeCallElvisForRangeReturn",
+    );
+    assert_eq!(
+        unnamed_temporaries_of_type(&for_range_return, Ty::nullable(Ty::Int)),
+        1
+    );
 }
 
 #[test]
