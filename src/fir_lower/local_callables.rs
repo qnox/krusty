@@ -1577,7 +1577,11 @@ impl BodyLowering<'_> {
             .roots()
             .iter()
             .copied()
-            .map(|root| nested.statement(root))
+            .enumerate()
+            .map(|(index, root)| {
+                let discarded = nested.root_statement_discarded(index);
+                nested.statement(root, discarded)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let result = body
             .result_type()

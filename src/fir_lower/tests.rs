@@ -34,6 +34,7 @@ mod local_classifier_provenance;
 mod lowering_temporaries;
 mod property_reference_realization;
 mod ranges;
+mod safe_call_elvis;
 
 pub(crate) use super::single_source_lowering::{
     lower_single_source, lower_single_source_with_jvm_stdlib, lower_single_source_with_platform,
@@ -167,32 +168,6 @@ fn immutable_local_array_loop_reads_the_source_value_slot() {
             } if matches!(ir.expr(*value), IrExpr::GetValue(slot) if slot == source_slot)
         )
     }));
-}
-
-/// fir2ir holds an elvis's left side in a temporary of its own (nullable) type even over a safe
-/// call with a non-null selector; the JVM's bytecode passes, not common lowering, decide whether
-/// the boxed value and its null check survive.
-#[test]
-fn an_elvis_over_a_safe_call_holds_the_nullable_value_in_its_own_temporary() {
-    let ir = lower_single_source(
-        "fun length(value: String?): Int = value?.length ?: -1\n",
-        "SafeCallElvis",
-    );
-    let temporaries = ir
-        .exprs
-        .iter()
-        .filter(|expression| {
-            matches!(
-                expression,
-                IrExpr::Variable {
-                    ty,
-                    named: false,
-                    ..
-                } if *ty == Ty::nullable(Ty::Int)
-            )
-        })
-        .count();
-    assert_eq!(temporaries, 1);
 }
 
 #[test]
