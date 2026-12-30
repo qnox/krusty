@@ -200,7 +200,6 @@ fn sort_ranges(
     method: &mut MethodNode,
     preprocess: bool,
     saved_stacks: &[SavedStack],
-    in_access_order: &BTreeSet<LabelId>,
 ) -> (bool, BTreeSet<LabelId>) {
     let ranges = std::mem::take(&mut method.inline_local_ranges);
     if ranges.is_empty() {
@@ -230,8 +229,7 @@ fn sort_ranges(
         }) {
             continue;
         }
-        let order = (preprocess && !in_access_order.contains(&scope.start))
-            .then(|| preprocessed_slot_order(method, &scope));
+        let order = preprocess.then(|| preprocessed_slot_order(method, &scope));
         let Some(remap) = remap_range(
             method,
             &positions,
@@ -256,7 +254,7 @@ fn sort_ranges(
 }
 
 fn sort_scoped_locals_with_mode(method: &mut MethodNode, preprocess: bool) -> bool {
-    let (changed, boundaries) = sort_ranges(method, preprocess, &[], &BTreeSet::new());
+    let (changed, boundaries) = sort_ranges(method, preprocess, &[]);
     if !boundaries.is_empty() {
         method
             .nodes
@@ -472,6 +470,19 @@ fn saved_stacks(body: &EditableMethod, spills: &[InlineSpill]) -> Vec<SavedStack
         .collect()
 }
 
+/// For each node of `body`, whether it lies inside a structurally spliced inline body.
+pub(super) fn nodes_in_splices(body: &EditableMethod) -> Vec<bool> {
+    let method = body.snapshot();
+    let positions = Positions::new(&method);
+    let mut inside = vec![false; method.nodes.len()];
+    for range in &method.inline_local_ranges {
+        for index in positions.nodes(range.start, range.end) {
+            inside[index] = true;
+        }
+    }
+    inside
+}
+
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
 /// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
 /// inserted to save a live operand stack.
@@ -487,29 +498,24 @@ pub(super) fn sort_after_fix_stack(
     let saved_stacks = saved_stacks(body, spills);
     let ids = body.insns.ids();
     let positions = Positions::new(&method);
-    // A splice that saves a stack inside itself is numbered in plain access order, the order
-    // FixStack's own slots were handed out in; one that restores a stack saved before it opened
-    // keeps those slots (see `remap_range`). Both are laid out once, here. Every other splice
-    // stays pending afterwards: kotlinc folds an inlined body's temporaries before its locals are
-    // sorted, so the fold and the sort that precede the optimizer still have to run over it.
-    let mut in_access_order = BTreeSet::new();
-    let mut laid_out = BTreeSet::new();
-    for range in &body.method.inline_local_ranges {
-        let nodes = positions.nodes(range.start, range.end);
-        if !nodes.clone().any(|index| saved.contains(&ids[index])) {
-            continue;
-        }
-        laid_out.insert(range.start);
-        if !nodes
-            .clone()
-            .any(|index| restores_saved_before(&saved_stacks, &nodes, index))
-        {
-            in_access_order.insert(range.start);
-        }
-    }
+    // A splice around a saved stack is laid out once, here: one that restores a stack saved
+    // before it opened keeps those slots (see `remap_range`). Every other splice stays pending:
+    // kotlinc folds an inlined body's temporaries before its locals are sorted, so the fold and
+    // the sort that precede the optimizer still have to run over it.
+    let laid_out: BTreeSet<LabelId> = body
+        .method
+        .inline_local_ranges
+        .iter()
+        .filter(|range| {
+            positions
+                .nodes(range.start, range.end)
+                .any(|index| saved.contains(&ids[index]))
+        })
+        .map(|range| range.start)
+        .collect();
     let ranges = std::mem::take(&mut body.method.inline_local_ranges);
     method.inline_local_ranges = ranges.clone();
-    let (changed, boundaries) = sort_ranges(&mut method, true, &saved_stacks, &in_access_order);
+    let (changed, boundaries) = sort_ranges(&mut method, true, &saved_stacks);
     let closed: BTreeSet<LabelId> = ranges
         .iter()
         .filter(|range| laid_out.contains(&range.start))
