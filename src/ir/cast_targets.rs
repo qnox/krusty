@@ -289,7 +289,7 @@ impl IrFile {
                 self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             }
             TyKind::DefinitelyNotNull(inner) => format!(
-                "{} & Any",
+                "{{{} & Any}}",
                 self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             ),
             TyKind::Intersection(parts) => parts
@@ -306,8 +306,9 @@ impl IrFile {
                 top_level_owner,
                 qualify_root_classifier,
             ),
-            TyKind::TyParam(name, _) => self.rendered_type_parameter(
+            TyKind::TyParam(name, bound) => self.rendered_type_parameter(
                 name.as_str(),
+                bound,
                 top_level_owner,
                 qualify_root_classifier,
             ),
@@ -331,13 +332,26 @@ impl IrFile {
 
     /// Render one declaration-owned type parameter through its recorded semantic identity. The
     /// opaque identity is only compared; its coordinates are never parsed back into an owner.
+    ///
+    /// An occurrence whose bound excludes null where the declaration's own admits it is the
+    /// definitely-non-null `T & Any`, which kotlinc's renderer wraps in braces.
     fn rendered_type_parameter(
         &self,
         identity: &str,
+        occurrence_bound: Ty,
         top_level_owner: &dyn Fn(u32) -> Option<TypeName>,
         qualify_root: bool,
     ) -> String {
         let source = crate::types::type_parameter_source_name(identity);
+        let definitely_non_null = !occurrence_bound.upper_bound_admits_null()
+            && self.declared_type_parameter_admits_null(identity);
+        let wrap = |rendered: String| {
+            if definitely_non_null {
+                format!("{{{rendered} & Any}}")
+            } else {
+                rendered
+            }
+        };
         if let Some((&function, _)) = self
             .signatures
             .iter()
@@ -354,16 +368,18 @@ impl IrFile {
                 .vc_declared_sigs
                 .get(&function)
                 .map_or(declaration.name.as_str(), |(name, _, _)| name.as_str());
-            return match declaration
-                .dispatch_receiver
-                .or_else(|| top_level_owner(function))
-            {
-                Some(owner) => format!(
-                    "{source} of {}.{name}",
-                    self.rendered_declaring_class(owner, qualify_root)
-                ),
-                None => format!("{source} of {name}"),
-            };
+            return wrap(
+                match declaration
+                    .dispatch_receiver
+                    .or_else(|| top_level_owner(function))
+                {
+                    Some(owner) => format!(
+                        "{source} of {}.{name}",
+                        self.rendered_declaring_class(owner, qualify_root)
+                    ),
+                    None => format!("{source} of {name}"),
+                },
+            );
         }
         if let Some((owner, _)) = self.class_signatures().find(|(_, signature)| {
             signature
@@ -371,10 +387,10 @@ impl IrFile {
                 .iter()
                 .any(|parameter| parameter.semantic_name == identity)
         }) {
-            return format!(
+            return wrap(format!(
                 "{source} of {}",
                 self.rendered_declaring_class(owner, qualify_root)
-            );
+            ));
         }
         source.to_string()
     }
@@ -388,6 +404,27 @@ impl IrFile {
             Some(path) => path.clone(),
             None => rendered_owner(owner, qualify_root),
         }
+    }
+
+    /// Whether the declaration that owns the type parameter `identity` bounds it by a type that
+    /// admits null (the implicit `Any?` included).
+    fn declared_type_parameter_admits_null(&self, identity: &str) -> bool {
+        let declared = self
+            .signatures
+            .values()
+            .flat_map(|signature| signature.type_params.iter())
+            .chain(
+                self.class_signatures()
+                    .flat_map(|(_, signature)| signature.type_params.iter()),
+            )
+            .find(|parameter| parameter.semantic_name == identity);
+        declared.is_some_and(|parameter| {
+            parameter.bounds.is_empty()
+                || parameter
+                    .bounds
+                    .iter()
+                    .all(|(bound, _)| bound.upper_bound_admits_null())
+        })
     }
 }
 

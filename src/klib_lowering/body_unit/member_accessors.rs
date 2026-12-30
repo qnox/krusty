@@ -197,6 +197,13 @@ impl<'s> Linker<'_, 's> {
     }
 }
 
+/// Whether `declaration` is an abstract member: a dispatch slot its class declares, with no body.
+pub(super) fn is_abstract_member(declaration: &KlibIrFunction) -> bool {
+    declaration.body.is_none()
+        && crate::metadata::semantic::declaration_modality(declaration.base.flags)
+            == crate::metadata::semantic::KotlinModality::Abstract
+}
+
 impl<'s> Linker<'_, 's> {
     /// The exact declaration of the `indices` getter a loop calls, which dependency preparation
     /// reached as the loop's edge.

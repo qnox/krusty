@@ -283,6 +283,7 @@ const MODELED_FEATURES: &[&str] = &[
     "FullValueClasses",
     "ImplicitSignedToUnsignedIntegerConversion",
     "ImprovedCapturedTypeApproximationInInference",
+    "ImprovedResolutionInSecondaryConstructors",
     "JvmInlineScopesNumbers",
     "JvmSupportRecursiveTypeOf",
     "MultiDollarInterpolation",
