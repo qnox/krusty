@@ -96,7 +96,6 @@ sam/constructors/sameWrapperClass2.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
-specialBuiltins/bridges.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
 strings/kt2592.kt
