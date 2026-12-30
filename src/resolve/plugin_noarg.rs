@@ -238,6 +238,7 @@ fn constructors(
             shape
                 .constructors
                 .iter()
+                .chain(&shape.hidden_constructors)
                 .map(|constructor| Constructor {
                     target: external_target(constructor),
                     primary: constructor.is_primary_constructor(),

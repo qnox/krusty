@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use crate::types::{existing_type_name, type_name, TypeName};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JavaNullability {
     NotNull,
     Nullable,

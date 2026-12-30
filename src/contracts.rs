@@ -113,7 +113,7 @@ impl ResolvedContract {
 }
 
 /// A function's declared contract: the effects from its `contract { … }` block.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default, PartialEq)]
 pub struct Contract {
     pub effects: Vec<Effect>,
 }
@@ -234,7 +234,7 @@ impl Contract {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub enum Effect {
     /// `returns()`, `returnsNotNull()`, `returns(true|false|null)` — an unconditional effect.
     Returns(ReturnsValue),
@@ -261,7 +261,7 @@ pub enum Effect {
     ReturnsParameter { param: ParamRef },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnsValue {
     /// `returns()` — the call returns normally (any value).
     Any,
@@ -273,7 +273,7 @@ pub enum ReturnsValue {
     Bool(bool),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvocationKind {
     ExactlyOnce,
     AtLeastOnce,
@@ -320,7 +320,7 @@ impl InvocationKind {
 /// Which function input a condition talks about. Mirrors the proto
 /// `Expression.value_parameter_reference` convention: the extension receiver vs a 0-based
 /// value-parameter index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamRef {
     Receiver,
     Param(usize),
@@ -348,7 +348,7 @@ impl ParamRef {
 }
 
 /// A boolean condition over the function's inputs (the right side of `implies`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub enum Condition {
     /// `x == null` (`negated = false`) / `x != null` (`negated = true`).
     IsNull {
@@ -375,7 +375,7 @@ pub enum Condition {
 /// The type in an `is`-conclusion at the decoding boundary. Source DSL decoding temporarily carries
 /// an unresolved AST reference only until Pass 1 binds it in the declaring function's lexical type
 /// scope. Stable source contracts and metadata contracts both carry the semantic form.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub enum ConditionType {
     Source(TypeRef),
     Metadata(crate::types::Ty),

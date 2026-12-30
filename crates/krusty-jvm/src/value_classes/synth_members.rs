@@ -35,6 +35,12 @@ pub(super) struct SynthesizedValueMembers {
 }
 
 impl SynthesizedValueMembers {
+    /// The source parameters of `function` among those `captured` for its declared signature. A
+    /// computed accessor gained its carrier here, before the signature pass captured them.
+    pub(super) fn source_parameters(&self, function: u32, captured: &[Ty]) -> Vec<Ty> {
+        captured[usize::from(self.accessors.contains_key(&function))..].to_vec()
+    }
+
     /// Every user value-class declaration realized as a static over the carrier: the `lowered`
     /// member functions and the computed property accessors. Their bodies, returns, interface
     /// entries and bridge targets follow that one realized ABI alike.

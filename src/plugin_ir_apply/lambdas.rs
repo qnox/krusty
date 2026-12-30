@@ -130,6 +130,7 @@ impl BodyDecoder<'_, '_> {
                 lexical_owner: None,
                 enclosing_name: self.enclosing_name.clone(),
                 parent_lambdas: self.parent_lambdas,
+                enclosing_lambda: None,
                 source: self.source,
             },
         );
