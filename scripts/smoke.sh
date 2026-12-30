@@ -63,7 +63,7 @@
 #
 # Knobs: KRUSTY_SMOKE_BOX_LIMIT (corpus cases sampled per lane, default 150; 0 runs the owned
 # regressions only), KRUSTY_SMOKE_LANES (overrides the selected lanes, e.g. "jvm native wasm-js
-# wasm-wasi"; empty runs none), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
+# wasm-wasi"; empty runs no box lane), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
 # "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default half the CPUs, fewer on a host with less memory),
 # KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS (deadline of the owned-regression run per lane, default
 # 7200), KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
@@ -168,6 +168,24 @@ select_diagnostics() {
   echo 0
 }
 diagnostics="$(select_diagnostics)"
+
+# The conformance jobs of <version>, given the <newest> supported one.
+version_jobs() { # <version> <newest>
+  local lane
+  for lane in $lanes; do echo "$lane"; done
+  [ -z "$lanes" ] || echo nonbox
+  case " $lanes " in *" native "*) echo native-focus ;; esac
+  case " $lanes " in *" wasm-js "* | *" wasm-wasi "*) echo wasm-focus ;; esac
+  if [ "$diagnostics" = 1 ] && [ "$1" = "$2" ]; then echo diagnostics; fi
+}
+# The jobs alone, for the scenario test: "<version> <newest>", no checks, no build.
+if [ -n "${KRUSTY_SMOKE_PRINT_JOBS:-}" ]; then
+  version_jobs $KRUSTY_SMOKE_PRINT_JOBS
+  exit 0
+fi
+# Whether any job runs, so the conformance binary has to be built.
+conformance=0
+[ -z "$lanes" ] && [ "$diagnostics" != 1 ] || conformance=1
 
 # The e2e modules a change can affect: the modules it changes, and the modules that name a plugin
 # whose source it changes. A plugin is the directory (or file stem) directly under src/plugins/ that
@@ -325,7 +343,7 @@ done < <(changed 'tests/box_regressions/*.kt' 'tests/box_regressions/**/*.kt')
 libs=(krusty krusty-native krusty-wasm krusty-jvm)
 build=(--lib)
 for package in "${libs[@]}"; do build+=(-p "$package"); done
-[ -z "$lanes" ] || build+=(--test conformance)
+[ "$conformance" = 0 ] || build+=(--test conformance)
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
 artifacts="$(mktemp)"
@@ -421,7 +439,7 @@ if [ -n "$(changed 'tools/krusty-analysis-api/*' 'tests/psi_ranges/*')" ]; then
     tools/krusty-analysis-api/gradlew --no-daemon -p tools/krusty-analysis-api test
 fi
 
-if [ -z "$lanes" ]; then
+if [ "$conformance" = 0 ]; then
   step "no conformance lane is affected by this change"
   step "passed"
   exit 0
@@ -578,11 +596,7 @@ run_versions() {
     esac
   done
   for v in "$@"; do
-    for lane in $lanes; do start_job "$v" "$lane"; done
-    start_job "$v" nonbox
-    case " $lanes " in *" native "*) start_job "$v" native-focus ;; esac
-    case " $lanes " in *" wasm-js "*|*" wasm-wasi "*) start_job "$v" wasm-focus ;; esac
-    if [ "$diagnostics" = 1 ] && [ "$v" = "$newest" ]; then start_job "$v" diagnostics; fi
+    for lane in $(version_jobs "$v" "$newest"); do start_job "$v" "$lane"; done
   done
   # A run that scheduled nothing must not read as a pass.
   [ "${#order[@]}" -gt 0 ] || { echo "smoke: no conformance job was scheduled" >&2; exit 1; }

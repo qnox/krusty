@@ -211,6 +211,24 @@ expect_diagnostics "documentation" docs/guide.md 0
 actual=$(KRUSTY_SMOKE_DIAGNOSTICS=1 KRUSTY_SMOKE_PRINT_DIAGNOSTICS=1 bash scripts/smoke.sh master)
 [ "$actual" = 1 ] || fail "KRUSTY_SMOKE_DIAGNOSTICS=1 forces the lane: got '$actual'"
 
+# The conformance jobs of one version. A change that selects no box lane still runs the diagnostics
+# lane it selects.
+expect_jobs() {
+    local scenario=$1 path=$2 versions=$3 expected=$4 actual
+    reset_branch
+    mkdir -p "$(dirname "$path")"
+    echo changed >>"$path"
+    git add -A
+    git commit -q -m "$scenario"
+    actual=$(KRUSTY_SMOKE_PRINT_JOBS="$versions" bash scripts/smoke.sh master | tr '\n' ' ')
+    [ "$actual" = "$expected" ] || fail "$scenario: expected '$expected', got '$actual'"
+}
+expect_jobs "a change of supported releases" kotlin-versions "2.4.21 2.4.21" "diagnostics "
+expect_jobs "the same on an older release" kotlin-versions "2.4.20 2.4.21" ""
+expect_jobs "a checker change" src/resolve/calls.rs "2.4.21 2.4.21" \
+    "jvm native wasm-js wasm-wasi nonbox native-focus wasm-focus diagnostics "
+expect_jobs "documentation alone" docs/guide.md "2.4.21 2.4.21" ""
+
 # The lint list is read from the merge with origin/master, so a branch behind master runs master's
 # checks, never a list naming a script the merged tree no longer has.
 git checkout -q master
