@@ -27,6 +27,7 @@ mod constant_when_subjects;
 mod constructor_debug;
 mod constructor_metadata;
 mod coroutine_classes;
+mod dead_constant_branches;
 mod debug_local_names;
 mod declaration_collisions;
 mod declared_jvm_default;

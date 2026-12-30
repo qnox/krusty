@@ -93,6 +93,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         // its origin, position, types, checked selections and lowering roles.
         exprs,
         callable_reference_provenance,
+        local_class_declarations,
         callable_reference_enclosures,
         expression_owners,
         module_constructions,
@@ -423,6 +424,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
 
     let inherited: &mut [&mut dyn InheritedFacts] = &mut [
         callable_reference_provenance,
+        local_class_declarations,
         callable_reference_enclosures,
         expression_owners,
         fir_origins,

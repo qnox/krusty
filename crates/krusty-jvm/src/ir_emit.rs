@@ -327,6 +327,9 @@ pub(crate) struct EmitRun {
     /// emit-run decision: it includes class-owned helpers whose every use was spliced, and is cleared
     /// before the next independent emission of the same IR.
     dead_lambdas: std::cell::RefCell<krusty::fx_hash::HashSet<u32>>,
+    /// Lambda impls written although no emitted closure uses them: their only use is in a dropped
+    /// branch.
+    pub(crate) retained_lambdas: krusty::fx_hash::HashSet<u32>,
     /// Must-inline lambda impls the discovery emit found a real closure for: their call fell back
     /// to the function object, so the method is written despite its `inline_only` mark, whichever
     /// class or facade owns it.
@@ -1107,6 +1110,7 @@ fn emit_pass(
         let fq_name = c.fq_name();
         if method_copies::continuation_is_unwritten(ir, env, class_id, &fq_name)
             || unwritten_continuations.contains(&c.fq_name)
+            || c.ownership == krusty::ir::ClassOwnership::Unwritten
         {
             continue;
         }

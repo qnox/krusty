@@ -102,7 +102,10 @@ impl InnerClasses {
 
         for (class_id, class) in ir.classes.iter().enumerate() {
             let identity = class.fq_name_id();
-            if serializers.contains(&identity) || class.is_companion {
+            if serializers.contains(&identity)
+                || class.is_companion
+                || class.ownership == krusty::ir::ClassOwnership::Unwritten
+            {
                 continue;
             }
             if class.is_anonymous_object {
@@ -320,7 +323,10 @@ impl InnerClasses {
             let Some(scope) = class_declaration_scope(ir, class_id, class) else {
                 continue;
             };
-            if declared_by_another_file(ir, class) || foreign_scope(ir, scope) {
+            if declared_by_another_file(ir, class)
+                || foreign_scope(ir, scope)
+                || class.ownership == krusty::ir::ClassOwnership::Unwritten
+            {
                 continue;
             }
             // A class with a recorded enclosure reads the realized scope computed above; a

@@ -20,7 +20,8 @@ pub(super) fn emit_live(
 ) -> Option<ClassFiles> {
     run.dead_lambdas.borrow_mut().clear();
     run.rescued_lambdas.borrow_mut().clear();
-    let candidates = dead_candidates(ir);
+    let mut candidates = dead_candidates(ir);
+    candidates.retain(|function| !run.retained_lambdas.contains(function));
     let predicted = predicted_dead(ir, &candidates);
     if !predicted.is_empty() {
         run.dead_lambdas.borrow_mut().clone_from(&predicted);

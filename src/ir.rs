@@ -1132,6 +1132,8 @@ pub enum ClassOwnership {
     ThisUnit,
     /// An earlier unit emitted the class; this unit contributes only final member functions.
     EarlierUnit,
+    /// No unit emits the class: it is declared only in code the backend dropped.
+    Unwritten,
 }
 
 /// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
@@ -1787,6 +1789,8 @@ pub struct IrFile {
         crate::fx_hash::HashMap<(ClassId, u32), crate::fir::ClassCaptureIdentity>,
     /// A local class's capture order by first use (`order[position]` is a field), JVM-applied.
     pub class_capture_order: crate::fx_hash::HashMap<ClassId, Box<[u32]>>,
+    /// The statement standing where each local class is declared.
+    pub local_class_declarations: crate::fx_hash::HashMap<ExprId, ClassId>,
     /// Anonymous-object super-constructor arguments evaluated at the construction site.
     /// Keyed by `(anonymous classifier, super-parameter slot before an outer-instance prefix)`.
     /// The value is `(anonymous constructor parameter, source type-operator shells that stay in
