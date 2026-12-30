@@ -33304,7 +33304,7 @@ impl<'a> Checker<'a> {
                 )
                 .unwrap_or(actual.non_null());
             if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
-                if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
+                if self.report_written_lambda_parameter_mismatch(scope, argument, sam_function) {
                     return;
                 }
                 // Recheck the body if it has not been bound to the selected SAM inputs.

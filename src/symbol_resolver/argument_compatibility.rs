@@ -127,10 +127,22 @@ pub(crate) fn sam_arg_matches(
 /// `Any?`. A parameter not known yet, or a SAM parameter naming an open type parameter that
 /// inference fixes later, does not decide it.
 pub(crate) fn sam_parameters_admit(source: &dyn SymbolSource, sam: &[Ty], function: &[Ty]) -> bool {
+    sam_parameters_admit_where_open(source, sam, function, Ty::mentions_ty_param)
+}
+
+/// [`sam_parameters_admit`] with the caller deciding which SAM parameters are still open: a type
+/// parameter the surrounding declaration fixes is a rigid type, which a written lambda parameter
+/// must take like any other.
+pub(crate) fn sam_parameters_admit_where_open(
+    source: &dyn SymbolSource,
+    sam: &[Ty],
+    function: &[Ty],
+    is_open: impl Fn(Ty) -> bool,
+) -> bool {
     sam.iter().zip(function).all(|(&sam, &parameter)| {
         parameter == Ty::Error
             || parameter.mentions_pending()
-            || sam.mentions_ty_param()
+            || is_open(sam)
             || sam.mentions_pending()
             || resolution_subtype(source, sam, parameter)
     })
