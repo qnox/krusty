@@ -40,13 +40,15 @@ struct ImplicitReceiverUse {
 pub(super) struct EnhancedLambdaInputs {
     reads: HashMap<ExprId, LambdaInput>,
     receiver_uses: HashMap<ExprId, ImplicitReceiverUse>,
+    /// Reads of a property through one of `reads`, answered when asked for.
+    properties: HashMap<ExprId, ResolvedCall>,
     /// Each lambda written as a call argument, with its call, by the lambda's span.
     arguments: OnceCell<HashMap<Span, (ExprId, ExprId)>>,
 }
 
 impl Checker<'_> {
-    /// Record that `read` reads `local`, a lambda parameter of a flexible type that data flow has
-    /// not proven present.
+    /// Record that `read` reads `local`, a lambda parameter, unless it is of a flexible type that
+    /// data flow has proven present.
     pub(in crate::resolve) fn record_lambda_input_read(
         &mut self,
         read: ExprId,
@@ -62,7 +64,8 @@ impl Checker<'_> {
             _ => None,
         });
         match input {
-            Some(input) if local.ty.is_platform_nullable() && !proven_present => {
+            // Its own type need not be flexible: the mark may sit on a type argument.
+            Some(input) if !(local.ty.is_platform_nullable() && proven_present) => {
                 self.enhanced_locals.lambda_inputs.reads.insert(read, input);
             }
             _ => {
@@ -136,7 +139,40 @@ impl Checker<'_> {
     /// Whether `read` reads a lambda parameter or receiver, whose marks are known only once the lambda's call
     /// is committed.
     pub(in crate::resolve) fn reads_lambda_input(&self, read: ExprId) -> bool {
-        self.enhanced_locals.lambda_inputs.reads.contains_key(&read)
+        let inputs = &self.enhanced_locals.lambda_inputs;
+        inputs.reads.contains_key(&read) || inputs.properties.contains_key(&read)
+    }
+
+    /// Defer a property read through a lambda input, whose marks are not known yet, or one that
+    /// writes no receiver, which may be a lambda's. Returns whether it is deferred.
+    pub(in crate::resolve) fn defer_lambda_input_property(
+        &mut self,
+        read: ExprId,
+        receiver: Option<ExprId>,
+        property: &ResolvedCall,
+    ) -> bool {
+        let deferred = match receiver {
+            Some(receiver) => self.reads_lambda_input(receiver),
+            None => true,
+        };
+        let properties = &mut self.enhanced_locals.lambda_inputs.properties;
+        if deferred {
+            properties.insert(read, property.clone());
+        } else {
+            properties.remove(&read);
+        }
+        deferred
+    }
+
+    /// The marks of a property read deferred by [`Self::defer_lambda_input_property`].
+    pub(in crate::resolve) fn lambda_input_property_enhancement(
+        &self,
+        read: ExprId,
+    ) -> Option<TypeEnhancement> {
+        let property = self.enhanced_locals.lambda_inputs.properties.get(&read)?;
+        self.call_result_enhancement(property, self.receiver_marks(read), None)
+            .warns_on_use()
+            .then(|| TypeEnhancement::NONE.with_use_warning(true))
     }
 
     /// The marks of the lambda input `read` reads, `None` when it reads none.
@@ -146,6 +182,24 @@ impl Checker<'_> {
     ) -> Option<TypeEnhancement> {
         let input = *self.enhanced_locals.lambda_inputs.reads.get(&read)?;
         Some(self.committed_input_marks(input).unwrap_or_default())
+    }
+
+    /// The type and marks of the receiver `expression` selects on. One that is not written is a
+    /// lambda's receiver, recorded as this expression's use of it.
+    pub(super) fn receiver_marks(&self, expression: ExprId) -> Option<(Ty, TypeEnhancement)> {
+        if let Some(receiver) = self.checked_call_receiver(expression) {
+            return Some((
+                self.expr_types[receiver.0 as usize],
+                self.value_enhancement(receiver),
+            ));
+        }
+        let used = self
+            .enhanced_locals
+            .lambda_inputs
+            .receiver_uses
+            .get(&expression)?;
+        let marks = self.committed_input_marks(used.input).unwrap_or_default();
+        Some((used.ty, marks))
     }
 
     fn committed_input_marks(&self, input: LambdaInput) -> Option<TypeEnhancement> {
@@ -178,22 +232,7 @@ impl Checker<'_> {
             }
         };
         let declared = *function.params.get(position)?;
-        // A receiver that is not written is the outer lambda's, recorded as this call's use.
-        let receiver = match self.checked_call_receiver(call) {
-            Some(receiver) => Some((
-                self.expr_types[receiver.0 as usize],
-                self.value_enhancement(receiver),
-            )),
-            None => self
-                .enhanced_locals
-                .lambda_inputs
-                .receiver_uses
-                .get(&call)
-                .map(|used| {
-                    let marks = self.committed_input_marks(used.input).unwrap_or_default();
-                    (used.ty, marks)
-                }),
-        };
+        let receiver = self.receiver_marks(call);
         let mut bindings = HashMap::default();
         if let (
             Some(DispatchBinding::Explicit(owner) | DispatchBinding::Implicit { owner, .. }),

@@ -401,6 +401,14 @@ pub(super) trait CallLinker {
         self.link_accessor(ir, callee)
     }
 
+    /// Whether `callee`, a member no library serializes, is the invocation at `arity` of a
+    /// builtin function classifier its class inherits: `ComposableLambda.invoke` inherits the
+    /// invocation of the `Function2` its class declares. Common lowering realizes it as a
+    /// function-value invocation.
+    fn inherits_function_invocation(&self, _callee: &KlibPublicIdSignature, _arity: usize) -> bool {
+        false
+    }
+
     fn link_reference(
         &mut self,
         _ir: &mut IrFile,
@@ -937,6 +945,9 @@ pub(super) struct BodyLowering<'a> {
     /// The coercions of an erased body's values to their erasure, which a conversion back to the
     /// declared type cancels.
     erasure_coercions: HashSet<ExprId>,
+    /// The precise result type of a lowered call whose serialized type approximates an
+    /// intersection of bounds, which the call is typed by instead.
+    approximated_calls: HashMap<ExprId, Ty>,
     instance_storage: Option<instance_storage::InstanceStorageFrame<'a>>,
     /// Enclosing values a member of an object literal reads through its constructor fields.
     captures: HashMap<KlibIrSymbol, object_literals::CaptureField>,
@@ -969,6 +980,11 @@ pub(super) struct BodyLowering<'a> {
     frame_values_recorded: bool,
     /// Whether this body is a closure's own, lowered inside the body that declares it.
     nested_closure: bool,
+    /// The values this body and the declarations nested in it assign.
+    assigned: HashSet<&'a KlibIrSymbol>,
+    /// The closure parameters its function type proves non-null, which hold that proof while
+    /// the body assigns none of them.
+    proven_parameters: Vec<KlibIrSymbol>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -998,6 +1014,7 @@ impl<'a> BodyLowering<'a> {
             loops: Vec::new(),
             breakable_loops: HashSet::default(),
             erasure_coercions: HashSet::default(),
+            approximated_calls: HashMap::default(),
             instance_storage: None,
             captures: HashMap::default(),
             member_return: None,
@@ -1013,6 +1030,8 @@ impl<'a> BodyLowering<'a> {
             lowered_stores: HashSet::default(),
             frame_values_recorded: false,
             nested_closure: false,
+            assigned: HashSet::default(),
+            proven_parameters: Vec::new(),
         })
     }
 
@@ -1107,7 +1126,7 @@ impl<'a> BodyLowering<'a> {
                     .ty
                     .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
                 let ty = self.call_result_semantic(arena, ty, access)?;
-                if let Some(qualifier) = super_qualifier {
+                let (lowered, ty) = if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
                     let call = self.call(access, ty)?;
@@ -1122,7 +1141,9 @@ impl<'a> BodyLowering<'a> {
                         _ => ty,
                     };
                     (call, ty)
-                }
+                };
+                let ty = self.approximated_calls.remove(&lowered).unwrap_or(ty);
+                (lowered, ty)
             }
             KlibIrExprKind::Return { target, value } => {
                 let ty = self.ty(expression, "`return`")?;
@@ -1869,6 +1890,16 @@ impl<'a> BodyLowering<'a> {
             return self.deferred_variable(id, ty);
         };
         let init = self.operand(initializer, ty)?;
+        // A `var` that copies a read the body proves non-null, and no code assigns, keeps that
+        // proof: nothing can make it `null`.
+        let copies_proven_read = ty.is_nullable()
+            && !self.assigned.contains(&variable.base.symbol)
+            && NullProvenRead::from_read(self.arena, initializer)
+                .is_some_and(|proof| self.null_proven.contains(&proof));
+        if copies_proven_read {
+            self.null_proven
+                .insert(NullProvenRead::Value(variable.base.symbol.clone()));
+        }
         // Initializers can declare locals of their own. Allocate the enclosing declaration only
         // after those locals, as checked FIR does, and keep its symbol invisible until then.
         let local = self.shared_if_captured(variable, self.locals.slot(variable, ty)?);

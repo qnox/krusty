@@ -29,16 +29,20 @@ pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 mod body_facts;
 mod callee_reach;
 mod direct_member_slots;
+mod expansion_copies;
 mod file_local_members;
 mod inheritance;
 mod js_external_members;
 mod local_class_inventory;
+mod signature_conversion;
 mod signature_links;
 mod stable_property_getter;
 mod stock_only;
 
 pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
+pub(super) use signature_conversion::declaration_signature;
+use signature_conversion::ir_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
 
@@ -826,22 +830,6 @@ impl KlibDeclarationBodies {
         reachable
     }
 
-    /// The exact callable references of the tree that declares `identity`: every call,
-    /// construction and callable reference of the function and of what is nested in it. No
-    /// inherited alias enters the declaration index or the narrower intrinsic-support call graph.
-    pub(crate) fn tree_references(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Vec<KlibDeclarationSignature> {
-        let Some((arena, _)) = self.function(identity) else {
-            return Vec::new();
-        };
-        arena
-            .callable_symbols_of_every_function()
-            .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .collect()
-    }
-
     /// Every exact callable reference these bodies serialize, by the module serializing them,
     /// decoding every tree.
     #[cfg(test)]
@@ -1397,6 +1385,25 @@ impl KlibDeclarationBodies {
                 .module_inherited_file_private_function(&identity.module, &signature)
                 .is_some()
             || self.is_private_member(identity)
+    }
+
+    /// Whether `identity` is a function the library serializes, as opposed to a constructor.
+    pub(crate) fn is_serialized_function(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity)
+            .is_some_and(|(_, function)| !function.constructor)
+    }
+
+    /// Whether the unit lowers `identity` itself, with its class, instead of reading the
+    /// provider's declaration for it. Only a serialized function the provider publishes (storage a
+    /// target lays out itself, or an external its runtime implements) is read as that declaration;
+    /// a constructor is always the unit's, so every walk of the library's bodies reaches the
+    /// class's members with it.
+    pub(crate) fn is_lowered_by_the_unit(
+        &self,
+        identity: &KlibDependencyCallable,
+        provider_publishes: bool,
+    ) -> bool {
+        !provider_publishes || !self.is_serialized_function(identity)
     }
 
     /// Whether `identity` is a member its class declares `private`. A class publishes no private
@@ -2460,18 +2467,6 @@ fn declaration_owner(signature: &KlibIrSignature) -> Option<TypeName> {
     Some(identity)
 }
 
-pub(super) fn ir_signature(declaration: &KlibDeclarationSignature) -> KlibIrSignature {
-    match declaration {
-        KlibDeclarationSignature::Public(signature) => KlibIrSignature::Public(signature.clone()),
-        KlibDeclarationSignature::Accessor(signature) => {
-            KlibIrSignature::Accessor(signature.clone())
-        }
-        &KlibDeclarationSignature::FileLocal { file, slot } => {
-            KlibIrSignature::FileLocal { file, slot }
-        }
-    }
-}
-
 /// The library-private class whose constructor `symbol` names, resolved in `trees`, the decoded trees
 /// whose signature tables numbered the symbol, with the arena that serializes the class and its
 /// constructor.
@@ -2506,21 +2501,6 @@ fn read_local_object<'a>(
         crate::metadata::semantic::class_kind(class.base.flags)
             == crate::libraries::TypeKind::Object
     })
-}
-
-fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationSignature> {
-    match signature {
-        KlibIrSignature::Public(signature) => {
-            Some(KlibDeclarationSignature::Public(signature.clone()))
-        }
-        KlibIrSignature::Accessor(signature) => {
-            Some(KlibDeclarationSignature::Accessor(signature.clone()))
-        }
-        &KlibIrSignature::FileLocal { file, slot } => {
-            Some(KlibDeclarationSignature::FileLocal { file, slot })
-        }
-        KlibIrSignature::TypeParameter { .. } => None,
-    }
 }
 
 #[cfg(test)]
