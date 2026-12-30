@@ -951,11 +951,12 @@ impl Checker<'_> {
                 result_signature
                     .receiver
                     .zip(candidate_receiver)
+                    .map(|(declared, actual)| (declared, actual, None))
                     .into_iter()
                     .chain(only_input_actuals.iter().filter_map(
                         |(parameter, argument, whole_array)| {
                             let declared = *result_signature.params.get(*parameter)?;
-                            (!whole_array).then(|| (declared, argument.ty()))
+                            (!whole_array).then(|| (declared, argument.ty(), Some(argument)))
                         },
                     )),
                 |actual, bound| {

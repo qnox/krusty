@@ -85,3 +85,9 @@ fn a_star_argument_is_captured_by_an_inferred_type_variable() {
     let source = include_str!("box_regressions/StarProjectedArgumentCapturedByInferredVariable.kt");
     assert_eq!(common::expect_box_run_with_stdlib(source, "Main"), "OK");
 }
+
+#[test]
+fn an_integer_literal_takes_the_type_of_the_bounded_solution() {
+    let source = include_str!("box_regressions/IntegerLiteralTakesTheTypeOfTheBoundedSolution.kt");
+    assert_eq!(common::expect_box_run_with_stdlib(source, "Main"), "OK");
+}

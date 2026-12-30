@@ -1850,16 +1850,7 @@ pub(crate) fn specialize_typed_call_signature(
     }
     if !generic_bindings_satisfy_bounds(signature, &bindings, |actual, bound| {
         resolution_subtype(source, actual, bound)
-    }) || !generic_witnesses_satisfy_bounds(
-        signature,
-        &bindings,
-        signature
-            .params
-            .iter()
-            .copied()
-            .zip(arguments.iter().copied()),
-        |actual, bound| resolution_subtype(source, actual, bound),
-    ) {
+    }) {
         return None;
     }
 

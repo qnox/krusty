@@ -89,17 +89,6 @@ pub(super) fn score(
             generic,
             &bindings,
             |actual, bound| checker.generic_bound_admits(actual, bound),
-        ) || !crate::symbol_resolver::generic_witnesses_satisfy_bounds(
-            generic,
-            &bindings,
-            mapping
-                .iter()
-                .zip(arg_tys)
-                .filter_map(|(&parameter, &actual)| {
-                    Some((*generic.params.get(parameter + context_count)?, actual))
-                })
-                .collect::<Vec<_>>(),
-            |actual, bound| checker.generic_bound_admits(actual, bound),
         ) {
             return Err(ApplicabilityLevel::Inapplicable);
         }

@@ -1172,7 +1172,7 @@ pub(super) fn generic_bounds_admit(
         unify_inferred_ty_impl(Some(src), parameter, argument, &mut inferred);
     }
     merge_generic_bindings_from(Some(src), gsig, type_args, &mut binds, inferred);
-    let admits = |actual: Ty, bound: Ty| {
+    generic_bindings_satisfy_bounds(gsig, &binds, |actual, bound| {
         actual == bound
             || crate::assignable::is_assignable(
                 &crate::assignable::TyCtx::new(),
@@ -1180,17 +1180,7 @@ pub(super) fn generic_bounds_admit(
                 actual,
                 bound,
             )
-    };
-    generic_bindings_satisfy_bounds(gsig, &binds, admits)
-        && generic_witnesses_satisfy_bounds(
-            gsig,
-            &binds,
-            gsig.receiver
-                .map(|declared| (declared, receiver))
-                .into_iter()
-                .chain(gsig.params.iter().copied().zip(args.iter().copied())),
-            admits,
-        )
+    })
 }
 
 /// Validate a function candidate's complete generic inference policy. Bounds and
@@ -1309,11 +1299,14 @@ pub(crate) fn generic_call_admission(
         .receiver
         .zip(receiver)
         .into_iter()
-        .chain(
-            actuals
-                .iter()
-                .map(|&(parameter, actual, _)| (signature.params[parameter], actual)),
-        )
+        .map(|(declared, actual)| (declared, actual, None))
+        .chain(actuals.iter().map(|&(parameter, actual, _)| {
+            (
+                signature.params[parameter],
+                actual,
+                arguments.get(parameter - value_start),
+            )
+        }))
         .collect::<Vec<_>>();
     if apply_only_input_type_bindings(call, formals, type_args, &mut bindings)
         && (generic_bindings_satisfy_bounds(&signature, &bindings, subtype)

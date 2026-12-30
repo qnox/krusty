@@ -1985,17 +1985,7 @@ impl<'a> SymbolResolver<'a> {
             }
             if !generic_bindings_satisfy_bounds(&semantic, &bindings, |actual, bound| {
                 resolution_subtype(&self.src, actual, bound)
-            }) || !generic_witnesses_satisfy_bounds(
-                &semantic,
-                &bindings,
-                mapping
-                    .iter()
-                    .filter_map(|(parameter, argument)| {
-                        Some((*semantic.params.get(*parameter)?, args[*argument]))
-                    })
-                    .collect::<Vec<_>>(),
-                |actual, bound| resolution_subtype(&self.src, actual, bound),
-            ) {
+            }) {
                 return None;
             }
             let semantic_params = instantiate_signature_parameters(
