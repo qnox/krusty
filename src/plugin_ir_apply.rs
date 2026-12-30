@@ -5,8 +5,9 @@ mod external_calls;
 mod lambdas;
 
 use krusty_plugin_api::ir::{
-    BlockIr, BodyIr, CallIr, Callee, ClassIr, ClassName, Constant, ExpressionIr, ExpressionKind,
-    FunctionIr, ModuleIr, StatementIr, TryIr, ValueId, VariableIr, WhenIr, WhenOrigin,
+    BlockIr, BodyIr, CallIr, CallOrigin, CallableKind, Callee, ClassIr, ClassName, Constant,
+    ExpressionIr, ExpressionKind, FunctionIr, ModuleIr, StatementIr, TryIr, TypeOperator,
+    TypeOperatorIr, ValueId, VariableIr, WhenIr, WhenOrigin,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 
@@ -23,12 +24,14 @@ use crate::fir::{
     StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_module_call, publish_module_classifier, DependencyInlineTemplates,
-    DependencyTemplateCache, DispatchOperand, ModuleCallRequest,
+    lower_plugin_module_call, publish_module_classifier, publish_module_construction,
+    publish_property, DependencyInlineTemplates, DependencyTemplateCache, DispatchOperand,
+    ModuleCallRequest,
 };
 use crate::frontend::StreamingSourceSetAnalysis;
 use crate::ir::{
-    ExprId, FunId, IrCatch, IrCheckedArgument, IrConcatForm, IrConst, IrExpr, IrWhenOrigin,
+    ExprId, FunId, IrCallOperator, IrCatch, IrCheckedArgument, IrCheckedOperation, IrConcatForm,
+    IrConst, IrExpr, IrTypeOp, IrWhenOrigin, SafeCastShape,
 };
 use crate::kt_string::KtString;
 use crate::libraries::{SemanticPlatform, TypeKind};
@@ -340,6 +343,26 @@ fn apply_checked(
     Ok(())
 }
 
+/// Whether `expression` is kotlinc's call of `noWhenBranchMatchedException()`.
+fn is_no_branch_matched(expression: &ExpressionIr) -> bool {
+    matches!(
+        &expression.kind,
+        ExpressionKind::Call(call)
+            if call.arguments.is_empty()
+                && matches!(
+                    &call.callee,
+                    Callee::External(identity)
+                        if identity.package == "kotlin.internal.ir"
+                            && identity.classes.is_empty()
+                            && matches!(
+                                &identity.kind,
+                                CallableKind::Function { name }
+                                    if name == "noWhenBranchMatchedException"
+                            )
+                )
+    )
+}
+
 struct ApplyContext<'a> {
     platform: &'a dyn SemanticPlatform,
     index: &'a ResolvedModuleIndex,
@@ -415,10 +438,14 @@ fn verify_class_header(
     output: &ClassIr,
 ) -> Result<(), (SourceFileId, String)> {
     if output.name != input.name
+        || output.outer != input.outer
+        || output.companion != input.companion
         || output.kind != input.kind
         || output.visibility != input.visibility
         || output.modality != input.modality
         || output.super_types != input.super_types
+        || output.annotations != input.annotations
+        || output.constructor != input.constructor
         || output.properties != input.properties
     {
         return Err((
@@ -449,9 +476,14 @@ fn verify_signature(
     output: &FunctionIr,
 ) -> Result<(), (SourceFileId, String)> {
     if output.name != input.name
+        || output.modality != input.modality
+        || output.is_operator != input.is_operator
+        || output.is_infix != input.is_infix
+        || output.body.is_some() != input.body.is_some()
         || output.visibility != input.visibility
         || output.parameters != input.parameters
         || output.return_type != input.return_type
+        || output.annotations != input.annotations
     {
         return Err((
             source,
@@ -527,7 +559,11 @@ fn decode_function_body(
         values,
         next_ir_slot,
     };
-    let block = decoder.body(&function.body)?;
+    let body = function
+        .body
+        .as_ref()
+        .ok_or_else(|| format!("`{}` has no body to apply", function.name))?;
+    let block = decoder.body(body)?;
     files[file_idx].ir.functions[fun_id as usize].body = Some(block);
     Ok(())
 }
@@ -695,6 +731,12 @@ impl BodyDecoder<'_, '_> {
     pub(super) fn expression(&mut self, expression: &ExpressionIr) -> Result<(ExprId, Ty), String> {
         let (expr, ty) = match &expression.kind {
             ExpressionKind::Constant(constant) => self.constant(constant),
+            ExpressionKind::GetInitializerParameter(_) => {
+                return Err(
+                    "plugin IR read a constructor parameter as a property's initializer in a body"
+                        .into(),
+                )
+            }
             ExpressionKind::GetValue(ValueId(slot))
             | ExpressionKind::GetImplicitArgument(ValueId(slot)) => {
                 let Some(local) = self
@@ -766,7 +808,16 @@ impl BodyDecoder<'_, '_> {
                 };
                 Ok((expr, Ty::Nothing))
             }
-            ExpressionKind::Call(call) => self.call(call, expression.span.start),
+            ExpressionKind::Call(call) => {
+                let (produced, ty) = self.call(call, expression.span.start)?;
+                if matches!(call.origin, CallOrigin::In | CallOrigin::NotIn) {
+                    self.mark_containment(produced);
+                }
+                // A `Nothing` call that returns all the same fails, as in source code.
+                let completed = crate::ir::complete_bottom_value(self.ir, produced, ty);
+                self.ir.set_logical_type(completed, ty);
+                Ok((completed, ty))
+            }
             ExpressionKind::Block(block) => self.block_expr(block),
             ExpressionKind::StringConcatenation(parts) => self.string_concatenation(parts),
             ExpressionKind::FunctionExpression(lambda) => self.function_expression(lambda),
@@ -784,6 +835,7 @@ impl BodyDecoder<'_, '_> {
             }
             ExpressionKind::Try(try_ir) => self.try_expr(try_ir),
             ExpressionKind::GetObject(class_name) => self.get_object(class_name),
+            ExpressionKind::TypeOperator(operation) => self.type_operator(operation),
         }?;
         if let Some(line) = self.line_of(expression.span.start) {
             self.ir.set_source_line_if_absent(expr, line);
@@ -942,16 +994,84 @@ impl BodyDecoder<'_, '_> {
         lowered.push(constant);
     }
 
+    /// Marks a library `contains` that `in` wrote, as source lowering does: a target folds only
+    /// that call into its range check, never an explicit one.
+    fn mark_containment(&mut self, call: ExprId) {
+        if let IrExpr::Call { callee, .. } = &mut self.ir.exprs[call as usize] {
+            if let crate::ir::Callee::External { operator, .. } = &mut **callee {
+                *operator = Some(IrCallOperator::In);
+            }
+        }
+    }
+
+    fn type_operator(&mut self, operation: &TypeOperatorIr) -> Result<(ExprId, Ty), String> {
+        let ty = ty_from_identity(&operation.ty, self.platform)?;
+        let type_operand = ty_from_identity(&operation.type_operand, self.platform)?;
+        let (mut argument, argument_ty) = self.expression(&operation.argument)?;
+        // As in source code, a safe cast handles a `Unit` operand itself.
+        if argument_ty == Ty::Unit && operation.operator != TypeOperator::SafeCast {
+            let (unit, block) = self.ir.unit_after_effect(argument);
+            self.ir.set_logical_type(unit, Ty::Unit);
+            self.ir.set_logical_type(block, Ty::Unit);
+            argument = block;
+        }
+        let expr = match operation.operator {
+            TypeOperator::InstanceOf => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::InstanceOf,
+                argument,
+                type_operand,
+            )),
+            TypeOperator::NotInstanceOf => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::NotInstanceOf,
+                argument,
+                type_operand,
+            )),
+            TypeOperator::Cast => {
+                let cast = self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::cast_to(type_operand),
+                    argument,
+                    type_operand,
+                ));
+                self.ir.written_casts.insert(cast);
+                cast
+            }
+            TypeOperator::SafeCast => {
+                let temporary = self.alloc_ir_slot()?;
+                let shape = SafeCastShape {
+                    erased: None,
+                    same_erased_upper_bound: false,
+                    reified_target: false,
+                };
+                self.ir
+                    .safe_cast(argument, argument_ty, type_operand, shape, || temporary)
+            }
+            TypeOperator::ImplicitCast => self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::smart_cast(type_operand),
+                argument,
+                type_operand,
+            )),
+        };
+        self.ir.set_logical_type(expr, ty);
+        Ok((expr, ty))
+    }
+
     fn when_expr(&mut self, when: &WhenIr) -> Result<(ExprId, Ty), String> {
         let when_ty = ty_from_identity(&when.ty, self.platform)?;
         let mut branches = Vec::with_capacity(when.branches.len());
         let len = when.branches.len();
+        let mut without_else = false;
         for (idx, branch) in when.branches.iter().enumerate() {
             let is_else = idx + 1 == len
                 && matches!(
                     &branch.condition.kind,
                     ExpressionKind::Constant(Constant::Boolean(true))
                 );
+            // kotlinc's `else` of an exhaustive `when` without one: the backend writes that
+            // failure for a `when` marked exhaustive, as it does for the source.
+            if is_else && is_no_branch_matched(&branch.result) {
+                without_else = true;
+                continue;
+            }
             let condition = if is_else {
                 None
             } else {
@@ -971,6 +1091,9 @@ impl BodyDecoder<'_, '_> {
             WhenOrigin::None | WhenOrigin::AndAnd | WhenOrigin::OrOr => IrWhenOrigin::Synthesized,
         };
         let expr = self.ir.add_expr(IrExpr::When { branches, origin });
+        if without_else {
+            self.ir.whens.exhaustive.insert(expr, when_ty);
+        }
         self.ir.set_logical_type(expr, when_ty);
         Ok((expr, when_ty))
     }
@@ -1088,6 +1211,7 @@ impl BodyDecoder<'_, '_> {
                 file,
                 class,
                 function,
+                inherited_by,
             } => {
                 if !call.type_arguments.is_empty() {
                     return Err("plugin IR passed type arguments to a module method".into());
@@ -1109,16 +1233,197 @@ impl BodyDecoder<'_, '_> {
                             "plugin IR called unknown module method ({file}, {class}, {function})"
                         )
                         })?;
+                let declaring = encoded_class.classifier;
+                let receiver = match inherited_by {
+                    None => declaring,
+                    Some((file, class)) => {
+                        self.encoded
+                            .files
+                            .get(*file as usize)
+                            .and_then(|f| f.classes.get(*class as usize))
+                            .ok_or_else(|| {
+                                format!(
+                                    "plugin IR called a member of unknown module class ({file}, {class})"
+                                )
+                            })?
+                            .classifier
+                    }
+                };
                 self.module_call(
                     call,
                     call_ty,
                     target_callable,
-                    Some(encoded_class.classifier),
+                    Some((declaring, receiver)),
                     call_start,
                 )
             }
+            Callee::ModuleAccessor {
+                file,
+                class,
+                property,
+                setter,
+                inherited_by: _,
+            } => self.module_property(call, call_ty, (*file, *class, *property), *setter),
+            Callee::ModuleConstructor { file, class } => {
+                self.module_construction(call, call_ty, *file, *class)
+            }
             Callee::External(identity) => self.external_call(call, call_ty, identity, call_start),
         }
+    }
+
+    /// The call of a primary constructor of the module's own class.
+    fn module_construction(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        file: u32,
+        class: u32,
+    ) -> Result<(ExprId, Ty), String> {
+        let unknown = || format!("plugin IR constructed an unknown module class ({file}, {class})");
+        let encoded = self
+            .encoded
+            .files
+            .get(file as usize)
+            .and_then(|file| file.classes.get(class as usize))
+            .ok_or_else(unknown)?;
+        let constructor = encoded.constructor.ok_or_else(unknown)?;
+        let classifier = encoded.classifier;
+        let parameters = self
+            .index
+            .signature(constructor)
+            .ok_or_else(unknown)?
+            .parameters
+            .iter()
+            .map(|parameter| parameter.get())
+            .collect::<Vec<_>>();
+        if !call.type_arguments.is_empty() {
+            return Err("plugin IR passed type arguments to a module constructor".into());
+        }
+        if call.arguments.len() != parameters.len() {
+            return Err(format!(
+                "plugin IR passed {} arguments to a constructor expecting {}",
+                call.arguments.len(),
+                parameters.len()
+            ));
+        }
+        let mut arguments = Vec::with_capacity(parameters.len());
+        for (argument, parameter) in call.arguments.iter().zip(parameters) {
+            let argument = argument
+                .as_ref()
+                .ok_or("plugin IR omitted a module constructor argument")?;
+            let (argument, argument_ty) = self.expression(argument)?;
+            self.require_assignable(argument_ty, parameter, "passed to a module constructor")?;
+            arguments.push(argument);
+        }
+        let result = Ty::obj_name(classifier);
+        self.require_assignable(result, call_ty, "typed constructor call")?;
+        let expr = publish_module_construction(self.index, self.ir, constructor, arguments)
+            .ok_or("plugin IR cannot publish a module construction")?;
+        self.ir.set_logical_type(expr, result);
+        Ok((expr, result))
+    }
+
+    /// The call of the getter or setter of the module's own property, as the checked property
+    /// read or write every backend realizes.
+    fn module_property(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        (file, class, property): (u32, Option<u32>, u32),
+        setter: bool,
+    ) -> Result<(ExprId, Ty), String> {
+        let unknown = || format!("plugin IR accessed unknown module property ({file}, {property})");
+        let encoded = self.encoded.files.get(file as usize).ok_or_else(unknown)?;
+        let (target, owner) = match class {
+            None => (encoded.properties.get(property as usize), None),
+            Some(class) => {
+                let class = encoded.classes.get(class as usize).ok_or_else(unknown)?;
+                (
+                    class.properties.get(property as usize),
+                    Some(class.classifier),
+                )
+            }
+        };
+        let target = *target.ok_or_else(unknown)?;
+        let header = self.index.property(target).ok_or_else(unknown)?;
+        let ty = self
+            .index
+            .signature(header.declaration)
+            .ok_or_else(unknown)?
+            .result
+            .get();
+        let name = self
+            .index
+            .declaration_name(header.declaration)
+            .ok_or_else(unknown)?;
+        if !call.type_arguments.is_empty() {
+            return Err(format!(
+                "plugin IR passed type arguments to property `{name}`"
+            ));
+        }
+        if setter && !header.mutable {
+            return Err(format!("plugin IR wrote the `val` `{name}`"));
+        }
+        let expected = usize::from(owner.is_some()) + usize::from(setter);
+        if call.arguments.len() != expected || call.arguments.iter().any(Option::is_none) {
+            return Err(format!(
+                "plugin IR passed {} arguments to an accessor of `{name}` expecting {expected}",
+                call.arguments.len()
+            ));
+        }
+        let mut arguments = call.arguments.iter().flatten();
+        let dispatch_receiver = match owner {
+            None => None,
+            Some(owner) => {
+                let receiver = arguments.next().ok_or_else(unknown)?;
+                let (receiver, receiver_ty) = self.expression(receiver)?;
+                self.require_assignable(
+                    receiver_ty,
+                    Ty::obj_name(owner),
+                    &format!("passed receiver to an accessor of `{name}`"),
+                )?;
+                publish_module_classifier(self.index, self.ir, owner).map_err(|failure| {
+                    format!("plugin IR cannot publish the class of `{name}`: {failure:?}")
+                })?;
+                Some(receiver)
+            }
+        };
+        let value = match arguments.next() {
+            None => None,
+            Some(value) => {
+                let (value, value_ty) = self.expression(value)?;
+                self.require_assignable(value_ty, ty, &format!("assigned to `{name}`"))?;
+                Some(value)
+            }
+        };
+        let result = if setter { Ty::Unit } else { ty };
+        self.require_assignable(result, call_ty, &format!("typed access of `{name}`"))?;
+        publish_property(self.index, self.ir, target).map_err(|failure| {
+            format!("plugin IR cannot publish property `{name}`: {failure:?}")
+        })?;
+        let operation = match value {
+            None => IrCheckedOperation::PropertyRead {
+                target,
+                dispatch_receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                substitutions: Vec::new(),
+            },
+            Some(value) => IrCheckedOperation::PropertyWrite {
+                target,
+                dispatch_receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                value,
+                substitutions: Vec::new(),
+            },
+        };
+        let expr = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
+        if let Some(owner) = owner {
+            self.ir.dispatch_classes.insert(expr, owner);
+        }
+        self.ir.set_logical_type(expr, result);
+        Ok((expr, result))
     }
 
     fn module_call(
@@ -1126,7 +1431,8 @@ impl BodyDecoder<'_, '_> {
         call: &CallIr,
         call_ty: Ty,
         target_callable: CallableId,
-        expected_owner: Option<TypeName>,
+        // The class that declares a member, and the one its receiver has.
+        expected_owner: Option<(TypeName, TypeName)>,
         call_start: i32,
     ) -> Result<(ExprId, Ty), String> {
         let callable = self.index.callable(target_callable).ok_or_else(|| {
@@ -1180,8 +1486,8 @@ impl BodyDecoder<'_, '_> {
             ));
         }
         let mut arg_iter = call.arguments.iter();
-        let dispatch = if let Some(owner_tn) = expected_owner {
-            if record.owner != Some(owner_tn) {
+        let dispatch = if let Some((declaring, owner_tn)) = expected_owner {
+            if record.owner != Some(declaring) {
                 return Err(format!(
                     "plugin IR called module method `{}` whose owner does not match its class",
                     record.name
@@ -1198,6 +1504,11 @@ impl BodyDecoder<'_, '_> {
                 recv_ty,
                 Ty::obj_name(owner_tn),
                 &format!("passed receiver to module method `{}`", record.name),
+            )?;
+            self.require_assignable(
+                Ty::obj_name(owner_tn),
+                Ty::obj_name(declaring),
+                &format!("called inherited module method `{}`", record.name),
             )?;
             if self.index.classifier_declaration(owner_tn).is_some() {
                 publish_module_classifier(self.index, self.ir, owner_tn).map_err(|failure| {
