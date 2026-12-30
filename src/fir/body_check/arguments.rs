@@ -1137,6 +1137,32 @@ impl BodyFirChecker<'_> {
         }
     }
 
+    fn guard_receiver_platform_narrowing(
+        &mut self,
+        receiver: ExprId,
+        value: crate::fir::FirExprId,
+        target: ResolvedTy,
+    ) -> Result<bool, BodyCheckFailure> {
+        let Some(site) = self.info.platform_narrowings.get(&receiver).copied() else {
+            return Ok(false);
+        };
+        if matches!(
+            site.position,
+            PlatformNarrowing::Declaration | PlatformNarrowing::UnnamedArms
+        ) && is_value_boundary(self.file.expr(receiver))
+            && !(site.merges_into_any && merges_into_any(self.file.expr(receiver), target.get()))
+        {
+            self.guard_platform_conditional(
+                receiver,
+                value,
+                target,
+                site.position == PlatformNarrowing::Declaration,
+            )?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// A member access's explicit dispatch `receiver`. Resolution commits a Java value received by
     /// a value class to that class's non-null type (see `resolve::value_classes`), and it is guarded
     /// against that type like an argument.
@@ -1152,9 +1178,11 @@ impl BodyFirChecker<'_> {
                 .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
             let received = self.info.semantic_ty(receiver).platform_lower_bound();
             let target = self.resolved_type(span, received)?;
-            let cause = self.expression_origin(receiver)?;
-            checked.conversion =
-                Some(self.platform_producer_conversion(receiver, checked.value, cause, target));
+            if !self.guard_receiver_platform_narrowing(receiver, checked.value, target)? {
+                let cause = self.expression_origin(receiver)?;
+                checked.conversion =
+                    Some(self.platform_producer_conversion(receiver, checked.value, cause, target));
+            }
         }
         Ok(checked)
     }
@@ -1179,9 +1207,11 @@ impl BodyFirChecker<'_> {
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let received = self.info.semantic_ty(receiver).platform_lower_bound();
         let target = self.resolved_type(span, received)?;
-        let cause = self.expression_origin(receiver)?;
-        checked.conversion =
-            Some(self.extension_receiver_conversion(receiver, checked.value, cause, target));
+        if !self.guard_receiver_platform_narrowing(receiver, checked.value, target)? {
+            let cause = self.expression_origin(receiver)?;
+            checked.conversion =
+                Some(self.extension_receiver_conversion(receiver, checked.value, cause, target));
+        }
         Ok(())
     }
 
@@ -1220,10 +1250,17 @@ impl BodyFirChecker<'_> {
                 .file
                 .expr_span(receiver)
                 .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
-            let target = self.resolved_type(span, parameter)?;
-            let cause = self.expression_origin(call)?;
-            checked.conversion =
-                Some(self.extension_receiver_conversion(receiver, checked.value, cause, target));
+            let guard_target = self.resolved_type(span, parameter.platform_lower_bound())?;
+            if !self.guard_receiver_platform_narrowing(receiver, checked.value, guard_target)? {
+                let target = self.resolved_type(span, parameter)?;
+                let cause = self.expression_origin(call)?;
+                checked.conversion = Some(self.extension_receiver_conversion(
+                    receiver,
+                    checked.value,
+                    cause,
+                    target,
+                ));
+            }
         }
         Ok(checked)
     }

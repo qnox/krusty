@@ -114,6 +114,8 @@ fun declaredAny(c: Boolean): Any {
 
 fun declaredResultAny(c: Boolean): Any = if (c) "a" else UUID.randomUUID().toString()
 
+fun receiverLet(c: Boolean) = (if (c) "a" else UUID.randomUUID().toString()).let { it.length }
+
 fun declaredLocal(c: Boolean): Int {
     val s: String = if (c) UUID.randomUUID().toString() else "b"
     return s.length
@@ -129,7 +131,7 @@ fun box(): String {
         inferredResult(false).length + inferredResultPlatformFirst(true).length +
         inferredResultBothPlatform(true).length + declaredResultBothPlatform(false).length +
         declaredLocal(true) + asAny(false).toString().length + declaredAny(false).toString().length +
-        declaredResultAny(false).toString().length
+        declaredResultAny(false).toString().length + receiverLet(false)
     return if (lengths > 0) "OK" else "fail"
 }
 "#;
@@ -186,9 +188,12 @@ fun inferredResult(c: Boolean) = if (c) "a" else System.getenv("KRUSTY_ABSENT_10
 fun inferredResultBothPlatform(c: Boolean) =
     if (c) System.getenv("KRUSTY_ABSENT_11") else System.getenv("KRUSTY_ABSENT_12")
 
+fun declaredResultAny(c: Boolean): Any = if (c) "a" else System.getProperty("java.home")
+
 fun box(): String {
     val total = nonNullFirst(true) + platformFirst(false) + whenMiddle(3) + elvisRight("e") +
-        asArgument(true).length + elvisAsArgument("e").length + inferredResult(true).length
+        asArgument(true).length + elvisAsArgument("e").length + inferredResult(true).length +
+        declaredResultAny(false).toString().length
     return if (total > 0) "OK" else "fail"
 }
 "#;

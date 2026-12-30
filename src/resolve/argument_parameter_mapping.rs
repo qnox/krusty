@@ -95,3 +95,48 @@ pub(super) fn packed_vararg_element(declared: Ty, packed: bool) -> Ty {
         declared
     }
 }
+
+impl Checker<'_> {
+    /// Contextually type the arguments of the sole concrete callable on a lexical tower rung.
+    ///
+    /// This is still applicability checking, not selection by syntax: the caller uses it only when
+    /// the rung contains one candidate, and the ordinary scorer may reject the resulting types. An
+    /// open callee-owned formal cannot provide a concrete expectation, so such signatures decline
+    /// this path and retain the neutral argument probe.
+    pub(super) fn concrete_lexical_candidate_arg_tys(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        args: &[ExprId],
+        arg_names: Option<&[Option<String>]>,
+        signature: &Signature,
+    ) -> Option<Vec<Ty>> {
+        let context_count = signature.context_count.min(signature.params.len());
+        let parameter_indices = (context_count..signature.params.len()).collect::<Vec<_>>();
+        let call_sig = signature.call_sig().select_parameters(&parameter_indices);
+        let argument_map = call_argument_parameter_indices(
+            args.len(),
+            parameter_indices.len(),
+            arg_names,
+            self.file.call_has_trailing_lambda.contains(&call.0),
+            &call_sig,
+        )?;
+        let mut types = Vec::with_capacity(args.len());
+        for (source, (&argument, &parameter)) in args.iter().zip(&argument_map).enumerate() {
+            let declared = *signature.params.get(context_count + parameter)?;
+            let packed = is_packed_vararg_argument(
+                call_sig.vararg_index,
+                parameter,
+                arg_names,
+                source,
+                self.file.is_spread_arg(argument),
+            );
+            let expected = packed_vararg_element(declared, packed);
+            if !Self::type_is_lexically_fixed(scope, expected) {
+                return None;
+            }
+            types.push(self.expr_result(scope, argument, Some(expected), true));
+        }
+        Some(types)
+    }
+}

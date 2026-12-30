@@ -35,8 +35,9 @@ pub enum PlatformNarrowing {
 pub struct PlatformNarrowingSite {
     pub position: PlatformNarrowing,
     pub widens_to_expected: bool,
-    /// The value is not a conditional led by a non-null arm: such a conditional is typed by that
-    /// arm and its Java arms are checked one by one even where the expected type is `Any`.
+    /// The value merges into `Any` when checked against `Any`: only a conditional led by a non-null
+    /// arm that carries an enhanced Java arm checks its arms individually against `Any`, while a
+    /// plain unannotated Java arm merges into `Any` and is checked once after the join.
     pub merges_into_any: bool,
 }
 
@@ -134,7 +135,7 @@ impl Checker<'_> {
             PlatformNarrowingSite {
                 position,
                 widens_to_expected,
-                merges_into_any: !non_null_led,
+                merges_into_any: !(non_null_led && self.has_enhanced_result(e)),
             },
         );
         true
