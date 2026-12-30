@@ -145,13 +145,21 @@ impl Parser<'_> {
                 }
                 // A nominal supertype may be written in grouping parentheses (`: (Base)`).
                 let mut groups = 0;
+                let mut inner_annotations = Vec::new();
                 while self.eat(TokenKind::LParen) {
                     groups += 1;
+                    if self.at(TokenKind::At) {
+                        inner_annotations.push(self.parse_leading_type_annotations().lo);
+                    }
                 }
                 // Inside parentheses the entry is anchored at its name, and written from them.
                 let written_start = sup_span.lo;
                 let sup_span = if groups > 0 {
                     let name = self.tok().span;
+                    // Innermost first, so the outer annotations end up ahead of the inner ones.
+                    for &annotated in inner_annotations.iter().rev() {
+                        self.move_leading_type_annotations(annotated, name.lo);
+                    }
                     self.move_leading_type_annotations(written_start, name.lo);
                     name
                 } else {
