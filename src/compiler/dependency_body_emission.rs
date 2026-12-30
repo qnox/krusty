@@ -1112,6 +1112,18 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 );
             }
         }
+        // A bodyless member of a class the unit materializes exports no code, but a source call
+        // leaving an argument out of it reaches the entry that evaluates the defaults.
+        for (identity, function) in unit.callable_functions() {
+            if unit.ir().functions[function as usize].body.is_none()
+                && crate::backend::default_arguments::publishes_entry(unit.ir(), function)
+            {
+                exports.record_entry_only_callable(function, identity.clone());
+                if let Some(receiver) = unit.member_receiver(identity) {
+                    exports.record_member_receiver(function, receiver);
+                }
+            }
+        }
         for (identity, function) in &forwarders {
             // The forwarder takes the member's receiver as its first parameter, so the export is
             // that frame: a call enters it with the receiver ahead of the arguments.

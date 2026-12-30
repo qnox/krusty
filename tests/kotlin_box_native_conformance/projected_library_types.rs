@@ -75,3 +75,19 @@ fn native_official_dependency_type_parameter_result_through_a_star_runs() {
         "DependencyCallsATypeParameterResultThroughAStar",
     );
 }
+
+#[test]
+fn native_official_dependency_suspend_abstract_class_member_omits_its_default() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/OmittedDefaultOfSuspendAbstractClassMember.kt"),
+        "OmittedDefaultOfSuspendAbstractClassMember",
+    );
+}
+
+#[test]
+fn native_official_dependency_abstract_class_member_omits_its_default() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/OmittedDefaultOfAbstractClassMember.kt"),
+        "OmittedDefaultOfAbstractClassMember",
+    );
+}
