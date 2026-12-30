@@ -180,7 +180,7 @@ pub fn inline(
     );
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
-    let mut node = preprocess_node_before_inline(node, parameters)?;
+    let mut node = preprocess_node_before_inline(node, parameters, InlinedBody::Callee)?;
     // kotlinc's `TemporaryVariablesEliminationTransformer` ends with `removeUnusedLocalVariables`,
     // so the splice numbers the called body's slots, and the ones it hands the lambdas, from the
     // compacted body. The parameters and the captured values keep their slots, and a body with
@@ -225,6 +225,13 @@ pub fn inline(
     Ok(node)
 }
 
+/// What a body about to be inlined is: the called function's own body, or an inline lambda's.
+#[derive(Clone, Copy)]
+enum InlinedBody {
+    Callee,
+    Lambda,
+}
+
 /// kotlinc's `preprocessNodeBeforeInline` over a body about to be inlined.
 ///
 /// `FixStackWithLabelNormalizationMethodTransformer` normalizes the inline-call stack brackets
@@ -244,13 +251,21 @@ pub fn inline(
 fn preprocess_node_before_inline(
     node: MethodNode,
     parameters: &Parameters,
+    body: InlinedBody,
 ) -> Result<MethodNode, InlineError> {
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
     crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
         .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
     let mut node = editable.finish();
-    temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
+    match body {
+        InlinedBody::Callee => {
+            temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
+        }
+        InlinedBody::Lambda => {
+            temporaries::eliminate_lambda_before_inlining(&mut node, &parameters.captured_slots());
+        }
+    }
     Ok(node)
 }
 
