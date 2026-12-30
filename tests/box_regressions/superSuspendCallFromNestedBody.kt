@@ -26,6 +26,11 @@ open class Base {
         return "$a$b"
     }
 
+    open suspend fun shout(word: Text): Text {
+        pause()
+        return Text(word.s + "!")
+    }
+
     open suspend fun <T> same(value: T): T {
         pause()
         return value
@@ -55,6 +60,8 @@ class Outer : Base(), Named {
 
     override suspend fun label(): Text = Text("override")
 
+    override suspend fun shout(word: Text): Text = word
+
     override suspend fun name(): String = "override"
 
     inner class Inner {
@@ -63,7 +70,9 @@ class Outer : Base(), Named {
             super<Base>@Outer.mark("m")
             val boxed = super<Base>@Outer.same(Text("v"))
             val label = super<Base>@Outer.label()
-            return first + super<Base>@Outer.same("g") + boxed.s + label.s + super<Named>@Outer.name()
+            val shout = super<Base>@Outer.shout(Text("s"))
+            val last = super<Base>@Outer.same("g") + boxed.s + label.s + shout.s
+            return first + last + super<Named>@Outer.name()
         }
     }
 
@@ -89,5 +98,5 @@ fun run(block: suspend () -> String): String {
 fun box(): String {
     val outer = Outer()
     val result = run { outer.Inner().run() + " " + outer.anonymous() }
-    return if (result == "a1gvtnamed o2" && log == "m") "OK" else "$result $log"
+    return if (result == "a1gvts!named o2" && log == "m") "OK" else "$result $log"
 }
