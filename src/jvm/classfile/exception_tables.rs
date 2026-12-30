@@ -3,10 +3,17 @@
 use super::{CodeBuilder, Label};
 
 impl CodeBuilder {
-    /// The method expanded inline bytecode, so [`Self::resolved_exceptions`] sorts the table the
-    /// way kotlinc's inliner does.
-    pub fn note_inlined_bytecode(&mut self) {
-        self.inlined_bytecode = true;
+    /// Register a `try` range of an inline body's own `try`: [`Self::resolved_exceptions`] sorts
+    /// those entries the way kotlinc's inliner does, among the slots they take.
+    pub fn add_inlined_exception(
+        &mut self,
+        start: Label,
+        end: Label,
+        handler: Label,
+        catch_type: u16,
+    ) {
+        self.inlined_exceptions.insert(self.exceptions.len());
+        self.add_exception(start, end, handler, catch_type);
     }
 
     /// Register a `try` range `[start, end)` guarded by a handler at `handler`, catching
@@ -41,27 +48,43 @@ impl CodeBuilder {
         let mut resolved = self
             .exceptions
             .iter()
+            .enumerate()
             // An unbound label belongs to a dead region dropped by `bind_at`; fabricating offset
             // 65535 from its sentinel would create a range over bytes that do not exist.
-            .filter(|&&(start, end, handler, _)| {
+            .filter(|&(_, &(start, end, handler, _))| {
                 [start, end, handler]
                     .iter()
                     .all(|&label| self.labels[self.label_index(label)] != usize::MAX)
             })
-            .map(|&(start, end, handler, catch_type)| {
+            .map(|(index, &(start, end, handler, catch_type))| {
                 (
-                    self.labels[self.label_index(start)] as u16,
-                    self.labels[self.label_index(end)] as u16,
-                    self.labels[self.label_index(handler)] as u16,
-                    catch_type,
+                    index,
+                    (
+                        self.labels[self.label_index(start)] as u16,
+                        self.labels[self.label_index(end)] as u16,
+                        self.labels[self.label_index(handler)] as u16,
+                        catch_type,
+                    ),
                 )
             })
-            .filter(|&(start, end, _, _)| start < end)
+            .filter(|&(_, (start, end, _, _))| start < end)
             .collect::<Vec<_>>();
-        // `(start, end, handler, type)`. kotlinc's inliner sorts by handler index, then start.
-        if self.inlined_bytecode {
-            resolved.sort_by(|left, right| left.2.cmp(&right.2).then(left.0.cmp(&right.0)));
+        // `(start, end, handler, type)`. kotlinc's inliner sorts an inline body's entries by
+        // handler index, then start, and they stay where the body's first entry stood.
+        let slots = resolved
+            .iter()
+            .enumerate()
+            .filter(|(_, (index, _))| self.inlined_exceptions.contains(index))
+            .map(|(slot, _)| slot)
+            .collect::<Vec<_>>();
+        let mut inlined = slots
+            .iter()
+            .map(|&slot| resolved[slot].1)
+            .collect::<Vec<_>>();
+        inlined.sort_by(|left, right| left.2.cmp(&right.2).then(left.0.cmp(&right.0)));
+        for (&slot, entry) in slots.iter().zip(inlined) {
+            resolved[slot].1 = entry;
         }
-        resolved
+        resolved.into_iter().map(|(_, entry)| entry).collect()
     }
 }
