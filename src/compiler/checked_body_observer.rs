@@ -24,6 +24,7 @@ pub(crate) struct ObservedSource<'a> {
 /// One live parser declaration unit before its bodies are checked.
 pub(crate) struct ObservedDeclarationUnit<'a> {
     pub index: &'a ResolvedModuleIndex,
+    pub symbols: &'a PassTwoSymbols,
     pub file: &'a File,
     pub declarations: &'a ActiveSourceDeclarations,
     pub source: SourceFileId,

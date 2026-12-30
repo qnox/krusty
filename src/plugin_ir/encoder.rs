@@ -396,6 +396,7 @@ impl ModuleIrEncoder<'_> {
                 declaration,
                 syntax,
                 owner_class: Some(owner_class(header)),
+                platform: unit.symbols.semantic_platform(),
             }) {
                 Ok(encoded) => class.functions[function as usize].1 = Some(encoded),
                 Err(refusal) => keep_first_in_source(&mut self.refusal, refusal),
@@ -431,6 +432,7 @@ impl ModuleIrEncoder<'_> {
                 declaration,
                 syntax,
                 owner_class: Some(owner_class(header)),
+                platform: unit.symbols.semantic_platform(),
             }) {
                 Ok(encoded) => {
                     class.properties[position.property as usize].2 = Some(encoded);

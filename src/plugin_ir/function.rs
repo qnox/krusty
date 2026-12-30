@@ -28,7 +28,7 @@ use super::encoder::{ModuleFunctionPosition, PropertyPosition};
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
-use super::types::{class_name, identity, package_name, TypeParameters};
+use super::types::{checked_identity, class_name, package_name, TypeParameters};
 use super::when::CheckedWhen;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
@@ -42,6 +42,7 @@ pub(super) struct FunctionDeclaration<'a> {
     pub(super) declaration: DeclarationId,
     pub(super) syntax: &'a FunDecl,
     pub(super) owner_class: Option<OwnerClass>,
+    pub(super) platform: &'a dyn crate::libraries::SemanticPlatform,
 }
 
 /// The class a member function is declared in.
@@ -100,6 +101,7 @@ pub(super) fn encode_declared_function(
         declaration,
         syntax,
         owner_class,
+        platform,
     } = function;
     let name = index
         .declaration_name(declaration)
@@ -148,8 +150,9 @@ pub(super) fn encode_declared_function(
     if signature.parameters.len() != syntax.params.len() {
         return Err(refuse(syntax.span, format!("the parameters of `{name}`")));
     }
-    let ty =
-        |ty: Ty, span: Span| identity(ty, TypeParameters::NONE).map_err(|what| refuse(span, what));
+    let ty = |ty: Ty, span: Span| {
+        checked_identity(ty, platform, TypeParameters::NONE).map_err(|what| refuse(span, what))
+    };
     let mut parameters = Vec::new();
     for (position, (parameter, written)) in
         signature.parameters.iter().zip(&syntax.params).enumerate()
@@ -251,6 +254,7 @@ pub(super) fn encode_function(
         declaration,
         syntax,
         owner_class: owner_class.map(|(_, owner)| owner),
+        platform: observed.symbols.semantic_platform(),
     })?;
     let body = observed.body;
     if body.parameters().len() != syntax.params.len() {
@@ -447,7 +451,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         ty: Ty,
         span: Span,
     ) -> Result<krusty_plugin_api::ir::TypeIdentity, Refusal> {
-        identity(ty, TypeParameters::NONE).map_err(|what| self.refuse(span, what))
+        let platform = self.observed.symbols.semantic_platform();
+        checked_identity(ty, platform, TypeParameters::NONE).map_err(|what| self.refuse(span, what))
     }
 
     /// The source span `origin` names, refusing a compiler-generated one: the plugin IR gives
@@ -2066,7 +2071,7 @@ pub(crate) fn external_callable_identity(
                 .ok_or_else(|| "a property accessor without declared parameters".to_string())?;
             let declared = declared
                 .iter()
-                .map(|ty| identity(*ty, parameters))
+                .map(|ty| checked_identity(*ty, platform, parameters))
                 .collect::<Result<Vec<_>, _>>()?;
             if declared.len() != 1 {
                 return Err("a setter without exactly one parameter".into());
@@ -2118,7 +2123,7 @@ pub(crate) fn external_callable_identity(
         .ok_or_else(|| "a call to a dependency without declared parameters".to_string())?;
     let declared = declared
         .iter()
-        .map(|ty| identity(*ty, parameters))
+        .map(|ty| checked_identity(*ty, platform, parameters))
         .collect::<Result<Vec<_>, _>>()?;
     let (extension_receiver, value_parameters) = if extension {
         let Some((receiver, values)) = declared.split_first() else {
@@ -2174,7 +2179,7 @@ fn external_constructor_identity(
         .as_deref()
         .ok_or_else(|| "a call to a dependency without declared parameters".to_string())?
         .iter()
-        .map(|ty| identity(*ty, TypeParameters::NONE))
+        .map(|ty| checked_identity(*ty, platform, TypeParameters::NONE))
         .collect::<Result<Vec<_>, _>>()?;
     let values = value_parameters.len();
     let class = class_name(owner);

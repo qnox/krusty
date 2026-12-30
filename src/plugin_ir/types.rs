@@ -29,15 +29,50 @@ impl TypeParameters<'_> {
     };
 }
 
-/// `ty` as a [`TypeIdentity`], or what it is when the plugin IR cannot spell it yet.
+/// A type the source wrote, which is never flexible, as a [`TypeIdentity`], or what it is when the
+/// plugin IR cannot spell it yet.
 pub(crate) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIdentity, String> {
-    let (ty, nullable) = match ty.kind() {
-        TyKind::Nullable(inner) => (inner, true),
+    encode(ty, None, parameters)
+}
+
+/// [`identity`] of a checked type, which a Java declaration may have left flexible. `platform` says
+/// whether a type of unknown nullability also leaves its mutability open.
+pub(crate) fn checked_identity(
+    ty: Ty,
+    platform: &dyn SemanticPlatform,
+    parameters: TypeParameters<'_>,
+) -> Result<TypeIdentity, String> {
+    encode(ty, Some(platform), parameters)
+}
+
+fn encode(
+    ty: Ty,
+    platform: Option<&dyn SemanticPlatform>,
+    parameters: TypeParameters<'_>,
+) -> Result<TypeIdentity, String> {
+    let mut annotations = Vec::new();
+    // A Java type of unknown nullability is nullable and marked flexible, as kotlinc keeps it, and
+    // so is a collection's unknown mutability.
+    let (ty, nullable) = match (ty.kind(), platform) {
+        (TyKind::PlatformNullable(inner), Some(platform)) => {
+            annotations.push(flexibility("FlexibleNullability"));
+            if platform.platform_flexible_upper_bound(inner) != inner {
+                annotations.push(flexibility("FlexibleMutability"));
+            }
+            (inner, true)
+        }
+        (TyKind::Nullable(inner), _) => (inner, true),
         // The type of the `null` literal is `Nothing?`.
-        TyKind::Null => (Ty::Nothing, true),
+        (TyKind::Null, _) => (Ty::Nothing, true),
         _ => (ty, false),
     };
-    let mut annotations = Vec::new();
+    let ty = match ty.kind() {
+        TyKind::MutabilityFlexible(inner) => {
+            annotations.push(flexibility("FlexibleMutability"));
+            inner
+        }
+        _ => ty,
+    };
     let classifier = match ty.kind() {
         TyKind::Unit => kotlin_class("Unit"),
         TyKind::Nothing => kotlin_class("Nothing"),
@@ -45,7 +80,7 @@ pub(crate) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
             class: class_name(name),
             arguments: arguments
                 .iter()
-                .map(|argument| type_argument(*argument, parameters))
+                .map(|argument| type_argument(*argument, platform, parameters))
                 .collect::<Result<_, _>>()?,
         },
         TyKind::TyParam(name, bound) => {
@@ -57,7 +92,7 @@ pub(crate) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
             type_parameter(name, parameters, definitely_non_null)?
         }
         TyKind::PlatformNullable(_) | TyKind::MutabilityFlexible(_) => {
-            return Err("a platform type".into())
+            return Err(format!("the unnormalized platform type {ty:?}"))
         }
         TyKind::Fun(signature) => {
             if signature.context_count != 0 {
@@ -76,9 +111,9 @@ pub(crate) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
             let mut arguments = signature
                 .params
                 .iter()
-                .map(|param| type_argument(*param, parameters))
+                .map(|param| type_argument(*param, platform, parameters))
                 .collect::<Result<Vec<_>, _>>()?;
-            arguments.push(type_argument(signature.ret, parameters)?);
+            arguments.push(type_argument(signature.ret, platform, parameters)?);
             Classifier::Class {
                 class: class_name(name),
                 arguments,
@@ -103,6 +138,14 @@ pub(crate) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
         nullable,
         annotations,
     })
+}
+
+/// The annotation kotlinc's IR marks a flexible type with.
+fn flexibility(name: &str) -> ClassName {
+    ClassName {
+        package: "kotlin.internal.ir".into(),
+        classes: vec![name.into()],
+    }
 }
 
 /// The declaration `name` refers to among `parameters`.
@@ -136,12 +179,16 @@ fn type_parameter(
     })
 }
 
-fn type_argument(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeArgument, String> {
+fn type_argument(
+    ty: Ty,
+    platform: Option<&dyn SemanticPlatform>,
+    parameters: TypeParameters<'_>,
+) -> Result<TypeArgument, String> {
     Ok(match ty.kind() {
         TyKind::StarProjection(_) => TypeArgument::Star,
-        TyKind::InProjection(inner) => TypeArgument::In(identity(inner, parameters)?),
-        TyKind::OutProjection(inner) => TypeArgument::Out(identity(inner, parameters)?),
-        _ => TypeArgument::Invariant(identity(ty, parameters)?),
+        TyKind::InProjection(inner) => TypeArgument::In(encode(inner, platform, parameters)?),
+        TyKind::OutProjection(inner) => TypeArgument::Out(encode(inner, platform, parameters)?),
+        _ => TypeArgument::Invariant(encode(ty, platform, parameters)?),
     })
 }
 

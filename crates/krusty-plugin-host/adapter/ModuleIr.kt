@@ -69,6 +69,7 @@ import org.jetbrains.kotlin.ir.overrides.IrFakeOverrideBuilder
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.addAnnotations
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
 import org.jetbrains.kotlin.ir.types.IrTypeSystemContextImpl
 import org.jetbrains.kotlin.ir.types.classOrNull
@@ -1354,10 +1355,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     }
 
     private fun irType(identity: TypeIdentity, function: IrFunction?): IrType {
-        if (identity.annotations.isNotEmpty()) {
-            throw Refused("the plugin host cannot build annotated types yet: ${identity.annotations.joinToString()}")
-        }
-        return when (identity) {
+        val annotations = identity.annotations.map(::flexibilityAnnotation)
+        val type = when (identity) {
             is ClassType -> {
                 val symbol = resolveClassSymbol(identity.classifier)
                 symbol.createType(identity.nullable, identity.arguments.map { irArgument(it, function) })
@@ -1366,6 +1365,18 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 "the plugin host cannot build a module function's type parameters yet",
             )
         }
+        return if (annotations.isEmpty()) type else type.addAnnotations(annotations)
+    }
+
+    /** The annotation fir2ir marks a flexible type with; no other type annotation is built yet. */
+    private fun flexibilityAnnotation(name: ClassName): IrAnnotation {
+        val provider = ir.components.specialAnnotationsProvider
+        val annotation = when (name.classId.asString()) {
+            "kotlin/internal/ir/FlexibleNullability" -> provider?.generateFlexibleNullabilityAnnotation()
+            "kotlin/internal/ir/FlexibleMutability" -> provider?.generateFlexibleMutabilityAnnotation()
+            else -> null
+        }
+        return annotation ?: throw Refused("the plugin host cannot build the type annotation $name yet")
     }
 
     private fun irArgument(identity: ArgumentIdentity, function: IrFunction?): IrTypeArgument = when (identity) {

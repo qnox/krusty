@@ -601,6 +601,7 @@ fn emit_analyzed_into<B: Backend>(
             };
             let unit = || ObservedDeclarationUnit {
                 index: &index,
+                symbols: &symbols,
                 file: &active_file,
                 declarations: &active,
                 source: source_id,

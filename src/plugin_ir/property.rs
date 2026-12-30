@@ -5,7 +5,7 @@ use super::function::{
     member_modality, plugin_span, type_annotation, BodyEncoder, BodyScope, OwnerClass,
     WrittenModality,
 };
-use super::types::{identity, TypeParameters};
+use super::types::{checked_identity, TypeParameters};
 use super::{Refusal, SourceFileId};
 use crate::ast::{File, PropDecl};
 use crate::diag::kotlinc_offsets::Utf16Offsets;
@@ -22,6 +22,7 @@ pub(super) struct PropertyDeclaration<'a> {
     pub(super) declaration: DeclarationId,
     pub(super) syntax: &'a PropDecl,
     pub(super) owner_class: Option<OwnerClass>,
+    pub(super) platform: &'a dyn crate::libraries::SemanticPlatform,
 }
 
 /// The property `declaration` whose initializer is the checked body in `scope`.
@@ -52,6 +53,7 @@ pub(super) fn encode_property(
         declaration,
         syntax,
         owner_class,
+        platform: observed.symbols.semantic_platform(),
     })?;
     let (Some(signature), [root]) = (index.signature(declaration), observed.body.roots()) else {
         return Err(refuse(syntax.span, format!("the initializer of `{name}`")));
@@ -92,6 +94,7 @@ pub(super) fn encode_declared_property(
         declaration,
         syntax,
         owner_class,
+        platform,
     } = property;
     let name = index
         .declaration_name(declaration)
@@ -135,7 +138,7 @@ pub(super) fn encode_declared_property(
     });
     let accessors_end = written_type.unwrap_or(syntax.name_span).hi;
     let start = syntax.span.lo;
-    let ty = identity(signature.result.get(), TypeParameters::NONE)
+    let ty = checked_identity(signature.result.get(), platform, TypeParameters::NONE)
         .map_err(|what| refuse(syntax.span, what))?;
     let span = plugin_span(offsets, Span::new(start, syntax.span.hi));
     let written_annotations = index.declaration_applied_annotations(declaration);
