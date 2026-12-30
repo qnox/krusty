@@ -2506,6 +2506,7 @@ mod tests {
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
             dead_lines: Vec::new(),
+            inline_local_ranges: Vec::new(),
         }
     }
 
