@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests collect-reports-tests run-jvm-build-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -76,6 +76,10 @@ attribution-tests:
 # Clippy findings: a finding in an unchanged member is reported again, a dependency is not re-linted.
 clippy-findings-tests:
     bash scripts/test-clippy-findings.sh
+
+# The smoke check's up-front checks, against disposable clones and stand-in tools.
+smoke-preflight-tests:
+    bash scripts/test-smoke-preflight.sh
 
 # The smoke check's lane selection, against a disposable repository with deleted and renamed paths.
 smoke-selection-tests:
@@ -114,9 +118,21 @@ memory-workers-tests:
 rustc-without-pipelining-tests:
     bash scripts/test-rustc-without-pipelining.sh
 
+# The wrapper that holds a compile back until its memory fits, with stand-in compilers.
+rustc-memory-admission-tests:
+    bash scripts/test-rustc-memory-admission.sh
+
 # A test binary's CI log: progress while it runs, every failure in full, no passing-test lines.
 quiet-test-binary-tests:
     bash scripts/test-quiet-test-binary.sh
+
+# The last step before a job uploads its JUnit and SARIF reports.
+collect-reports-tests:
+    bash scripts/test-collect-reports.sh
+
+# The wrapper that reports a Gradle or Maven build's compile errors as SARIF.
+run-jvm-build-tests:
+    bash scripts/test-run-jvm-build.sh
 
 # The release job's signing key id selection, against keys generated in a throwaway keyring, its
 # Maven Central upload, against a stand-in Gradle build and Central Portal, and the Gradle wrapper
@@ -131,6 +147,7 @@ release-tests:
     bash scripts/test-publish-maven-central.sh
     bash scripts/test-check-gradle-wrappers.sh
     bash scripts/test-check-binary-files.sh
+    bash scripts/test-check-third-party-notices.sh
     bash scripts/test-just-without-rust.sh
     bash scripts/test-check-cache-writers.sh
 
@@ -140,15 +157,16 @@ test-lsp:
 
 # rustfmt must be clean (the repo is fully formatted; `just fmt` fixes any drift). The e2e target
 # declares its `tests/*_e2e.rs` modules through a macro, which `cargo fmt` does not follow, so those
-# files are passed to rustfmt directly.
+# files are passed to rustfmt directly. So are the modules the Native conformance test declares
+# from tests/kotlin_box_native_conformance/ the same way.
 fmt-check:
     cargo fmt --all --check
-    rustfmt --edition 2021 --check tests/*_e2e.rs
+    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Apply rustfmt across the workspace.
 fmt:
     cargo fmt --all
-    rustfmt --edition 2021 tests/*_e2e.rs
+    rustfmt --edition 2021 tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Emit current clippy findings as a stable, line-number-independent fingerprint set:
 #   <count><TAB><file><TAB><message>   (one per file+message, so a new occurrence bumps the count)
@@ -168,7 +186,9 @@ clippy-baseline-check:
     set -euo pipefail
     base="clippy-baseline.tsv"
     [ -f "$base" ] || { echo "missing $base — run 'just clippy-baseline'" >&2; exit 1; }
-    cur="$(just clippy-findings)"
+    messages="$(mktemp)" new="$(mktemp)"
+    trap 'rm -f "$messages" "$new"' EXIT
+    cur="$(KRUSTY_CLIPPY_MESSAGES="$messages" just clippy-findings)"
     fail=0
     while IFS=$'\t' read -r cnt file msg; do
         [ -z "${file:-}" ] && continue
@@ -176,10 +196,12 @@ clippy-baseline-check:
         b=${b:-0}
         if [ "$cnt" -gt "$b" ]; then
             echo "NEW clippy finding ($cnt > $b allowed) — $file: $msg" >&2
+            printf '%s\t%s\n' "$file" "$msg" >>"$new"
             fail=1
         fi
     done <<< "$cur"
     if [ "$fail" -ne 0 ]; then
+        scripts/sarif-report.sh clippy "$messages" "$new"
         echo "clippy: new findings beyond baseline. Fix them, or 'just clippy-baseline' if intentional." >&2
         exit 1
     fi
@@ -944,6 +966,8 @@ package TARGET PRODUCT="krusty":
     trap 'rm -rf "$staging"' EXIT
     if [[ "{{TARGET}}" == *windows* ]]; then binary="${product}.exe"; else binary="$product"; fi
     cp "$bindir/$binary" "$staging/"
+    # The Apache license and the notices of the code krusty carries travel with the binary.
+    cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
     if [ "$product" = krusty ]; then
         mkdir -p "$staging/platform-libraries"
         for release in $(just supported-kotlin | tr , ' '); do
@@ -966,7 +990,7 @@ package TARGET PRODUCT="krusty":
         fi
         echo "dist/${name}.zip"
     else
-        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" $([ "$product" = krusty ] && echo platform-libraries)
+        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" LICENSE THIRD_PARTY_NOTICES.md $([ "$product" = krusty ] && echo platform-libraries)
         echo "dist/${name}.tar.gz"
     fi
 
@@ -982,6 +1006,7 @@ package-zed:
     mkdir -p "$staging"
     cp -R "$src/." "$staging/"
     rm -rf "$staging/target"
+    cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
     sed -i.bak -E "s/^version = \".*\"/version = \"$(just max-version)\"/" "$staging/extension.toml"
     rm -f "$staging/extension.toml.bak"
     mkdir -p dist

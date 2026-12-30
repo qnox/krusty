@@ -43,6 +43,8 @@ impl Checker<'_> {
                         current: false,
                         receiver_depth: usize::MAX,
                         dsl_shadowed: false,
+                        unavailable: false,
+                        proven_present: false,
                     },
                     declared_name,
                     singleton,

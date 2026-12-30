@@ -41,6 +41,7 @@ if grep -qF '${revision}' "$artifact/krusty-maven-plugin-$version.pom"; then
   exit 1
 fi
 cp "$repo/LICENSE" "$root/LICENSE"
+cp "$repo/THIRD_PARTY_NOTICES.md" "$root/THIRD_PARTY_NOTICES.md"
 
 cat > "$root/README.md" <<README
 # krusty Maven plugin $version

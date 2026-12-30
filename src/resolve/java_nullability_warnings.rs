@@ -8,18 +8,47 @@
 
 use std::collections::BTreeMap;
 
+use super::conditional_branch::terminal_value_expressions;
 use super::selected_argument_commitment::{
     indexed_operator_argument_parameters, CalleeDeclaration,
 };
-use super::{Checker, ExprLowering};
-use crate::ast::{BinOp, Expr, ExprId, Stmt};
+use super::{
+    CallableReferenceTarget, Checker, ExprLowering, ResolvedCall, StmtLowering,
+    SyntheticOperatorCall,
+};
+use crate::ast::{BinOp, Expr, ExprId, Stmt, StmtId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
-use crate::libraries::FunctionInfo;
+use crate::libraries::{FunctionInfo, LibraryCallable};
 use crate::types::{Ty, TyKind};
 
 /// The noted arguments by argument expression; a later commitment of one replaces the earlier.
 pub(super) type JavaNullableArguments = BTreeMap<u32, JavaNullableArgument>;
+
+/// The node whose selection consumes a receiver.
+#[derive(Clone, Copy)]
+enum ReceiverUse {
+    Expression(ExprId),
+    Statement(StmtId),
+    /// A `for` loop, by its iterable.
+    Loop(ExprId),
+}
+
+/// The conventions an operator expression selects on its receiver.
+const EXPRESSION_OPERATORS: [SyntheticOperatorCall; 12] = [
+    SyntheticOperatorCall::Plus,
+    SyntheticOperatorCall::Minus,
+    SyntheticOperatorCall::Times,
+    SyntheticOperatorCall::Div,
+    SyntheticOperatorCall::Rem,
+    SyntheticOperatorCall::CompareTo,
+    SyntheticOperatorCall::UnaryMinus,
+    SyntheticOperatorCall::UnaryPlus,
+    SyntheticOperatorCall::Not,
+    SyntheticOperatorCall::Inc,
+    SyntheticOperatorCall::Dec,
+    SyntheticOperatorCall::Contains,
+];
 
 pub(super) struct JavaNullableArgument {
     call: ExprId,
@@ -28,6 +57,8 @@ pub(super) struct JavaNullableArgument {
     expected: Ty,
     /// The callee's own type parameters, in the order the call's type arguments are recorded.
     formals: Vec<String>,
+    /// A Java result committed to a declared type, rather than an argument of a Java parameter.
+    result: bool,
 }
 
 impl Checker<'_> {
@@ -69,6 +100,30 @@ impl Checker<'_> {
                 actual,
                 expected,
                 formals,
+                result: false,
+            },
+        );
+    }
+
+    /// Note a flexible value that a Java declaration states as possibly `null`, committed to an
+    /// `expected` type that rejects `null`.
+    pub(super) fn note_java_nullable_result(&mut self, value: ExprId, expected: Ty) {
+        let actual = self.expr_types[value.0 as usize];
+        // A lambda parameter's marks are known only once its call is committed: the report asks.
+        if !actual.is_platform_nullable()
+            || !(self.reads_lambda_input(value) || self.value_enhancement(value).warns_on_use())
+        {
+            return;
+        }
+        self.java_nullable_arguments.insert(
+            value.0,
+            JavaNullableArgument {
+                call: value,
+                span: self.file.expr_spans[value.0 as usize],
+                actual,
+                expected,
+                formals: Vec::new(),
+                result: true,
             },
         );
     }
@@ -137,7 +192,28 @@ impl Checker<'_> {
     }
 
     fn report_java_nullable_arguments(&mut self) {
-        for noted in std::mem::take(&mut self.java_nullable_arguments).into_values() {
+        if self.java_nullable_arguments.is_empty() {
+            return;
+        }
+        let mut unreported = self.unreported_conditional_values();
+        // kotlinc does not judge the elements of a Kotlin `vararg`.
+        unreported.extend(
+            self.resolved_call_arg_slots
+                .values()
+                .flat_map(|commitment| &commitment.argument_bindings)
+                .filter(|binding| binding.vararg_element)
+                .map(|binding| binding.argument),
+        );
+        for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
+            // A declared type reaches into a conditional or a vararg, but kotlinc does not judge
+            // their parts.
+            if noted.result
+                && (unreported.contains(&ExprId(value))
+                    || self.reads_lambda_input(ExprId(value))
+                        && !self.value_enhancement(ExprId(value)).warns_on_use())
+            {
+                continue;
+            }
             let solutions: HashMap<String, Ty> = self
                 .selected_generic_calls
                 .get(&noted.call)
@@ -157,6 +233,7 @@ impl Checker<'_> {
             let context = [noted.actual, expected];
             let actual_name = match noted.actual.kind() {
                 TyKind::Null => "Nothing?".to_string(),
+                TyKind::PlatformNullable(_) => self.java_nullable_name(noted.actual),
                 _ => self.diagnostic_type_name(noted.actual, &context),
             };
             // The expected type is the parameter's with its own flexibility settled; a platform
@@ -173,10 +250,79 @@ impl Checker<'_> {
         }
     }
 
-    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
+    /// The values not reported against an expected type: those a conditional produces through its
+    /// branches, and a conditional or block as a whole unless it is itself an argument. kotlinc
+    /// judges an initializer, assigned or returned conditional by neither, and an argument by its
+    /// own value.
+    fn unreported_conditional_values(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let arguments = self.written_arguments();
+        let mut unreported = crate::fx_hash::HashSet::default();
+        let mut values = Vec::new();
+        for (index, expression) in self.file.expr_arena.iter().enumerate() {
+            let whole = ExprId(index as u32);
+            match expression {
+                Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } | Expr::Try { .. } => {
+                    terminal_value_expressions(self.file, whole, &|_| true, &mut values);
+                    unreported.extend(values.drain(..).filter(|&value| value != whole));
+                }
+                Expr::Block { .. } => {}
+                _ => continue,
+            }
+            if !arguments.contains(&whole) {
+                unreported.insert(whole);
+            }
+        }
+        unreported
+    }
+
+    /// The expressions written as the argument of a call or of an operator.
+    fn written_arguments(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let mut arguments = crate::fx_hash::HashSet::default();
+        for expression in &self.file.expr_arena {
+            match expression {
+                Expr::Call { args, .. } => arguments.extend(args.iter().copied()),
+                Expr::SafeCall {
+                    args: Some(args), ..
+                } => arguments.extend(args.iter().copied()),
+                Expr::Index { indices, .. } => arguments.extend(indices.iter().copied()),
+                Expr::Binary { lhs, rhs, .. } => arguments.extend([*lhs, *rhs]),
+                Expr::InRange { value, .. } => {
+                    arguments.insert(*value);
+                }
+                _ => {}
+            }
+        }
+        for statement in &self.file.stmt_arena {
+            match statement {
+                Stmt::AssignIndex { indices, value, .. } => {
+                    arguments.extend(indices.iter().copied().chain([*value]));
+                }
+                Stmt::CompoundAssign { value, .. } => {
+                    arguments.insert(*value);
+                }
+                _ => {}
+            }
+        }
+        // An assigned value stays an assignment, also where an assignment plugin selects a call
+        // that takes it.
+        for statement in &self.file.stmt_arena {
+            if let Stmt::Assign { value, .. } | Stmt::AssignMember { value, .. } = statement {
+                arguments.remove(value);
+            }
+        }
+        arguments
+    }
+
+    /// How kotlinc names a flexible type whose Java declaration states a possible `null`.
+    fn java_nullable_name(&self, flexible: Ty) -> String {
+        let name = self.diagnostic_type_name(flexible, &[flexible]);
+        format!("{}?", name.strip_suffix('!').unwrap_or(&name))
+    }
+
+    /// Report each receiver, written or implicit, that may be `null` by its Java declaration and is used by a
     /// member, or by an extension whose receiver rejects `null`.
     fn report_java_nullable_receivers(&mut self) {
-        let mut uses: BTreeMap<u32, Option<ExprId>> = BTreeMap::new();
+        let mut uses: BTreeMap<u32, ReceiverUse> = BTreeMap::new();
         let mut callees = crate::fx_hash::HashSet::default();
         for (index, expression) in self.file.expr_arena.iter().enumerate() {
             let used = ExprId(index as u32);
@@ -184,14 +330,21 @@ impl Checker<'_> {
                 Expr::Call { callee, .. } => {
                     if let Expr::Member { receiver, .. } = self.file.expr(*callee) {
                         callees.insert(*callee);
-                        uses.insert(receiver.0, Some(used));
+                        uses.insert(receiver.0, ReceiverUse::Expression(used));
                     }
                 }
                 Expr::Index { array, .. } => {
-                    uses.insert(array.0, Some(used));
+                    uses.insert(array.0, ReceiverUse::Expression(used));
                 }
                 Expr::Unary { operand, .. } => {
-                    uses.insert(operand.0, Some(used));
+                    uses.insert(operand.0, ReceiverUse::Expression(used));
+                }
+                // A class literal selects nothing on its receiver.
+                Expr::CallableRef {
+                    receiver: Some(receiver),
+                    name,
+                } if name != "class" => {
+                    uses.insert(receiver.0, ReceiverUse::Expression(used));
                 }
                 Expr::Binary { op, lhs, .. }
                     if !matches!(
@@ -204,7 +357,7 @@ impl Checker<'_> {
                             | BinOp::Or
                     ) =>
                 {
-                    uses.insert(lhs.0, Some(used));
+                    uses.insert(lhs.0, ReceiverUse::Expression(used));
                 }
                 _ => {}
             }
@@ -213,24 +366,25 @@ impl Checker<'_> {
             let used = ExprId(index as u32);
             if let Expr::Member { receiver, .. } = expression {
                 if !callees.contains(&used) {
-                    uses.insert(receiver.0, Some(used));
+                    uses.insert(receiver.0, ReceiverUse::Expression(used));
                 }
             }
         }
-        for statement in &self.file.stmt_arena {
+        for (index, statement) in self.file.stmt_arena.iter().enumerate() {
+            let used = ReceiverUse::Statement(StmtId(index as u32));
             match statement {
                 Stmt::AssignMember {
                     receiver,
                     safe: false,
                     ..
                 } => {
-                    uses.insert(receiver.0, None);
+                    uses.insert(receiver.0, used);
                 }
                 Stmt::AssignIndex { array, .. } => {
-                    uses.insert(array.0, None);
+                    uses.insert(array.0, used);
                 }
                 Stmt::ForEach { iterable, .. } => {
-                    uses.insert(iterable.0, None);
+                    uses.insert(iterable.0, ReceiverUse::Loop(*iterable));
                 }
                 _ => {}
             }
@@ -238,21 +392,32 @@ impl Checker<'_> {
         for (receiver, used) in uses {
             self.report_java_nullable_receiver(ExprId(receiver), used);
         }
+        for (used, ty) in self.java_nullable_receiver_uses() {
+            self.warn_unsafe_receiver(used, ty, ReceiverUse::Expression(used));
+        }
     }
 
-    fn report_java_nullable_receiver(&mut self, receiver: ExprId, used: Option<ExprId>) {
+    fn report_java_nullable_receiver(&mut self, receiver: ExprId, used: ReceiverUse) {
         let ty = self.expr_types[receiver.0 as usize];
-        if !ty.is_platform_nullable()
-            || !self.value_enhancement(receiver).warns_on_use()
-            || used.is_some_and(|used| self.receiver_use_admits_null(used))
-        {
+        if ty.is_platform_nullable() && self.value_enhancement(receiver).warns_on_use() {
+            self.warn_unsafe_receiver(receiver, ty, used);
+        }
+    }
+
+    /// Warn at `at` that `used` selects on a receiver of type `ty`, unless what it selects accepts
+    /// `null`.
+    fn warn_unsafe_receiver(&mut self, at: ExprId, ty: Ty, used: ReceiverUse) {
+        // A receiver the source writes also stands for the result it takes part in; an implicit
+        // one and a bound reference stand only for themselves.
+        let written_receiver = matches!(used, ReceiverUse::Expression(used)
+            if used != at && !matches!(self.file.expr(used), Expr::CallableRef { .. }));
+        if self.receiver_use_admits_null(used, written_receiver) {
             return;
         }
-        let Some(span) = self.file.expr_span(receiver) else {
+        let Some(span) = self.file.expr_span(at) else {
             return;
         };
-        let flexible = self.diagnostic_type_name(ty, &[ty]);
-        let name = format!("{}?", flexible.strip_suffix('!').unwrap_or(&flexible));
+        let name = self.java_nullable_name(ty);
         let message = crate::diagnostic_wording::unsafe_call(self.file.language.reference, &name);
         self.diags.warning_named(
             span,
@@ -263,17 +428,162 @@ impl Checker<'_> {
 
     /// Whether the selection `used` makes on its receiver is an extension declared on a receiver
     /// that accepts `null`.
-    fn receiver_use_admits_null(&self, used: ExprId) -> bool {
-        let declared = if let Some(call) = self.resolved_calls.get(&used) {
-            call.extension_receiver_types()
-                .map(|(declared, applied)| declared.unwrap_or(applied))
-        } else {
-            match self.expr_lowers.get(&used) {
-                Some(ExprLowering::ExtensionPropertyGet { access }) => access.property.receiver,
-                Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => Some(*receiver),
-                _ => None,
-            }
+    fn receiver_use_admits_null(&self, used: ReceiverUse, written_receiver: bool) -> bool {
+        // Written type arguments fix what the receiver accepts; an inferred one follows the value.
+        let written = matches!(used, ReceiverUse::Expression(used)
+            if self.has_checked_explicit_type_arguments(used));
+        let selected_call = std::cell::Cell::new(None);
+        let property_result = std::cell::Cell::new(None);
+        let property_receiver = |getter: &LibraryCallable, selected: Option<Ty>| {
+            property_result.set(getter.generic_sig.as_ref().map(|signature| signature.ret));
+            declared_receiver(getter, selected)
         };
-        declared.is_some_and(Ty::upper_bound_admits_null)
+        let call_receiver = |call: &ResolvedCall| {
+            selected_call.set(Some(call.clone()));
+            call.extension_receiver_types()
+                .map(|(declared, applied)| match declared {
+                    Some(declared) if !written => declared,
+                    _ => applied,
+                })
+        };
+        let declared = match used {
+            ReceiverUse::Expression(used) => match self.resolved_calls.get(&used) {
+                Some(call) => call_receiver(call),
+                None => match self.expr_lowers.get(&used) {
+                    Some(ExprLowering::ExtensionPropertyGet { access }) => {
+                        property_receiver(&access.property.getter, access.property.receiver)
+                    }
+                    Some(
+                        ExprLowering::CallableReference {
+                            target: CallableReferenceTarget::Extension { callable, .. },
+                            ..
+                        }
+                        | ExprLowering::AdaptedCallableReference {
+                            target: CallableReferenceTarget::Extension { callable, .. },
+                            ..
+                        },
+                    ) => callable
+                        .generic_sig
+                        .as_ref()
+                        .and_then(|signature| signature.receiver)
+                        .or(callable.source_receiver),
+                    Some(
+                        ExprLowering::CallableReference {
+                            target: CallableReferenceTarget::Property(property),
+                            ..
+                        }
+                        | ExprLowering::AdaptedCallableReference {
+                            target: CallableReferenceTarget::Property(property),
+                            ..
+                        },
+                    ) if property.extension_facade.is_some() => property_receiver(
+                        &property.getter,
+                        property.getter.params.get(property.context_count).copied(),
+                    ),
+                    Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => {
+                        Some(*receiver)
+                    }
+                    _ => EXPRESSION_OPERATORS
+                        .iter()
+                        .find_map(|&operator| self.resolved_operator_calls.get(&(used, operator)))
+                        .and_then(|selected| call_receiver(selected)),
+                },
+            },
+            ReceiverUse::Statement(used) => match self.stmt_lowers.get(&used) {
+                Some(StmtLowering::ExtensionPropertyWrite { access }) => {
+                    property_receiver(&access.property.getter, access.property.receiver)
+                }
+                Some(StmtLowering::MemberExtensionPropertyWrite { receiver, .. }) => {
+                    Some(*receiver)
+                }
+                _ => [SyntheticOperatorCall::Set, SyntheticOperatorCall::Put]
+                    .iter()
+                    .find_map(|&operator| self.resolved_stmt_operator_calls.get(&(used, operator)))
+                    .and_then(|selected| call_receiver(selected)),
+            },
+            ReceiverUse::Loop(iterable) => self
+                .iterator_protocols
+                .get(&iterable)
+                .and_then(|protocol| call_receiver(&protocol.iterator)),
+        };
+        let call = selected_call.take();
+        let result = match &call {
+            Some(call) => call
+                .selected_result_target()
+                .signature
+                .map(|signature| signature.ret),
+            None => property_result.get(),
+        };
+        declared.is_some_and(|declared| {
+            declared.upper_bound_admits_null()
+                || !written
+                    && !(written_receiver && mentions_receiver_parameter(result, declared))
+                    && self.receiver_takes_the_value(used, call.as_ref(), declared)
+        })
     }
+
+    /// Whether `declared`, the receiver `call` declares, is a type parameter of that callee which
+    /// takes a flexible value as it is, whatever its bound: kotlinc reports nothing then.
+    ///
+    /// A parameter whose bound does not mention it does so unless the call's other arguments give
+    /// it a type of its own (`maybe().eq(anyValue)`). One whose bound does (`T : Comparable<T>`)
+    /// takes it only where every argument is flexible too (`maybe().compare("a")` is reported).
+    /// A property or a reference has no call: nothing else solves its parameter.
+    fn receiver_takes_the_value(
+        &self,
+        used: ReceiverUse,
+        call: Option<&ResolvedCall>,
+        declared: Ty,
+    ) -> bool {
+        let TyKind::TyParam(name, bound) = declared.kind() else {
+            return false;
+        };
+        let Some(call) = call else {
+            return true;
+        };
+        // A type parameter of an enclosing class is already fixed.
+        let Some(index) = call
+            .selected_result_target()
+            .signature
+            .and_then(|signature| signature.formals.iter().position(|formal| *formal == name))
+        else {
+            return false;
+        };
+        let ReceiverUse::Expression(used) = used else {
+            return true;
+        };
+        if bound.mentions_open_ty_param(&|other| other != name.as_str()) {
+            return self
+                .resolved_call_arg_slots
+                .get(&used)
+                .is_none_or(|arguments| {
+                    arguments.argument_bindings.iter().all(|binding| {
+                        self.expr_types[binding.argument.0 as usize].is_platform_nullable()
+                    })
+                });
+        }
+        self.selected_generic_calls
+            .get(&used)
+            .and_then(|selected| selected.arguments().get(index).copied().flatten())
+            .is_none_or(Ty::is_platform_nullable)
+    }
+}
+
+/// Whether `result` names the type parameter `declared` is. Such a result of a written receiver is
+/// not yet marked itself, so the receiver stays reported for it.
+fn mentions_receiver_parameter(result: Option<Ty>, declared: Ty) -> bool {
+    let TyKind::TyParam(name, _) = declared.kind() else {
+        return false;
+    };
+    result.is_some_and(|result| crate::types::ty_mentions_param(result, &[name]))
+}
+
+/// The receiver an extension property declares: as its getter's generic signature spells it, or
+/// `selected` for one that is not generic.
+fn declared_receiver(getter: &LibraryCallable, selected: Option<Ty>) -> Option<Ty> {
+    getter
+        .generic_sig
+        .as_ref()
+        .and_then(|signature| signature.receiver)
+        .or(selected)
 }

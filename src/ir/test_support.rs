@@ -46,6 +46,7 @@ pub fn blank_class(fq: &str) -> IrClass {
         is_fun_interface: false,
         is_annotation: false,
         annotation_impl_of: None,
+        annotation_impl_is_member: false,
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,

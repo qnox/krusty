@@ -341,13 +341,6 @@ pub(super) fn lower_companion_properties(
             let Some(backing) = companion_class.fields.get(field as usize) else {
                 continue;
             };
-            if backing
-                .ty
-                .obj_internal()
-                .is_some_and(|name| crate::value_classes::is_boxed_value_class(ir, name))
-            {
-                continue;
-            }
             let Some((initializer_store, initializer)) =
                 delegated_initializer(ir, companion, field)
             else {
