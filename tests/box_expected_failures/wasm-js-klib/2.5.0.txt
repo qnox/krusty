@@ -33,7 +33,6 @@ bridges/test5.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/asForConstants.kt
-casts/asToNothing.kt
 casts/kt65197.kt
 casts/wasmCastMessages.kt
 casts/wasmCastMessagesWasmJs.kt
