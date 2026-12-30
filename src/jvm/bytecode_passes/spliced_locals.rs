@@ -462,9 +462,8 @@ pub(super) fn splice_local_ends(body: &EditableMethod) -> Vec<u16> {
         let end = nodes
             .clone()
             .filter_map(|index| match &method.nodes[index] {
-                Node::Insn(Insn::Var { op, slot }) => {
-                    let wide = matches!(*op, 0x16 | 0x17 | 0x37 | 0x38);
-                    Some(*slot + if wide { 2 } else { 1 })
+                Node::Insn(insn) => {
+                    instruction_slot(&mut insn.clone()).map(|(slot, width)| *slot + width)
                 }
                 _ => None,
             })
