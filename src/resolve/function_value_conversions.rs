@@ -406,7 +406,10 @@ impl Checker<'_> {
                 related,
                 expected,
             );
-        mismatched || self.function_value_needs_conversion(context, expected_sig, actual_sig)
+        // No conversion changes a function type's kind, at a call argument either.
+        expected_sig.kind != actual_sig.kind
+            || mismatched
+            || self.function_value_needs_conversion(context, expected_sig, actual_sig)
     }
 
     /// Whether a function value of shape `actual` reaches `expected` at a `context` boundary only

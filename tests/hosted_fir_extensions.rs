@@ -581,10 +581,12 @@ fun parameter(composable: @Composable () -> Unit, plain: () -> Unit) {
     frame(plain)
 }
 
-fun members(panel: Panel, composable: @Composable () -> Unit) {
+fun members(panel: Panel, composable: @Composable () -> Unit, plain: () -> Unit) {
     Panel(composable).body(composable)
     val header: () -> Unit = panel.header
     val footer: () -> Unit = panel.footer()
+    panel.body(plain)
+    Panel(plain)
 }
 ";
     let mut classpath =
@@ -599,7 +601,7 @@ fun members(panel: Panel, composable: @Composable () -> Unit) {
         .expect("the reference compiler builds the library");
     classpath.push(library);
     let reference = compose_reference_errors("library", PROGRAM, &classpath);
-    assert_eq!(reference.len(), 5, "{reference:#?}");
+    assert_eq!(reference.len(), 7, "{reference:#?}");
     let plugin = std::sync::Arc::new(ComposableKind);
     assert_eq!(
         front_end_diagnostics_over_library(&[PROGRAM], classpath, plugin),
@@ -627,4 +629,29 @@ fun pass(kinded: @Composable () -> Unit, regular: () -> Unit) {
 }
 ";
     assert_kinds_match_kotlinc("argument", PROGRAM, 2);
+}
+
+/// A member or constructor argument of another kind is the same mismatch a top-level one is.
+#[test]
+fn a_member_argument_of_another_kind_is_rejected() {
+    const PROGRAM: &str = "\
+package p
+
+import androidx.compose.runtime.Composable
+
+class Panel(val header: @Composable () -> Unit) {
+    fun body(content: @Composable () -> Unit) {}
+
+    fun plain(content: () -> Unit) {}
+}
+
+fun members(panel: Panel, kinded: @Composable () -> Unit, regular: () -> Unit) {
+    Panel(kinded).body(kinded)
+    panel.plain(regular)
+    panel.body(regular)
+    panel.plain(kinded)
+    Panel(regular)
+}
+";
+    assert_kinds_match_kotlinc("member-argument", PROGRAM, 3);
 }
