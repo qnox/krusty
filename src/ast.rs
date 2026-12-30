@@ -246,6 +246,9 @@ pub enum Expr {
         cond: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
+        /// The then-branch is absent in the source (`if (c) else x`, `if (c);`) and
+        /// `then_branch` is an empty block standing for it.
+        then_is_missing: bool,
         /// kotlinc's syntactic `usedAsExpression`, from the position alone.
         used_as_expression: bool,
     },
@@ -965,6 +968,8 @@ pub struct PropParam {
     /// Source span of the parameter name (zero when synthesized, e.g. an inner class's captured
     /// outer). Filled by the parser; the post-pass derives `decl_line` from it.
     pub span: Span,
+    /// Where `val` or `var` starts, or the declaration without one.
+    pub binding_start: u32,
     /// The whole parameter declaration: its modifiers and annotations through its type or default.
     /// A diagnostic about the declaration as a whole starts here, which is where kotlinc puts it.
     pub declaration_span: Span,
@@ -1303,6 +1308,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 

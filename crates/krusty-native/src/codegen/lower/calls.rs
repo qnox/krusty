@@ -797,7 +797,7 @@ impl BodyLowering<'_, '_, '_> {
                                     signature,
                                 )
                             {
-                                self.frame_iterator_site = self.keeps_loop_iterator_in_frame(site);
+                                self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
                                 let realized = self.implemented_member(
                                     internal,
                                     *target,
@@ -816,7 +816,7 @@ impl BodyLowering<'_, '_, '_> {
                                         })
                                         .map(|identity| (identity, params.as_slice())),
                                 );
-                                self.frame_iterator_site = false;
+                                self.frame.iterator_site = false;
                                 if let Some(realized) = realized {
                                     return realized;
                                 }
