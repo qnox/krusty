@@ -61,3 +61,24 @@ pub(super) fn lambda_sam_params(
     let (params, _) = signatures.get(&fid)?;
     (params.len() == total_params.saturating_sub(own_from as usize)).then_some(params.as_slice())
 }
+
+/// Whether the lambda `impl_fn` was SAM-converted to a method whose DECLARED return is the very value
+/// class the lambda declares — in which case the JVM return is that class's erased underlying and the
+/// body's tail already produces it.
+pub(super) fn sam_declares_vc_return(
+    ir: &IrFile,
+    orig_rets: &[Ty],
+    impl_fn: u32,
+    under: &super::Under,
+) -> bool {
+    let Some(x) = orig_rets
+        .get(impl_fn as usize)
+        .and_then(|t| t.non_null().obj_internal())
+        .filter(|fq| under.contains_key(fq))
+    else {
+        return false;
+    };
+    ir.lambda_sam_signature
+        .get(&impl_fn)
+        .is_some_and(|(_, ret)| ret.non_null().obj_internal() == Some(x))
+}

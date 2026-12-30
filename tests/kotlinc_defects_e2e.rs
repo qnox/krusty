@@ -368,6 +368,16 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::JvmInlinedLambdaBoundValueClassNotUnboxed => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/inlinedLambdaBoundValueClass.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("CCE CCE CCE CCE CCE".to_string()),
+            fixed: Outcome::Answer("5 6 7 [a, b] 1".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::CopiedBoundReferenceDelegateStoreIsDropped => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/copiedBoundReferenceDelegateStore.kt"),

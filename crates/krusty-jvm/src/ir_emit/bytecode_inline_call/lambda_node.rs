@@ -416,7 +416,23 @@ impl Emitter<'_> {
             })
             .and_then(|class| crate::value_classes::boxed_value_class_carrier(self.ir, class));
         let carrier = unboxed.map_or(physical, |carrier| ir_ty_to_jvm(&carrier));
+        if self.takes_bound_value_class_as_carrier(semantic, carrier) {
+            return (carrier, InvokeCoercion::Plain);
+        }
         (carrier, self.invoke_coercion(semantic, carrier))
+    }
+
+    /// Whether `invoke`'s argument for a lambda parameter of Kotlin type `semantic` is converted
+    /// straight to `carrier`, as kotlinc converts it: it takes a type parameter bounded by a value
+    /// class for that class's carrier and casts the box to it, which throws `ClassCastException`.
+    fn takes_bound_value_class_as_carrier(&self, semantic: Ty, carrier: Ty) -> bool {
+        !semantic.is_nullable()
+            && semantic.is_ty_param()
+            && self
+                .ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::JvmInlinedLambdaBoundValueClassNotUnboxed)
+            && self.unboxed_value_class(semantic, carrier).is_some()
     }
 
     /// `StackValue.coerce` of the `Object` an `invoke` passes to a lambda parameter of Kotlin type
@@ -429,6 +445,11 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> Ty {
         let (carrier, _) = self.inline_parameter(semantic, physical);
+        let semantic = if self.takes_bound_value_class_as_carrier(semantic, carrier) {
+            carrier
+        } else {
+            semantic
+        };
         if let Some(coercion) = self.unboxed_value_class(semantic, carrier) {
             let box_class = self.cw.class_ref(&coercion.class);
             code.checkcast(box_class);

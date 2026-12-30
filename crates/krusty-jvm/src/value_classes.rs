@@ -32,6 +32,7 @@ mod hidden_constructors;
 mod impl_call_parameters;
 mod inherited_default_calls;
 mod inline_body_slots;
+mod inlined_lambda_parameters;
 mod input_trace;
 mod interface_entries;
 mod lambda_slots;
@@ -85,7 +86,9 @@ use krusty::jvm::names::{method_descriptor, property_getter_name, type_descripto
 use krusty::jvm::physical_type::ir_ty_to_jvm;
 use krusty::libraries::InlineKind;
 use krusty::types::{type_name, SemanticCallRole, Ty, TyKind, TypeName};
-use lambda_slots::{boxed_lambda_own_params_from, lambda_sam_params, lambda_slot_is_boxed};
+use lambda_slots::{
+    boxed_lambda_own_params_from, lambda_sam_params, lambda_slot_is_boxed, sam_declares_vc_return,
+};
 pub(crate) use member_names::{member_signature_is_mangled, suspend_lambda_invoke_name};
 use member_names::{vc_mangle, vc_mangle_once, vc_member_entry_name, vc_member_impl_name};
 pub(crate) use module_members::*;
@@ -625,6 +628,7 @@ pub(crate) fn lower_value_classes(
         .collect();
 
     let inline_declared_slots = inline_body_slots::declared_slots(ir, &under);
+    let bound_lambda_parameters = inlined_lambda_parameters::collect(ir, &under);
     let mut slot_types = slot_types;
     // The source parameters, before an override of a generic member takes some of them boxed.
     let declared_params = orig_params.clone();
@@ -3481,6 +3485,7 @@ pub(crate) fn lower_value_classes(
     let realized =
         property_references::realize(ir, &callable_under, facts.property_reference_realizations);
     type_operation_roles::record_primitive_array_type_operations(ir, &under);
+    inlined_lambda_parameters::realize(ir, bound_lambda_parameters, &under);
     adapter_realization::realize(ir, &callable_under);
     realized
 }
@@ -3978,27 +3983,6 @@ fn prop_access(
         erase(&result, under)
     };
     IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, inner, target)
-}
-
-/// Whether the lambda `impl_fn` was SAM-converted to a method whose DECLARED return is the very value
-/// class the lambda declares — in which case the JVM return is that class's erased underlying and the
-/// body's tail already produces it.
-fn sam_declares_vc_return(
-    ir: &krusty::ir::IrFile,
-    orig_rets: &[Ty],
-    impl_fn: u32,
-    under: &Under,
-) -> bool {
-    let Some(x) = orig_rets
-        .get(impl_fn as usize)
-        .and_then(|t| t.non_null().obj_internal())
-        .filter(|fq| under.contains_key(fq))
-    else {
-        return false;
-    };
-    ir.lambda_sam_signature
-        .get(&impl_fn)
-        .is_some_and(|(_, ret)| ret.non_null().obj_internal() == Some(x))
 }
 
 fn desc(t: &Ty) -> String {
