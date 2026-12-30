@@ -1991,6 +1991,9 @@ pub struct CodeBuilder {
     exceptions: Vec<(Label, Label, Label, u16)>,
     /// `LineNumberTable` marks recorded during emission: `(start_pc, line)`. See [`Self::mark_line`].
     line_marks: Vec<(u16, u16)>,
+    /// Where [`Self::mark_line_keeping_nop`] marked: a line following with no instruction between
+    /// takes a `nop` first.
+    line_kept_nop: Option<usize>,
     /// Marks copied from an inlined body (including its caller-line restoration). Constructors and
     /// class initializers curate their final table, so they retain this provenance separately from
     /// ordinary nested-expression marks.
@@ -2091,6 +2094,7 @@ impl CodeBuilder {
             flow_ended_labels: Vec::new(),
             exceptions: Vec::new(),
             line_marks: Vec::new(),
+            line_kept_nop: None,
             inlined_line_marks: Vec::new(),
             copied_line_starts: Vec::new(),
             dropped_inlined_lines: Vec::new(),

@@ -308,6 +308,25 @@ impl Emitter<'_> {
         }
     }
 
+    /// A conversion realizing an inlined getter (`Char.code`) whose operand kotlinc cannot move
+    /// to where the body loads it: the call's line follows the operand, ahead of the conversion,
+    /// on a `nop` that stays when the body adds no instruction before the next line.
+    pub(super) fn mark_in_place_conversion_after_unmovable_operand(
+        &mut self,
+        expression: u32,
+        operand: u32,
+        code: &mut CodeBuilder,
+    ) {
+        if !crate::line_numbers::is_in_place_expansion(self.ir, expression)
+            || super::in_place_arguments::arguments_movable(self.ir, &[operand], self)
+        {
+            return;
+        }
+        if let Some(line) = self.expression_start_line(expression, code) {
+            code.mark_line_keeping_nop(line);
+        }
+    }
+
     pub(super) fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
         if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);

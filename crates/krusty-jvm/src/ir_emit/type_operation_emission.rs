@@ -175,6 +175,7 @@ impl Emitter<'_> {
         };
         if op == IrTypeOp::ImplicitCoercion {
             self.mark_intrinsic_instruction(expression, code);
+            self.mark_in_place_conversion_after_unmovable_operand(expression, arg, code);
             // In a generated invocation, loading a captured primitive has no call-site position.
             // The first instruction owned by its argument is the boxing for the erased slot.
             if self.ir.jvm_storage_coercions.contains(&arg)

@@ -301,9 +301,22 @@ impl CodeBuilder {
         interleave_dropped_lines(&self.line_marks, &self.dropped_inlined_lines)
     }
 
+    /// kotlinc's mark of a call whose body may emit nothing: the line goes on a `nop`, which its
+    /// redundant-`nop` cleanup removes when an instruction follows before another line does.
+    pub fn mark_line_keeping_nop(&mut self, line: u32) {
+        let entries = self.line_marks.len();
+        self.mark_line(line);
+        if self.line_marks.len() > entries {
+            self.line_kept_nop = Some(self.bytes.len());
+        }
+    }
+
     fn push_line_entry(&mut self, line: u16) -> bool {
         if self.dead || self.bytes.len() > u16::MAX as usize {
             return false;
+        }
+        if self.line_kept_nop.take() == Some(self.bytes.len()) {
+            self.nop();
         }
         let pc = self.bytes.len() as u16;
         self.settle_dead_line(pc);
