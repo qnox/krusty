@@ -58,6 +58,59 @@ impl Checker<'_> {
         }
     }
 
+    /// Type the delegate value of each `by` clause of `cl` against its finalized interface, and
+    /// select the calls the forwarders make on it.
+    pub(super) fn check_interface_delegation_values(
+        &mut self,
+        d: DeclId,
+        current_owner: Option<TypeName>,
+        cl: &ClassDecl,
+        scope: &CheckerScope<'_>,
+        is_anonymous_object: bool,
+    ) {
+        let finalized_delegation_interfaces =
+            self.finalized_delegation_interfaces(d, current_owner, cl);
+        for (delegation_index, delegation) in cl.interface_delegations.iter().enumerate() {
+            let expected = finalized_delegation_interfaces
+                .get(delegation_index)
+                .copied();
+            // The forwarders call the delegate at its own type, which is the type of the field
+            // that holds it: a function type that the expected view derives from a class stays that
+            // class for member selection.
+            let (actual, delegate) = match expected {
+                Some(expected) => {
+                    let nominal = self.expr_expected(scope, delegation.value, expected);
+                    let actual = self.recorded_expression_type_for_expected(
+                        scope,
+                        delegation.value,
+                        nominal,
+                        expected,
+                    );
+                    let own_type = actual.non_null().is_fun()
+                        && !nominal.non_null().is_fun()
+                        && self.receiver_is_assignable(nominal, expected);
+                    (actual, if own_type { nominal } else { actual })
+                }
+                None => {
+                    let actual = self.expr(scope, delegation.value);
+                    (actual, actual)
+                }
+            };
+            if let Some(expected) = expected {
+                self.expect_assignable(
+                    expected,
+                    actual,
+                    self.span(delegation.value),
+                    "interface delegation",
+                );
+                self.record_delegate_calls(d, delegation_index, delegation.value, delegate);
+            }
+            if !is_anonymous_object {
+                self.finish_executable_root(delegation.value);
+            }
+        }
+    }
+
     fn finalized_interface_delegations(
         &self,
         d: DeclId,
