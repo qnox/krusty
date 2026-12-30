@@ -28,3 +28,32 @@ class Holder(private val auth: Auth?) {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn a_suspend_body_that_saves_a_stack_inside_its_inline_splice_keeps_kotlincs_slots() {
+    const SRC: &str = r#"class Req(val parameters: Map<String, String>?)
+
+sealed class Fv {
+    class Str(val v: String) : Fv()
+    class Mp(val m: Map<String, Fv>) : Fv()
+}
+
+class Svc {
+    suspend fun run(id: String, p: Fv.Mp?): String = id + p
+}
+
+class Ctl(val svc: Svc) {
+    suspend fun exec(id: String, request: Req?): String {
+        val parameters =
+            request?.parameters?.let { params ->
+                Fv.Mp(params.mapValues { (_, v) -> Fv.Str(v) })
+            }
+        val result = svc.run(id, parameters)
+        return result
+    }
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("SuspendSavedStackSplice.kt", SRC)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
