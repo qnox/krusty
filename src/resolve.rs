@@ -34955,7 +34955,14 @@ impl<'a> Checker<'a> {
         }
         let scalar = self.integer_literal_semantic_type(bound);
         let concrete = literal_type(Some(scalar));
-        if symbolic.is_ty_param() && scalar.scalar_value_repr().is_some() && concrete == scalar {
+        // An expected type that is only a lower bound of what the expression produces, as an
+        // elvis's left value is of its fallback, gives the literal its type's scalar, never the
+        // type parameter itself: the constant is not a value of `T`.
+        if symbolic.is_ty_param()
+            && !self.checking_under_lower_bound()
+            && scalar.scalar_value_repr().is_some()
+            && concrete == scalar
+        {
             symbolic
         } else {
             concrete
