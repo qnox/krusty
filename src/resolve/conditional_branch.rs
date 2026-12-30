@@ -823,10 +823,9 @@ impl Checker<'_> {
         conditional: ExprId,
         expected: Option<Ty>,
     ) -> Option<Ty> {
-        let declared = self
-            .expectation_frames
-            .last()
-            .is_some_and(|frame| frame.expression == conditional && frame.declared);
+        let declared = self.expectation_frames.last().is_some_and(|frame| {
+            frame.expression == conditional && (frame.declared || frame.upper_bound)
+        });
         usable_expected(scope, expected).filter(|ty| {
             declared
                 && !matches!(ty.non_null().kind(), TyKind::Obj(name, _)
@@ -859,7 +858,7 @@ impl Checker<'_> {
             .skip_while(|frame| frame.expression() != call);
         frames
             .find_map(|frame| {
-                if frame.is_declared() {
+                if frame.is_declared() || frame.is_upper_bound() {
                     Some(true)
                 } else if matches!(self.file.expr(frame.expression()), Expr::Call { .. }) {
                     None
@@ -903,6 +902,8 @@ impl Checker<'_> {
                     | Expr::Elvis { .. }
             );
         self.expected_provenance.declared |= self.block_forwards_declared_expectation();
+        self.expected_provenance.upper_bound |= frame.is_upper_bound()
+            && matches!(self.file.expr(frame.expression), Expr::Block { .. });
         self.expected_provenance.lower_bound |= lower_bound;
     }
 
@@ -967,6 +968,7 @@ enum ConditionalCompletionOwner {
 pub(super) struct ExpectationFrame {
     expression: ExprId,
     declared: bool,
+    upper_bound: bool,
     lower_bound: bool,
 }
 
@@ -976,6 +978,10 @@ pub(super) struct ExpectationFrame {
 #[derive(Clone, Copy, Default)]
 pub(super) struct ExpectationProvenance {
     pub(super) declared: bool,
+    /// The expectation is the declared upper bound of a call's result variable (a lambda's
+    /// result): it bounds the generic calls nested in the body as a declaration's type does, but
+    /// the body's branches are converted once to the variable's solution, not to the bound.
+    pub(super) upper_bound: bool,
     pub(super) lower_bound: bool,
 }
 
@@ -999,6 +1005,10 @@ impl ExpectationFrame {
         self.declared
     }
 
+    pub(super) fn is_upper_bound(&self) -> bool {
+        self.upper_bound
+    }
+
     pub(super) fn is_lower_bound(&self) -> bool {
         self.lower_bound
     }
@@ -1007,6 +1017,7 @@ impl ExpectationFrame {
         Self {
             expression,
             declared: provenance.declared,
+            upper_bound: provenance.upper_bound,
             lower_bound: provenance.lower_bound,
         }
     }

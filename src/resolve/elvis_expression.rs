@@ -179,6 +179,7 @@ impl Checker<'_> {
             match fixed {
                 Some(wide)
                     if direct
+                        && declared
                         && rt != Ty::Nothing
                         && result != wide
                         && !result.is_nullable()

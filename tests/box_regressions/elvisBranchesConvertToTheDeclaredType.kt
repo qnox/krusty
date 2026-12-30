@@ -48,7 +48,37 @@ class Circle : Shape()
 
 fun smartCastArm(f: Shape, o: Circle?): Shape = if (f is Circle) o ?: f else f
 
+var reifiedAs: String? = null
+
+inline fun <reified T : Any> decode(): T? {
+    reifiedAs = T::class.simpleName
+    return null
+}
+
+sealed interface Snapshot {
+    class Unknown : Snapshot
+    companion object {
+        val UNKNOWN = Unknown()
+    }
+}
+
+fun reifiedThroughLambdaResult(): List<String?> {
+    val seen = mutableListOf<String?>()
+    reifiedAs = null
+    val direct: Snapshot = decode() ?: Snapshot.UNKNOWN
+    seen.add(reifiedAs)
+    reifiedAs = null
+    val viaRun: Snapshot = run { decode() ?: Snapshot.UNKNOWN }
+    seen.add(reifiedAs)
+    reifiedAs = null
+    val viaNested: Snapshot = run { run { decode() ?: Snapshot.UNKNOWN } }
+    seen.add(reifiedAs)
+    return seen
+}
+
 fun box(): String {
+    if (reifiedThroughLambdaResult() != listOf("Snapshot", "Snapshot", "Snapshot")) return "fail reified ${reifiedThroughLambdaResult()}"
+
     val results = listOf(plain("r"), plain("x"), overSafeCall("r"), overSafeCall("x"), overSafeCall(null))
         .map { it.tag() }
     if (results != listOf("right r", "left 3", "right r", "left 4", "left 4")) return "fail $results"

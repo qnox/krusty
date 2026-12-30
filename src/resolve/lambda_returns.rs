@@ -1027,7 +1027,7 @@ impl Checker<'_> {
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected)
                 if self.variable_result_bodies.contains(&body) =>
             {
-                self.expected_provenance.declared = false;
+                self.expected_provenance.upper_bound = true;
                 self.expr_expected(scope, body, expected)
             }
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
