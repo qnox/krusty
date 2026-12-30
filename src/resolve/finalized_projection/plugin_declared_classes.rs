@@ -32,6 +32,7 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
             kind: class.kind,
             is_value: class.is_value,
             applied_annotations: index.declaration_applied_annotations(declaration),
+            type_parameters: &class.type_parameters,
             superclass: class.superclass,
             properties: &class.properties,
         };
@@ -47,6 +48,7 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
 struct DeclaredClass {
     kind: crate::libraries::TypeKind,
     is_value: bool,
+    type_parameters: Vec<Box<str>>,
     superclass: Option<crate::types::Ty>,
     properties: Vec<FrontendDeclaredProperty>,
 }
@@ -126,7 +128,13 @@ fn declared_class(
             name,
         });
     }
+    let type_parameters = index
+        .own_type_parameter_types(declaration)?
+        .iter()
+        .map(|parameter| parameter.ty_param_name().map(Box::from))
+        .collect::<Option<_>>()?;
     Some(DeclaredClass {
+        type_parameters,
         kind,
         is_value: flags.has(DeclarationFlags::VALUE) || flags.has(DeclarationFlags::VALUE_KEYWORD),
         superclass,

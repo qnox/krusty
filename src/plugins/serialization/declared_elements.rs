@@ -57,10 +57,8 @@ pub(super) fn declared_serializable_elements(
             type_spelling: Default::default(),
         });
     }
-    // The module's checked declarations do not name the type parameters the element types use, so
-    // a generic class's record lists none and a subclass in another file declines.
     Some(SerializableClassElements {
-        type_parameters: Box::default(),
+        type_parameters: class.type_parameters.into(),
         elements: elements.into_boxed_slice(),
         superclass: class.superclass,
     })
