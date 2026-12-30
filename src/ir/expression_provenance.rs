@@ -60,6 +60,10 @@ pub enum IrWhenOrigin {
     /// A null-guarded selector (`receiver?.selector`) that proves `guarded_local` non-null along
     /// its selector branch.
     SafeCallGuard { guarded_local: u32 },
+    /// A safe call's guard that a primitive equality was folded into: the null branch answers
+    /// `false` where the safe call's own `null` (`null_arm`, which carries its source position)
+    /// stood.
+    SafeCallEquality { null_arm: u32 },
     /// A branch the compiler builds for another construct, which names no source form.
     Synthesized,
 }

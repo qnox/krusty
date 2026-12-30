@@ -354,6 +354,24 @@ impl Emitter<'_> {
                     && matches!(self.ir.expr(null_result), IrExpr::Const(IrConst::Null))
             })
             .unwrap_or(null_result);
+        // A comparison folded into the guard answers `false` where the safe call's `null` stood.
+        // kotlinc marks that `null`'s line (the chain's innermost one) and its optimizer leaves a
+        // `nop` where the constant went, ahead of the answer on the comparison's own line.
+        if let IrExpr::When {
+            origin: krusty::ir::IrWhenOrigin::SafeCallEquality { null_arm: original },
+            ..
+        } = self.ir.expr(expression)
+        {
+            if !emission.is_stmt {
+                let anchor = chain_null.unwrap_or(*original);
+                self.emit_discarded_safe_call_null_anchor(anchor, selector_diverges, code);
+                self.write_start_site(
+                    null_arm,
+                    |lines| crate::line_numbers::visit_const(true, lines),
+                    code,
+                );
+            }
+        }
         let _ = emit_arm(self, null_arm, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
