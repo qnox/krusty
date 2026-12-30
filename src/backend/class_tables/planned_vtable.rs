@@ -37,6 +37,7 @@ pub(super) fn planned_class_table(
         superclass,
         parent,
         laid_out,
+        forwarded: _,
     } = planned_class;
     let class = &ir.classes[id as usize];
     let qualified = class.fq_name();
@@ -356,6 +357,7 @@ pub(super) fn planned_class_table(
         interface_bridges,
         direct_methods,
         function_invokes: planned.function_invokes.clone(),
+        forwarded: planned.forwarded.clone(),
     })
 }
 

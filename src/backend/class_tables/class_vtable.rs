@@ -4,9 +4,13 @@
 use crate::fx_hash::HashMap;
 
 use crate::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
-use crate::ir::{FunId, IrClass, IrFile, IrFunction};
+use crate::ir::{FunId, IrClass, IrFile, IrFunction, IrPropertyImplementation};
 use crate::types::{Ty, TyKind};
 
+use super::forwarded_members::{
+    replaced_accessor_forwarders, replaced_forwarders, ForwardedSlot, ForwardedSlots,
+    ForwarderAccessorBridge, ImplementedAccessor,
+};
 use super::members::{
     any_slot, function_key, implements_an_interface, local_property_target, overridden_functions,
     overridden_properties, overridden_property_slot, property_accessor_key, property_type,
@@ -39,6 +43,7 @@ pub(super) fn class_table(
         superclass,
         parent,
         laid_out,
+        mut forwarded,
     } = tabled;
     let class = &ir.classes[id as usize];
     // Bridges against an INTERFACE's member numbers, which are placed program-wide rather than in
@@ -268,9 +273,27 @@ pub(super) fn class_table(
         }
         if class_replaces.is_none() {
             if let Some((_, superclass)) = laid_out {
-                class_replaces = laid_out_override(representation, edges, superclass)?;
+                class_replaces = laid_out_override(representation, edges.clone(), superclass)?;
             }
         }
+        // An override of an interface member also overrides a superclass's forwarder of it, and so
+        // does a forwarder of this class.
+        let is_forwarder = ir.interface_delegation_forwarders.contains(&fid);
+        let realized = if own_key.property_implementation().is_none() || is_forwarder {
+            realized_members(ir, class, fid, edges)
+        } else {
+            Vec::new()
+        };
+        let forwarders = replaced_forwarders(
+            representation,
+            &forwarded,
+            realized.iter().copied(),
+            (&function.params, function.ret),
+            replaces.or(class_replaces),
+            &|slot| bridged.iter().any(|&(bridged, _)| bridged == slot),
+        );
+        let mut forwarder_slot = forwarders.replaced;
+        let mut bridged_accessors = Vec::new();
         let replaces = match replaces {
             Some(slot) => Some(slot),
             None => match class_replaces {
@@ -312,7 +335,17 @@ pub(super) fn class_table(
                                 None
                             }
                             Some((slot, _, _)) => Some(slot),
-                            None => None,
+                            None if is_forwarder => None,
+                            None => {
+                                (forwarder_slot, bridged_accessors) = accessor_forwarders(
+                                    representation,
+                                    ir,
+                                    class,
+                                    &forwarded,
+                                    (target, setter),
+                                );
+                                None
+                            }
                         }
                     }
                     _ => None,
@@ -342,7 +375,7 @@ pub(super) fn class_table(
         {
             continue;
         }
-        let slot = match replaces {
+        let slot = match replaces.or(forwarder_slot) {
             Some(slot) => {
                 vtable[slot as usize] = entry;
                 slot
@@ -381,6 +414,28 @@ pub(super) fn class_table(
                 target_slot: Some(slot),
                 target: fid,
             };
+        }
+        for forwarder in forwarders.bridged {
+            vtable[forwarder.slot as usize] = Slot::DeclaredBridge {
+                parameters: forwarder.parameters,
+                result: forwarder.result,
+                target_slot: Some(slot),
+                target: fid,
+            };
+        }
+        for bridge in bridged_accessors {
+            let base_slot = bridge.slot as usize;
+            vtable[base_slot] = bridge.entry(slot);
+        }
+        if is_forwarder {
+            forwarded.extend(realized.into_iter().map(|member| {
+                let at = ForwardedSlot {
+                    slot,
+                    parameters: function.params.clone().into_boxed_slice(),
+                    result: function.ret,
+                };
+                (member, at)
+            }));
         }
         for (base_slot, declared, implemented, operands, setter) in accessor_bridged {
             vtable[base_slot as usize] = Slot::AccessorBridge {
@@ -459,7 +514,13 @@ pub(super) fn class_table(
                 Some((slot, _, _)) => (Some(slot), None),
                 None => (None, None),
             };
-            let slot = match replaced {
+            let (forwarder_slot, bridged_forwarders) = match (replaced, &bridged) {
+                (None, None) => {
+                    accessor_forwarders(representation, ir, class, &forwarded, (target, setter))
+                }
+                _ => (None, Vec::new()),
+            };
+            let slot = match replaced.or(forwarder_slot) {
                 Some(slot) => {
                     vtable[slot as usize] = entry;
                     slot
@@ -469,6 +530,10 @@ pub(super) fn class_table(
                     (vtable.len() - 1) as u32
                 }
             };
+            for bridge in bridged_forwarders {
+                let base_slot = bridge.slot as usize;
+                vtable[base_slot] = bridge.entry(slot);
+            }
             if let Some((base_slot, declared, operands)) = bridged {
                 vtable[base_slot as usize] = Slot::AccessorBridge {
                     declared,
@@ -513,7 +578,73 @@ pub(super) fn class_table(
         interface_bridges,
         direct_methods,
         function_invokes,
+        forwarded,
     })
+}
+
+/// The interface members method `fid` of `class` implements: the ones its override `edges` name,
+/// and, for a forwarder of a delegated property's accessor, the accessor of the property it names.
+fn realized_members<'e>(
+    ir: &IrFile,
+    class: &IrClass,
+    fid: FunId,
+    edges: impl Iterator<Item = &'e crate::ir::IrFunctionOverride>,
+) -> Vec<PlanKey> {
+    let functions = edges
+        .filter(|edge| edge.overridden_is_interface)
+        .map(|edge| PlanKey::function(edge.overridden));
+    let accessors = ir
+        .property_overrides
+        .get(&class.fq_name_id())
+        .into_iter()
+        .flatten()
+        .filter(|edge| edge.overridden_is_interface)
+        .filter_map(|edge| {
+            let setter = edge.implementation_setter == Some(fid);
+            (setter || edge.implementation_getter == Some(fid))
+                .then(|| PlanKey::accessor(edge.overridden, setter))
+        });
+    functions.chain(accessors).collect()
+}
+
+/// What the accessor of `class`'s property `implementation` does with the forwarders of its
+/// superclasses that realize the interface property it overrides.
+fn accessor_forwarders(
+    representation: &dyn Representation,
+    ir: &IrFile,
+    class: &IrClass,
+    forwarded: &ForwardedSlots,
+    (implementation, setter): (IrPropertyImplementation, bool),
+) -> (Option<u32>, Vec<ForwarderAccessorBridge>) {
+    let edges = ir
+        .property_overrides
+        .get(&class.fq_name_id())
+        .into_iter()
+        .flatten()
+        .filter(|edge| {
+            edge.overridden_is_interface
+                && edge.implementation == implementation
+                && edge.implementation_forwarder.is_none()
+        });
+    let Some(edge) = edges.clone().next() else {
+        return (None, Vec::new());
+    };
+    replaced_accessor_forwarders(
+        representation,
+        forwarded,
+        edges.map(|edge| PlanKey::accessor(edge.overridden, setter)),
+        &ImplementedAccessor {
+            operands: edge
+                .implementation_contexts
+                .iter()
+                .copied()
+                .chain(edge.implementation_receiver)
+                .collect(),
+            value: edge.implementation_type,
+            setter,
+        },
+        None,
+    )
 }
 
 /// The table of a superclass another file laid out, as a class extending it begins: every number

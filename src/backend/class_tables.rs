@@ -46,6 +46,7 @@
 mod class_vtable;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
+mod forwarded_members;
 mod hierarchy;
 pub mod lambda_object;
 mod member_access;
@@ -63,6 +64,8 @@ use crate::fx_hash::HashMap;
 use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{ClassId, FunId, IrFile};
 use crate::types::{Ty, TypeName};
+
+use forwarded_members::ForwardedSlots;
 
 pub use member_access::{
     member_property_access, receiver_property_dispatches, AccessorRole, MemberPropertyAccess,
@@ -388,6 +391,8 @@ pub struct ClassTable {
     /// The function types this class implements, inherited ones included, each with the slot of
     /// its [`Slot::FunctionBridge`].
     pub function_invokes: Vec<FunctionInvoke>,
+    /// The interface members its interface delegations realize, inherited ones included.
+    forwarded: ForwardedSlots,
 }
 
 /// The class a `super` access naming `owner` enters for a member of interface `declaring`: the
@@ -611,6 +616,8 @@ struct TabledClass<'t> {
     parent: Option<&'t ClassTable>,
     /// The nearest superclass another file laid out, which `superclass` (if any) extends in turn.
     laid_out: Option<(TypeName, &'t LaidOutSuperclass)>,
+    /// The interface members the interface delegations of its superclasses realize.
+    forwarded: ForwardedSlots,
 }
 
 /// Whether class `id` is declared in executable code: a local or anonymous class, or the copy of an
@@ -676,6 +683,14 @@ fn class_tables(
                     .get_key_value(&class.superclass)
                     .map(|(name, table)| (*name, table)),
             };
+            let forwarded = match (parent, laid_out) {
+                (Some(parent), _) => parent.forwarded.clone(),
+                (None, Some((name, _))) => match plan.table(name) {
+                    Some(Ok(planned)) => planned.forwarded.clone(),
+                    _ => ForwardedSlots::default(),
+                },
+                (None, None) => ForwardedSlots::default(),
+            };
             match plan.table(class.fq_name) {
                 Some(Ok(planned)) => planned_vtable::planned_class_table(
                     representation,
@@ -685,6 +700,7 @@ fn class_tables(
                         superclass,
                         parent,
                         laid_out,
+                        forwarded,
                     },
                     planned,
                     plan.interfaces(),
@@ -707,6 +723,7 @@ fn class_tables(
                         superclass,
                         parent,
                         laid_out,
+                        forwarded,
                     },
                     plan.interfaces(),
                 )?,

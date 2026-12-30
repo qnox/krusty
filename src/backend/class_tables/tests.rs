@@ -7,7 +7,7 @@ use crate::ir::IrFile;
 
 /// A target carrying every `Int` as a machine integer and everything else as a reference, owning
 /// no base of its own.
-struct IntsAndReferences;
+pub(super) struct IntsAndReferences;
 
 impl Representation for IntsAndReferences {
     fn same(&self, a: Ty, b: Ty) -> bool {
@@ -528,6 +528,7 @@ fn a_private_member_a_plugin_adds_to_a_planned_class_is_called_directly() {
                 runtime_exception: false,
                 entries: Vec::new(),
                 slots: Default::default(),
+                forwarded: Default::default(),
                 function_invokes: Vec::new(),
             },
         );
