@@ -178,6 +178,7 @@ mod tests {
             params: Vec::new(),
             ret: Ty::Unit,
             owner: None,
+            captured_callee: false,
         })
     }
 

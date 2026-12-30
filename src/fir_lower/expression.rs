@@ -978,6 +978,7 @@ impl BodyLowering<'_> {
                     params: parameters,
                     ret: expression.ty.get(),
                     owner: *owner,
+                    captured_callee: false,
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());

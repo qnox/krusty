@@ -531,6 +531,7 @@ mod tests {
             params: Vec::new(),
             ret: crate::types::Ty::String,
             owner: None,
+            captured_callee: false,
         });
         let root = ir.add_expr(IrExpr::Block {
             stmts: vec![variable, invocation],
@@ -581,6 +582,7 @@ mod tests {
             params: Vec::new(),
             ret: crate::types::Ty::Unit,
             owner: None,
+            captured_callee: false,
         });
         let root = ir.add_expr(IrExpr::Block {
             stmts: vec![carrier, forwarded, invocation],

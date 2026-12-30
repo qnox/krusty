@@ -472,7 +472,7 @@ pub(super) fn function_class(ty: Ty) -> Option<Ty> {
 /// `kotlin.coroutines.SuspendFunctionN<P1, …, Pn, R>` Kotlin IR writes. A receiver is the class's
 /// first argument, and the type tables mark the class `@ExtensionFunctionType`. `None` for a
 /// function type with context parameters, which carry more than the class.
-pub(in crate::klib) fn function_type_class(ty: Ty) -> Option<Ty> {
+pub(in crate::klib_writer) fn function_type_class(ty: Ty) -> Option<Ty> {
     let TyKind::Fun(shape) = ty.kind() else {
         return None;
     };

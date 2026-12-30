@@ -78,6 +78,30 @@ fn next_free_value(ir: &IrFile, root: ExprId) -> u32 {
         .unwrap_or(0)
 }
 
+/// A suspend lambda's own captures are fields of its class, not values an inlined lambda took, so
+/// the invocations its body writes itself are marked once. Those of a lambda expanded in it keep
+/// their mark: that lambda captured the value.
+pub(super) fn unmark_own_invocations(ir: &mut IrFile, body: ExprId) {
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let IrExpr::Block { stmts, .. } = ir.expr(expression) {
+            if stmts
+                .iter()
+                .any(|&statement| matches!(ir.expr(statement), IrExpr::InlineFrameMarker))
+            {
+                continue;
+            }
+        }
+        if let IrExpr::InvokeFunction {
+            captured_callee, ..
+        } = &mut ir.exprs[expression as usize]
+        {
+            *captured_callee = false;
+        }
+        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+}
+
 /// Give every inline expansion under `body` a local copy of each captured field its code reads.
 /// The outermost expansion takes the copy; an expansion nested in it reads the local.
 pub(super) fn copy_captures_for_inline_expansions(

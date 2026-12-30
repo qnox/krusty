@@ -1225,6 +1225,7 @@ mod tests {
             params: Vec::new(),
             ret: Ty::Int,
             owner: None,
+            captured_callee: false,
         });
         assert!(!used_as_value(&ir, invoked, 0));
         assert!(used_as_value(&ir, coerced, 0));

@@ -24,6 +24,7 @@ mod call_result_tests;
 #[cfg(test)]
 mod call_target_tests;
 mod callable_reference_adapters;
+mod captured_invocations;
 mod char_sequence_loops;
 mod checked;
 mod checked_arguments;

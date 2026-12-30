@@ -1374,6 +1374,30 @@ impl BodyLowering<'_> {
 
     /// Whether the value `capture` reads from this body is a binding no code can reassign: one of
     /// this body's stable bindings, or a stable value this body captured in turn.
+    /// The value slots holding this body's immutable captures of a suspend function type: the
+    /// values and the implicit receivers.
+    fn captured_suspend_function_slots(&self) -> crate::fx_hash::HashSet<u32> {
+        let suspends = |ty: crate::fir::ResolvedTy| {
+            matches!(
+                ty.get().kind(),
+                crate::types::TyKind::Fun(signature) if signature.suspend
+            )
+        };
+        let values = self
+            .capture_slots
+            .values()
+            .filter(|capture| capture.stable && suspends(capture.ty))
+            .map(|capture| capture.slot);
+        let receivers = self
+            .body
+            .implicit_receiver_captures()
+            .iter()
+            .enumerate()
+            .filter(|(_, capture)| suspends(capture.ty))
+            .map(|(ordinal, _)| self.body.receiver_capture_position(ordinal));
+        values.chain(receivers).collect()
+    }
+
     fn capture_source_is_stable(&self, capture: &crate::fir::FirCapture) -> bool {
         match capture.enclosing_depth.checked_sub(1) {
             None => match capture.source {
@@ -1585,6 +1609,11 @@ impl BodyLowering<'_> {
                 origin: body_origin(body),
             })?
             .get();
+        // Inside an inline function kotlinc marks such an invocation once.
+        if body.source_lambda().is_some() && nested.inline_declaration.is_none() {
+            let captured = nested.captured_suspend_function_slots();
+            super::captured_invocations::mark(nested.ir, &roots, captured);
+        }
         let inline = if retain_inline_template {
             Some(build_inline_lambda_template(
                 nested.ir,
