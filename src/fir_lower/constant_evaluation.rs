@@ -68,6 +68,9 @@ pub(super) enum TemplateRun {
 pub(super) struct ConstantEvaluation {
     values: HashMap<FirExprId, Option<EvaluatedConstant>>,
     temporaries: HashSet<FirExprId>,
+    /// Strings built over `null`: constants of their own concatenation, but no operand for any
+    /// other operation, as kotlinc's interpreter does not evaluate them.
+    null_strings: HashSet<FirExprId>,
     depth: u32,
     text: ConstantText,
     /// Whether an operation whose floating result is NaN folds to that constant.
@@ -133,6 +136,7 @@ impl ConstantEvaluation {
         Self {
             values: HashMap::default(),
             temporaries: HashSet::default(),
+            null_strings: HashSet::default(),
             depth: 0,
             text: ConstantText {
                 floating_point: floating_point_text,
@@ -382,8 +386,12 @@ impl ConstantEvaluation {
                 rhs,
                 ..
             } => {
-                let lhs = self.evaluate(body, *lhs)?;
-                let rhs = self.evaluate(body, *rhs)?;
+                let (lhs_id, rhs_id) = (*lhs, *rhs);
+                let lhs = self.evaluate(body, lhs_id)?;
+                let rhs = self.evaluate(body, rhs_id)?;
+                if self.null_strings.contains(&lhs_id) || self.null_strings.contains(&rhs_id) {
+                    return None;
+                }
                 if ty.non_null() != Ty::String
                     && !self.folds_numeric_operands(&lhs, std::slice::from_ref(&rhs))
                 {
@@ -393,13 +401,25 @@ impl ConstantEvaluation {
             }
             FirExprKind::StringTemplate(parts) => {
                 let mut text = KtStringBuf::new();
+                let mut over_null = false;
                 for part in parts.iter() {
                     let constant = self.evaluate(body, *part)?;
+                    over_null |= matches!(constant.value, FirConstant::Null)
+                        || self.null_strings.contains(part);
                     self.text.push(&constant, &mut text)?;
+                }
+                if over_null {
+                    self.null_strings.insert(expression);
                 }
                 Some(string(text.finish()))
             }
-            FirExprKind::Call(call) => self.call_value(body, call),
+            FirExprKind::Call(call) => {
+                let value = self.call_value(body, call);
+                if value.is_some() && self.string_call_over_null(body, call) {
+                    self.null_strings.insert(expression);
+                }
+                value
+            }
             FirExprKind::PropertyRead {
                 target:
                     FirPropertyTarget::External {
@@ -440,7 +460,8 @@ impl ConstantEvaluation {
     ) -> Option<EvaluatedConstant> {
         match &call.target {
             FirCallTarget::Intrinsic { operation, .. } => {
-                let (receiver, arguments) = self.call_operands(body, call)?;
+                let (receiver, arguments) =
+                    self.operands(body, call, is_string_operation(operation))?;
                 if matches!(operation, FirIntrinsic::PrimitiveCompare { .. })
                     && !self.folds_numeric_operands(&receiver, &arguments)
                 {
@@ -540,6 +561,50 @@ impl ConstantEvaluation {
         body: &FirBody,
         call: &crate::fir::FirCall,
     ) -> Option<(EvaluatedConstant, Vec<EvaluatedConstant>)> {
+        self.operands(body, call, false)
+    }
+
+    /// Whether `call` is a string operation (`+`, `toString`) with an operand that is `null` or a
+    /// string built over it: the call folds into its own concatenation, but is no constant to the
+    /// operations that read it.
+    fn string_call_over_null(&mut self, body: &FirBody, call: &crate::fir::FirCall) -> bool {
+        let FirCallTarget::Intrinsic { operation, .. } = &call.target else {
+            return false;
+        };
+        if !is_string_operation(operation) {
+            return false;
+        }
+        let Some((receiver, arguments)) = self.operands(body, call, true) else {
+            return false;
+        };
+        std::iter::once(&receiver)
+            .chain(&arguments)
+            .any(|operand| matches!(operand.value, FirConstant::Null))
+            || self
+                .operand_ids(call)
+                .any(|id| self.null_strings.contains(&id))
+    }
+
+    fn operand_ids<'a>(
+        &self,
+        call: &'a crate::fir::FirCall,
+    ) -> impl Iterator<Item = FirExprId> + 'a {
+        call.dispatch_receiver
+            .or(call.extension_receiver)
+            .map(|receiver| receiver.value)
+            .into_iter()
+            .chain(call.arguments.iter().filter_map(|argument| match argument {
+                FirCallArgument::Expression { value, .. } => Some(*value),
+                _ => None,
+            }))
+    }
+
+    fn operands(
+        &mut self,
+        body: &FirBody,
+        call: &crate::fir::FirCall,
+        allows_null_strings: bool,
+    ) -> Option<(EvaluatedConstant, Vec<EvaluatedConstant>)> {
         let receiver = call.dispatch_receiver.or(call.extension_receiver)?;
         let receiver = self.converted(body, receiver.value, receiver.conversion);
         let arguments = call
@@ -552,6 +617,13 @@ impl ConstantEvaluation {
                 FirCallArgument::Default { .. } | FirCallArgument::Vararg { .. } => None,
             })
             .collect::<Option<Vec<_>>>()?;
+        if !allows_null_strings
+            && self
+                .operand_ids(call)
+                .any(|id| self.null_strings.contains(&id))
+        {
+            return None;
+        }
         Some((receiver?, arguments))
     }
 
@@ -600,6 +672,13 @@ impl ConstantEvaluation {
             None => Some(value),
         }
     }
+}
+
+fn is_string_operation(operation: &FirIntrinsic) -> bool {
+    matches!(
+        operation,
+        FirIntrinsic::StringPlus { .. } | FirIntrinsic::NullableAnyToString { .. }
+    )
 }
 
 fn string(value: KtString) -> EvaluatedConstant {
