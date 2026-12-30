@@ -916,6 +916,9 @@ impl Emitter<'_> {
             return None;
         };
         let planned = self.run.static_accessor_plan.borrow();
+        if static_storage(self.ir, self.ir.classes.get(*class as usize)?) {
+            return None;
+        }
         static_accessors::cross_class_backing_field_accessor_shape(
             self.ir,
             self.run,

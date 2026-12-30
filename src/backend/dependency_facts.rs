@@ -70,6 +70,8 @@ pub struct BackendCallableFact {
     /// Exact declarations this declaration overrides, as checked FIR froze them from the member
     /// hierarchy. A target keys a specially implemented language declaration on them.
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    /// The type-safe collection role the provider read for this declaration.
+    pub collection_barrier: Option<crate::libraries::CollectionBarrier>,
     /// The slot identities of the interface members a serialized class member overrides, from the
     /// serialized declaration. A final class member that implements an interface member is
     /// reached through that member's stub by any receiver of the class, including an object a
@@ -418,6 +420,7 @@ mod tests {
             multifile_facade: None,
             physical_owner: TypeName::ROOT,
             visibility: crate::types::Visibility::Public,
+            collection_barrier: None,
             declaration_owner: None,
             singleton_dispatch: None,
             kind: ExternalCallableKind::Extension,
@@ -921,6 +924,7 @@ mod tests {
             multifile_facade: None,
             physical_owner: owner,
             visibility: crate::types::Visibility::Public,
+            collection_barrier: None,
             declaration_owner: Some(SemanticCallableOwner::Classifier(crate::types::type_name(
                 "kotlin/Float",
             ))),
@@ -1921,6 +1925,7 @@ impl CheckedBackendCallables {
                     compiler_intrinsic: callable.compiler_intrinsic,
                     semantic_role: callable.semantic_role,
                     overridden_declarations: Box::new([]),
+                    collection_barrier: callable.collection_barrier,
                     overridden_interface_slots: Box::new([]),
                     builtin_implementations: Box::new([]),
                     member_realization: callable.member_realization,

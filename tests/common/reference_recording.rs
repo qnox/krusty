@@ -120,11 +120,11 @@ fn run_bounded(mut command: Command, deadline: Duration) -> Output {
 
 /// The Kotlin/Native distribution root, when provisioned.
 pub(crate) fn kotlin_native_root() -> Option<PathBuf> {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let root = krusty::toolchain::environment_kotlin_native_distribution();
     if root.is_none() && std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_some() {
-        panic!("KRUSTY_REQUIRE_KOTLIN_NATIVE is set but KRUSTY_KOTLIN_NATIVE is not");
+        panic!(
+            "KRUSTY_REQUIRE_KOTLIN_NATIVE is set but no Kotlin/Native distribution is provisioned"
+        );
     }
     root
 }

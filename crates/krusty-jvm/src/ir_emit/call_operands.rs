@@ -251,6 +251,7 @@ impl Emitter<'_> {
         let mut index = 0usize;
         self.emit_operands_at_slots(None, &ops, physical, code, |this, source, code| {
             let parameter_index = index;
+            let operand = ops[index];
             let target = physical[index];
             index += 1;
             let is_continuation = parameter_index
@@ -291,6 +292,7 @@ impl Emitter<'_> {
                     );
                 } else {
                     this.coerce_declared_reference(source_jvm, declared, target, code);
+                    this.cast_asserted_array(operand, source_jvm, target, code);
                 }
             }
         })?;

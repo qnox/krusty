@@ -314,6 +314,7 @@ fn script_constructor_parameter(parameter: &ScriptParameter) -> PropParam {
         name: parameter.name.clone(),
         ty,
         span: zero,
+        binding_start: 0,
         declaration_span: zero,
         decl_line: 0,
         decl_start_line: 0,

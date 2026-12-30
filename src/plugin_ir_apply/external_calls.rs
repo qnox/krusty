@@ -38,6 +38,9 @@ impl BodyDecoder<'_, '_> {
         identity: &CallableIdentity,
         call_start: i32,
     ) -> Result<(ExprId, Ty), String> {
+        if identity.kind == CallableKind::Constructor {
+            return self.external_construction(call, call_ty, identity);
+        }
         if identity.package == "kotlin.internal.ir" && identity.classes.is_empty() {
             return self.internal_ir_call(call, call_ty, identity);
         }
@@ -658,6 +661,119 @@ impl BodyDecoder<'_, '_> {
             }
         }
         Ok((expr, substituted_ret))
+    }
+
+    /// A call of a dependency class's constructor, which is one of the class's own declarations.
+    fn external_construction(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        identity: &CallableIdentity,
+    ) -> Result<(ExprId, Ty), String> {
+        let class = classifier_type_name(&ClassName {
+            package: identity.package.clone(),
+            classes: identity.classes.clone(),
+        })?;
+        let named = || format!("{}.{}", identity.package, identity.classes.join("."));
+        let Some(classifier) = self.platform.classifier(class) else {
+            return Err(format!(
+                "plugin IR named unknown dependency class `{}`",
+                named()
+            ));
+        };
+        let mut matched = classifier.constructors.iter().filter_map(|constructor| {
+            let id = constructor.external_identity?;
+            let realization = self.platform.external_callable(id)?;
+            let (candidate, _) =
+                external_callable_identity(self.platform, &realization, None).ok()?;
+            (&candidate == identity).then_some((id, realization))
+        });
+        let Some((id, realization)) = matched.next() else {
+            return Err(format!(
+                "plugin IR called an unknown constructor of `{}`",
+                named()
+            ));
+        };
+        if matched.next().is_some() {
+            return Err(format!(
+                "plugin IR's call of a constructor of `{}` matched several",
+                named()
+            ));
+        }
+        if realization.callable.vararg_index.is_some() {
+            return Err(format!(
+                "plugin IR called a vararg constructor of `{}`",
+                named()
+            ));
+        }
+        let parameters = realization
+            .callable
+            .declared_params
+            .clone()
+            .ok_or_else(|| format!("`{}` has no declared parameters", named()))?
+            .into_vec();
+        if !call.type_arguments.is_empty() || call.arguments.len() != parameters.len() {
+            return Err(format!(
+                "plugin IR passed unexpected arguments to the constructor of `{}`",
+                named()
+            ));
+        }
+        let mut args = Vec::with_capacity(parameters.len());
+        let mut defaults = Vec::new();
+        for (ordinal, (argument, parameter)) in call.arguments.iter().zip(&parameters).enumerate() {
+            let Some(argument) = argument else {
+                if !supports_default_at(&realization, ordinal) {
+                    return Err(format!(
+                        "plugin IR omitted required argument {ordinal} on the constructor of `{}`",
+                        named()
+                    ));
+                }
+                defaults.push(ordinal as u32);
+                continue;
+            };
+            let (value, ty) = self.expression(argument)?;
+            self.require_assignable(
+                ty,
+                *parameter,
+                &format!(
+                    "passed argument {ordinal} to the constructor of `{}`",
+                    named()
+                ),
+            )?;
+            args.push(value);
+        }
+        let constructed = Ty::obj_name(class);
+        self.require_assignable(
+            constructed,
+            call_ty,
+            &format!("typed construction of `{}`", named()),
+        )?;
+        self.callables
+            .freeze_plugin_external_callable(id, self.platform)
+            .map_err(|error| format!("cannot freeze external constructor {id:?}: {error:?}"))?;
+        self.record_external_builtin_member(id)?;
+        if let Some(default_provider) = realization.callable.external_default_provider {
+            self.callables
+                .freeze_plugin_external_callable(default_provider, self.platform)
+                .map_err(|error| {
+                    format!(
+                        "cannot freeze external default provider {default_provider:?}: {error:?}"
+                    )
+                })?;
+            self.record_external_default_provider(default_provider);
+        }
+        let construction = self.ir.add_expr(IrExpr::New {
+            internal: class,
+            args,
+            ctor_params: Some(parameters.clone()),
+            declared_params: Some(parameters.into_boxed_slice()),
+            ctor_desc: None,
+            external_target: Some(id),
+            defaults: defaults.into_boxed_slice(),
+            default_prefix_count: 0,
+        });
+        self.ir.set_logical_type(construction, constructed);
+        Ok((construction, constructed))
     }
 
     fn internal_ir_call(

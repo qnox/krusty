@@ -370,6 +370,7 @@ mod tests {
     fn scalar_bridge(target_function: u32, erased_ret: Ty) -> Bridge {
         Bridge {
             kind: BridgeKind::Function,
+            forwarded_member: None,
             target_function: Some(target_function),
             overridden_owner: None,
             collection_barrier: None,
