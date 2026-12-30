@@ -11,6 +11,11 @@ value class Name(val text: String)
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Wide(val n: Long)
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Held<T>(val item: T)
+
+class Shelf(val held: Held<String>)
+
 fun assignedLater(n: Int): String {
     val id: Id?
     id = if (n == 0) Id(1) else if (n == 1) Id(2) else null
@@ -149,6 +154,22 @@ fun local(n: Int): Any {
     return value
 }
 
+fun heldOrName(named: Boolean): Any? = run { if (named) Name("h") else Held("g") }
+
+fun heldOrNameDirect(named: Boolean): Any? = if (named) Name("h") else Held("g")
+
+fun heldOrNumber(number: Boolean): Any? = run { if (number) 1 else Held("g") }
+
+fun heldNumber(named: Boolean): Any? = run { if (named) Name("h") else Held(1) }
+
+fun heldOrShelf(held: Boolean, shelf: Shelf): Any = if (held) shelf.held else shelf
+
+fun heldAssigned(held: Boolean): Any? {
+    val value: Held<String>
+    value = Held("g")
+    return if (held) value else 1
+}
+
 suspend fun made(raw: Int): Id = Id(raw)
 
 suspend fun rendered(n: Int): String = "${if (n == 0) made(1) else Id(2)}"
@@ -188,6 +209,8 @@ fun box(): String {
         nested(0), nested(1),
         local(0), local(9),
         suspended(),
+        heldOrName(false), heldOrNameDirect(false), heldOrNumber(false), heldNumber(false),
+        heldOrShelf(true, Shelf(Held("h"))), heldAssigned(true),
     ).joinToString(";")
     val want = "Id(raw=1);Id(raw=2);null;null;" +
         "Id(raw=5);Id(raw=5);Id(raw=6);Name(text=q);null;Name(text=r);null;" +
@@ -204,6 +227,7 @@ fun box(): String {
         "[Id(raw=1)];[Id(raw=2)];" +
         "[[Id(raw=1)]];[[Name(text=n)]];" +
         "Id(raw=1);Name(text=c);" +
-        "Id(raw=1);Id(raw=2);[Id(raw=1), Id(raw=3)];[Id(raw=2), Id(raw=4)]"
+        "Id(raw=1);Id(raw=2);[Id(raw=1), Id(raw=3)];[Id(raw=2), Id(raw=4)];" +
+        "Held(item=g);Held(item=g);Held(item=g);Held(item=1);Held(item=h);Held(item=g)"
     return if (got == want) "OK" else got
 }

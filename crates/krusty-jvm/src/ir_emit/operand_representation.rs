@@ -942,12 +942,16 @@ impl Emitter<'_> {
             // A reference supertype/generic descriptor consumes the BOX itself. Unbox only when the
             // selected descriptor consumes this value class's actual carrier.
             // A nullable destination over a carrier that has a null of its own or a scalar carrier is the box too.
-            let destination_is_concrete_value_class =
-                destination_semantic.is_none_or(|destination| {
+            // With no destination named, the descriptor decides, and `Object` holds the box as
+            // well as a carrier: a merge of several classes keeps the box it was given.
+            let destination_is_concrete_value_class = destination_semantic.map_or(
+                !super::declaration_types::jvm_is_erased_top(carrier),
+                |destination| {
                     destination.non_null().obj_internal() == Some(classifier)
                         && !(destination.is_nullable()
                             && (carrier_ty.is_nullable() || carrier_ty.is_jvm_scalar()))
-                });
+                },
+            );
             // The box and the carrier of a primitive-array value class share a descriptor.
             // A physical stamp that still names the value class is the box; unboxing it deletes
             // a `box-impl` just emitted for a supertype coercion.
