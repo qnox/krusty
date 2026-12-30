@@ -163,8 +163,9 @@ pub struct NodeRun {
 pub enum NodeRunError {
     /// The process could not be started or spoke out of protocol.
     Harness(String),
-    /// The program did not answer within its deadline; the process was killed.
-    Deadline(Expired),
+    /// The program did not answer within its deadline; the process was killed. With the limit it
+    /// ran into, what the process was doing then.
+    Deadline(Expired, String),
 }
 
 struct Server {
@@ -273,7 +274,7 @@ pub fn run(program: &Path, deadline: ProgramDeadline) -> Result<NodeRun, NodeRun
                 Ok(answer) => break answer,
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(expired) = clock.expired() {
-                        return Err(NodeRunError::Deadline(expired));
+                        return Err(NodeRunError::Deadline(expired, clock.evidence()));
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -485,7 +486,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(matches!(
             outcome,
-            Err(NodeRunError::Deadline(Expired::Cpu(used))) if used == limit
+            Err(NodeRunError::Deadline(Expired::Cpu(used), _)) if used == limit
         ));
         assert_eq!(
             answer("after-deadline", "console.log('alive')"),
@@ -530,7 +531,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(matches!(
             outcome,
-            Err(NodeRunError::Deadline(Expired::Wall(wall))) if wall == limit
+            Err(NodeRunError::Deadline(Expired::Wall(wall), _)) if wall == limit
         ));
     }
 }

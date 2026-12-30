@@ -1234,8 +1234,8 @@ pub fn run_resident_node(loader: &Path) -> Outcome {
             Err(super::box_lane_node_runner::NodeRunError::Harness(error)) => {
                 Err(ProgramRunError::Harness(error))
             }
-            Err(super::box_lane_node_runner::NodeRunError::Deadline(expired)) => {
-                Err(ProgramRunError::Program(expired.to_string()))
+            Err(super::box_lane_node_runner::NodeRunError::Deadline(expired, evidence)) => {
+                Err(ProgramRunError::Program(format!("{expired}; {evidence}")))
             }
         }
     });
@@ -1299,6 +1299,7 @@ fn run_with_deadline(
             Ok(None) => match clock.expired() {
                 None => std::thread::sleep(Duration::from_millis(2)),
                 Some(expired) => {
+                    let evidence = clock.evidence();
                     let _ = child.kill();
                     let _ = child.wait();
                     let stdout =
@@ -1306,7 +1307,7 @@ fn run_with_deadline(
                     let stderr =
                         captured_output(stderr, "stderr").map_err(ProgramRunError::Harness)?;
                     return Err(ProgramRunError::Program(format!(
-                        "{expired}; stdout (bounded tail) {:?}; stderr (bounded tail) {:?}",
+                        "{expired}; stdout (bounded tail) {:?}; stderr (bounded tail) {:?}; {evidence}",
                         String::from_utf8_lossy(&stdout.bytes),
                         String::from_utf8_lossy(&stderr.bytes)
                     )));
@@ -2580,6 +2581,19 @@ fn a_frame_discarded_from_the_bounded_tail_still_invalidates_the_verdict() {
     );
 }
 
+/// A deadline failure without its machine-dependent evidence, which must be there.
+#[cfg(unix)]
+fn ended_message(run: Result<ProgramOutput, ProgramRunError>) -> String {
+    let Err(ProgramRunError::Program(report)) = run else {
+        panic!("the deadline ends the program: {run:?}");
+    };
+    let (message, evidence) = report
+        .split_once("; at the limit: ")
+        .expect("the report says what the process was doing");
+    assert!(evidence.contains("s of wall time"), "{evidence}");
+    message.to_string()
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn runner_kills_a_program_that_used_up_its_cpu_time() {
@@ -2595,10 +2609,8 @@ fn runner_kills_a_program_that_used_up_its_cpu_time() {
     };
 
     assert_eq!(
-        run_with_deadline(&mut Command::new(&executable), deadline),
-        Err(ProgramRunError::Program(
-            "the program did not finish within 0s of CPU time; stdout (bounded tail) \"before-timeout\"; stderr (bounded tail) \"timeout-error\"".to_string()
-        ))
+        ended_message(run_with_deadline(&mut Command::new(&executable), deadline)),
+        "the program did not finish within 0s of CPU time; stdout (bounded tail) \"before-timeout\"; stderr (bounded tail) \"timeout-error\""
     );
 }
 
@@ -2631,10 +2643,8 @@ fn runner_kills_a_program_that_never_finishes_without_using_the_cpu() {
     };
 
     assert_eq!(
-        run_with_deadline(&mut Command::new(&executable), deadline),
-        Err(ProgramRunError::Program(
-            "the program did not finish within 0s; stdout (bounded tail) \"waiting\"; stderr (bounded tail) \"\"".to_string()
-        ))
+        ended_message(run_with_deadline(&mut Command::new(&executable), deadline)),
+        "the program did not finish within 0s; stdout (bounded tail) \"waiting\"; stderr (bounded tail) \"\""
     );
 }
 
