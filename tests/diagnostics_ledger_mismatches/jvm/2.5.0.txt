@@ -1167,7 +1167,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/deadCode/returnInDeadLam
 compiler/testData/diagnostics/tests/controlFlowAnalysis/deadCode/smartCastAfterDeadCode.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/deadCode/uninitializedMemberAfterUnreachableFunction.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/definiteReturn/elvisOperator.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/definiteReturn/simpleClass.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/definiteReturnInWhen.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedMemberProperyWriteInInit.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedPropertyEarlyAccess.kt
@@ -1472,7 +1471,6 @@ compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValue.kt
 compiler/testData/diagnostics/tests/defaultArguments/overrideWithoutDefaultButBaseWithDefaultAndKMP.kt
 compiler/testData/diagnostics/tests/defaultArguments/superCall.kt
 compiler/testData/diagnostics/tests/defaultArguments/superCallWithDelegation.kt
-compiler/testData/diagnostics/tests/defaultJavaImportHiding.kt
 compiler/testData/diagnostics/tests/defaultParametersInheritedToJava.kt
 compiler/testData/diagnostics/tests/delegateByArrayLiteral.kt
 compiler/testData/diagnostics/tests/delegatedProperty/abstractDelegatedProperty.kt
@@ -1917,7 +1915,6 @@ compiler/testData/diagnostics/tests/expressionsInQaSelectorsReceiverConversion.k
 compiler/testData/diagnostics/tests/expresssions/CallBasedInExpressionGenerator.kt
 compiler/testData/diagnostics/tests/expresssions/access.kt
 compiler/testData/diagnostics/tests/expresssions/annotationWithReturn.kt
-compiler/testData/diagnostics/tests/expresssions/genericDecorator.kt
 compiler/testData/diagnostics/tests/expresssions/genericDescriptor.kt
 compiler/testData/diagnostics/tests/expresssions/genericDiagnostic.kt
 compiler/testData/diagnostics/tests/expresssions/importedReceiver.kt
