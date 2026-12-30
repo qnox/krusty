@@ -312,6 +312,8 @@ pub struct FrontendDeclaredClass<'a> {
     /// The class's own properties in declaration order: primary-constructor properties first, then
     /// the properties declared in its body.
     pub properties: &'a [FrontendDeclaredProperty],
+    /// How many secondary constructors the class declares.
+    pub secondary_constructors: u32,
 }
 
 /// One property of a [`FrontendDeclaredClass`].

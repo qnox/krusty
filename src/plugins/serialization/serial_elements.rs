@@ -47,6 +47,7 @@ pub(super) struct SerialElements {
     /// deserialization constructor over them: over its own type parameters, not the class's
     /// arguments.
     external_parent_types: Vec<Ty>,
+    external_parent_constructor: Option<u32>,
     /// Provider-owned payloads indexed by `ElementSource::External`. A local descendant keeps
     /// the complete arena with its inherited indices instead of cloning each payload again.
     external: Vec<SerializableElement>,
@@ -168,6 +169,7 @@ impl SerialElements {
         let mut inherited_bindings = HashMap::default();
         let mut undescribed_parent = None;
         let mut external_parent_types = Vec::new();
+        let mut external_parent_constructor = None;
         let mut external = Vec::new();
         let mut inherited = Vec::new();
         let parent = if let Some(parent) = serializable_superclass(ctx, ir, class_id) {
@@ -196,6 +198,7 @@ impl SerialElements {
                         .map(|parameter| parameter.to_string())
                         .zip(parent_type_arguments.iter().copied())
                         .collect();
+                    external_parent_constructor = chain.deserialization_constructor;
                     external_parent_types =
                         chain.elements.iter().map(|element| element.ty).collect();
                     external = chain
@@ -226,6 +229,7 @@ impl SerialElements {
             parent_type_arguments,
             inherited_bindings,
             external_parent_types,
+            external_parent_constructor,
             external,
             inherited,
             fields,
@@ -236,6 +240,12 @@ impl SerialElements {
     /// constructor's element parameters with, inherited ones first.
     pub(super) fn external_parent_types(&self) -> &[Ty] {
         &self.external_parent_types
+    }
+
+    /// The ordinal of that constructor among the superclass's constructors, where its provider
+    /// states one.
+    pub(super) fn external_parent_constructor(&self) -> Option<u32> {
+        self.external_parent_constructor
     }
 
     /// The type arguments the class gives its serializable superclass.
@@ -338,6 +348,8 @@ impl SerialElements {
 struct ExternalChain {
     type_parameters: Box<[Box<str>]>,
     elements: Vec<SerializableElement>,
+    /// `parent`'s own [`SerializableClassElements::deserialization_constructor`].
+    deserialization_constructor: Option<u32>,
 }
 
 /// The elements `parent`, a serializable superclass compiled apart from this file, writes with
@@ -347,6 +359,7 @@ struct ExternalChain {
 fn external_elements(ctx: &PluginContext, parent: TypeName) -> Result<ExternalChain, TypeName> {
     let mut levels = Vec::new();
     let mut type_parameters = None;
+    let mut deserialization_constructor = None;
     // The arguments the class below gives `classifier`, over `parent`'s own type parameters;
     // `None` for `parent` itself.
     let mut current = Some((parent, None::<Vec<Ty>>));
@@ -366,6 +379,9 @@ fn external_elements(ctx: &PluginContext, parent: TypeName) -> Result<ExternalCh
             None => HashMap::default(),
         };
         type_parameters.get_or_insert_with(|| record.type_parameters.clone());
+        if classifier == parent {
+            deserialization_constructor = record.deserialization_constructor;
+        }
         current = record.superclass.and_then(|superclass| {
             let arguments = superclass
                 .type_args()
@@ -389,6 +405,7 @@ fn external_elements(ctx: &PluginContext, parent: TypeName) -> Result<ExternalCh
     Ok(ExternalChain {
         type_parameters: type_parameters.unwrap_or_default(),
         elements: levels.into_iter().rev().flatten().collect(),
+        deserialization_constructor,
     })
 }
 

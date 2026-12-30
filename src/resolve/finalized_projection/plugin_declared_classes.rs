@@ -35,6 +35,7 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
             type_parameters: &class.type_parameters,
             superclass: class.superclass,
             properties: &class.properties,
+            secondary_constructors: class.secondary_constructors,
         };
         if let Some(record) = host.declared_serializable_elements(&class) {
             records.push((declaration, record));
@@ -51,6 +52,7 @@ struct DeclaredClass {
     type_parameters: Vec<Box<str>>,
     superclass: Option<crate::types::Ty>,
     properties: Vec<FrontendDeclaredProperty>,
+    secondary_constructors: u32,
 }
 
 fn declared_class(
@@ -81,6 +83,14 @@ fn declared_class(
             anchor.kind == DeclarationKind::Constructor && anchor.sibling == 0
         })
     });
+    let secondary_constructors = owned
+        .iter()
+        .filter(|&&child| {
+            index.declaration_anchor(child).is_some_and(|anchor| {
+                anchor.kind == DeclarationKind::Constructor && anchor.sibling > 0
+            })
+        })
+        .count();
     let primary_defaults = primary
         .and_then(|constructor| {
             let callable = index.callable_for_declaration(constructor)?.id;
@@ -139,6 +149,8 @@ fn declared_class(
         is_value: flags.has(DeclarationFlags::VALUE) || flags.has(DeclarationFlags::VALUE_KEYWORD),
         superclass,
         properties,
+        secondary_constructors: u32::try_from(secondary_constructors)
+            .expect("a class's constructors fit a packed ordinal"),
     })
 }
 

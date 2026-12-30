@@ -61,5 +61,8 @@ pub(super) fn declared_serializable_elements(
         type_parameters: class.type_parameters.into(),
         elements: elements.into_boxed_slice(),
         superclass: class.superclass,
+        // Generated after the class's declared secondary constructors, and ordinal 0 is the
+        // primary one.
+        deserialization_constructor: Some(class.secondary_constructors + 1),
     })
 }
