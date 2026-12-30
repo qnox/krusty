@@ -12,7 +12,15 @@ suspend fun pause(): Unit = suspendCoroutineUninterceptedOrReturn { c ->
     COROUTINE_SUSPENDED
 }
 
+@JvmInline
+value class Text(val s: String)
+
 open class Base {
+    open suspend fun label(): Text {
+        pause()
+        return Text("t")
+    }
+
     open suspend fun join(a: String, b: Int): String {
         pause()
         return "$a$b"
@@ -45,13 +53,17 @@ class Outer : Base(), Named {
         log += "override"
     }
 
+    override suspend fun label(): Text = Text("override")
+
     override suspend fun name(): String = "override"
 
     inner class Inner {
         suspend fun run(): String {
             val first = super<Base>@Outer.join("a", 1)
             super<Base>@Outer.mark("m")
-            return first + super<Base>@Outer.same("g") + super<Named>@Outer.name()
+            val boxed = super<Base>@Outer.same(Text("v"))
+            val label = super<Base>@Outer.label()
+            return first + super<Base>@Outer.same("g") + boxed.s + label.s + super<Named>@Outer.name()
         }
     }
 
@@ -77,5 +89,5 @@ fun run(block: suspend () -> String): String {
 fun box(): String {
     val outer = Outer()
     val result = run { outer.Inner().run() + " " + outer.anonymous() }
-    return if (result == "a1gnamed o2" && log == "m") "OK" else "$result $log"
+    return if (result == "a1gvtnamed o2" && log == "m") "OK" else "$result $log"
 }

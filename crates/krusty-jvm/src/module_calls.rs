@@ -1085,23 +1085,16 @@ pub(super) fn realize_super_calls(
                     }
                 };
                 // An accessor to a suspend member suspends with it: it takes the caller's
-                // continuation, hands it to the member and returns what the member returns. A
-                // `Unit` member's answer is forwarded too (the suspension marker must pass
-                // through), so the accessor's own result is `Any?` there.
-                let suspension = ir.suspend_calls.get(&(raw as ExprId)).map(|&result| {
-                    if result == krusty::types::Ty::Unit {
-                        krusty::types::Ty::nullable(krusty::types::Ty::obj("kotlin/Any"))
-                    } else {
-                        result
-                    }
-                });
-                if decl_line != 0 && suspension.is_none() {
+                // continuation, hands it to the member and returns the member's answer as it is.
+                // Its signature is the declaration's, whatever this call substitutes into it.
+                let suspends = ir.suspend_calls.contains_key(&(raw as ExprId));
+                if decl_line != 0 && !suspends {
                     ir.mark_dispatch_line(invocation, decl_line);
                 }
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
-                let body = if ret == krusty::types::Ty::Unit && suspension.is_none() {
+                let body = if ret == krusty::types::Ty::Unit && !suspends {
                     let returned = ir.add_expr(IrExpr::Return(None));
                     ir.add_expr(IrExpr::Block {
                         stmts: vec![invocation, returned],
@@ -1110,7 +1103,7 @@ pub(super) fn realize_super_calls(
                 } else {
                     let returned = ir.add_expr(IrExpr::Return(Some(invocation)));
                     // kotlinc's suspend accessor starts its line with the accessor itself.
-                    if decl_line != 0 && suspension.is_some() {
+                    if decl_line != 0 && suspends {
                         ir.set_statement_line(returned, decl_line);
                     }
                     ir.add_expr(IrExpr::Block {
@@ -1125,7 +1118,7 @@ pub(super) fn realize_super_calls(
                     // Temporary JVM name until the recorded invocation has its final mapped name.
                     name: format!("access$pending${}", ir.functions.len()),
                     params: bridge_params,
-                    ret: suspension.unwrap_or(ret),
+                    ret,
                     body: Some(body),
                     is_static: true,
                     dispatch_receiver: None,
@@ -1133,9 +1126,9 @@ pub(super) fn realize_super_calls(
                 });
                 ir.classes[class].methods.push(function);
                 ir.synthetic_methods.insert(function);
-                if let Some(result) = suspension {
+                if suspends {
                     ir.suspend_funs.push(function);
-                    ir.suspend_calls.insert(invocation, result);
+                    ir.suspend_calls.insert(invocation, ret);
                 }
                 ir.publish_generated_debug_member(
                     dispatch_owner,
@@ -1149,6 +1142,16 @@ pub(super) fn realize_super_calls(
                 accessors.record(selected, function, invocation);
                 function
             };
+            // The call now passes the enclosing receiver ahead of the declaration's arguments, so
+            // its declared parameters are the accessor's.
+            let mut declared = ir
+                .call_declared_params
+                .remove(&(raw as ExprId))
+                .map(Vec::from)
+                .unwrap_or_default();
+            declared.insert(0, krusty::types::Ty::obj_name(dispatch_owner));
+            ir.call_declared_params
+                .insert(raw as ExprId, declared.into_boxed_slice());
             let mut bridge_call_arguments = Vec::with_capacity(args.len() + 1);
             bridge_call_arguments.push(
                 dispatch_receiver.ok_or(ModuleRealizationTarget::Classifier(dispatch_owner))?,

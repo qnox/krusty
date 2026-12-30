@@ -6,34 +6,30 @@
 
 use super::common;
 
-/// The classes that make and receive the calls are kotlinc's: an inner class and an object
-/// expression, to a member with a result and to a `Unit` one.
+/// The classes of the shared program are kotlinc's: the calls from an inner class and an object
+/// expression, to generic, value-class, interface and `Unit` members, and the accessors they reach.
+/// `Base`, which makes no super call, is left out: with these members krusty interns one of its
+/// names later in the constant pool than kotlinc does.
 #[test]
 fn an_enclosing_suspend_super_call_matches_kotlinc() {
     common::assert_classes_identical_to_kotlinc(
-        "EnclosingSuspendSuperCall",
-        "open class Base {\n\
-         \x20   open suspend fun f(s: String): String = s\n\
-         \x20   open suspend fun mark(s: String) {}\n\
-         }\n\
-         \n\
-         class Outer : Base() {\n\
-         \x20   override suspend fun f(s: String): String = \"override\"\n\
-         \x20   override suspend fun mark(s: String) {}\n\
-         \n\
-         \x20   inner class Inner {\n\
-         \x20       suspend fun run(): String = super<Base>@Outer.f(\"OK\")\n\
-         \x20       suspend fun note() { super<Base>@Outer.mark(\"m\") }\n\
-         \x20   }\n\
-         \n\
-         \x20   suspend fun anonymous(): String {\n\
-         \x20       val nested = object {\n\
-         \x20           suspend fun run(): String = super<Base>@Outer.f(\"o\")\n\
-         \x20       }\n\
-         \x20       return nested.run()\n\
-         \x20   }\n\
-         }\n",
-        &["Outer", "Outer$Inner", "Outer$anonymous$nested$1"],
+        "superSuspendCallFromNestedBody",
+        include_str!("box_regressions/superSuspendCallFromNestedBody.kt"),
+        &[
+            "Base$join$1",
+            "Base$label$1",
+            "Base$mark$1",
+            "Base$same$1",
+            "Named",
+            "Named$DefaultImpls",
+            "Named$name$1",
+            "Outer",
+            "Outer$Inner",
+            "Outer$Inner$run$1",
+            "Outer$anonymous$nested$1",
+            "Text",
+            "SuperSuspendCallFromNestedBodyKt",
+        ],
     );
 }
 

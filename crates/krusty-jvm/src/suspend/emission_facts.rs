@@ -121,4 +121,6 @@ pub(crate) struct SuspendLoweringFacts<'a> {
     pub(crate) suspended_result_returns: &'a mut SuspendedResultReturns,
     pub(crate) intrinsic_probe_continuations: &'a mut IntrinsicProbeContinuations,
     pub(crate) specialized_lambda_classes: &'a mut super::SpecializedLambdaClasses,
+    /// The super accessors realized for this file, which forward rather than resume.
+    pub(crate) super_accessors: &'a crate::module_calls::SuperAccessors,
 }

@@ -97,9 +97,15 @@ impl SuperAccessors {
     }
 
     pub(crate) fn contains_function(&self, function: FunId) -> bool {
+        self.invocation_of(function).is_some()
+    }
+
+    /// The one call the accessor `function` forwards to, when `function` is an accessor.
+    pub(crate) fn invocation_of(&self, function: FunId) -> Option<ExprId> {
         self.accessors
             .iter()
-            .any(|accessor| accessor.function == function)
+            .find(|accessor| accessor.function == function)
+            .map(|accessor| accessor.invocation)
     }
 
     pub(super) fn record(
