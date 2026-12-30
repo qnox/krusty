@@ -6,5 +6,6 @@ contextSensitiveResolutionGradleProperty.kt
 otherOperators.kt
 plusAssignPrecedence.kt
 qualifiedAnnotation.kt
+supportedUsage.kt
 typealias.kt
 varBehaviour.kt

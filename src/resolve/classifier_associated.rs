@@ -591,12 +591,7 @@ impl Checker<'_> {
             let value_ty = self.expr_expected(scope, value, property.ty);
             let value_ty =
                 self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
-            self.expect_assignable(
-                property.ty,
-                value_ty,
-                self.value_diagnostic_span(value, value_ty),
-                "assignment",
-            );
+            self.expect_written_value(property.ty, value, value_ty);
             self.stmt_lowers.insert(
                 s,
                 StmtLowering::AssociatedPropertyWrite {
@@ -641,12 +636,7 @@ impl Checker<'_> {
                     value_ty,
                     property.property.ty,
                 );
-                self.expect_assignable(
-                    property.property.ty,
-                    value_ty,
-                    self.value_diagnostic_span(value, value_ty),
-                    "assignment",
-                );
+                self.expect_written_value(property.property.ty, value, value_ty);
                 self.stmt_lowers
                     .insert(statement, StmtLowering::TopLevelPropertySet(property));
             }
