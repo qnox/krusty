@@ -14028,7 +14028,7 @@ impl<'a> Checker<'a> {
     fn check_local_fun(&mut self, scope: &CheckerScope<'_>, f: &FunDecl, stmt_id: StmtId) {
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_function(self.expectation_frames.len(), f);
+            .enter_local_function(self.expectation_frames.len(), f);
         let enclosing_execution = self.local_function_execution.replace(stmt_id);
         self.local_function_receivers
             .extend(f.receiver.as_ref().map(|receiver| receiver.span));
@@ -31700,9 +31700,7 @@ impl<'a> Checker<'a> {
                 method_check_index += 1;
             }
             self.check_deferred_override_results(cl, deferred_results);
-            if body_local_class {
-                self.check_class_abstract_members(d, cl, current_owner);
-            }
+            self.check_abstract_members_after_methods(d, cl, current_owner, body_local_class);
             self.check_enum_entry_bodies(
                 scope,
                 enum_entries::EnumEntryCheckContext {

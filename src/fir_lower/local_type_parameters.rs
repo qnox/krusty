@@ -116,6 +116,23 @@ fn collect_closure(
     closure.captured
 }
 
+/// The type parameters `types` name, each as the type that names it, in first-use order and
+/// followed by the ones their bounds name.
+pub(super) fn named_type_parameters(
+    index: &ResolvedModuleIndex,
+    types: impl IntoIterator<Item = Ty>,
+) -> Vec<Ty> {
+    let mut closure = Closure {
+        index,
+        inside: DeclaredInside::default(),
+        captured: Vec::new(),
+    };
+    for ty in types {
+        closure.see(ty);
+    }
+    closure.captured
+}
+
 /// What a body declares, at any depth, that can own a type parameter.
 #[derive(Default)]
 struct DeclaredInside<'a> {
@@ -240,6 +257,18 @@ impl BodyLowering<'_> {
         self.local_captured_type_parameters(body)
             .iter()
             .filter_map(|&ty| self.declared_type_parameter(ty))
+            .collect()
+    }
+
+    /// The declarations of the type parameters `types` name, leaving out one no declaration in
+    /// scope names.
+    pub(super) fn declared_type_parameters_named_by(
+        &self,
+        types: impl IntoIterator<Item = Ty>,
+    ) -> Vec<IrTypeParameter> {
+        named_type_parameters(self.index, types)
+            .into_iter()
+            .filter_map(|ty| self.declared_type_parameter(ty))
             .collect()
     }
 
