@@ -128,3 +128,13 @@ fn the_class_under_construction_does_not_shadow_an_enclosing_dsl_receiver() {
          }\n",
     );
 }
+
+#[test]
+fn a_superclass_companion_does_not_make_the_member_under_construction_readable() {
+    common::assert_error_names_match_kotlinc(
+        "open class Base(val owner: Any) {\n\
+         \x20   companion object\n\
+         }\n\
+         class D : Base(owner)\n",
+    );
+}

@@ -19,11 +19,7 @@ fn unavailable_dispatch_receiver(
     checker: &Checker<'_>,
     scope: &CheckerScope<'_>,
 ) -> Option<(usize, usize)> {
-    if !checker.this_unavailable
-        || checker.static_companion_this.is_some()
-        || checker.static_singleton_this.is_some()
-        || !checker.this_labels.iter().any(|(_, _, class, _)| *class)
-    {
+    if !checker.this_unavailable || !checker.this_labels.iter().any(|(_, _, class, _)| *class) {
         return None;
     }
     Some(
