@@ -34,6 +34,43 @@ struct SourceDeclaration {
     serializable_elements: Option<crate::types::SerializableClassElements>,
     /// The entries of an enum with the annotations each entry declaration states.
     enum_entries: Option<Vec<crate::types::EnumEntryFacts>>,
+    subclass_shape: crate::types::SubclassShape,
+}
+
+/// What a file that declares a sealed supertype of `declaration` reads of it.
+fn source_subclass_shape(
+    index: &crate::fir::ResolvedModuleIndex,
+    declaration: crate::fir::DeclarationId,
+    classifier: &crate::fir::ResolvedClassifierHeader,
+    is_sealed: bool,
+    own_type_parameter_count: usize,
+) -> Option<crate::types::SubclassShape> {
+    let type_parameters = index
+        .classifier_type_arguments(declaration)
+        .into_iter()
+        .flatten()
+        .take(own_type_parameter_count)
+        .map(|&parameter| {
+            let bounds = index
+                .type_parameter_header(parameter)?
+                .bounds
+                .iter()
+                .map(|bound| (bound.ty.get(), bound.is_interface))
+                .collect();
+            Some((
+                Box::from(index.type_parameter_semantic_name(parameter)?),
+                bounds,
+            ))
+        })
+        .collect::<Option<_>>()?;
+    Some(crate::types::SubclassShape {
+        sealed_subclasses: is_sealed.then(|| classifier.sealed_subclasses.clone()),
+        type_parameters,
+        supertypes: classifier
+            .declared_supertypes()
+            .map(|ty| ty.get())
+            .collect(),
+    })
 }
 
 /// The elements the primary constructor of the source annotation class `declaration` declares, in
@@ -410,12 +447,23 @@ impl BackendModuleFacts {
                     .then(|| source_annotation_constructor(index, declaration))
                     .flatten(),
             };
+            let subclass_shape = source_subclass_shape(
+                index,
+                declaration,
+                classifier,
+                flags.has(crate::fir::DeclarationFlags::SEALED),
+                own_type_parameter_count,
+            )
+            .ok_or(BackendFactError::IncompleteClassifier(
+                classifier.classifier,
+            ))?;
             source_declarations.insert(
                 classifier.classifier,
                 SourceDeclaration {
                     is_sealed: flags.has(crate::fir::DeclarationFlags::SEALED),
                     companion,
                     qualified_name,
+                    subclass_shape,
                     serialization_companion_accessor: index
                         .serialization_companion_accessor(declaration)
                         .map(|(field, companion, arity)| (Box::from(field), companion, arity)),
@@ -1032,6 +1080,11 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
             companion,
             qualified_name,
             source: fact.source,
+            subclass_shape: self
+                .module
+                .source_declarations
+                .get(&classifier)
+                .map(|source| Box::new(source.subclass_shape.clone())),
         })
     }
 

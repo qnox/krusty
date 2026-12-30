@@ -428,6 +428,8 @@ pub struct PluginContext {
     /// Serializable superclasses this compilation does NOT declare, with the element record their
     /// provider published (`None` when it could not describe them).
     external_serializable_parents: serialization::ExternalSerializableParents,
+    /// The classifiers of this file's sealed hierarchies that other files declare.
+    external_sealed_members: serialization::ExternalSealedMembers,
 }
 
 impl Default for PluginContext {
@@ -442,6 +444,7 @@ impl Default for PluginContext {
             external_serializer_objects: crate::fx_hash::HashMap::default(),
             generated_serializer_statuses: None,
             external_serializable_parents: Default::default(),
+            external_sealed_members: Default::default(),
         }
     }
 }
@@ -458,6 +461,7 @@ impl Clone for PluginContext {
             external_serializer_objects: self.external_serializer_objects.clone(),
             generated_serializer_statuses: self.generated_serializer_statuses,
             external_serializable_parents: self.external_serializable_parents.clone(),
+            external_sealed_members: self.external_sealed_members.clone(),
         }
     }
 }
@@ -533,6 +537,21 @@ impl PluginContext {
         &self,
     ) -> Option<crate::types::SerializationGeneratedMemberStatuses> {
         self.generated_serializer_statuses
+    }
+
+    pub(crate) fn with_external_sealed_members(
+        mut self,
+        members: serialization::ExternalSealedMembers,
+    ) -> Self {
+        self.external_sealed_members = members;
+        self
+    }
+
+    pub(crate) fn external_sealed_member(
+        &self,
+        classifier: TypeName,
+    ) -> Option<&serialization::ExternalSealedMember> {
+        self.external_sealed_members.get(&classifier)
     }
 
     /// Record the serializable superclasses this compilation extends without declaring them.
@@ -1218,17 +1237,17 @@ fn complete_in(
     }
     record_external_value_classes(ir, classifiers);
     let parents = serialization::external_serializable_parents(ir, classifiers);
-    let external = external_serializers(
-        ir,
-        classifiers,
-        serialization::inherited_element_types(ir, &parents),
-    );
+    let sealed_members = serialization::external_sealed_members(ir, classifiers);
+    let mut reached = serialization::inherited_element_types(ir, &parents);
+    reached.extend(serialization::sealed_element_types(&sealed_members));
+    let external = external_serializers(ir, classifiers, reached);
     let ctx = ctx
         .with_serial_info_annotations(serial_info_annotations(ir, classifiers))
         .with_external_serializers(external)
         .with_runtime_serializers(runtime_serializers(classifiers))
         .with_external_serializer_objects(declared_serializer_objects(ir, classifiers, &parents))
-        .with_external_serializable_parents(parents);
+        .with_external_serializable_parents(parents)
+        .with_external_sealed_members(sealed_members);
     plugins.host(module_name).complete(ir, &ctx);
 }
 
@@ -1435,12 +1454,12 @@ fn runtime_serializers(
 }
 
 /// The serializer of every classifier this file's generated serializers name without declaring
-/// it: its fields' types, and `inherited` — the elements its classes inherit from superclasses
-/// compiled apart from it.
+/// it: its fields' types, and `reached` — the elements its classes inherit from superclasses
+/// compiled apart from it, and the members of its sealed hierarchies.
 fn external_serializers(
     ir: &IrFile,
     classifiers: &dyn crate::types::ClassifierFactSource,
-    inherited: Vec<Ty>,
+    reached: Vec<Ty>,
 ) -> crate::fx_hash::HashMap<TypeName, serialization::ExternalSerializer> {
     let serializable = crate::types::type_name(serialization::SERIALIZABLE_FQ);
     let serial_info = crate::types::type_name("kotlinx/serialization/SerialInfo");
@@ -1456,7 +1475,7 @@ fn external_serializers(
                 })
         })
     };
-    external_classifier_candidates_with(ir, inherited)
+    external_classifier_candidates_with(ir, reached)
         .filter_map(|classifier| {
             let annotations = classifiers.classifier_annotations(classifier)?;
             let application = annotations
@@ -2247,6 +2266,7 @@ mod tests {
                     companion: None,
                     qualified_name: Some(Box::from("fixtures.Singleton")),
                     source: false,
+                    subclass_shape: None,
                 },
             )]),
             ..FakeClassifierFacts::default()
@@ -2304,6 +2324,7 @@ mod tests {
                     companion: None,
                     qualified_name: Some(Box::from("fixtures.Singleton")),
                     source: false,
+                    subclass_shape: None,
                 },
             )]),
             ..FakeClassifierFacts::default()

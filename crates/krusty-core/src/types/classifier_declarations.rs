@@ -148,6 +148,22 @@ pub struct ClassifierDeclarationFacts {
     pub qualified_name: Option<Box<str>>,
     /// Declared in a source file of this module rather than read from a dependency.
     pub source: bool,
+    /// Where the classifier sits in a hierarchy, for a source classifier of this module.
+    pub subclass_shape: Option<Box<SubclassShape>>,
+}
+
+/// A type parameter's identity and its written bounds, each with whether it is an interface.
+type ShapeTypeParameter = (Box<str>, Box<[(Ty, bool)]>);
+
+/// A source classifier as a file that declares one of its sealed supertypes reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubclassShape {
+    /// Its direct subclasses, when it is sealed itself.
+    pub sealed_subclasses: Option<Box<[TypeName]>>,
+    /// Its own type parameters in order, under the identities its declaration refers to them by.
+    pub type_parameters: Box<[ShapeTypeParameter]>,
+    /// The declared supertypes, type arguments included.
+    pub supertypes: Box<[Ty]>,
 }
 
 /// One entry of an enum classifier, with the annotations its declaration states.

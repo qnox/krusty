@@ -22,7 +22,7 @@ pub use classifier_declarations::{
     ClassifierDeclarationFacts, ClassifierDeclarationKind, ClassifierDeclarationName,
     DeclaredValueClass, EnumEntryFacts, GeneratedClassifierFact, GeneratedClassifierKind,
     GeneratedClassifierPurpose, SerializableClassElements, SerializableElement,
-    SerializationGeneratedMemberStatuses,
+    SerializationGeneratedMemberStatuses, SubclassShape,
 };
 pub use deprecation::{
     DeclaredDeprecation, DeprecatedDeclaration, DeprecatedSinceKotlin, Deprecation,
