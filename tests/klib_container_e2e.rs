@@ -65,7 +65,10 @@ mod repository_owned {
         assert_eq!(manifest.unique_name(), Some("fixture"));
         assert_eq!(manifest.builtins_platform(), Some("JS"));
         assert_eq!(
-            archive.module_header().expect("the module header reads"),
+            archive
+                .module_header()
+                .expect("the module header reads")
+                .as_slice(),
             MODULE_HEADER
         );
         assert_eq!(
@@ -80,7 +83,8 @@ mod repository_owned {
         assert_eq!(
             archive
                 .read("default/linkdata/root_package/00_.knm")
-                .expect("read semantic root fragment"),
+                .expect("read semantic root fragment")
+                .as_slice(),
             ROOT_FRAGMENT
         );
         assert_eq!(archive.ir_entries(), vec!["default/ir/irDeclarations.knd"]);

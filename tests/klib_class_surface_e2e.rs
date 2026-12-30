@@ -9,9 +9,9 @@
 use std::fmt::Write as _;
 
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::KlibPlatform;
 use krusty::klib::KlibArchive;
+use krusty::klib_writer::backend::KlibBackend;
 use krusty::metadata::semantic::{parse_package_fragment_checked, KotlinPackage, KotlinType};
 
 use crate::common;
@@ -216,7 +216,12 @@ fn written_fragments(
     let fragments = archive
         .package_fragments()
         .iter()
-        .map(|fragment| archive.read(&fragment.entry).expect("read a fragment"))
+        .map(|fragment| {
+            archive
+                .read(&fragment.entry)
+                .expect("read a fragment")
+                .to_vec()
+        })
         .collect();
     std::fs::remove_dir_all(&root).expect("remove the library");
     (Vec::new(), fragments)
@@ -751,6 +756,7 @@ fn annotation_fields_match_kotlinc_native_and_round_trip() {
             archive
                 .read(&fragment.entry)
                 .expect("read the reference metadata")
+                .to_vec()
         })
         .collect::<Vec<_>>();
 
@@ -939,7 +945,8 @@ fn compile_native_fragment(
     };
     let bytes = archive
         .read(&fragment.entry)
-        .expect("read kotlinc-native's demo fragment");
+        .expect("read kotlinc-native's demo fragment")
+        .to_vec();
     std::fs::remove_dir_all(work).expect("remove the kotlinc-native oracle directory");
     Some(std::collections::BTreeMap::from([(
         "demo.knm".to_string(),
