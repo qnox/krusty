@@ -1447,18 +1447,12 @@ impl Emitter<'_> {
     }
 
     pub(super) fn chained_inline_receiver_result_line(&self, block: u32) -> Option<u32> {
-        let IrExpr::Block {
-            stmts,
-            value: Some(value),
-        } = self.ir.expr(block)
-        else {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
             return None;
         };
         let opening = self.external_inline_body_opening(block, stmts)?;
         let line = opening.line?;
         (self.ir.start_line(block) != Some(line)
-            && opening.receiver_anchor.is_some()
-            && self.spliced_lambda_result_read(stmts, *value)
             && !self.ir.inline_result_adaptation_restores_caller(block))
         .then_some(line)
     }
