@@ -89,6 +89,8 @@ pub struct ClassIr {
     pub annotations: Vec<AnnotationIr>,
     /// The primary constructor, which a class or an object has whether or not it declares one.
     pub constructor: Option<ConstructorIr>,
+    /// In source order.
+    pub secondary_constructors: Vec<SecondaryConstructorIr>,
     pub functions: Vec<FunctionIr>,
     pub properties: Vec<PropertyIr>,
 }
@@ -125,6 +127,15 @@ pub enum AnnotationValueKind {
     Annotation(AnnotationIr),
     /// An array or vararg argument. The annotation's parameter says the element type.
     Array(Vec<AnnotationValueIr>),
+}
+
+/// A secondary constructor. Its body starts with the constructor call it delegates to; one that
+/// delegates to the superclass runs the class's initializers next. Both read its parameters by
+/// `ValueId`, after the class's `this` at slot 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecondaryConstructorIr {
+    pub constructor: ConstructorIr,
+    pub body: BodyIr,
 }
 
 /// A primary constructor: it calls `Any`'s and runs the class's initializers.
@@ -255,6 +266,10 @@ pub enum ExpressionKind {
     GetObject(ClassName),
     /// `is`, `!is`, `as`, `as?`, or the cast a smart cast inserts (`IrTypeOperatorCall`).
     TypeOperator(Box<TypeOperatorIr>),
+    /// The `this(...)` or `super(...)` call that starts a secondary constructor.
+    DelegatingConstructorCall(Box<CallIr>),
+    /// Where a constructor that calls the superclass's runs the class's initializers.
+    InstanceInitializerCall,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,8 +440,13 @@ pub enum Callee {
         /// calls that class's fake override.
         inherited_by: Option<(u32, u32)>,
     },
-    /// The primary constructor of the `class`th top-level class of the `file`th file.
-    ModuleConstructor { file: u32, class: u32 },
+    /// A constructor of the `class`th top-level class of the `file`th file: its primary one, or
+    /// its `secondary`th secondary one.
+    ModuleConstructor {
+        file: u32,
+        class: u32,
+        secondary: Option<u32>,
+    },
     /// A function on the session's classpath.
     External(Box<CallableIdentity>),
 }

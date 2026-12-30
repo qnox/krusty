@@ -40,6 +40,7 @@ impl Parser<'_> {
         let mut delegation = CtorDelegation::None;
         let mut delegation_offset = 0;
         let mut delegation_keyword = Span::new(0, 0);
+        let mut delegation_span = Span::new(signature_end, signature_end);
         let mut delegation_argument_name_spans = Vec::new();
         if self.eat(TokenKind::Colon) {
             self.skip_semicolons();
@@ -53,6 +54,12 @@ impl Parser<'_> {
                 String::new()
             };
             let (args, names, name_spans) = self.parse_call_arguments_with_names();
+            if delegation_keyword.lo != 0 {
+                delegation_span = Span::new(
+                    delegation_keyword.lo,
+                    self.t[self.i.saturating_sub(1)].span.hi,
+                );
+            }
             if names.iter().any(|name| name.is_some()) {
                 delegation_argument_name_spans = name_spans.clone();
             }
@@ -98,6 +105,7 @@ impl Parser<'_> {
             decl_line: 0,
             delegation_line: delegation_offset,
             delegation_keyword,
+            delegation_span,
             delegation_argument_name_spans,
             decl_end_line: 0,
             visibility: visibility_of(modifiers),

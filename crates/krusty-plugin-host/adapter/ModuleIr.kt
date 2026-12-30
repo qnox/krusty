@@ -80,6 +80,7 @@ import org.jetbrains.kotlin.ir.util.classIdOrFail
 import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
+import org.jetbrains.kotlin.ir.util.parentAsClass
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
 import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
@@ -125,6 +126,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     /** The module's primary constructors, by file and class; an interface has none. */
     private val constructors = mutableListOf<List<IrConstructorSymbol?>>()
 
+    /** The module's secondary constructors, by file, class, and position among that class's. */
+    private val secondaryConstructors = mutableListOf<List<List<IrConstructorSymbol>>>()
+
     /** The module's member properties, by file, class, and position in that class. */
     private val memberProperties = mutableListOf<List<List<IrProperty>>>()
 
@@ -139,6 +143,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val pendingFiles = input.readList { readPendingFile() }
         val builtBodies = mutableListOf<Pair<IrSimpleFunction, BodyReader>>()
         val initializers = mutableListOf<PendingInitializer>()
+        val constructorBodies = mutableListOf<Pair<IrConstructor, BodyReader>>()
         for (pending in pendingFiles) {
             val fileFunctions = pending.functions.map { fn ->
                 val function = buildFunctionShell(fn, pending.file, null)
@@ -148,6 +153,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             functions += fileFunctions
             val fileMemberProperties = mutableListOf<List<IrProperty>>()
             val fileConstructors = mutableListOf<IrConstructorSymbol?>()
+            val fileSecondaryConstructors = mutableListOf<List<IrConstructorSymbol>>()
             val fileMemberFunctions = mutableListOf<List<IrSimpleFunction>>()
             val fileClasses = pending.classes.map { pendingClass ->
                 val irClass = pendingClass.irClass
@@ -156,6 +162,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 // As kotlinc has it, a class's initializers see its `this`, then its constructor's parameters.
                 val scope = mutableListOf<IrValueDeclaration>(irClass.thisReceiver!!)
                 val constructor = pendingClass.constructor?.let { buildPrimaryConstructor(it, irClass) }
+                fileSecondaryConstructors += pendingClass.secondaryConstructors.map { secondary ->
+                    val shell = buildConstructorShell(secondary.constructor, irClass, primary = false)
+                    constructorBodies += shell to secondary.body
+                    irClass.declarations += shell
+                    shell.symbol
+                }
                 if (constructor != null) {
                     scope += constructor.parameters
                     irClass.declarations += constructor
@@ -181,6 +193,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             memberFunctions += fileMemberFunctions
             memberProperties += fileMemberProperties
             constructors += fileConstructors
+            secondaryConstructors += fileSecondaryConstructors
             val fileProperties = pending.properties.map { property ->
                 buildPropertyShell(property, pending.file, null, emptyList(), initializers)
             }
@@ -192,6 +205,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         addFakeOverrides(classes.flatten())
         for ((function, body) in builtBodies) {
             function.body = body.build(function)
+        }
+        for ((constructor, body) in constructorBodies) {
+            val values = mutableListOf<IrValueDeclaration>(constructor.parentAsClass.thisReceiver!!)
+            values += constructor.parameters
+            constructor.body = body.buildInScope(constructor, values)
         }
         for (initializer in initializers) initializer.build()
         for (default in defaults) default.build()
@@ -239,14 +257,14 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     }
 
     /** The primary constructor kotlinc builds: it calls `Any`'s, then runs the class's initializers. */
-    private fun buildPrimaryConstructor(pending: PendingConstructor, irClass: IrClass): IrConstructor {
+    private fun buildConstructorShell(pending: PendingConstructor, irClass: IrClass, primary: Boolean): IrConstructor {
         val constructor = factory.buildConstructor {
             startOffset = pending.start
             endOffset = pending.end
             origin = IrDeclarationOrigin.DEFINED
             visibility = pending.visibility
             returnType = irClass.symbol.defaultType
-            isPrimary = true
+            isPrimary = primary
         }
         constructor.parent = irClass
         constructor.annotations = pending.annotations.map { it() }
@@ -260,6 +278,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             declared.annotations = parameter.annotations.map { it() }
             parameter.default?.let { defaults += PendingDefault(constructor, declared, irClass.thisReceiver!!, it) }
         }
+        return constructor
+    }
+
+    private fun buildPrimaryConstructor(pending: PendingConstructor, irClass: IrClass): IrConstructor {
+        val constructor = buildConstructorShell(pending, irClass, primary = true)
         val anyConstructor = builtIns.anyClass.owner.constructors.single().symbol
         constructor.body = factory.createBlockBody(pending.start, pending.end).also { block ->
             block.statements += IrDelegatingConstructorCallImpl(
@@ -486,6 +509,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val superTypes: List<(IrFunction?) -> IrType>,
         val annotations: List<() -> IrAnnotation>,
         val constructor: PendingConstructor?,
+        val secondaryConstructors: List<PendingSecondaryConstructor>,
         val functions: List<PendingFunction>,
         val properties: List<PendingProperty>,
     )
@@ -497,6 +521,20 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val parameters: List<Parameter>,
         val annotations: List<() -> IrAnnotation>,
     )
+
+    private class PendingSecondaryConstructor(val constructor: PendingConstructor, val body: BodyReader)
+
+    private fun DataInputStream.readPendingConstructor(): PendingConstructor {
+        val start = readInt()
+        val end = readInt()
+        return PendingConstructor(
+            start,
+            end,
+            readVisibility(),
+            readParameters(),
+            readList { readAnnotation(start, end) },
+        )
+    }
 
     private class PendingFunction(
         val start: Int,
@@ -558,18 +596,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality = readModality()
         val superTypes = readList { readTypeNode() }
         val annotations = readList { readAnnotation(start, end) }
-        val constructor = if (readBoolean()) {
-            val constructorStart = readInt()
-            val constructorEnd = readInt()
-            PendingConstructor(
-                constructorStart,
-                constructorEnd,
-                readVisibility(),
-                readParameters(),
-                readList { readAnnotation(constructorStart, constructorEnd) },
-            )
-        } else {
-            null
+        val constructor = if (readBoolean()) readPendingConstructor() else null
+        val secondaryConstructors = readList {
+            PendingSecondaryConstructor(readPendingConstructor(), BodyReader(readBody()))
         }
         val pendingFunctions = readList { readPendingFunction() }
         val pendingProperties = readList { readPendingProperty() }
@@ -591,7 +620,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         }
         irClass.createThisReceiverParameter()
         classesById[irClass.classIdOrFail] = irClass.symbol
-        return PendingClass(irClass, superTypes, annotations, constructor, pendingFunctions, pendingProperties)
+        return PendingClass(irClass, superTypes, annotations, constructor, secondaryConstructors, pendingFunctions, pendingProperties)
     }
 
     private fun DataInputStream.readPendingFunction(): PendingFunction {
@@ -803,6 +832,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 }
             }
             4 -> readCall(start, end)
+            15 -> readCall(start, end, delegating = true)
+            16 -> Node { function, _ ->
+                val owner = (function as? IrConstructor)?.parentAsClass
+                    ?: throw Refused("a class initializer call outside a constructor")
+                IrInstanceInitializerCallImpl(start, end, owner.symbol, builtIns.unitType)
+            }
             5 -> readBlock(start, end)
             6 -> readStringConcatenation(start, end)
             7 -> readFunctionExpression(start, end)
@@ -1044,7 +1079,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         else -> throw Refused("unknown constant kind $tag")
     }
 
-    private fun DataInputStream.readCall(start: Int, end: Int): Node {
+    private fun DataInputStream.readCall(start: Int, end: Int, delegating: Boolean = false): Node {
         val callee: () -> IrFunctionSymbol = when (val tag = readByte().toInt()) {
             0 -> {
                 val file = readInt()
@@ -1094,9 +1129,14 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             4 -> {
                 val file = readInt()
                 val classIdx = readInt()
+                val secondary = readInt()
                 ({
-                    constructors.getOrNull(file)?.getOrNull(classIdx)
-                        ?: throw Refused("the module has no constructor of class $classIdx in file $file")
+                    val declared = if (secondary == 0) {
+                        constructors.getOrNull(file)?.getOrNull(classIdx)
+                    } else {
+                        secondaryConstructors.getOrNull(file)?.getOrNull(classIdx)?.getOrNull(secondary - 1)
+                    }
+                    declared ?: throw Refused("the module has no constructor of class $classIdx in file $file")
                 })
             }
             else -> throw Refused("unknown callee kind $tag")
@@ -1120,7 +1160,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 symbol.owner == property.setter -> IrStatementOrigin.EQ
                 else -> null
             }
-            val call = when (symbol) {
+            val call = if (delegating) {
+                val constructor = symbol as? IrConstructorSymbol
+                    ?: throw Refused("a constructor delegation to ${symbol.owner.name}")
+                IrDelegatingConstructorCallImpl(start, end, builtIns.unitType, constructor, typeArguments.size, origin)
+            } else when (symbol) {
                 is IrConstructorSymbol ->
                     IrConstructorCallImpl(start, end, type(function), symbol, typeArguments.size, 0, origin)
                 is IrSimpleFunctionSymbol ->

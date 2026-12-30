@@ -446,6 +446,7 @@ fn verify_class_header(
         || output.super_types != input.super_types
         || output.annotations != input.annotations
         || output.constructor != input.constructor
+        || output.secondary_constructors != input.secondary_constructors
         || output.properties != input.properties
     {
         return Err((
@@ -731,6 +732,10 @@ impl BodyDecoder<'_, '_> {
     pub(super) fn expression(&mut self, expression: &ExpressionIr) -> Result<(ExprId, Ty), String> {
         let (expr, ty) = match &expression.kind {
             ExpressionKind::Constant(constant) => self.constant(constant),
+            ExpressionKind::DelegatingConstructorCall(_)
+            | ExpressionKind::InstanceInitializerCall => {
+                return Err("plugin IR put a constructor's delegation in a body".into())
+            }
             ExpressionKind::GetInitializerParameter(_) => {
                 return Err(
                     "plugin IR read a constructor parameter as a property's initializer in a body"
@@ -1268,20 +1273,22 @@ impl BodyDecoder<'_, '_> {
                 setter,
                 inherited_by: _,
             } => self.module_property(call, call_ty, (*file, *class, *property), *setter),
-            Callee::ModuleConstructor { file, class } => {
-                self.module_construction(call, call_ty, *file, *class)
-            }
+            Callee::ModuleConstructor {
+                file,
+                class,
+                secondary,
+            } => self.module_construction(call, call_ty, (*file, *class), *secondary),
             Callee::External(identity) => self.external_call(call, call_ty, identity, call_start),
         }
     }
 
-    /// The call of a primary constructor of the module's own class.
+    /// The call of a constructor of the module's own class.
     fn module_construction(
         &mut self,
         call: &CallIr,
         call_ty: Ty,
-        file: u32,
-        class: u32,
+        (file, class): (u32, u32),
+        secondary: Option<u32>,
     ) -> Result<(ExprId, Ty), String> {
         let unknown = || format!("plugin IR constructed an unknown module class ({file}, {class})");
         let encoded = self
@@ -1290,7 +1297,14 @@ impl BodyDecoder<'_, '_> {
             .get(file as usize)
             .and_then(|file| file.classes.get(class as usize))
             .ok_or_else(unknown)?;
-        let constructor = encoded.constructor.ok_or_else(unknown)?;
+        let constructor = match secondary {
+            Some(secondary) => encoded
+                .secondary_constructors
+                .get(secondary as usize)
+                .copied(),
+            None => encoded.constructor,
+        }
+        .ok_or_else(unknown)?;
         let classifier = encoded.classifier;
         let parameters = self
             .index

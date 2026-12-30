@@ -31,6 +31,7 @@ import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstKind
 import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrDelegatingConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrFunctionAccessExpression
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetField
@@ -87,7 +88,8 @@ internal class ModuleWriter(
     private sealed interface ModuleCallee {
         class TopLevel(val file: Int, val function: Int) : ModuleCallee
         class Member(val file: Int, val classIndex: Int, val function: Int) : ModuleCallee
-        class Constructor(val file: Int, val classIndex: Int) : ModuleCallee
+        /** [secondary] is the position among the class's secondary constructors; null for the primary one. */
+        class Constructor(val file: Int, val classIndex: Int, val secondary: Int?) : ModuleCallee
         class Accessor(val file: Int, val classIndex: Int?, val property: Int, val setter: Boolean) : ModuleCallee
     }
 
@@ -100,6 +102,7 @@ internal class ModuleWriter(
     private val fileProperties = HashMap<IrFile, List<IrProperty>>()
     private val classProperties = HashMap<IrClass, List<IrProperty>>()
     private val primaryConstructors = HashMap<IrClass, IrConstructor>()
+    private val secondaryConstructors = HashMap<IrClass, List<IrConstructor>>()
 
     fun write(files: List<IrFile>): ByteArray {
         val added = files.filter { it !in sent }
@@ -147,7 +150,10 @@ internal class ModuleWriter(
         memberFunctions.forEachIndexed { fnIndex, fn ->
             functions[fn] = ModuleCallee.Member(file, classIndex, fnIndex)
         }
-        primaryConstructors[irClass]?.let { constructors[it] = ModuleCallee.Constructor(file, classIndex) }
+        primaryConstructors[irClass]?.let { constructors[it] = ModuleCallee.Constructor(file, classIndex, null) }
+        secondaryConstructors.getValue(irClass).forEachIndexed { index, constructor ->
+            constructors[constructor] = ModuleCallee.Constructor(file, classIndex, index)
+        }
         classProperties.getValue(irClass).forEachIndexed { index, property ->
             numberAccessors(file, classIndex, index, property)
         }
@@ -175,6 +181,8 @@ internal class ModuleWriter(
         val memberFunctions = mutableListOf<IrSimpleFunction>()
         val properties = mutableListOf<IrProperty>()
         classProperties[irClass] = properties
+        val secondaries = mutableListOf<IrConstructor>()
+        secondaryConstructors[irClass] = secondaries
         for (declaration in irClass.declarations) {
             when (declaration) {
                 is IrSimpleFunction -> {
@@ -183,10 +191,15 @@ internal class ModuleWriter(
                     }
                 }
                 is IrConstructor -> {
-                    if (primaryConstructors.put(irClass, declaration) != null || !declaration.isPrimary) {
-                        throw uncovered(declaration, "a secondary constructor")
+                    checkConstructor(irClass, declaration)
+                    if (!declaration.isPrimary) {
+                        secondaries += declaration
+                    } else {
+                        if (primaryConstructors.put(irClass, declaration) != null) {
+                            throw uncovered(declaration, "a second primary constructor")
+                        }
+                        checkPrimaryConstructor(irClass, declaration)
                     }
-                    checkPrimaryConstructor(irClass, declaration)
                 }
                 is IrProperty -> if (!declaration.isFakeOverride) properties += declaration
                 is IrClass -> Unit // Numbered as a class of its own.
@@ -196,8 +209,7 @@ internal class ModuleWriter(
         return memberFunctions
     }
 
-    /** Its body is not sent, so it must be the one [ModuleBuilder] gives a primary constructor. */
-    private fun checkPrimaryConstructor(irClass: IrClass, constructor: IrConstructor) {
+    private fun checkConstructor(irClass: IrClass, constructor: IrConstructor) {
         if (irClass.kind != ClassKind.CLASS && irClass.kind != ClassKind.OBJECT) {
             throw uncovered(constructor, "a constructor of a ${irClass.kind}")
         }
@@ -205,6 +217,10 @@ internal class ModuleWriter(
         if (constructor.parameters.any { it.kind != IrParameterKind.Regular }) {
             throw uncovered(constructor, "a constructor with a receiver")
         }
+    }
+
+    /** Its body is not sent, so it must be the one [ModuleBuilder] gives a primary constructor. */
+    private fun checkPrimaryConstructor(irClass: IrClass, constructor: IrConstructor) {
         val statements = (constructor.body as? IrBlockBody)?.statements
         val delegating = statements?.getOrNull(0) as? IrDelegatingConstructorCall
         val initializer = statements?.getOrNull(1) as? IrInstanceInitializerCall
@@ -270,11 +286,28 @@ internal class ModuleWriter(
             writeParameters(constructor)
             writeAnnotations(constructor.annotations)
         }
+        val secondaries = secondaryConstructors.getValue(irClass)
+        writeInt(secondaries.size)
+        for (secondary in secondaries) writeSecondaryConstructor(irClass, secondary)
         writeInt(memberFunctions.size)
         for (function in memberFunctions) writeFunction(function, ownerClass = irClass)
         val properties = classProperties.getValue(irClass)
         writeInt(properties.size)
         for (property in properties) writeProperty(property, ownerClass = irClass)
+    }
+
+    private fun DataOutputStream.writeSecondaryConstructor(irClass: IrClass, constructor: IrConstructor) {
+        writeOffsets(constructor)
+        writeVisibility(constructor, constructor.visibility)
+        writeParameters(constructor)
+        writeAnnotations(constructor.annotations)
+        val body = constructor.body as? IrBlockBody
+            ?: throw uncovered(constructor, "a constructor without a block body")
+        val receiver = irClass.thisReceiver
+            ?: throw uncovered(constructor, "a constructor of a class without a this receiver")
+        val values = mutableListOf<IrValueDeclaration>(receiver)
+        values += constructor.parameters
+        writeBody(body, constructor, values)
     }
 
     private fun DataOutputStream.writeProperty(property: IrProperty, ownerClass: IrClass?) {
@@ -586,6 +619,16 @@ internal class ModuleWriter(
             is IrConstructorCall -> {
                 writeByte(4)
                 writeConstructorCall(expression, function, values)
+            }
+            is IrDelegatingConstructorCall -> {
+                writeByte(15)
+                writeConstructorCall(expression, function, values)
+            }
+            is IrInstanceInitializerCall -> {
+                if (expression.classSymbol != (function as? IrConstructor)?.parent.let { (it as? IrClass)?.symbol }) {
+                    throw uncovered(expression, "the initializers of another class")
+                }
+                writeByte(16)
             }
             is IrBlock -> {
                 writeByte(5)
@@ -910,17 +953,18 @@ internal class ModuleWriter(
 
     /** A call of one of the module's primary constructors, or of a dependency's constructor. */
     private fun DataOutputStream.writeConstructorCall(
-        call: IrConstructorCall,
+        call: IrFunctionAccessExpression,
         function: IrFunction,
         values: MutableList<IrValueDeclaration>,
     ) {
-        val callee = call.symbol.owner
+        val callee = call.symbol.owner as? IrConstructor ?: throw uncovered(call, "a constructor call")
         if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic constructor call")
         val module = constructors[callee]
         if (module != null) {
             writeByte(4)
             writeInt(module.file)
             writeInt(module.classIndex)
+            writeInt(module.secondary?.let { it + 1 } ?: 0)
         } else {
             writeConstructor(callee, call)
         }

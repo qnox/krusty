@@ -1,14 +1,17 @@
 //! A primary constructor as kotlinc's IR keeps it, with the property each `val` or `var` parameter
 //! declares: its initializer is the parameter.
 
-use super::function::{member_modality, plugin_span, BodyScope, OwnerClass, WrittenModality};
+use super::function::{
+    member_modality, plugin_span, BodyEncoder, BodyScope, OwnerClass, WrittenModality,
+};
 use super::Refusal;
-use crate::ast::{ClassDecl, DeclId, PropParam};
+use crate::ast::{ClassDecl, CtorDelegation, DeclId, PropParam, SecondaryCtor};
 use crate::diag::Span;
-use crate::fir::DeclarationId;
+use crate::fir::{DeclarationId, FirStatementKind};
 use crate::types::Visibility as SourceVisibility;
 use krusty_plugin_api::ir::{
-    ConstructorIr, ExpressionIr, ExpressionKind, ParameterIr, PropertyIr, ValueId, Visibility,
+    BodyIr, ConstructorIr, ExpressionIr, ExpressionKind, ParameterIr, PropertyIr,
+    SecondaryConstructorIr, StatementIr, ValueId, Visibility,
 };
 
 /// A primary constructor and its `val`/`var` parameters' properties, in parameter order.
@@ -173,6 +176,124 @@ pub(super) fn encode_primary_constructor(
     Ok(PrimaryConstructor {
         constructor,
         properties,
+    })
+}
+
+/// The secondary constructor of the class `name` whose checked body `scope` observes.
+pub(super) fn encode_secondary_constructor(
+    scope: BodyScope<'_, '_>,
+    syntax: &SecondaryCtor,
+    name: &str,
+) -> Result<SecondaryConstructorIr, Refusal> {
+    let observed = scope.observed;
+    let index = observed.index;
+    let refuse = |span: Span, what: String| Refusal {
+        source: observed.source,
+        span,
+        what,
+    };
+    let declaration = DeclarationId::from_raw(observed.owner.raw());
+    let (Some(signature), Some(header)) = (
+        index.signature(declaration),
+        index.declaration_header(declaration),
+    ) else {
+        return Err(refuse(syntax.span, format!("a constructor of `{name}`")));
+    };
+    let parameters = observed.body.parameters();
+    if parameters.len() != syntax.params.len() || signature.parameters.len() != syntax.params.len()
+    {
+        return Err(refuse(
+            syntax.span,
+            format!("the parameters of a constructor of `{name}`"),
+        ));
+    }
+    // kotlinc starts a secondary constructor at `constructor`, past its modifiers.
+    let span = plugin_span(scope.offsets, syntax.span);
+    let annotations =
+        super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
+            .map_err(|what| refuse(syntax.span, what))?;
+    let mut constructor = ConstructorIr {
+        span,
+        annotations,
+        visibility: visibility(header.visibility).ok_or_else(|| {
+            refuse(
+                syntax.span,
+                format!("the visibility of a constructor of `{name}`"),
+            )
+        })?,
+        parameters: Vec::with_capacity(syntax.params.len()),
+    };
+    for (ordinal, (parameter, written)) in
+        signature.parameters.iter().zip(&syntax.params).enumerate()
+    {
+        if written.is_vararg {
+            return Err(refuse(
+                written.span,
+                format!("the `vararg` modifier of the parameter `{}`", written.name),
+            ));
+        }
+        if scope.has_type_annotation(syntax.declaration_span) {
+            return Err(refuse(
+                written.span,
+                format!("an annotated type in a constructor of `{name}`"),
+            ));
+        }
+        let ty = super::types::identity(parameter.get(), super::types::TypeParameters::NONE)
+            .map_err(|what| refuse(written.span, what))?;
+        let span = plugin_span(scope.offsets, written.span);
+        let annotations = super::annotations::encode_parameter_annotations(
+            index,
+            declaration,
+            ordinal as u32,
+            written.annotations.len(),
+            span,
+        )
+        .map_err(|what| refuse(written.span, what))?;
+        constructor.parameters.push(ParameterIr {
+            span,
+            annotations,
+            name: written.name.clone(),
+            ty,
+            default: None,
+        });
+    }
+
+    let mut encoder = BodyEncoder::for_initializer(scope);
+    let body = observed.body;
+    let mut statements = Vec::new();
+    let mut delegated = false;
+    for &root in body.roots() {
+        let Some(statement) = body.statement(root) else {
+            return Err(refuse(syntax.span, "a missing statement".into()));
+        };
+        let FirStatementKind::ConstructorDelegation(call) = &statement.kind else {
+            encoder.root(root, &mut statements)?;
+            continue;
+        };
+        let call_span = syntax.delegation_span;
+        let span = plugin_span(scope.offsets, call_span);
+        let delegate = encoder.constructor_call(call, crate::types::Ty::Unit, call_span)?;
+        statements.push(StatementIr::Expression(ExpressionIr {
+            span,
+            kind: ExpressionKind::DelegatingConstructorCall(Box::new(delegate)),
+        }));
+        if !matches!(syntax.delegation, CtorDelegation::This(_)) {
+            statements.push(StatementIr::Expression(ExpressionIr {
+                span: constructor.span,
+                kind: ExpressionKind::InstanceInitializerCall,
+            }));
+        }
+        delegated = true;
+    }
+    if !delegated {
+        return Err(refuse(
+            syntax.span,
+            format!("a constructor of `{name}` with no checked delegation"),
+        ));
+    }
+    Ok(SecondaryConstructorIr {
+        constructor,
+        body: BodyIr { span, statements },
     })
 }
 

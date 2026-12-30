@@ -3,7 +3,7 @@
 
 use super::super::call_spans::CallSpans;
 use super::super::function::{BodyEncoder, BodyScope};
-use super::{ModuleFunctionPosition, ModuleIrEncoder, ObservedBody, Refusal};
+use super::{ConstructorPosition, ModuleFunctionPosition, ModuleIrEncoder, ObservedBody, Refusal};
 use crate::diag::Span;
 use crate::fir::{DeclarationId, ResolvedModuleIndex};
 use crate::fx_hash::HashMap;
@@ -20,10 +20,7 @@ pub(super) struct ParameterDefaults {
 impl ModuleIrEncoder<'_> {
     /// Records which parameters declare a default of their own, so that none can be left out.
     pub(super) fn require_defaults(&mut self, index: &ResolvedModuleIndex) {
-        let declarations = self
-            .positions
-            .keys()
-            .chain(self.primary_constructors.keys());
+        let declarations = self.positions.keys().chain(self.constructors.keys());
         for &declaration in declarations {
             let Some(callable) = index.callable_for_declaration(declaration) else {
                 continue;
@@ -62,7 +59,7 @@ impl ModuleIrEncoder<'_> {
             calls: &calls,
             positions: &self.positions,
             property_positions: &self.property_positions,
-            constructors: &self.primary_constructors,
+            constructors: &self.constructors,
             classes: &self.class_slots,
             owner_is_class,
         };
@@ -100,7 +97,7 @@ impl ModuleIrEncoder<'_> {
                 let file = match self.positions.get(declaration) {
                     Some(&ModuleFunctionPosition::TopLevel { file, .. })
                     | Some(&ModuleFunctionPosition::Member { file, .. }) => file,
-                    None => self.primary_constructors[declaration].0,
+                    None => self.constructors[declaration].file,
                 };
                 return Err(Refusal {
                     source: self.files[file as usize].source,
@@ -127,9 +124,20 @@ impl ModuleIrEncoder<'_> {
                 let function = functions[function as usize].1.as_mut();
                 (state.source, function.map(|f| &mut f.parameters))
             } else {
-                let (file, class) = self.primary_constructors[&declaration];
+                let ConstructorPosition {
+                    file,
+                    class,
+                    secondary,
+                } = self.constructors[&declaration];
                 let state = &mut self.files[file as usize];
-                let constructor = state.classes[class as usize].constructor.as_mut();
+                let class = &mut state.classes[class as usize];
+                let constructor = match secondary {
+                    Some(secondary) => class.secondary_constructors[secondary as usize]
+                        .1
+                        .as_mut()
+                        .map(|secondary| &mut secondary.constructor),
+                    None => class.constructor.as_mut(),
+                };
                 (state.source, constructor.map(|c| &mut c.parameters))
             };
             let refuse = |what: &str| Refusal {

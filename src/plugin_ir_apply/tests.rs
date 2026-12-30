@@ -360,6 +360,7 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         super_types: vec![any],
         annotations: Vec::new(),
         constructor: None,
+        secondary_constructors: Vec::new(),
         functions: Vec::new(),
     };
     let source = SourceFileId::from_raw(0);

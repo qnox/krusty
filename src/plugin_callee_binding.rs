@@ -254,7 +254,8 @@ fn bind_expression(
         ExpressionKind::TypeOperator(operation) => {
             bind_expression(table, &operation.argument, packages)
         }
-        ExpressionKind::Call(call) => {
+        ExpressionKind::InstanceInitializerCall => Ok(()),
+        ExpressionKind::Call(call) | ExpressionKind::DelegatingConstructorCall(call) => {
             if let Callee::External(callee) = &call.callee {
                 if table.symbol(callee).is_none() {
                     let symbol = link_callee(callee, packages)?;

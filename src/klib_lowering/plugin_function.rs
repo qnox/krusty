@@ -309,6 +309,10 @@ impl Builder<'_> {
                 ))
             }
             ExpressionKind::Call(call) => self.call(call, function),
+            ExpressionKind::DelegatingConstructorCall(_)
+            | ExpressionKind::InstanceInitializerCall => {
+                Err("a constructor's delegation in a function body".into())
+            }
             ExpressionKind::Block(_)
             | ExpressionKind::StringConcatenation(_)
             | ExpressionKind::FunctionExpression(_)
