@@ -165,3 +165,41 @@ fun exercise(list: DelegatedList): Boolean {
         "type-safe collection barriers and renamed builtins must keep their normal policy: {hits:?}"
     );
 }
+
+#[test]
+fn a_super_access_records_the_forwarder_of_the_class_that_delegates() {
+    let source = r#"
+interface Ops<T> {
+    fun accept(x: T): T
+    fun count(): Int
+    var slot: T
+}
+
+open class Base(d: Ops<Int>) : Ops<Int> by d
+open class Middle(d: Ops<Int>) : Base(d) {
+    override fun count(): Int = 1
+}
+class Sub(d: Ops<Int>) : Middle(d) {
+    fun delegated(): Int {
+        super.slot = super.accept(1)
+        return super.slot
+    }
+
+    fun overridden(): Int = super.count()
+}
+"#;
+    let (body, index) =
+        checked_function_body_with_platform(source, "delegated", jvm_stdlib_semantics());
+    let base = index
+        .classifier_declaration(crate::types::type_name("Base"))
+        .expect("Base classifier");
+    let selected: Vec<_> = calls_and_accesses(&body)
+        .iter()
+        .map(|(forwarder, _)| forwarder.map(|id| id.classifier))
+        .collect();
+    assert_eq!(selected, vec![Some(base); 3]);
+
+    let (body, _) =
+        checked_function_body_with_platform(source, "overridden", jvm_stdlib_semantics());
+    assert_eq!(calls_and_accesses(&body), vec![(None, "call")]);
+}

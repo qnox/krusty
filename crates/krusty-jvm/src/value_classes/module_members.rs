@@ -86,6 +86,24 @@ pub(crate) fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
     erase(&ty, &declarations)
 }
 
+/// The JVM name and descriptor of the forwarder a class writes for an interface member it supplies
+/// by delegation, from the forwarder's own declared signature.
+pub(crate) fn delegated_forwarder_entry(
+    ir: &IrFile,
+    name: &str,
+    params: &[Ty],
+    ret: &Ty,
+    suspend: bool,
+) -> (String, String) {
+    let physical =
+        |ty: Ty| module_member_carrier(ir, super::representation::parameter_bound_underlying(ty));
+    let parameters = params.iter().map(|&ty| physical(ty)).collect::<Vec<_>>();
+    (
+        module_member_jvm_name(ir, name, params, ret, suspend),
+        krusty::jvm::names::method_descriptor(&parameters, physical(*ret)),
+    )
+}
+
 /// The parameter and result types a forwarder to an inherited member declares: the carriers of a
 /// member this module declares elsewhere, as its declaring file's value-class pass lowers them, or
 /// the recorded physical types of a dependency's member. kotlinc's forwarders declare, guard and

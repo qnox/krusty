@@ -1132,7 +1132,7 @@ impl Body<'_> {
             } => match self.ir.checked_callable_functions.get(callable) {
                 Some(&function) => {
                     let function = self.super_target(callee, function)?;
-                    self.direct_member_call(function, receiver, args)
+                    self.super_method(function, *ret, receiver, args)
                 }
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
@@ -1154,13 +1154,15 @@ impl Body<'_> {
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertyGetter(property),
+                ret,
                 ..
-            } => self.super_property(*owner, *property, false, receiver, args),
+            } => self.super_property((*owner, *ret), *property, false, receiver, args),
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertySetter(property),
+                ret,
                 ..
-            } => self.super_property(*owner, *property, true, receiver, args),
+            } => self.super_property((*owner, *ret), *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
         }

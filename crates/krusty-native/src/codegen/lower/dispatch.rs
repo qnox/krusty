@@ -866,7 +866,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     property,
                     model::AccessorRole::Getter,
                 )? {
-                    Some(method) => self.enter_method(method, receiver, args),
+                    Some(method) => self.enter_method(method, result, receiver, args),
                     None => self.direct_property(property, false, receiver, args),
                 };
             }
@@ -876,7 +876,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     property,
                     model::AccessorRole::Setter,
                 )? {
-                    Some(method) => self.enter_method(method, receiver, args),
+                    Some(method) => self.enter_method(method, result, receiver, args),
                     None => self.direct_property(property, true, receiver, args),
                 };
             }
@@ -902,17 +902,32 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         // A class the call names may implement the selected interface member by delegation: the
         // call enters the method that class runs for it, not the interface's own body.
-        let fid = self.inherited_function(owner, selected).unwrap_or(selected);
-        self.enter_method(fid, receiver, args)
+        let fid = self
+            .inherited_function(owner, selected)?
+            .unwrap_or(selected);
+        self.enter_method(fid, result, receiver, args)
     }
 
     /// The method class `owner` runs for `function`, an interface's member it does not declare.
-    fn inherited_function(&self, owner: TypeName, function: FunId) -> Option<FunId> {
+    fn inherited_function(
+        &self,
+        owner: TypeName,
+        function: FunId,
+    ) -> Result<Option<FunId>, Unsupported> {
         let ir = self.file.ir;
-        let declaring = ir.class_id_by_name(ir.functions[function as usize].dispatch_receiver?)?;
-        let class = krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)?;
+        let Some(declaring) = ir.functions[function as usize]
+            .dispatch_receiver
+            .and_then(|receiver| ir.class_id_by_name(receiver))
+        else {
+            return Ok(None);
+        };
+        let Some(class) =
+            krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)
+        else {
+            return Ok(None);
+        };
         let key = model::function_key(ir, declaring, function);
-        self.file.model.method(class, &key)
+        Ok(self.file.model.method(class, &key)?)
     }
 
     /// The method `owner` runs for an accessor of an interface's `property`, if it has one.
@@ -934,13 +949,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let key = role.key(krusty::fir::ResolvedPropertyOverrideTarget::Module(
             property,
         ));
-        Ok(self.file.model.method(class, &key))
+        Ok(self.file.model.method(class, &key)?)
     }
 
-    /// A direct call of method `fid` of this file on `receiver`.
+    /// A direct call of method `fid` of this file on `receiver`, answering at `result`, the carrier
+    /// of the declaration the call selected. The method entered may carry its result another way:
+    /// a delegating class of `Channel<Int>` answers the `Int` where `Channel<E>` answers a box.
     fn enter_method(
         &mut self,
         fid: FunId,
+        result: Option<Ty>,
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
@@ -962,7 +980,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let func_ref = self.func_ref(id);
         let call = self.emit_call(func_ref, &arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
+        let Some(value) = self.builder.inst_results(call).first().copied() else {
+            return Ok(None);
+        };
+        match result {
+            Some(result) => self.convert(value, Some(ir.functions[fid as usize].ret), result),
+            None => Ok(Some(value)),
+        }
     }
 
     /// `super.f()` to the default body of an interface another module declares: a call of the

@@ -252,6 +252,9 @@ pub enum Callee {
         /// super call a compiler plugin synthesizes. A target realizes a dependency holder's
         /// physical entry from the external case.
         declaration: Option<crate::fir::ResolvedFunctionOverrideTarget>,
+        /// Set where `owner`, or a class above it, supplies the selected interface member by
+        /// delegation: `params` and `ret` are then the generated forwarder's own.
+        delegated_results: Option<IrForwarderResults>,
         /// Final semantic parameter ordinals omitted at the checked call site.
         defaults: Vec<u32>,
         source_member: Option<crate::libraries::SourceMember>,

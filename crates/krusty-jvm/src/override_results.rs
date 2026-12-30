@@ -34,8 +34,9 @@ pub(crate) struct OverrideResults {
     /// by checked identity and by their place among the owning class's properties.
     boxed_properties: HashSet<PropertyId>,
     boxed_members: HashSet<(TypeName, u32)>,
-    /// Realized `super` calls of a boxed getter, with the scalar type each reads out of it.
-    super_getter_calls: HashMap<ExprId, Ty>,
+    /// Realized `super` calls of a boxed getter or delegation forwarder, with the scalar type each
+    /// reads out of the box.
+    boxed_super_calls: HashMap<ExprId, Ty>,
     /// The overrides whose generic signature follows an overridden collection declaration's
     /// policy (`containsAll(Collection<?>)`).
     pub(super) collection_signatures:
@@ -282,7 +283,7 @@ impl OverrideResults {
                 callee: call_callee,
                 ..
             } if let Callee::Special { source: None, .. } = &**call_callee => {
-                self.super_getter_calls.get(&expression).copied()
+                self.boxed_super_calls.get(&expression).copied()
             }
             _ => None,
         }
@@ -292,7 +293,7 @@ impl OverrideResults {
 /// The scalar result of an interface-delegation forwarder whose JVM result is its wrapper, because
 /// a member it overrides returns a reference. A value class is no such scalar: its forwarder
 /// returns the carrier.
-fn boxed_forwarder_result(results: &krusty::ir::IrForwarderResults) -> Option<Ty> {
+pub(crate) fn boxed_forwarder_result(results: &krusty::ir::IrForwarderResults) -> Option<Ty> {
     results
         .overridden
         .iter()
@@ -387,9 +388,12 @@ pub(super) fn box_scalar_override_results(
     }
     for (call, property) in property_realizations.super_getters() {
         if let Some(result) = results.boxed_property_result(ir, property) {
-            results.super_getter_calls.insert(call, result);
+            results.boxed_super_calls.insert(call, result);
         }
     }
+    results
+        .boxed_super_calls
+        .extend(property_realizations.boxed_super_calls());
     Ok(results)
 }
 

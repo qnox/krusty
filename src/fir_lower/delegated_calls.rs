@@ -2,7 +2,8 @@
 //! against the selected forwarder's own signature.
 
 use crate::fir::{
-    FirCall, FirCallTarget, FirConversion, FirExprId, ResolvedDelegatedMemberId, ResolvedTy,
+    FirCall, FirCallTarget, FirConversion, FirExprId, FirSuperCallKind, ResolvedDelegatedMemberId,
+    ResolvedTy,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::{
@@ -50,7 +51,57 @@ fn getter_results(property: &crate::fir::ResolvedDelegatedProperty) -> IrForward
     }
 }
 
+/// The signature of the forwarder a `super` access enters; see
+/// [`BodyLowering::delegated_super_member`].
+pub(super) struct DelegatedSuperMember {
+    pub(super) parameters: Vec<Ty>,
+    pub(super) result: Ty,
+    pub(super) results: IrForwarderResults,
+}
+
 impl BodyLowering<'_> {
+    /// The member the `forwarder` a checked `super` access selected declares.
+    pub(super) fn delegated_super_member(
+        &self,
+        forwarder: ResolvedDelegatedMemberId,
+        kind: FirSuperCallKind,
+    ) -> Result<DelegatedSuperMember, FirLoweringFailure> {
+        let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder);
+        let (call, results) = match kind {
+            FirSuperCallKind::Function => {
+                let function = self
+                    .index
+                    .delegated_function(forwarder)
+                    .ok_or_else(missing)?;
+                (&function.call, function_results(function))
+            }
+            FirSuperCallKind::PropertyGetter(_) => {
+                let property = self
+                    .index
+                    .delegated_property(forwarder)
+                    .ok_or_else(missing)?;
+                (&property.getter, getter_results(property))
+            }
+            FirSuperCallKind::PropertySetter(_) => {
+                let property = self
+                    .index
+                    .delegated_property(forwarder)
+                    .ok_or_else(missing)?;
+                let setter = property.setter.as_ref().ok_or_else(missing)?;
+                let results = IrForwarderResults {
+                    declared: setter.result.get(),
+                    overridden: Box::default(),
+                };
+                (setter, results)
+            }
+        };
+        Ok(DelegatedSuperMember {
+            parameters: call.parameters.iter().map(|ty| ty.get()).collect(),
+            result: call.result.get(),
+            results,
+        })
+    }
+
     pub(super) fn checked_delegated_function_call(
         &mut self,
         forwarder_id: ResolvedDelegatedMemberId,
