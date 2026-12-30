@@ -611,6 +611,7 @@ use postponed_constraints::{PostponedCallConstraints, PostponedLambdaTypes};
 use postponed_diagnostics::PostponedDiagnostics;
 use property_read_selection::{PropertyReadAmbiguity, PropertyReadMemberSelection};
 use property_write_selection::PropertyWriteSelection;
+pub use property_write_selection::{ImplicitMemberExtensionWrite, ImplicitPropertyWriteTarget};
 use qualifiers::*;
 use sam_constructors::{explicit_sam_application, select_sam_constructor};
 pub(crate) use serialization_generated_members::resolve as resolve_serialization_generated_member_statuses;
@@ -3178,26 +3179,6 @@ pub enum StmtLowering {
     /// A `kotlin.contracts.contract { … }` statement: erased metadata, never executed and emits no
     /// bytecode (kotlinc drops it at codegen). The lowerer skips it entirely.
     Erased,
-}
-
-/// A bare property write selected through Kotlin's ordered implicit-receiver tower.
-///
-/// The receiver identity and declaration are one semantic result. Keeping them together prevents
-/// lowering from searching the physical scope by type or re-running member/extension selection.
-#[derive(Clone, Debug)]
-pub enum ImplicitPropertyWriteTarget {
-    Member {
-        receiver: ImplicitReceiverSelection,
-        stable_declaration: Option<crate::fir::DeclarationId>,
-        property_ty: Ty,
-        context_args: Vec<ResolvedContextArgument>,
-        getter: Option<Box<crate::symbol_resolver::ResolvedMember>>,
-        setter: Option<Box<crate::symbol_resolver::ResolvedPropertySetter>>,
-    },
-    Extension {
-        receiver: ImplicitReceiverSelection,
-        access: Box<ResolvedPropertyAccess>,
-    },
 }
 
 impl TypeInfo {
@@ -13354,7 +13335,7 @@ impl<'a> Checker<'a> {
             }
         }
         if property.storage().is_some() {
-            self.record_implicit_property_write(s, &property);
+            self.record_implicit_property_write(scope, s, &property);
         }
         let found = local
             .or(backing_field)
@@ -13675,6 +13656,7 @@ impl<'a> Checker<'a> {
                                 "assignment",
                             );
                             self.record_implicit_property_write(
+                                scope,
                                 s,
                                 &PropertyWriteSelection::Implicit(resolution),
                             );
@@ -36861,7 +36843,7 @@ impl<'a> Checker<'a> {
                     PropertyWriteSelection::None
                 };
                 if property.storage().is_some() {
-                    self.record_implicit_property_incdec(e, &property);
+                    self.record_implicit_property_incdec(scope, e, &property);
                 }
                 match local_binding
                     .or(backing_field)

@@ -1,0 +1,52 @@
+// A `var` member extension is written, compound-assigned and incremented on an implicit extension
+// receiver, as it is read there.
+class Log {
+    var text = ""
+    fun add(entry: String) { text += entry }
+}
+
+class Scope {
+    private var Log.size: Long
+        get() = text.length.toLong()
+        set(value) { add("$value;") }
+
+    var <T> Box<T>.count: Int
+        get() = items
+        set(value) { items = value }
+
+    fun assigned(log: Log): String = with(log) { size = 3L; text }
+
+    fun compounded(log: Log): String = with(log) { size += 1L; text }
+
+    fun incremented(log: Log): String = with(log) {
+        size++
+        ++size
+        val before = size++
+        "$text$before"
+    }
+
+    fun generic(box: Box<String>): Int = with(box) {
+        count = 4
+        count += 2
+        count++
+        count
+    }
+
+    fun Log.own(): String {
+        size = 9L
+        return text
+    }
+
+    fun extended(log: Log): String = log.own()
+}
+
+class Box<T> {
+    var items = 0
+}
+
+fun box(): String {
+    val scope = Scope()
+    val result = scope.assigned(Log()) + scope.compounded(Log()) + scope.incremented(Log()) +
+        scope.generic(Box<String>()) + scope.extended(Log())
+    return if (result == "3;1;1;3;5;479;") "OK" else result
+}

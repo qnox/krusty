@@ -1,6 +1,51 @@
 //! Ordered selection and recording for writes through implicit receiver and static-scope rungs.
 
+use super::member_extension_properties::MemberExtensionProperty;
 use super::*;
+
+/// A bare property write selected through Kotlin's ordered implicit-receiver tower.
+///
+/// The receiver identity and declaration are one semantic result. Keeping them together prevents
+/// lowering from searching the physical scope by type or re-running member/extension selection.
+#[derive(Clone, Debug)]
+pub enum ImplicitPropertyWriteTarget {
+    Member {
+        receiver: ImplicitReceiverSelection,
+        stable_declaration: Option<crate::fir::DeclarationId>,
+        property_ty: Ty,
+        context_args: Vec<ResolvedContextArgument>,
+        getter: Option<Box<crate::symbol_resolver::ResolvedMember>>,
+        setter: Option<Box<crate::symbol_resolver::ResolvedPropertySetter>>,
+    },
+    Extension {
+        receiver: ImplicitReceiverSelection,
+        access: Box<ResolvedPropertyAccess>,
+    },
+    /// A `var` member extension of an implicit dispatch receiver, read and written on an implicit
+    /// extension receiver.
+    MemberExtension {
+        receiver: ImplicitReceiverSelection,
+        property: Box<ImplicitMemberExtensionWrite>,
+    },
+}
+
+/// The selected facts of a member-extension property written without a receiver expression.
+#[derive(Clone, Debug)]
+pub struct ImplicitMemberExtensionWrite {
+    pub(crate) dispatch_receiver: ImplicitReceiverSelection,
+    pub(crate) stable_declaration: Option<crate::fir::DeclarationId>,
+    pub(crate) getter: Option<Box<crate::libraries::LibraryCallable>>,
+    pub(crate) setter: Option<Box<crate::libraries::LibraryCallable>>,
+    pub(crate) ty: Ty,
+    pub(crate) context_args: Vec<ResolvedContextArgument>,
+    pub(crate) type_arguments: Option<Box<SelectedGenericCall>>,
+}
+
+/// Why one receiver rung selects no single property to write.
+enum ReceiverWriteAmbiguity {
+    Accessors(Vec<String>),
+    MemberExtensions,
+}
 
 pub(super) struct ImplicitPropertyWriteResolution {
     pub(super) receiver: ImplicitReceiver,
@@ -12,6 +57,8 @@ pub(super) struct ImplicitPropertyWriteResolution {
     extension: Option<ResolvedPropertyAccess>,
     stable_declaration: Option<crate::fir::DeclarationId>,
     pub(super) shadowing_kotlin_property: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+    /// The member extension this write selected, under the name it was written with.
+    member_extension: Option<(String, Box<MemberExtensionProperty>)>,
 }
 
 pub(super) enum PropertyWriteSelection {
@@ -39,6 +86,15 @@ impl PropertyWriteSelection {
             | Self::MissingContext(..)
             | Self::AccessorAmbiguous(_)
             | Self::Ambiguous => None,
+        }
+    }
+}
+
+impl From<ReceiverWriteAmbiguity> for PropertyWriteSelection {
+    fn from(ambiguity: ReceiverWriteAmbiguity) -> Self {
+        match ambiguity {
+            ReceiverWriteAmbiguity::Accessors(candidates) => Self::AccessorAmbiguous(candidates),
+            ReceiverWriteAmbiguity::MemberExtensions => Self::Ambiguous,
         }
     }
 }
@@ -77,9 +133,7 @@ impl Checker<'_> {
                             return PropertyWriteSelection::Implicit(Box::new(property));
                         }
                         Ok(None) => {}
-                        Err(candidates) => {
-                            return PropertyWriteSelection::AccessorAmbiguous(candidates);
-                        }
+                        Err(ambiguity) => return ambiguity.into(),
                     }
                 }
                 implicit_rungs::ImplicitRung::StaticScope(classifier) => {
@@ -104,9 +158,7 @@ impl Checker<'_> {
                     return PropertyWriteSelection::Implicit(Box::new(property));
                 }
                 Ok(None) => {}
-                Err(candidates) => {
-                    return PropertyWriteSelection::AccessorAmbiguous(candidates);
-                }
+                Err(ambiguity) => return ambiguity.into(),
             }
         }
         match self.select_declared_top_level_property_for_write(scope, name) {
@@ -126,7 +178,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receiver: ImplicitReceiver,
         name: &str,
-    ) -> Result<Option<ImplicitPropertyWriteResolution>, Vec<String>> {
+    ) -> Result<Option<ImplicitPropertyWriteResolution>, ReceiverWriteAmbiguity> {
         // A smart cast that adds no property of this name writes through the declared receiver.
         let receiver = self
             .unnarrowed_property_receiver(receiver.declared_ty, receiver.ty, name, true)
@@ -152,6 +204,7 @@ impl Checker<'_> {
                 extension: None,
                 stable_declaration: property.stable_declaration,
                 shadowing_kotlin_property: None,
+                member_extension: None,
             }));
         }
         let selected = self
@@ -174,7 +227,7 @@ impl Checker<'_> {
             });
         if let Some(selected) = selected {
             if let Some(candidates) = self.competing_accessor_candidates(name, &selected) {
-                return Err(candidates);
+                return Err(ReceiverWriteAmbiguity::Accessors(candidates));
             }
             let selected_ty = selected.ty;
             let shadowing_kotlin_property = selected.shadowing_kotlin_property;
@@ -214,7 +267,28 @@ impl Checker<'_> {
                 extension: None,
                 stable_declaration: property.stable_declaration,
                 shadowing_kotlin_property,
+                member_extension: None,
             }));
+        }
+        // A member extension of an implicit dispatch receiver is a level above top-level
+        // extensions, as for an explicit receiver.
+        match self.member_extension_property_for_write(scope, receiver.ty, name) {
+            Ok(Some(property)) => {
+                return Ok(Some(ImplicitPropertyWriteResolution {
+                    receiver,
+                    property_ty: property.ty,
+                    is_var: property.is_var,
+                    context_args: property.context_args.clone(),
+                    getter: None,
+                    setter: None,
+                    extension: None,
+                    stable_declaration: property.stable_declaration,
+                    shadowing_kotlin_property: None,
+                    member_extension: Some((name.to_string(), Box::new(property))),
+                }));
+            }
+            Ok(None) => {}
+            Err(()) => return Err(ReceiverWriteAmbiguity::MemberExtensions),
         }
         let type_variables = self.postponed_type_variables_in(receiver.ty);
         let resolver = self.resolver().with_type_variables(&type_variables);
@@ -245,6 +319,7 @@ impl Checker<'_> {
                 }),
                 stable_declaration: None,
                 shadowing_kotlin_property: None,
+                member_extension: None,
             }));
         }
         Ok(None)
@@ -255,7 +330,20 @@ impl Checker<'_> {
         resolution: &ImplicitPropertyWriteResolution,
     ) -> ImplicitPropertyWriteTarget {
         let receiver = self.implicit_write_receiver_selection(resolution.receiver);
-        if let Some(access) = &resolution.extension {
+        if let Some((_, property)) = &resolution.member_extension {
+            ImplicitPropertyWriteTarget::MemberExtension {
+                receiver,
+                property: Box::new(ImplicitMemberExtensionWrite {
+                    dispatch_receiver: self.implicit_receiver_selection(property.dispatch_receiver),
+                    stable_declaration: property.stable_declaration,
+                    getter: property.getter.clone().map(Box::new),
+                    setter: property.setter.clone().map(Box::new),
+                    ty: property.ty,
+                    context_args: property.context_args.clone(),
+                    type_arguments: self.selected_member_extension_type_arguments(property),
+                }),
+            }
+        } else if let Some(access) = &resolution.extension {
             ImplicitPropertyWriteTarget::Extension {
                 receiver,
                 access: Box::new(access.clone()),
@@ -324,6 +412,7 @@ impl Checker<'_> {
 
     pub(super) fn record_implicit_property_write(
         &mut self,
+        scope: &CheckerScope<'_>,
         stmt: StmtId,
         selection: &PropertyWriteSelection,
     ) {
@@ -331,6 +420,17 @@ impl Checker<'_> {
             PropertyWriteSelection::Implicit(resolution) => {
                 let span = self.file.stmt_spans[stmt.0 as usize];
                 self.constrain_postponed_extension_receiver(resolution, span);
+                if let Some((name, property)) = &resolution.member_extension {
+                    self.check_member_extension_setter_access(
+                        name,
+                        property,
+                        self.assignment_target_span(stmt),
+                    );
+                    self.mark_extension_receiver_stmt_used(stmt, property.dispatch_receiver);
+                    for receiver in self.context_implicit_receivers(scope, &property.context_args) {
+                        self.mark_extension_receiver_stmt_used(stmt, receiver);
+                    }
+                }
                 let target = self.implicit_property_write_target(resolution);
                 self.stmt_lowers
                     .insert(stmt, StmtLowering::ImplicitPropertyWrite(Box::new(target)));
@@ -349,6 +449,7 @@ impl Checker<'_> {
 
     pub(super) fn record_implicit_property_incdec(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         selection: &PropertyWriteSelection,
     ) {
@@ -356,6 +457,19 @@ impl Checker<'_> {
             PropertyWriteSelection::Implicit(resolution) => {
                 self.mark_extension_receiver_used(expression, resolution.receiver);
                 self.constrain_postponed_extension_receiver(resolution, self.span(expression));
+                if let Some((name, property)) = &resolution.member_extension {
+                    self.check_member_extension_setter_access(
+                        name,
+                        property,
+                        self.span(expression),
+                    );
+                    self.mark_extension_receiver_used(expression, property.dispatch_receiver);
+                    self.mark_context_extension_receiver_used(
+                        scope,
+                        expression,
+                        &property.context_args,
+                    );
+                }
                 let target = self.implicit_property_write_target(resolution);
                 self.expr_lowers.insert(
                     expression,
