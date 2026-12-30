@@ -285,7 +285,9 @@ impl Emitter<'_> {
         let completes_without_result = self.completes_without_result(value);
         // The `Unit` a bare `return` of a suspend function loads is a value of the return's own
         // offsets, so kotlinc marks the return's line at that load rather than at the return.
+        // An expression body's implicit return is not a bare one: its line is the body's end.
         let unit_of_bare_return = fallthrough_line.is_none()
+            && self.ir.implicit_return_end_line(returned).is_none()
             && ret != krusty::types::Ty::Unit
             && self.is_unit_instance(value);
         if completes_without_result || unit_of_bare_return {
