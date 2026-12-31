@@ -821,7 +821,7 @@ impl BodyLowering<'_, '_, '_> {
                                         })
                                         .map(|identity| (identity, params.as_slice())),
                                 );
-                                self.frame.iterator_site = false;
+                                self.frame.iterator_site = None;
                                 if let Some(realized) = realized {
                                     return realized;
                                 }

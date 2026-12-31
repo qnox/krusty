@@ -257,3 +257,214 @@ fn a_frame_object_converts_and_guards_its_fields_as_the_heap_object_does() {
         "FrameMixed",
     );
 }
+
+/// The allocator calls in every object a Native build of `source` emits through the KLIB route,
+/// which lowers suspend functions; `None` when this host has no Native target.
+fn klib_route_allocations(source: &str, stem: &str) -> Option<usize> {
+    let target = NativeTarget::host()?;
+    let objects = super::common::native_objects(&[(stem, source)], target, None)
+        .unwrap_or_else(|outcome| panic!("{stem}: {outcome:?}"));
+    Some(
+        objects
+            .iter()
+            .map(|object| allocation_relocations(object))
+            .sum(),
+    )
+}
+
+#[test]
+fn an_object_held_across_a_suspension_lives_in_the_machine_unless_it_escapes() {
+    let Some(held) = klib_route_allocations(
+        "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         class Span(val name: String, var count: Int) { fun add(n: Int) { count += n } }\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n\
+         suspend fun held(): Int { val s = Span(\"a\", 1); park(); s.add(s.count); return s.count }\n\
+         fun box() = \"OK\"\n",
+        "MachineObject",
+    ) else {
+        return;
+    };
+
+    let escaping = klib_route_allocations(
+        "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         class Span(val name: String, var count: Int) { fun add(n: Int) { count += n } }\n\
+         var kept: Span? = null\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n\
+         suspend fun held(): Int { val s = Span(\"a\", 1); kept = s; park(); s.add(s.count); return s.count }\n\
+         fun box() = \"OK\"\n",
+        "MachineEscapingObject",
+    )
+    .expect("the host target was available for the machine control");
+    // Both builds carry the same support code and the same machine; the escaping object is the
+    // one allocation more.
+    assert_eq!(escaping, held + 1);
+}
+
+#[test]
+fn objects_held_across_suspensions_keep_their_fields_and_identity() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/ObjectsHeldAcrossASuspension.kt"),
+        "MachineObjects",
+    );
+}
+
+/// Calls from the program's own code to the runtime function `symbol`.
+fn calls_to(object: &[u8], symbol: &str) -> usize {
+    let file = object::File::parse(object).expect("the native object parses");
+    let mut count = 0;
+    for section in file.sections() {
+        for (_, relocation) in section.relocations() {
+            let RelocationTarget::Symbol(index) = relocation.target() else {
+                continue;
+            };
+            if file
+                .symbol_by_index(index)
+                .and_then(|candidate| candidate.name())
+                .is_ok_and(|name| name == symbol)
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn a_loop_iterator_held_across_a_suspension_is_built_in_the_machine() {
+    let source = "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n\
+         suspend fun walk(xs: List<Int>): Int { var sum = 0; for (x in xs) { park(); sum += x }; return sum }\n\
+         fun box() = \"OK\"\n";
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let objects = super::common::native_objects(&[("MachineIterator", source)], target, None)
+        .unwrap_or_else(|outcome| panic!("MachineIterator: {outcome:?}"));
+    let built_in_place: usize = objects
+        .iter()
+        .map(|object| calls_to(object, "kt_iterable_iterator_in_frame"))
+        .sum();
+    assert!(
+        built_in_place >= 1,
+        "the loop's iterator was not built in place"
+    );
+}
+
+#[test]
+fn loop_iterators_held_across_suspensions_stay_alive_and_correct() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/LoopIteratorHeldAcrossASuspension.kt"),
+        "MachineLoopIterators",
+    );
+}
+
+#[test]
+fn a_captured_var_cell_that_no_closure_keeps_is_not_allocated() {
+    let prelude =
+        "inline fun <T> Iterable<T>.each(block: (T) -> Unit) { for (x in this) block(x) }\n\
+         var kept: (() -> Int)? = null\n";
+    let Some(local) = klib_route_allocations(
+        &format!(
+            "{prelude}fun sum(xs: List<Int>): Int {{ var s = 0; xs.each {{ s += it }}; return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "CellStaysLocal",
+    ) else {
+        return;
+    };
+    let escaping = klib_route_allocations(
+        &format!(
+            "{prelude}fun sum(xs: List<Int>): Int {{ var s = 0; xs.each {{ s += it }}; kept = {{ s }}; return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "CellEscapes",
+    )
+    .expect("the host target was found a moment ago");
+    // The closure that keeps the cell is one more object; the cell itself is allocated in both.
+    assert_eq!(
+        escaping,
+        local + 2,
+        "a cell nothing keeps must not be allocated"
+    );
+}
+
+#[test]
+fn captured_var_cells_keep_their_meaning() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/CapturedVarCellsStayCorrect.kt"),
+        "CapturedVarCells",
+    );
+}
+
+#[test]
+fn a_captured_var_cell_held_across_a_suspension_lives_in_the_machine_unless_a_closure_keeps_it() {
+    let prelude = "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         inline fun <T> Iterable<T>.each(block: (T) -> Unit) { for (x in this) block(x) }\n\
+         var kept: (() -> Int)? = null\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n";
+    let Some(local) = klib_route_allocations(
+        &format!(
+            "{prelude}suspend fun sum(xs: List<Int>): Int {{ var s = 0; park(); xs.each {{ s += it }}; park(); return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "MachineCell",
+    ) else {
+        return;
+    };
+    let escaping = klib_route_allocations(
+        &format!(
+            "{prelude}suspend fun sum(xs: List<Int>): Int {{ var s = 0; park(); xs.each {{ s += it }}; kept = {{ s }}; park(); return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "MachineCellEscapes",
+    )
+    .expect("the host target was found a moment ago");
+    assert_eq!(
+        escaping,
+        local + 2,
+        "a cell nothing keeps must live in the machine"
+    );
+}
+
+#[test]
+fn captured_var_cells_held_across_suspensions_keep_their_meaning() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/CapturedVarCellsAcrossASuspension.kt"),
+        "MachineCells",
+    );
+}
+
+#[test]
+fn a_lambda_passed_to_a_call_that_never_keeps_it_is_not_allocated() {
+    let functions = "fun twice(f: () -> Int): Int = f() + f()\n\
+         var kept: (() -> Int)? = null\n\
+         fun keep(f: () -> Int): Int { kept = f; return f() }\n";
+    let Some(local) = klib_route_allocations(
+        &format!("{functions}fun use(n: Int): Int = twice {{ n + 1 }}\nfun box() = \"OK\"\n"),
+        "LambdaStaysLocal",
+    ) else {
+        return;
+    };
+    let escaping = klib_route_allocations(
+        &format!("{functions}fun use(n: Int): Int = keep {{ n + 1 }}\nfun box() = \"OK\"\n"),
+        "LambdaEscapes",
+    )
+    .expect("the host target was found a moment ago");
+    assert_eq!(
+        escaping,
+        local + 1,
+        "a lambda the callee never keeps must not be allocated"
+    );
+}
+
+#[test]
+fn lambda_arguments_the_callee_does_not_keep_still_behave() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/LambdaArgumentsTheCalleeDoesNotKeep.kt"),
+        "StackLambdas",
+    );
+}

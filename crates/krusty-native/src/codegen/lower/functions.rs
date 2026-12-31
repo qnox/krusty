@@ -339,7 +339,7 @@ pub(super) struct LambdaItems {
 /// Lay out values after the object header, each aligned to its own size — the same rule the class
 /// model applies to fields, for the same reason: the collector is told where the references are
 /// and must be told the truth.
-fn layout(
+pub(super) fn layout(
     values: &krusty::backend::value_classes::ValueClassInventory,
     types: &[Ty],
 ) -> (Vec<u32>, u32, Vec<u32>) {
@@ -1351,7 +1351,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             values.push(value);
         }
-        let object = self.allocate(descriptor, instance_size)?;
+        let object = if self.frame.stacked.contains(&site) {
+            self.allocate_in_frame(descriptor, instance_size)
+        } else {
+            self.allocate(descriptor, instance_size)?
+        };
         for (value, offset) in values.into_iter().zip(&storage.offsets) {
             self.builder
                 .ins()
@@ -1461,6 +1465,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// The cell a captured `var` lives in, so the closure and the frame that made it share one.
     pub(super) fn ref_new(
         &mut self,
+        id: krusty::ir::ExprId,
         elem: Ty,
         init: Option<u32>,
     ) -> Result<Option<Value>, Unsupported> {
@@ -1477,7 +1482,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        let holder = self.allocate(descriptor, instance_size)?;
+        let holder = if self.frame.stacked.contains(&id) {
+            self.allocate_in_frame(descriptor, instance_size)
+        } else if let Some(offset) = self.embedded_machine_object(id) {
+            self.embedded_object(descriptor, instance_size, offset)?
+        } else {
+            self.allocate(descriptor, instance_size)?
+        };
         if let Some(value) = value {
             self.builder
                 .ins()

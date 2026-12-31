@@ -584,6 +584,19 @@ pub(super) struct ClassLayout {
     /// interface of the module. An interface's own is what an implementor supplying nothing would
     /// hold: where an object a lambda becomes starts.
     pub itable: Vec<Slot>,
+    /// Objects a suspend function's machine holds inside its own instance: each lies after
+    /// `instance_size` as the class was first laid out, and the instance size and the traced
+    /// reference offsets already include it. See `lower::machine_objects`.
+    pub embedded: Vec<EmbeddedObject>,
+}
+
+/// An object stored in the bytes of a machine instance rather than as an object of its own.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EmbeddedObject {
+    /// The construction in the machine's `invokeSuspend` body that builds it there.
+    pub construction: u32,
+    /// Byte offset of its header from the start of the machine instance.
+    pub offset: u32,
 }
 
 /// The layouts of every class in a file, indexed by `ClassId`, plus the order in which a
@@ -902,6 +915,7 @@ fn layout_class(
         vtable,
         slots: table.slots.clone(),
         itable: Vec::new(),
+        embedded: Vec::new(),
     })
 }
 

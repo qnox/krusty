@@ -521,6 +521,21 @@ fn number_key_entry(symbol: &str, key: Ty) -> Option<&'static str> {
     })
 }
 
+/// Where a loop's iterator is built in place.
+#[derive(Clone, Copy)]
+pub(super) enum IteratorSpace {
+    Stack,
+    /// At `offset` bytes into the machine instance this body runs on.
+    Machine {
+        offset: u32,
+    },
+}
+
+/// The bytes of the runtime's list iterator: its header, the list it walks (a reference the
+/// collector must trace) and three counters.
+pub(super) const FRAME_ITERATOR_SIZE: u32 = 32;
+pub(super) const FRAME_ITERATOR_LIST_OFFSET: u32 = 8;
+
 /// The receiver, operands and result type of a call whose member the program's classes may
 /// implement.
 pub(super) struct MemberOperands<'a> {
@@ -933,22 +948,26 @@ impl BodyLowering<'_, '_, '_> {
         if carried.len() != args.len() + 1 {
             return None;
         }
-        if symbol == "kt_iterable_iterator"
-            && args.is_empty()
-            && self.keeps_loop_iterator_in_frame(site)
-        {
-            return Some(self.frame_loop_iterator(receiver, answer, ret));
+        if symbol == "kt_iterable_iterator" && args.is_empty() {
+            if let Some(space) = self.keeps_loop_iterator_in_frame(site) {
+                return Some(self.frame_loop_iterator(receiver, answer, ret, space));
+            }
         }
         Some(self.list_call(symbol, &carried, answer, receiver, args, ret))
     }
 
-    /// Whether the iterator the `iterator()` call at `site` makes never leaves its function, in a frame whose locals stay
-    /// in the machine stack: a suspend function's locals live in its continuation across a
-    /// suspension, and a pointer into the frame would not survive one.
-    pub(super) fn keeps_loop_iterator_in_frame(&self, site: u32) -> bool {
-        self.frame.iterators.contains(&site)
+    /// Where the iterator the `iterator()` call at `site` makes may live, when it never leaves its
+    /// function: a stack slot of the frame, or for a suspend function (whose locals live in its
+    /// machine across a suspension, where a pointer into the stack would not survive one) the
+    /// bytes its machine instance holds for it (`machine_objects`).
+    pub(super) fn keeps_loop_iterator_in_frame(&self, site: u32) -> Option<IteratorSpace> {
+        if let Some(offset) = self.embedded_machine_object(site) {
+            return Some(IteratorSpace::Machine { offset });
+        }
+        (self.frame.iterators.contains(&site)
             && matches!(self.scope, krusty::ir::IrEnclosure::Function(function)
-                if !self.file.ir.suspend_funs.contains(&function))
+                if !self.file.ir.suspend_funs.contains(&function)))
+        .then_some(IteratorSpace::Stack)
     }
 
     /// The iterator of a `for` loop over `receiver`, built in 32 bytes of this frame when the
@@ -959,12 +978,13 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
         answer: Ty,
         ret: Ty,
+        space: IteratorSpace,
     ) -> Result<Option<Value>, Unsupported> {
         let iterable = self.reference(receiver)?;
         if self.terminated {
             return Ok(None);
         }
-        self.frame_iterator_of(iterable, answer, ret)
+        self.frame_iterator_of(iterable, answer, ret, space)
     }
 
     /// The iterator over the evaluated `iterable`, built in 32 bytes of this frame; the shared end of
@@ -974,15 +994,21 @@ impl BodyLowering<'_, '_, '_> {
         iterable: Value,
         answer: Ty,
         ret: Ty,
+        space: IteratorSpace,
     ) -> Result<Option<Value>, Unsupported> {
-        let slot = self
-            .builder
-            .create_sized_stack_slot(super::StackSlotData::new(
-                super::StackSlotKind::ExplicitSlot,
-                32,
-                3,
-            ));
-        let frame = self.builder.ins().stack_addr(super::types::I64, slot, 0);
+        let frame = match space {
+            IteratorSpace::Stack => {
+                let slot = self
+                    .builder
+                    .create_sized_stack_slot(super::StackSlotData::new(
+                        super::StackSlotKind::ExplicitSlot,
+                        FRAME_ITERATOR_SIZE,
+                        3,
+                    ));
+                self.builder.ins().stack_addr(super::types::I64, slot, 0)
+            }
+            IteratorSpace::Machine { offset } => self.machine_region(offset)?,
+        };
         let any = || Ty::obj("kotlin/Any");
         let Some(value) = self.runtime_call(
             "kt_iterable_iterator_in_frame",
