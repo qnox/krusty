@@ -27,7 +27,11 @@ impl Checker<'_> {
                     declaration.filter(|_| function.ret.is_none()),
                     self.ret_ty,
                 );
-                let checked = self.expr_declared(scope, *expression, expected);
+                let checked = if function.ret.is_some() {
+                    self.expr_declared(scope, *expression, expected)
+                } else {
+                    self.expr_expected(scope, *expression, expected)
+                };
                 if self.selects_contract_intrinsic(*expression) {
                     self.check_contract_expression_body(*expression);
                 }
