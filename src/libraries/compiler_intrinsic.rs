@@ -133,6 +133,10 @@ pub enum ListStorageConstruction {
     ReadonlyEmpty,
     ReadonlySingleton,
     ReadonlyPacked,
+    /// A read-only list over the receiver array's own storage, with no copy: what an `Array<out T>`
+    /// extension answering a `List<T>` view of the array is. The platform's collection, as the
+    /// elements of a `listOf` are.
+    ReadonlyArrayView,
     MutableEmpty,
     MutablePacked,
 }

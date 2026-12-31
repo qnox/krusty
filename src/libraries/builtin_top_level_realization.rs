@@ -760,7 +760,9 @@ fn normalized_function_realization_with_stdlib_owner(
         is_infix: function.flags.infix,
     };
     if compiler_builtin_owner {
-        if let Some(plan) = list_storage_construction(&facts, function, array_list_classifier) {
+        if let Some(plan) = list_storage_construction(&facts, function, array_list_classifier)
+            .or_else(|| array_view_construction(&facts, function))
+        {
             return Some(CompilerIntrinsic::ListStorageConstruction(plan));
         }
         return function_realization(facts);
@@ -828,6 +830,45 @@ fn list_storage_construction(
         "arrayListOf" if array_list && packed => Some(ListStorageConstruction::MutablePacked),
         _ => None,
     }
+}
+
+/// The read-only list view of an array: the extension on `Array<out T>` that answers `List<T>`
+/// with no parameter, authenticated by its complete generic declaration like the factories above.
+fn array_view_construction(
+    facts: &BuiltinFunctionDeclaration<'_>,
+    function: &FunctionInfo,
+) -> Option<crate::libraries::ListStorageConstruction> {
+    use crate::libraries::{GenericReturnPolicy, ListStorageConstruction};
+
+    if facts.name != "asList"
+        || !facts.package.matches("kotlin/collections")
+        || !plain(facts, FnKind::Extension)
+        || !facts.params.is_empty()
+        || facts.vararg.is_some()
+        || facts.is_operator
+        || function.flags.reified
+        || function.flags.is_abstract
+        || !function.call_sig.reified_type_parameter_ordinals.is_empty()
+    {
+        return None;
+    }
+    let signature = function.generic_sig.as_ref()?;
+    let [formal] = signature.formals.as_slice() else {
+        return None;
+    };
+    let [bounds] = signature.formal_bounds.as_slice() else {
+        return None;
+    };
+    let implicit_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    if !(bounds.is_empty() || bounds.as_slice() == [implicit_bound])
+        || signature.return_policy != GenericReturnPolicy::Exact
+    {
+        return None;
+    }
+    let element = Ty::ty_param(formal, implicit_bound);
+    (facts.receiver == Some(Ty::obj_args("kotlin/Array", &[Ty::out_projection(element)]))
+        && facts.ret == Ty::obj_args("kotlin/collections/List", &[element]))
+    .then_some(ListStorageConstruction::ReadonlyArrayView)
 }
 
 /// Attach a semantic language role to an already-normalized provider callable. Unlike a compiler
@@ -1019,6 +1060,60 @@ mod tests {
             packed.then_some(0),
         );
         function
+    }
+
+    fn array_extension(name: &str, receiver: &str, container: &str) -> FunctionInfo {
+        use crate::libraries::{CallSig, GenericSig, LibraryCallable};
+        let formal = Ty::ty_param("view-element", Ty::nullable(Ty::obj("kotlin/Any")));
+        let receiver = Ty::obj_args(receiver, &[Ty::out_projection(formal)]);
+        let ret = Ty::obj_args(container, &[formal]);
+        let generic = GenericSig {
+            formals: vec!["view-element".into()],
+            formal_bounds: vec![vec![]],
+            receiver: Some(receiver),
+            params: vec![],
+            ret,
+            return_policy: Default::default(),
+        };
+        let mut callable =
+            LibraryCallable::library("kotlin/collections", name, vec![receiver], ret, ret, "");
+        callable.generic_sig = Some(Box::new(generic.clone()));
+        let mut function = FunctionInfo::plain(FnKind::Extension, Some(receiver), callable);
+        function.generic_sig = Some(generic);
+        function.call_sig = CallSig::metadata_member(0, vec![], vec![], None);
+        function
+    }
+
+    #[test]
+    fn an_array_list_view_is_a_declaration_owned_plan() {
+        let package = type_name("kotlin/collections");
+        let function = array_extension("asList", "kotlin/Array", "kotlin/collections/List");
+        assert_eq!(
+            normalized_function_realization_with_stdlib_owner(package, "asList", &function, true)
+                .map(|operation| format!("{operation:?}")),
+            Some("ListStorageConstruction(ReadonlyArrayView)".to_string())
+        );
+        assert_eq!(
+            normalized_function_realization_with_stdlib_owner(package, "asList", &function, false),
+            None
+        );
+        // Another receiver, another result, or another name is an ordinary declaration.
+        for other in [
+            array_extension("asList", "kotlin/Array", "kotlin/collections/MutableList"),
+            array_extension(
+                "asList",
+                "kotlin/collections/List",
+                "kotlin/collections/List",
+            ),
+            array_extension("toList", "kotlin/Array", "kotlin/collections/List"),
+        ] {
+            let name = other.callable.name.to_string();
+            assert_eq!(
+                normalized_function_realization_with_stdlib_owner(package, &name, &other, true),
+                None,
+                "{name}"
+            );
+        }
     }
 
     #[test]

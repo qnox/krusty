@@ -461,6 +461,19 @@ impl<'a> BodyLowering<'a, '_, '_> {
         if let Some(plan) = declared.operation {
             use super::super::dependency_intrinsics::DependencyOperation;
             return Some(match plan {
+                DependencyOperation::ListStorage(
+                    plan @ krusty::libraries::ListStorageConstruction::ReadonlyArrayView,
+                ) => {
+                    let Some(array) =
+                        exact_extension_operand(receiver, args, extension_receiver_parameter)
+                    else {
+                        return Some(Err("an array view with malformed operands".into()));
+                    };
+                    if !ret.is_reference() {
+                        return Some(Err("an array view with a non-reference result".into()));
+                    }
+                    self.list_storage_construction(plan, &[array])
+                }
                 DependencyOperation::ListStorage(plan) => {
                     if receiver.is_some()
                         || extension_receiver_parameter.is_some()
