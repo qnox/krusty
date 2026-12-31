@@ -298,14 +298,7 @@ fn read_from_singletons(ir: &mut IrFile, lambda: &ComposableLambda, class: Class
     let read = ir.add_generated_member_property_read(class, property, instance);
     ir.mark_positionless(instance);
     ir.mark_positionless(read);
-    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.call as usize] else {
-        unreachable!("a singleton lambda is a call's argument");
-    };
-    let argument = args
-        .iter_mut()
-        .find(|argument| **argument == lambda.lambda)
-        .expect("the call passes the lambda");
-    *argument = read;
+    lambda.replace_with(ir, read);
 }
 
 #[cfg(test)]

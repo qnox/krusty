@@ -135,7 +135,7 @@ fn declared_class(
 }
 
 /// A stored property: one that keeps a backing field.
-fn has_backing_field(flags: DeclarationFlags) -> bool {
+pub(in crate::resolve) fn has_backing_field(flags: DeclarationFlags) -> bool {
     if flags.has(DeclarationFlags::PROPERTY_PARAMETER) {
         return true;
     }

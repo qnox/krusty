@@ -64,7 +64,7 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
         if selected.compiled_parameters().is_some() {
             return None;
         }
-        let checked = crate::resolve::for_checked_klib_bodies(
+        let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
             self.platform.as_ref(),
             bodies.bodies(),
             [selected],

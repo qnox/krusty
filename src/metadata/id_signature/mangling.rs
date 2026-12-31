@@ -122,17 +122,14 @@ impl<T: SignatureType> Copy for DeclarationContainer<'_, T> {}
 impl<'a, T: SignatureType> DeclarationContainer<'a, T> {
     fn signature(&self, name: &str, mangled: Option<&str>, expect: bool) -> KlibPublicIdSignature {
         KlibPublicIdSignature {
-            package: KlibNamePath {
-                segments: self.package.to_vec().into(),
-            },
-            declaration: KlibNamePath {
-                segments: self
-                    .classes
+            package: KlibNamePath::new(self.package.to_vec()),
+            declaration: KlibNamePath::new(
+                self.classes
                     .iter()
                     .map(|class| class.name.to_owned())
                     .chain(std::iter::once(name.to_owned()))
-                    .collect(),
-            },
+                    .collect::<Vec<_>>(),
+            ),
             member_id: mangled.map(|mangled| city_hash::city_hash64(mangled.as_bytes())),
             mask: self.mask(expect),
         }

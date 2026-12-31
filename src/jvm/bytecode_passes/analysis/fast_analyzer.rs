@@ -686,7 +686,7 @@ mod tests {
             start,
             end,
             handler,
-            catch_type: Some("java/lang/Throwable".to_string()),
+            catch_type: Some("java/lang/Throwable".to_string().into()),
         }];
         let frames = frames_of(&method);
         let at_handler = frames.get(6).expect("the handler is reached");

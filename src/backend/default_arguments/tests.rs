@@ -1425,6 +1425,7 @@ impl crate::symbol_source::SymbolSource for SingletonMember {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         })
     }
 }

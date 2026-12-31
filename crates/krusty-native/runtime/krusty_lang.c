@@ -136,34 +136,66 @@ KRef kt_box_ulong(kt_long value) {
 /* Unboxing a `null` is Kotlin's `NullPointerException`, the one `!!` raises. `kt_throw` records it
    and RETURNS, so each of these returns too — falling through would read the value out of the null
    just rejected. The zero is never read: the caller checks the pending slot first. */
-kt_byte kt_unbox_ubyte(KRef value) {
+__attribute__((noinline, cold)) static kt_byte kt_unbox_ubyte_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ubyte);
+    }
+    return 0;
+}
+
+kt_byte kt_unbox_ubyte(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ubyte, 0)) {
+        return kt_unbox_ubyte_fails(value);
     }
     return value->as.byte_value;
 }
 
-kt_short kt_unbox_ushort(KRef value) {
+__attribute__((noinline, cold)) static kt_short kt_unbox_ushort_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ushort);
+    }
+    return 0;
+}
+
+kt_short kt_unbox_ushort(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ushort, 0)) {
+        return kt_unbox_ushort_fails(value);
     }
     return value->as.short_value;
 }
 
-kt_int kt_unbox_uint(KRef value) {
+__attribute__((noinline, cold)) static kt_int kt_unbox_uint_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_uint);
+    }
+    return 0;
+}
+
+kt_int kt_unbox_uint(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_uint, 0)) {
+        return kt_unbox_uint_fails(value);
     }
     return value->as.int_value;
 }
 
-kt_long kt_unbox_ulong(KRef value) {
+__attribute__((noinline, cold)) static kt_long kt_unbox_ulong_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ulong);
+    }
+    return 0;
+}
+
+kt_long kt_unbox_ulong(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ulong, 0)) {
+        return kt_unbox_ulong_fails(value);
     }
     return value->as.long_value;
 }
@@ -449,12 +481,19 @@ typedef struct KThrowable {
        `val` set once by a constructor, so there is nothing to write after construction. */
     KRef cause;
     KRef suppressed;
+    /* Kotlin/Native's `Throwable.stackTrace`: the `NativePtrArray` of return addresses taken when
+       the throwable was constructed. The standard library's own `dumpStackTrace` reads it. */
+    KRef stack_trace;
+    /* Its `stackTraceStrings`: the frames the addresses decode to, built on first read. */
+    KRef stack_frames;
 } KThrowable;
 
 static const uint32_t kt_throwable_offsets[] = {
     offsetof(KThrowable, message),
     offsetof(KThrowable, cause),
     offsetof(KThrowable, suppressed),
+    offsetof(KThrowable, stack_trace),
+    offsetof(KThrowable, stack_frames),
 };
 
 KRef kt_throwable_to_string(KRef self) {
@@ -533,6 +572,19 @@ KT_THROWABLE_TYPE(kt_type_no_when_branch_matched_exception, "kotlin.",
 KT_THROWABLE_TYPE(kt_type_read_after_eof_exception, "kotlin.io.", "ReadAfterEOFException",
                   &kt_type_runtime_exception)
 
+/* The stack a throwable carries is the one its constructor ran on, as Kotlin/Native's
+   `private val stackTrace = getCurrentStackTrace()` takes it. The frame of this function and of
+   the runtime constructor that called it are not the program's, so the walk starts above them. A
+   subclass declared in Kotlin writes its base storage in its own constructor and calls this there. */
+static __attribute__((noinline)) void kt_throwable_capture_above(KRef self, kt_int skip) {
+    KRef trace = kt_stack_capture(skip);
+    ((KThrowable *)self)->stack_trace = trace;
+}
+
+/* Generated code calls this from the constructor that wrote the base storage; only its own frame
+   is the runtime's. */
+void kt_throwable_capture_stack(KRef self) { kt_throwable_capture_above(self, 2); }
+
 KRef kt_throwable_new(const KType *type, KRef message) {
     /* `message` stays in this parameter across the allocation: it is its root.
 
@@ -542,6 +594,7 @@ KRef kt_throwable_new(const KType *type, KRef message) {
     KThrowable *thrown = (KThrowable *)kt_gc_allocate(type, type->instance_size);
     thrown->message = message;
     thrown->cause = NULL;
+    kt_throwable_capture_above((KRef)thrown, 2);
     return (KRef)thrown;
 }
 
@@ -552,6 +605,7 @@ KRef kt_throwable_new_with_cause(const KType *type, KRef message, KRef cause) {
     KThrowable *thrown = (KThrowable *)kt_gc_allocate(type, type->instance_size);
     thrown->message = message;
     thrown->cause = cause;
+    kt_throwable_capture_above((KRef)thrown, 2);
     return (KRef)thrown;
 }
 
@@ -578,6 +632,16 @@ KRef kt_throwable_render_message(KRef object) {
 
 KRef kt_throwable_cause_of_message(KRef object) {
     return kt_is_instance(object, &kt_type_throwable) ? object : NULL;
+}
+
+/* `Throwable.stackTraceStrings`, which Kotlin/Native computes once, lazily, from the addresses. */
+KRef kt_throwable_stack_frames(KRef self) {
+    KThrowable *thrown = (KThrowable *)self;
+    if (thrown->stack_frames == NULL) {
+        KRef frames = Kotlin_getStackTraceStrings(thrown->stack_trace);
+        thrown->stack_frames = frames;
+    }
+    return thrown->stack_frames;
 }
 
 KRef kt_throwable_message(KRef self) { return ((KThrowable *)self)->message; }
@@ -1221,6 +1285,19 @@ static void kt_emit(KRef value, bool newline) {
     if (newline) {
         kt_sys_write(1, "\n", 1);
     }
+}
+
+/* The standard library's `printlnToStdErr(message)`, which `Throwable.printStackTrace` writes each
+   line of its report through. Same rendering as `println`, to the error stream. */
+void Kotlin_io_Console_printlnToStdErr(KRef message) {
+    kt_int length = 0;
+    KRef storage = NULL;
+    const char *bytes = kt_render(message, &length, &storage);
+    if (kt_raised()) {
+        return;
+    }
+    kt_sys_write(2, bytes, (size_t)length);
+    kt_sys_write(2, "\n", 1);
 }
 
 #define KT_CONSOLE(suffix, type, boxer)                                                            \

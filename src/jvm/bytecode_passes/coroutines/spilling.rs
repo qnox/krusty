@@ -86,9 +86,9 @@ impl SpillContext<'_> {
     fn field(&self, op: u8, name: &str, descriptor: &str) -> Node {
         Node::Insn(Insn::Field {
             op,
-            owner: self.continuation_class.to_string(),
-            name: name.to_string(),
-            desc: descriptor.to_string(),
+            owner: self.continuation_class.to_string().into(),
+            name: name.to_string().into(),
+            desc: descriptor.to_string().into(),
         })
     }
 }
@@ -502,9 +502,11 @@ fn spill_and_unspill(
         if variable.should_spill_null() {
             nodes.push(Node::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: "kotlin/coroutines/jvm/internal/SpillingKt".to_string(),
-                name: "nullOutSpilledVariable".to_string(),
-                desc: "(Ljava/lang/Object;)Ljava/lang/Object;".to_string(),
+                owner: "kotlin/coroutines/jvm/internal/SpillingKt"
+                    .to_string()
+                    .into(),
+                name: "nullOutSpilledVariable".to_string().into(),
+                desc: "(Ljava/lang/Object;)Ljava/lang/Object;".to_string().into(),
                 interface: false,
             }));
         }
@@ -519,7 +521,7 @@ fn spill_and_unspill(
         if ty != &variable.normalized && ty.as_str() != OBJECT {
             nodes.push(Node::Insn(Insn::Type {
                 op: CHECKCAST,
-                class: descriptors::internal_name(ty).to_string(),
+                class: descriptors::internal_name(ty).to_string().into(),
             }));
         }
         nodes.push(var(descriptors::typed_opcode(ty, ISTORE), variable.slot));

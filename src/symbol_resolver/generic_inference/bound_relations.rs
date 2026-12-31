@@ -25,11 +25,11 @@ pub(crate) fn unsolved_formal_bound(bound: Ty, formal: &str, bindings: &GSigBind
     ty_subst(bound, &own)
 }
 
-/// Materialize a type argument that is observable only through a bound which another inferred
-/// formal has made concrete. In `<T : KFunction<E>, E : Any> f(A<E>)`, the argument fixes `E`; `T`
-/// has no independent input/result occurrence, so its unique solution is the now-concrete bound
-/// `KFunction<E>`. This is different from an unconstrained `<T : Any> f()`: a static bound alone is
-/// not call-site evidence and remains unbound.
+/// Materialize a type argument that no input can constrain and whose bound another inferred formal
+/// has made concrete. In `<T : KFunction<E>, E : Any> f(A<E>)` the argument fixes `E`, and in
+/// `<V, V1 : V> Map<String, V>.getValue(..): V1` the receiver fixes `V`; `T` and `V1` occur in no
+/// input, so their solution is the now-concrete bound. This is different from an unconstrained
+/// `<T : Any> f(): T`: a static bound alone is not call-site evidence and remains unbound.
 pub(crate) fn complete_dependency_instantiated_bound_bindings(
     generic_sig: &GenericSig,
     bindings: &mut GSigBinds,
@@ -46,15 +46,12 @@ pub(crate) fn complete_dependency_instantiated_bound_bindings(
             if explicit.fixes(index) || bindings.contains_key(formal.as_str()) {
                 continue;
             }
-            let observable = generic_sig.receiver.is_some_and(|receiver| {
+            let constrained_by_input = generic_sig.receiver.is_some_and(|receiver| {
                 crate::types::ty_mentions_param(receiver, std::slice::from_ref(formal))
             }) || generic_sig.params.iter().any(|parameter| {
                 crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal))
-            }) || crate::types::ty_mentions_param(
-                generic_sig.ret,
-                std::slice::from_ref(formal),
-            );
-            if observable {
+            });
+            if constrained_by_input {
                 continue;
             }
             let [bound] = bounds.as_slice() else {

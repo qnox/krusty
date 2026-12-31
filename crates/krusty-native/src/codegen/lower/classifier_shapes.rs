@@ -305,6 +305,8 @@ pub(in super::super) fn represents_dependency_classifier(internal: TypeName) -> 
         || super::super::super::classes::external_base(internal).is_some()
         || is_pair(internal)
         || is_indexed_value(internal)
+        // A class literal is the runtime's own object (`kt_type_kclass`), with no interface table.
+        || is_identity(internal, &["kotlin/reflect/KClass"])
         || integral_range_element(internal).is_some()
         || standard_collection_implementation(internal).is_some()
 }
