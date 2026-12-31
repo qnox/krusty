@@ -212,7 +212,8 @@ impl Emitter<'_> {
     }
 
     /// The compiled `suspend inline` call `value` reads, under implicit coercions, when its
-    /// spliced bytecode already leaves a JVM `Object` result.
+    /// spliced bytecode already leaves a JVM `Object` result: a primitive result is not one, it is
+    /// boxed by the return.
     fn erased_suspend_inline_call(&self, mut value: ExprId) -> Option<ExprId> {
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -225,6 +226,7 @@ impl Emitter<'_> {
         self.ir
             .compiled_inline_call(value)
             .filter(|function| self.ir.suspend_funs.contains(function))
+            .filter(|_| !self.value_ty(value).is_jvm_scalar())
             .map(|_| value)
     }
 
