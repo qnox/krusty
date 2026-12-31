@@ -137,6 +137,9 @@ impl JvmLibraries {
                     .is_some()
             })
         })?;
+        if self.is_classfile_subtype(declaring, mapping.physical_owner) {
+            return None;
+        }
         self.classifier_record(declaring)?
             .declared_callables
             .get(&mapping.physical_name)?
@@ -148,6 +151,25 @@ impl JvmLibraries {
                     && function.callable.descriptor == mapping.descriptor
             })
             .cloned()
+    }
+
+    /// Whether the classfile `class` is `ancestor` or names it among its transitive supertypes.
+    fn is_classfile_subtype(&self, class: TypeName, ancestor: TypeName) -> bool {
+        let mut pending = vec![class];
+        let mut seen = crate::fx_hash::HashSet::default();
+        while let Some(current) = pending.pop() {
+            if current == ancestor {
+                return true;
+            }
+            if !seen.insert(current) {
+                continue;
+            }
+            if let Some(info) = self.cp.find_name(current) {
+                pending.extend(info.super_class);
+                pending.extend(info.interfaces.iter());
+            }
+        }
+        false
     }
 
     /// The declared type of the builtin property `mapping` realizes, as `.kotlin_builtins` states

@@ -141,6 +141,13 @@ fn java_overrides_of_kotlin_members_leave_nothing_open() {
                  }\n",
             ),
             (
+                "Compression.java",
+                "public enum Compression {\n\
+                 \x20   ZIP;\n\
+                 \x20   public final double name = 1.0;\n\
+                 }\n",
+            ),
+            (
                 "main.kt",
                 "interface Base<B> {\n\
                  \x20   val B.prop: String\n\
@@ -162,6 +169,7 @@ fn java_overrides_of_kotlin_members_leave_nothing_open() {
                  class Table : java.util.Hashtable<String, Int>() {\n\
                  \x20   override fun get(key: String) = 1\n\
                  }\n\
+                 val field: Double = Compression.ZIP.name\n\
                  val rejected: Int = \"\"\n",
             ),
         ],

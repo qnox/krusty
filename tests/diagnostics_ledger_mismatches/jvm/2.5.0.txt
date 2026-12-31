@@ -2955,7 +2955,6 @@ compiler/testData/diagnostics/tests/j+k/collectionOverrides/commonCollections.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/containsAll.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/containsAndOverload.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/getCharSequence.kt
-compiler/testData/diagnostics/tests/j+k/collectionOverrides/irrelevantImplCharSequenceKotlin.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/irrelevantImplMutableList.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/irrelevantImplMutableListKotlin.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/mapGetOverride.kt
@@ -3191,12 +3190,10 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/functionAndPropert
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/inlineClasses/declarationClash.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverload.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGet.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetAndProxy.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetOpenCharAt.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithFinalGet.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/inheritFromJavaCollectionSubclassWithContainsOverload.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/overridesBuiltinNoMagic.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/supertypeDifferentParameterNullability.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmName/conflictsWIthJvmNameInClass.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmOverloads/jvmOverloads.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmStatic/jjk.kt
@@ -3980,7 +3977,6 @@ compiler/testData/diagnostics/tests/platformTypes/rawTypes/smartCastToClassWithR
 compiler/testData/diagnostics/tests/platformTypes/starProjectionToFlexibleVariable.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/buildFlexibleEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/overriddenExtensions.kt
-compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/supertypeDifferentParameterNullability.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/supertypeDifferentReturnNullability.kt
 compiler/testData/diagnostics/tests/privateInFile/topLevelAnnotationCall.kt
 compiler/testData/diagnostics/tests/privateInFile/visibility.kt
