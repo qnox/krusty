@@ -94,9 +94,9 @@ pub enum TermKind {
     /// A simple or dot-qualified name: `x`, `this`, `this@f`, `InvocationKind.EXACTLY_ONCE`.
     Name(Vec<String>),
     Bool(bool),
-    /// A literal other than `null` and a boolean, spelled as kotlinc renders it in a contract
+    /// A literal other than `null` and a boolean, rendered as kotlinc renders it in a contract
     /// diagnostic (`Int(10)`, `String(a)`).
-    Constant(String),
+    Constant(ContractConstant),
     Null,
     Is {
         operand: TermId,
@@ -111,6 +111,47 @@ pub enum TermKind {
     And(TermId, TermId),
     Or(TermId, TermId),
     Other,
+}
+
+/// An evaluated literal constant in a contract condition, rendered as kotlinc's
+/// `FirLiteralExpression` renders it in diagnostics.
+#[derive(Clone, Debug)]
+pub enum ContractConstant {
+    Int(i64),
+    Long(i64),
+    UInt(u32),
+    ULong(i64),
+    Float(f32),
+    Double(f64),
+    Char(u16),
+    String(String),
+}
+
+impl ContractConstant {
+    fn render(&self) -> String {
+        match self {
+            Self::Int(value) => format!("Int({value})"),
+            Self::Long(value) => format!("Long({value})"),
+            Self::UInt(value) => format!("UInt({value})"),
+            Self::ULong(value) => format!("ULong({value})"),
+            Self::Float(value) => {
+                let mut buffer = crate::kt_string::KtStringBuf::new();
+                let _ = crate::kt_string::push_f32(*value, &mut buffer);
+                format!("Float({})", buffer.finish().to_lossy())
+            }
+            Self::Double(value) => {
+                let mut buffer = crate::kt_string::KtStringBuf::new();
+                let _ = crate::kt_string::push_f64(*value, &mut buffer);
+                format!("Double({})", buffer.finish().to_lossy())
+            }
+            // kotlinc renders ASCII chars in 0x20..=0x7f literally and others as code points.
+            Self::Char(unit) if (0x20..=0x7f).contains(unit) => {
+                format!("Char({})", char::from(*unit as u8))
+            }
+            Self::Char(unit) => format!("Char({unit})"),
+            Self::String(text) => format!("String({text})"),
+        }
+    }
 }
 
 /// The body of a `contract { … }` call, read while its parser unit is active.
@@ -201,14 +242,15 @@ impl Description {
                 qualified_name(file, e).map_or(TermKind::Other, TermKind::Name)
             }
             Expr::BoolLit(value) => TermKind::Bool(*value),
-            Expr::IntLit(value) => TermKind::Constant(format!("Int({value})")),
-            Expr::LongLit(value) => TermKind::Constant(format!("Long({value})")),
-            Expr::DoubleLit(value) => TermKind::Constant(format!("Double({value})")),
-            Expr::CharLit(unit) => {
-                TermKind::Constant(format!("Char({})", String::from_utf16_lossy(&[*unit])))
-            }
+            Expr::IntLit(value) => TermKind::Constant(ContractConstant::Int(*value)),
+            Expr::LongLit(value) => TermKind::Constant(ContractConstant::Long(*value)),
+            Expr::UIntLit(value) => TermKind::Constant(ContractConstant::UInt(*value as u32)),
+            Expr::ULongLit(value) => TermKind::Constant(ContractConstant::ULong(*value)),
+            Expr::FloatLit(value) => TermKind::Constant(ContractConstant::Float(*value)),
+            Expr::DoubleLit(value) => TermKind::Constant(ContractConstant::Double(*value)),
+            Expr::CharLit(unit) => TermKind::Constant(ContractConstant::Char(*unit)),
             Expr::StringLit(text) => text.as_str().map_or(TermKind::Other, |text| {
-                TermKind::Constant(format!("String({text})"))
+                TermKind::Constant(ContractConstant::String(text.to_owned()))
             }),
             Expr::Unary {
                 op: UnOp::Neg,
@@ -217,7 +259,16 @@ impl Description {
                 let Expr::IntLit(value) = file.expr(*operand) else {
                     unreachable!("guarded by the match above")
                 };
-                TermKind::Constant(format!("Int(-{value})"))
+                TermKind::Constant(ContractConstant::Int(value.wrapping_neg()))
+            }
+            Expr::Unary {
+                op: UnOp::Plus,
+                operand,
+            } if matches!(file.expr(*operand), Expr::IntLit(_)) => {
+                let Expr::IntLit(value) = file.expr(*operand) else {
+                    unreachable!("guarded by the match above")
+                };
+                TermKind::Constant(ContractConstant::Int(*value))
             }
             Expr::NullLit => TermKind::Null,
             Expr::Is {
@@ -235,12 +286,12 @@ impl Description {
                 match op {
                     BinOp::And => TermKind::And(lhs, rhs),
                     BinOp::Or => TermKind::Or(lhs, rhs),
-                    BinOp::Eq => TermKind::Equality {
+                    BinOp::Eq | BinOp::RefEq => TermKind::Equality {
                         lhs,
                         rhs,
                         negated: false,
                     },
-                    BinOp::Ne => TermKind::Equality {
+                    BinOp::Ne | BinOp::RefNe => TermKind::Equality {
                         lhs,
                         rhs,
                         negated: true,
@@ -431,7 +482,9 @@ impl<'a> Decoder<'a, '_> {
                 // condition: the right-hand side is the one it checks.
                 let message = match &self.term(rhs).kind {
                     TermKind::Null => None,
-                    TermKind::Constant(rendered) => Some(format!("{rendered}is not a null.")),
+                    TermKind::Constant(constant) => {
+                        Some(format!("{}is not a null.", constant.render()))
+                    }
                     TermKind::Bool(value) => Some(format!("Boolean({value})is not a null.")),
                     _ => Some("'<expression>' is not a constant reference.".to_string()),
                 };

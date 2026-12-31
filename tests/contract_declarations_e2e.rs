@@ -192,6 +192,42 @@ fun minusOne(x: Any?): Boolean {{
     contract {{ returns(true) implies (x == -1) }}
     return true
 }}
+fun plusOne(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == +1) }}
+    return true
+}}
+fun doubleWhole(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 1.0) }}
+    return true
+}}
+fun doubleExponent(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 1e10) }}
+    return true
+}}
+fun floatLiteral(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 1.5f) }}
+    return true
+}}
+fun unsignedInt(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 10u) }}
+    return true
+}}
+fun unsignedLong(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 10uL) }}
+    return true
+}}
+fun charNewline(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == '\\n') }}
+    return true
+}}
+fun refEqText(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x === \"a\") }}
+    return true
+}}
+fun refNeText(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x !== \"a\") }}
+    return true
+}}
 fun otherParameter(x: Int, y: Int): Boolean {{
     contract {{ returns(true) implies (x == y) }}
     return x == y
