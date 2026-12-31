@@ -302,6 +302,36 @@ pub(super) fn box_lambda_tail(
     }
 }
 
+/// The `if` or `when` that `branch` yields, when every completing value of it is `x`'s carrier.
+fn merged_on_carrier(
+    ir: &IrFile,
+    branch: ExprId,
+    x: TypeName,
+    inputs: ReprInputs,
+) -> Option<ExprId> {
+    let mut value = branch;
+    while let IrExpr::Block {
+        value: Some(inner), ..
+    } = &ir.exprs[value as usize]
+    {
+        value = *inner;
+    }
+    if !matches!(ir.exprs[value as usize], IrExpr::When { .. }) {
+        return None;
+    }
+    let ctx = inputs.over(ir);
+    let mut tails = Vec::new();
+    krusty::ir::value_tails(&ir.exprs, value, &mut tails);
+    tails
+        .into_iter()
+        .all(|tail| {
+            ctx.types.never_completes(tail)
+                || (!ctx.operand_null_only(tail)
+                    && matches!(ctx.repr(tail), Repr::Unboxed(found) if found == x))
+        })
+        .then_some(value)
+}
+
 /// Box the tail of a NULLABLE value-class return `X?` (boxed descriptor `LX;`). Recurses `when`/block/
 /// `return` tails like [`box_ref_tail`], but boxes ONLY a tail whose representation IS an unboxed `X`
 /// (a value-class field read, a call returning the unboxed underlying, a `constructor-impl`). A `null`
@@ -326,16 +356,6 @@ pub(super) fn box_nullable_vc_tail(
                     box_nullable_vc_tail(ir, c, x, inputs, fresh, false);
                 }
                 box_nullable_vc_tail(ir, body, x, inputs, fresh, is_tail);
-            }
-            // The branches now yield the box, so the carrier they merged to is no longer the
-            // conditional's type: left there, emission unboxes the box again.
-            if is_tail
-                && ir
-                    .logical_type(id)
-                    .and_then(|t| t.non_null().obj_internal())
-                    == Some(x)
-            {
-                super::boxing_rewrites::rejoin(ir, id, Some(x));
             }
         }
         IrExpr::Block { stmts, value } => {
@@ -366,11 +386,19 @@ pub(super) fn box_nullable_vc_tail(
             body,
             catches,
             finally,
-            ..
+            result,
         } => {
-            box_nullable_vc_tail(ir, body, x, inputs, fresh, is_tail);
-            for c in &catches {
-                box_nullable_vc_tail(ir, c.body, x, inputs, fresh, is_tail);
+            // A `try` its checker typed as the box boxes its value in each branch, and a nested
+            // conditional there where it has merged, as kotlinc does.
+            let typed_as_box = is_tail && result.non_null().obj_internal() == Some(x);
+            for branch in std::iter::once(body).chain(catches.iter().map(|catch| catch.body)) {
+                let merged = typed_as_box
+                    .then(|| merged_on_carrier(ir, branch, x, inputs))
+                    .flatten();
+                box_nullable_vc_tail(ir, branch, x, inputs, fresh, is_tail && merged.is_none());
+                if let Some(conditional) = merged {
+                    box_wrap(ir, conditional, x);
+                }
             }
             if let Some(f) = finally {
                 box_nullable_vc_tail(ir, f, x, inputs, fresh, false);
