@@ -229,7 +229,7 @@ impl Emitter<'_> {
             )
         };
         match self.ir.expr(value) {
-            IrExpr::InvokeFunction { args, .. } => args.iter().filter(|a| !plain(a)).count() <= 1,
+            IrExpr::InvokeFunction { args, .. } => args.iter().filter(|a| !plain(a)).count() == 1,
             IrExpr::MethodCall { args, .. } => {
                 args.iter().flatten().filter(|a| !plain(a)).count() == 1
             }
