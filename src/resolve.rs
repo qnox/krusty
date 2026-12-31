@@ -300,6 +300,7 @@ mod function_exit;
 pub(crate) mod function_type_parameters;
 mod function_value_conversions;
 pub(crate) use function_value_conversions::SamOperandConversion;
+mod declaration_shape_checks;
 mod generic_argument_bounds;
 mod generic_call_bindings;
 mod if_expression;
@@ -315,6 +316,7 @@ mod member_slot_calls;
 mod module_member_choice;
 mod nested_producer_bindings;
 mod postponed_producer_round;
+mod private_inline_exposure;
 mod selected_extension_slots;
 mod tailrec_calls;
 mod try_expression;
@@ -23705,6 +23707,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     };
     c.approximate_selected_call_results();
     c.report_java_nullability();
+    c.report_private_types_exposed_by_inline();
     let callable_reference_realized_types = c.callable_reference_realized_types();
     let Checker {
         selected_external_members: _,
@@ -27214,6 +27217,7 @@ impl<'a> Checker<'a> {
         }
         self.expr_types[e.0 as usize] = t;
         self.note_open_postponed_type(e, t);
+        self.note_private_inline_use(self.span(e), &[t]);
         t
     }
     fn span(&self, e: ExprId) -> Span {
@@ -27439,6 +27443,7 @@ impl<'a> Checker<'a> {
             ),
             selected.flags.inline,
         );
+        self.note_private_inline_call(call, selected.stable_declaration, &selected.callable.params);
         let mut ret = selected.callable.ret;
         let expectations = self.source_generic_argument_expectations(
             scope,
@@ -29284,6 +29289,7 @@ impl<'a> Checker<'a> {
         // Nullability on the written use is part of the intermediate type kotlinc quotes. The
         // conflict spans belong to this application; nested alias arguments already reported theirs.
         self.report_alias_projection_conflicts(&conflicts, resolved);
+        self.note_private_inline_written_type(r, resolved);
         resolved
     }
 
@@ -29823,37 +29829,6 @@ impl<'a> Checker<'a> {
     /// Record a property-path narrowing in the scope that proved it.
     fn record_path_narrowing(&mut self, scope: &CheckerScope<'_>, path: NarrowPath, ty: Ty) {
         scope.narrow_path(path, ty);
-    }
-
-    /// The flow-narrowed type of a stable property READ (`a.b`, `a?.b`, `this.b`): when an
-    /// enclosing condition proved this exact access path non-null or `is T`, the read sees the
-    /// narrowed type, and the lowerer emits the `checkcast`/unbox from its generic per-expression
-    /// coercion (`info.ty(e)` against the property's physical type). Re-validated against the
-    /// CURRENT scope state — a changed binding or an unstable step drops the narrowing.
-    /// Record a parameter list, whose declarations conflict with each other by name.
-    fn check_duplicate_param_names(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        params: &[Param],
-        anonymous_prefix: usize,
-    ) {
-        let list = scope::ScopeFrame::next();
-        for (index, parameter) in params.iter().enumerate() {
-            if index < anonymous_prefix && parameter.name == "_" {
-                continue;
-            }
-            let ty = self.type_ref_ty_silent(scope, &parameter.ty);
-            self.record_value_parameter_declaration(list, parameter, ty);
-        }
-    }
-
-    fn check_infix_declaration(&mut self, function: &FunDecl, member: bool) {
-        for diagnostic in
-            crate::declaration_validation::infix_declaration_diagnostics(function, member)
-        {
-            self.diags
-                .error(diagnostic.span, diagnostic.message.to_string());
-        }
     }
 
     fn is_optional_expectation_classifier(&self, classifier: TypeName) -> bool {

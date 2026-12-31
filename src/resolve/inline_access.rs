@@ -29,6 +29,8 @@ pub(super) struct InlineAccessState {
     reported_super_qualifiers: HashSet<ExprId>,
     /// Calls already reported for the public-API access rule.
     reported_public_api_calls: HashSet<ExprId>,
+    /// What private inline bodies reach, and the calls that publish them.
+    pub(super) exposure: super::private_inline_exposure::PrivateInlineExposure,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
     reported_context_parameters: HashSet<u32>,
@@ -235,7 +237,9 @@ impl Checker<'_> {
             )
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
-        self.enter_inline_body_with(true, property.visibility, &annotations)
+        let frame = self.enter_inline_body_with(true, property.visibility, &annotations);
+        self.note_published_inline_body(&frame, property.span);
+        frame
     }
 
     pub(super) fn enter_inline_setter(
@@ -254,7 +258,17 @@ impl Checker<'_> {
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
         let visibility = setter.visibility.unwrap_or(property.visibility);
-        self.enter_inline_body_with(true, visibility, &annotations)
+        let frame = self.enter_inline_body_with(true, visibility, &annotations);
+        self.note_published_inline_body(&frame, property.span);
+        frame
+    }
+
+    pub(super) fn note_published_inline_body(&mut self, frame: &InlineBodyFrame, body: Span) {
+        if frame.non_private_inline {
+            self.inline_access
+                .exposure
+                .note_published_body(body, &self.active_lexical_policies);
+        }
     }
 
     pub(super) fn leave_inline_body(&mut self, frame: InlineBodyFrame) {

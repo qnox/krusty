@@ -124,6 +124,10 @@ impl<K: std::hash::Hash + Eq, V: SelectsExternalMembers> SelectionTable<K, V> {
         self.entries.get_mut(key)
     }
 
+    pub(super) fn iter(&self) -> std::collections::hash_map::Iter<'_, K, V> {
+        self.entries.iter()
+    }
+
     pub(super) fn values_mut(&mut self) -> std::collections::hash_map::ValuesMut<'_, K, V> {
         self.entries.values_mut()
     }
