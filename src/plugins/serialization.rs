@@ -34,7 +34,7 @@ pub(crate) use external_serializer::{
     custom_class_serializer, generated_external_serializer, plain_enum_serializer,
 };
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
-mod generated_classifier;
+pub(crate) mod generated_classifier;
 mod generated_members;
 mod program_order_metadata;
 mod property_default;
@@ -871,30 +871,6 @@ fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId, serialized: Ty) -> Ex
         &runtime.nullable_serializer,
         &[serialized.non_null()],
     )
-}
-
-/// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):
-/// `ContextualSerializer(<ty>::class)`, wrapped `.nullable` for a nullable property. `None` when the
-/// property isn't contextual or its type has no class internal (a primitive can't be contextual).
-fn contextual_serializer_for(ir: &mut IrFile, is_contextual: bool, ty: &Ty) -> Option<ExprId> {
-    if !is_contextual {
-        return None;
-    }
-    let classifier = ty.non_null().obj_internal()?;
-    let base = build_contextual_serializer(ir, classifier);
-    Some(if is_nullable(ty) {
-        wrap_nullable_serializer(ir, base, *ty)
-    } else {
-        base
-    })
-}
-
-/// `new ContextualSerializer(<type>::class)` — the serializer a `@Contextual` property's serialize and
-/// deserialize bodies fall back to when the cached child serializer is unavailable. Its descriptor
-/// `kind` is CONTEXTUAL; the actual serializer is resolved from the `SerializersModule` at run time.
-fn build_contextual_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let kclass = cached_serializer::kclass_literal(ir, classifier);
-    construct_contextual_serializer(ir, vec![kclass])
 }
 
 /// `new ContextualSerializer(<type>::class, fallback, typeArgumentsSerializers)` — the serializer

@@ -82,7 +82,7 @@ impl Checker<'_> {
         let outer_internal = type_name(&class_internal(self.file, &outer.name));
         let entry_owner = type_name_nested_child(outer_internal, &entry.name);
         let mut properties = Vec::new();
-        for (field, property) in entry.props.iter().enumerate() {
+        for (field, property) in self.file.enum_entry_properties(entry).iter().enumerate() {
             let Some((entry_decl, prop_decl)) = self.enum_entry_property_declaration(
                 outer_declaration,
                 entry_index as u32,
