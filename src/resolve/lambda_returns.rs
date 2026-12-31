@@ -1048,23 +1048,17 @@ impl Checker<'_> {
         }
         match result_constraint {
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
-                let tail = super::conditional_branch::branch_value_expression(self.file, body);
-                let inserted = self.lambda_returns.fixed_result_tails.insert(tail);
                 // A lambda handed to a call leaves its result to that call's inference, as
                 // kotlinc checks the body against a variable it has not closed: a literal arm
                 // still adapts to its sibling. Only a lambda checked against a declared function
                 // type closes it.
                 let open_bound = matches!(result_constraint, LambdaResultConstraint::Bounded(_))
                     || self.lambda_is_call_argument();
-                let checked = if open_bound {
+                if open_bound {
                     self.expr_declared_open_bound(scope, body, expected)
                 } else {
                     self.expr_declared(scope, body, expected)
-                };
-                if inserted {
-                    self.lambda_returns.fixed_result_tails.remove(&tail);
                 }
-                checked
             }
             // The hint is only the other function type's result, which a literal does not adopt:
             // the lambda returns `Int` and the two function types join.
