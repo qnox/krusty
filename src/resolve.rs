@@ -5006,6 +5006,15 @@ impl<'a> Checker<'a> {
             );
         }
 
+        if let Some(ret) = self.record_applicable_member_property_invoke(
+            scope,
+            (call, args),
+            (callee, receiver_ty, name),
+            (self.span(call), expected),
+        ) {
+            return ClassifierValueCall::Checked(ret);
+        }
+
         // `Classifier.name()` can denote the classifier's companion singleton as an ordinary
         // value receiver.  Keep the lexical and implicit-receiver levels in that value's scope
         // tower just as `value.name()` and `value?.name()` do.  `classifier_value_ty` has already
@@ -5071,18 +5080,12 @@ impl<'a> Checker<'a> {
                 }
             }
             if self.value_type_claims_call(scope, property_ty) {
-                let value_ty = self.record_callee_property(scope, callee, selection);
-                if let Some(ret) = self.record_invoke_or_report(
+                if let Some(ret) = self.record_member_property_invoke(
                     scope,
-                    CallArgs {
-                        call,
-                        args,
-                        arg_tys: &argument_types,
-                    },
+                    (call, args),
                     callee,
-                    value_ty,
-                    self.span(call),
-                    CallResultConstraint::direct(expected),
+                    selection,
+                    (self.span(call), expected),
                 ) {
                     return ClassifierValueCall::Checked(ret);
                 }

@@ -30,6 +30,24 @@ class InvHolder(val run: Inv)
 
 fun invRun(h: InvHolder): Int = h.run(1)
 
+object O {
+    val run = { a: Int -> a - 1 }
+}
+
+class C {
+    companion object {
+        val also = { a: Int -> a - 1 }
+    }
+}
+
+fun objectRun(): Int = O.run(5)
+
+fun companionAlso(): Int = C.also(5)
+
+fun explicitCompanionAlso(): Int = C.Companion.also(5)
+
+fun objectRunLambda(): Int = O.run { 7 }
+
 fun box(): String {
     val holder = Holder({ }, { it + "!" }, { a, b -> a + b })
     var seen = 0
@@ -55,6 +73,10 @@ fun box(): String {
     if (PrivateHolder { it + 20 }.g(PrivateHolder { it + 30 }) != 31) return "Fail private"
     if (ProtectedHolder { it + 40 }.g(ProtectedHolder { it + 50 }) != 51) return "Fail protected"
     if (invRun(InvHolder(Inv())) != 100) return "Fail inv"
+    if (objectRun() != 4) return "Fail object run"
+    if (companionAlso() != 4) return "Fail companion also"
+    if (explicitCompanionAlso() != 4) return "Fail explicit companion also"
+    if (objectRunLambda() != 7) return "Fail object run lambda"
     return boxExtensionPropertyBesideFunction()
 }
 
