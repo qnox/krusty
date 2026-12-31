@@ -51,6 +51,9 @@ pub struct CinteropOptions {
     /// The kotlinc quirks this invocation fixes: a defect kotlinc-native's `cinterop` has is fixed
     /// unless the invocation asks to be kotlinc-compatible, as a Kotlin/Native compilation is.
     pub fixes: QuirkFixes,
+    /// `-Xdisable-experimental-annotation`: leave the library's declarations without
+    /// `@ExperimentalForeignApi`, as the Kotlin/Native distribution's platform libraries are.
+    pub disable_experimental_annotation: bool,
     /// `-Xskip-def-code`: leave the C code of the `.def` file out, so that building the library
     /// needs no C compiler and does not depend on one. Its functions stay declared but not callable.
     pub skip_def_code: bool,
@@ -78,6 +81,7 @@ impl CinteropOptions {
             module_name: None,
             stock_only_signatures: None,
             fixes: QuirkFixes::contract(),
+            disable_experimental_annotation: false,
             skip_def_code: false,
             libraries: Vec::new(),
             release,
@@ -267,6 +271,7 @@ fn build_below_sysroot(
                 .map_err(|error| CinteropError(format!("depends: {error}")))?,
             &options.libraries,
         )?,
+        experimental_annotation: !options.disable_experimental_annotation,
         def_code: if options.skip_def_code {
             DefCode::Skip
         } else {
