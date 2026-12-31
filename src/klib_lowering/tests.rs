@@ -25,6 +25,7 @@ mod for_loop_bindings;
 mod generic_receiver_hierarchy;
 mod inline_calls;
 mod inline_templates;
+mod interop_constants;
 mod legacy_call_types;
 mod object_literal_overrides;
 mod object_literals;

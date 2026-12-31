@@ -1633,8 +1633,6 @@ impl BodyLowering<'_> {
         Ok(self.typed(block, operands.ret))
     }
 
-    /// A call of a dependency property's accessor, lowered as checked FIR lowers a source access
-    /// of the property: a read through its getter, a write through its setter.
     /// The compile-time constant `constant` a provider declares for a property, as a value of the
     /// type its read has.
     fn library_constant(
@@ -1642,21 +1640,18 @@ impl BodyLowering<'_> {
         constant: &crate::libraries::LibraryConst,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        use crate::libraries::LibConst;
-        let value = match &constant.value {
-            LibConst::Int(value) => crate::metadata::klib_ir::KlibIrConstant::Int(*value),
-            LibConst::Long(value) => crate::metadata::klib_ir::KlibIrConstant::Long(*value),
-            LibConst::Float(value) => crate::metadata::klib_ir::KlibIrConstant::Float(*value),
-            LibConst::Double(value) => crate::metadata::klib_ir::KlibIrConstant::Double(*value),
-            LibConst::Str(_) => return unsupported("a string constant of a property accessor"),
-        };
         if constant.ty != ty {
             return unsupported("a property constant of another type than its read");
         }
-        let (lowered, constant_ty) = self.constant(&value, ty)?;
-        Ok(self.typed(lowered, constant_ty))
+        let Some(value) = IrConst::from_library_constant(constant) else {
+            return unsupported("a property constant whose value does not fit its type");
+        };
+        let lowered = self.ir.add_expr(IrExpr::Const(value));
+        Ok(self.typed(lowered, ty))
     }
 
+    /// A call of a dependency property's accessor, lowered as checked FIR lowers a source access
+    /// of the property: a read through its getter, a write through its setter.
     pub(super) fn accessor_call(
         &mut self,
         accessor: &KlibAccessorIdSignature,
