@@ -298,13 +298,104 @@ impl Checker<'_> {
             return true;
         }
         self.type_argument_arity.rejected.insert(reference.span);
-        let display =
-            candidate_display::classifier_access_display_from_shape(classifier, &declaration);
+        let span = application_span(self.file, reference);
+        self.report_classifier_type_argument_count(classifier, &declaration, span);
+        false
+    }
+
+    /// Check the arguments written on one classifier segment of a callable-reference left-hand
+    /// side. Once a segment of an inner chain writes arguments, each segment of the chain must
+    /// write exactly its own. Reports on the written list, or on the segment's name when there is
+    /// none, and returns whether the count matches.
+    pub(super) fn check_reference_lhs_arity(
+        &mut self,
+        expression: ExprId,
+        classifier: TypeName,
+    ) -> bool {
+        let Some(declaration) = self.fed_source().classifier(classifier) else {
+            return true;
+        };
+        let list = self.file.call_type_args.get(&expression.0);
+        let written = list.map_or(0, |list| list.arguments.len());
+        if written == declaration.own_type_parameter_count {
+            return true;
+        }
+        let span = match (list, self.file.expr(expression)) {
+            (Some(list), _) => list.span,
+            (None, crate::ast::Expr::Member { name, .. }) => {
+                self.file.member_name_span(expression, name)
+            }
+            (None, _) => self.span(expression),
+        };
+        self.report_classifier_type_argument_count(classifier, &declaration, span);
+        false
+    }
+
+    fn report_classifier_type_argument_count(
+        &mut self,
+        classifier: TypeName,
+        declaration: &crate::libraries::LibraryType,
+        span: Span,
+    ) {
+        let display = self.classifier_header_with_captures(classifier, declaration);
         report_wrong_type_argument_count(
             self.diags,
-            application_span(self.file, reference),
-            wrong_type_argument_count_message(expected, &display),
+            span,
+            wrong_type_argument_count_message(declaration.own_type_parameter_count, &display),
         );
-        false
+    }
+
+    /// kotlinc's rendering of a classifier declaration with the type parameters it captures, each
+    /// as `Outer(P)`: those of its inner-class outers, then those the outermost one takes from an
+    /// enclosing function.
+    fn classifier_header_with_captures(
+        &self,
+        classifier: TypeName,
+        declaration: &crate::libraries::LibraryType,
+    ) -> String {
+        let mut captured = Vec::new();
+        let mut enclosing = vec![(
+            declaration.type_params.clone(),
+            declaration.own_type_parameter_count,
+        )];
+        let mut outer = declaration.outer_instance;
+        while let Some(shape) = outer.and_then(|owner| self.fed_source().classifier(owner)) {
+            let own = shape.own_type_parameter_count;
+            captured.extend(shape.type_params.iter().take(own).cloned());
+            enclosing.push((shape.type_params.clone(), own));
+            outer = shape.outer_instance;
+        }
+        // What a function's local classifier takes from the function follows the outers' own.
+        for (parameters, own) in enclosing {
+            for parameter in parameters.iter().skip(own) {
+                if !captured.contains(parameter) {
+                    captured.push(parameter.clone());
+                }
+            }
+        }
+        let captured = captured
+            .iter()
+            .map(|parameter| {
+                format!(
+                    "Outer({})",
+                    crate::types::type_parameter_source_name(parameter)
+                )
+            })
+            .collect::<Vec<_>>();
+        candidate_display::classifier_header_display(
+            &self.classifier_source_simple_name(classifier),
+            declaration,
+            &captured,
+        )
+    }
+
+    fn classifier_source_simple_name(&self, classifier: TypeName) -> String {
+        self.resolved_index
+            .and_then(|index| index.declaration_name(index.classifier_declaration(classifier)?))
+            .and_then(|name| name.rsplit('.').next())
+            .map_or_else(
+                || classifier.nested_segment_ref().to_string(),
+                str::to_string,
+            )
     }
 }
