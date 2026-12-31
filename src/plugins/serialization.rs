@@ -292,7 +292,8 @@ fn frontend_serializer_accessor(ir: &IrFile, owner: crate::types::TypeName) -> O
         plugin: "serialization",
         operation: "serializer",
     };
-    ir.plugin_declaration_functions
+    ir.plugin_declarations
+        .functions
         .get(&declaration)?
         .iter()
         .copied()
@@ -1051,6 +1052,7 @@ impl IrPlugin for SerializationPlugin {
         rejections: &mut Vec<crate::plugins::PluginRejection>,
     ) {
         runtime_bindings::record(ir, source, runtime, rejections);
+        serializer_for_class::reject_unsupported(ir, source, rejections);
     }
 
     fn class_metadata_fields(&self) -> &'static [u32] {
@@ -1072,6 +1074,14 @@ impl IrPlugin for SerializationPlugin {
         members: &mut Vec<FrontendCallable>,
     ) {
         publish_serializer_accessor_declaration(ctx, members);
+    }
+
+    fn generate_frontend_properties(
+        &self,
+        ctx: &FrontendClassContext<'_>,
+        properties: &mut Vec<crate::plugins::FrontendProperty>,
+    ) {
+        properties.extend(serializer_for_class::descriptor_declaration(ctx));
     }
 
     fn generate_frontend_supertypes(
@@ -1271,6 +1281,7 @@ impl IrPlugin for SerializationPlugin {
             .clear();
         let mut pending_caches: Vec<PendingChildSerializerCache> = Vec::new();
         let mut polymorphic_bases = Vec::new();
+        serializer_for_class::complete_descriptors(ir, ctx);
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let class_name = ir.classes[class_id as usize].fq_name_id();
             self.associate_serializer(ir, ctx, class_id);
@@ -1748,7 +1759,8 @@ mod tests {
             });
             let owner_class = ir.class_id_by_name(owner).expect("accessor owner") as usize;
             ir.classes[owner_class].methods.push(accessor);
-            ir.plugin_declaration_functions
+            ir.plugin_declarations
+                .functions
                 .entry(crate::libraries::PluginExpressionDeclaration {
                     plugin: "serialization",
                     operation: "serializer",

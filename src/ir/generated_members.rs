@@ -1,8 +1,20 @@
 //! Cross-phase contract for metadata and debug publication of generated class members.
 
-use super::{FunId, IrFile, IrParameterIdentity, IrParameterProvenance};
+use super::{ClassId, FunId, IrFile, IrParameterIdentity, IrParameterProvenance};
+use crate::libraries::PluginExpressionDeclaration;
 use crate::types::{TypeName, Visibility};
 use std::num::NonZeroU32;
+
+/// The common-IR realizations of the members compiler plugins declared in the frontend. A plugin
+/// fills these exact declarations instead of rediscovering a member by owner, name or descriptor
+/// or emitting a duplicate alongside it.
+#[derive(Default)]
+pub struct PluginDeclarations {
+    /// Each predeclared callable.
+    pub functions: crate::fx_hash::HashMap<PluginExpressionDeclaration, Vec<FunId>>,
+    /// Each declared property, as (class, property index).
+    pub properties: crate::fx_hash::HashMap<PluginExpressionDeclaration, Vec<(ClassId, u32)>>,
+}
 
 /// Where an owner-static initializer belongs relative to the source declaration's initializer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

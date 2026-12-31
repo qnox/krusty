@@ -449,7 +449,8 @@ fn plugin_and_structural_member_keys(
         return std::collections::HashMap::new();
     };
     let plugin_members = ir
-        .plugin_declaration_functions
+        .plugin_declarations
+        .functions
         .values()
         .flatten()
         .copied()
@@ -535,7 +536,8 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         .partition(|function| ir.synthetic_methods.contains(function));
     let (frontend_generated, members): (Vec<u32>, Vec<u32>) =
         members.into_iter().partition(|function| {
-            ir.plugin_declaration_functions
+            ir.plugin_declarations
+                .functions
                 .values()
                 .any(|generated| generated.contains(function))
         });

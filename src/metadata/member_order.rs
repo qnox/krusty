@@ -196,7 +196,8 @@ pub(crate) fn generated_function_order(
             .iter()
             .enumerate()
             .filter(|(_, fid)| {
-                ir.plugin_declaration_functions
+                ir.plugin_declarations
+                    .functions
                     .values()
                     .any(|functions| functions.contains(fid))
             })

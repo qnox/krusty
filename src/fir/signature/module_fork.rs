@@ -25,6 +25,7 @@ impl ResolvedModuleIndex {
         self.declaration_name_ids.freeze();
         self.properties.freeze();
         self.property_by_declaration.freeze();
+        self.property_plugin_declarations.freeze();
         self.property_parameter_identities_published.freeze();
         self.property_setter_parameter_identities.freeze();
         self.type_parameters.freeze();
@@ -107,6 +108,7 @@ impl ResolvedModuleIndex {
             top_level_declarations_by_name: self.top_level_declarations_by_name.fork(),
             properties: self.properties.fork(),
             property_by_declaration: self.property_by_declaration.fork(),
+            property_plugin_declarations: self.property_plugin_declarations.fork(),
             companion_block_properties: self.companion_block_properties.fork(),
             property_context_parameters: self.property_context_parameters.fork(),
             property_parameter_identities_published: self

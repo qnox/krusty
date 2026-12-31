@@ -1587,7 +1587,8 @@ impl<'a> CommonIrBodySink<'a> {
             self.ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
             if let Some(plugin) = index.callable_behavior(callable.id).plugin_expression {
                 self.ir
-                    .plugin_declaration_functions
+                    .plugin_declarations
+                    .functions
                     .entry(plugin)
                     .or_default()
                     .push(function);

@@ -23114,27 +23114,7 @@ fn install_anonymous_object_captures(
             if capture.storage_ty.is_none() && !class.declared_props.contains_key(&capture.name) {
                 class.declared_props.insert(
                     capture.name.clone(),
-                    DeclaredPropertySig {
-                        stores_backing_field: false,
-                        ty: capture.ty,
-                        storage_ty: None,
-                        visibility: Visibility::Private,
-                        source_visible: false,
-                        is_const: false,
-                        annotations: Vec::new(),
-                        getter_name: property_getter_name(&capture.name),
-                        setter_name: None,
-                        setter_parameter_name: None,
-                        setter_visibility: None,
-                        has_custom_getter: false,
-                        is_abstract: false,
-                        is_open: false,
-                        context_params: Vec::new(),
-                        context_param_names: Vec::new(),
-                        context_parameter_identities: Vec::new(),
-                        source_member: None,
-                        stable_declaration: None,
-                    },
+                    DeclaredPropertySig::capture_storage(&capture.name, capture.ty),
                 );
             }
             class.ctor_params.push(stored_ty);

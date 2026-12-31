@@ -728,15 +728,16 @@ pub(super) fn record(
     rejections: &mut Vec<crate::plugins::PluginRejection>,
 ) {
     let serializable = type_name(super::SERIALIZABLE_FQ);
-    let declares_serializable = ir.classes.iter().find(|class| {
+    let declares_serializable = ir.classes.iter().enumerate().find(|(class_id, class)| {
         class
             .applied_annotations
             .applications()
             .any(|annotation| annotation.internal == serializable)
+            || super::serializer_for_class::declares_descriptor(ir, *class_id as u32)
     });
     match (SerializationRuntime::bind(runtime), declares_serializable) {
         (Ok(bound), _) => ir.plugin_facts.record(bound),
-        (Err(why), Some(first)) => {
+        (Err(why), Some((_, first))) => {
             let start = crate::plugins::line_start(source.text, first.decl_line);
             rejections.push(crate::plugins::PluginRejection {
                 refusal: false,

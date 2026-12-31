@@ -173,10 +173,17 @@ pub(super) fn attach_synth_debug_tables(
         // sit on its own `val`/`var` line. A written default accessor has no function of its own, but
         // its source header still belongs to this exact declaration. Keep the backing-field join made
         // above: property spelling is metadata payload, not identity.
-        let pline = declared_property
-            .map(|property| property.decl_line)
-            .filter(|&line| line != 0)
-            .unwrap_or(line);
+        let pline = match declared_property {
+            Some(property)
+                if property.origin == krusty::ir::IrPropertyOrigin::PluginDeclaration =>
+            {
+                0
+            }
+            declared => declared
+                .map(|property| property.decl_line)
+                .filter(|&line| line != 0)
+                .unwrap_or(line),
+        };
         let accessor_line = |line: u32| if line == 0 { pline } else { line };
         let getter_line = declared_property
             .map(|property| accessor_line(property.accessor_lines.getter))

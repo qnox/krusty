@@ -76,6 +76,7 @@ use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
 use super::enum_entries;
+use super::finalized_projection::PluginProperties;
 pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
@@ -3473,6 +3474,7 @@ pub(crate) fn finalized_streamed_signature_index(
     for declaration in suppressed_generated_callables.iter().copied() {
         index.suppress_generated_callable(declaration);
     }
+    let plugin_properties = PluginProperties::of(table);
     // Publish retained inline captures; emit a diagnostic when one cannot be published.
     for stub in headers.stubs.iter().filter(|stub| {
         stub.kind == DeclarationKind::Property
@@ -3519,7 +3521,7 @@ pub(crate) fn finalized_streamed_signature_index(
             .unwrap_or(false);
         let property = crate::fir::PropertyId::from_raw(stub.id.raw());
         index.publish_property_shape(property, stub.id, 0, 0, None, mutable);
-        index.publish_property_source_hidden(property);
+        plugin_properties.publish_origin(&mut index, stub.id, property);
         index.publish_property_parameter_identities(property, std::iter::empty(), None);
     }
     // Publish classifier headers after the full declaration inventory so source order is irrelevant.

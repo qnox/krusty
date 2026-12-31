@@ -328,7 +328,8 @@ fn parcelized_class(
     }
     let owner = class.fq_name_id();
     let generated = |operation| {
-        ir.plugin_declaration_functions
+        ir.plugin_declarations
+            .functions
             .get(&declaration(operation))
             .into_iter()
             .flatten()

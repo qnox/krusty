@@ -1905,6 +1905,7 @@ mod tests {
                 context_parameter_identities: Vec::new(),
                 source_member: None,
                 stable_declaration: Some(declaration),
+                plugin_declaration: None,
             },
         );
         symbols.insert_class(holder);
@@ -1955,6 +1956,7 @@ mod tests {
                 context_parameter_identities: Vec::new(),
                 source_member: None,
                 stable_declaration: None,
+                plugin_declaration: None,
             },
         );
         companion
@@ -2289,6 +2291,7 @@ mod tests {
                 context_parameter_identities: Vec::new(),
                 source_member: None,
                 stable_declaration: None,
+                plugin_declaration: None,
             },
         );
         let mut sub = class("demo/Sub");
@@ -2366,6 +2369,7 @@ mod tests {
                 context_parameter_identities: Vec::new(),
                 source_member: None,
                 stable_declaration: None,
+                plugin_declaration: None,
             },
         );
         symbols.insert_class(base);

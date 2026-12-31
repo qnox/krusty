@@ -1486,6 +1486,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                         },
                                     ),
                                     stable_declaration: header.stable_declaration,
+                                    plugin_declaration: None,
                                 },
                             )
                         })
@@ -2398,6 +2399,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 .collect(),
                             source_member,
                             stable_declaration: property_header.declaration,
+                            plugin_declaration: None,
                         };
                         if declared_property.context_params.is_empty() {
                             crate::resolve::class_signature::record_declared_property(
@@ -2860,38 +2862,18 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .chain(captured_type_parameters.type_params.iter())
                         .cloned()
                         .collect::<Vec<_>>();
-                    let frontend_plugin_context = crate::plugins::FrontendClassContext {
-                        header: plugin_facts.header(),
-                        type_parameters: &class_type_parameters,
-                        declared_functions: &frontend_declared_functions(&methods),
-                    };
-                    let mut contributed_members = Vec::new();
-                    frontend_plugins.generate_frontend_declarations(
-                        &frontend_plugin_context,
-                        &mut contributed_members,
-                    );
-                    let mut contributed_companion_methods = MethodMap::default();
-                    let mut contributed_companion_order = Vec::new();
-                    for member in contributed_members {
-                        let (name, owner, signature) = frontend_plugin_member_signature(member);
-                        match owner {
-                            crate::plugins::FrontendCallableOwner::Classifier => {
-                                if !declared_callable_order.contains(&name) {
-                                    declared_callable_order.push(name.clone());
-                                }
-                                methods.entry(name).or_default().push(signature)
-                            }
-                            crate::plugins::FrontendCallableOwner::Companion => {
-                                if !contributed_companion_order.contains(&name) {
-                                    contributed_companion_order.push(name.clone());
-                                }
-                                contributed_companion_methods
-                                    .entry(name)
-                                    .or_default()
-                                    .push(signature)
-                            }
-                        }
-                    }
+                    let (contributed_companion_methods, contributed_companion_order) =
+                        contribute_frontend_plugin_members(
+                            frontend_plugins,
+                            plugin_facts.header(),
+                            &class_type_parameters,
+                            PluginMemberTargets {
+                                declared_callable_order: &mut declared_callable_order,
+                                methods: &mut methods,
+                                props: &mut props,
+                                declared_props: &mut declared_props,
+                            },
+                        );
                     let constants = c
                         .body_props
                         .iter()

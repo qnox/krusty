@@ -252,6 +252,17 @@ pub struct FrontendClassContext<'a> {
     /// The functions the class itself declares in source. A plugin that generates a member only
     /// where the class does not declare it reads its decision from here.
     pub declared_functions: &'a [FrontendDeclaredFunction],
+    /// The names of the properties the class itself declares in source.
+    pub declared_property_names: &'a [String],
+}
+
+/// A read-only property a plugin declares on a source class, stored in a field the plugin's
+/// generation initializes.
+pub struct FrontendProperty {
+    pub name: String,
+    pub ty: Ty,
+    /// Where the plugin finds the property in common IR.
+    pub declaration: crate::libraries::PluginExpressionDeclaration,
 }
 
 /// A function a source class declares itself, as a frontend plugin sees it.
@@ -880,6 +891,14 @@ pub trait IrPlugin: Send + Sync {
     ) {
     }
 
+    /// Declare the properties the plugin adds to a source class, before any body is checked.
+    fn generate_frontend_properties(
+        &self,
+        _ctx: &FrontendClassContext<'_>,
+        _properties: &mut Vec<FrontendProperty>,
+    ) {
+    }
+
     /// Report a source class the plugin rejects, as kotlinc's plugin checkers do. This runs in the
     /// frontend, so a rejected class never reaches backend generation.
     fn check_frontend_class(
@@ -1316,6 +1335,8 @@ fn triggered(ir: &IrFile, plugins: &registry::NativePlugins, ctx: &PluginContext
         || ir.compose.is_some()
         || ir.plugin_facts.contains::<atomicfu::AtomicfuFileFacts>()
         || ir.parcelize.is_some()
+        // A declared property is stored, and its plugin still has to initialize it.
+        || !ir.plugin_declarations.properties.is_empty()
         || !ctx
             .classes_with(crate::types::type_name(serialization::SERIALIZABLE_FQ))
             .is_empty()
@@ -1830,6 +1851,16 @@ impl PluginHost {
     ) {
         for plugin in &self.plugins {
             plugin.generate_frontend_supertypes(header, supertypes);
+        }
+    }
+
+    pub fn generate_frontend_properties(
+        &self,
+        ctx: &FrontendClassContext<'_>,
+        properties: &mut Vec<FrontendProperty>,
+    ) {
+        for plugin in &self.plugins {
+            plugin.generate_frontend_properties(ctx, properties);
         }
     }
 

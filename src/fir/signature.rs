@@ -1,6 +1,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::layered_tables::{LayeredMap, LayeredSet, LayeredVec, Shared, SharedMap};
+use crate::libraries::PluginExpressionDeclaration;
 use crate::types::{Ty, TypeName, Visibility};
 
 use super::header::{
@@ -1522,6 +1523,8 @@ pub struct ResolvedModuleIndex {
     top_level_declarations_by_name: SharedMap<DeclarationNameId, Vec<DeclarationId>>,
     properties: LayeredMap<PropertyId, ResolvedPropertyHeader>,
     property_by_declaration: LayeredMap<DeclarationId, PropertyId>,
+    /// The properties compiler plugins declare, by the identity their plugin finds them under.
+    property_plugin_declarations: LayeredMap<PropertyId, PluginExpressionDeclaration>,
     companion_block_properties: Shared<property_lookup::CompanionBlockProperties>,
     /// Source identities and typed roles parallel to a property's resolved context-parameter
     /// prefix. The property owns these facts even when an implicit/bodyless accessor has no
@@ -2772,6 +2775,21 @@ impl ResolvedModuleIndex {
             property.storage_type.replace(storage_type).is_none(),
             "a property storage type may be published only once"
         );
+    }
+
+    pub fn publish_property_plugin_declaration(
+        &mut self,
+        id: PropertyId,
+        plugin: PluginExpressionDeclaration,
+    ) {
+        self.property_plugin_declarations.insert(id, plugin);
+    }
+
+    pub fn property_plugin_declaration(
+        &self,
+        id: PropertyId,
+    ) -> Option<PluginExpressionDeclaration> {
+        self.property_plugin_declarations.get(&id).copied()
     }
 
     pub fn publish_property_source_hidden(&mut self, id: PropertyId) {

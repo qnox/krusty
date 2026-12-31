@@ -215,6 +215,7 @@ impl ResolvedModuleIndex {
             + self.properties.len()
                 * (std::mem::size_of::<PropertyId>() + std::mem::size_of::<DeclarationId>())
             + self.property_by_declaration.len()
+            + self.property_plugin_declarations.len()
                 * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<PropertyId>())
             + self.property_context_parameters.len()
                 * (std::mem::size_of::<PropertyId>()
