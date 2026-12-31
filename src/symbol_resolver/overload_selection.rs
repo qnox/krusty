@@ -118,7 +118,7 @@ pub(crate) fn hides_members(callable: &crate::libraries::LibraryCallable) -> boo
 /// inherited `h(Int)` is not hidden by a subclass's `h(Long)`). A classifier's static namespace is
 /// ranked by the class that declares it: a subclass's statics come before an inherited one's.
 pub(crate) fn tower_receiver_rank(overload: &FunctionInfo) -> u32 {
-    if (overload.kind == FnKind::Member && !overload.classifier_static) || overload.is_extension() {
+    if overload.kind == FnKind::Member && !overload.classifier_static {
         0
     } else {
         overload.receiver_rank
@@ -130,7 +130,7 @@ pub(crate) fn callable_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank 
     if overload.kind == FnKind::Member {
         (MEMBER_PRIORITY, (0, 0), tower_receiver_rank(overload))
     } else {
-        extension_tower_rank(overload)
+        extension_tower_rank(overload.receiver_rank, overload)
     }
 }
 
@@ -146,17 +146,18 @@ pub(crate) fn site_tower_rank(rank: OverloadTowerRank, visible: bool) -> Overloa
     }
 }
 
-/// The [`OverloadTowerRank`] of an extension candidate. Extensions of one scope rung compete on
-/// declaration specificity, whatever their receiver's distance from the call's receiver: kotlinc
-/// does not prefer an extension on a nearer supertype over a more specific one.
-pub(crate) fn extension_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank {
+/// The [`OverloadTowerRank`] of an extension candidate at `receiver_rank` from its receiver.
+pub(crate) fn extension_tower_rank(
+    receiver_rank: u32,
+    overload: &FunctionInfo,
+) -> OverloadTowerRank {
     if overload.is_extension() && hides_members(&overload.callable) {
-        (HIDES_MEMBERS_PRIORITY, (0, 0), 0)
+        (HIDES_MEMBERS_PRIORITY, (0, 0), receiver_rank)
     } else {
         (
             EXTENSION_PRIORITY,
             overload.scope_rung.selection_key(overload.scope_rank),
-            0,
+            receiver_rank,
         )
     }
 }
@@ -681,9 +682,9 @@ fn ranked_receiver_candidates<'f>(
                     .filter(|o| pre_scoped || fn_in_scope(o, ext.fn_scope)),
             )
             .into_iter()
-            .map(|(_, receiver, overload)| {
+            .map(|(rank, receiver, overload)| {
                 (
-                    site_rank(extension_tower_rank(overload), overload),
+                    site_rank(extension_tower_rank(rank, overload), overload),
                     receiver,
                     overload,
                 )
@@ -1894,11 +1895,7 @@ fn by_declaration_specificity<'a>(
         arguments,
     ) {
         Some(selected) => CandidateSelectionWithTies::Selected(selected),
-        // kotlinc's second pass: a non-generic declaration is more specific than a generic one.
-        None => super::declaration_specificity::discriminate_generics(
-            CandidateSelectionWithTies::Ambiguous(tied),
-            |candidate| !candidate.semantic_signature().formals.is_empty(),
-        ),
+        None => CandidateSelectionWithTies::Ambiguous(tied),
     }
 }
 
