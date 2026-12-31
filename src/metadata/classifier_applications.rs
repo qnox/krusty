@@ -4,7 +4,7 @@
 //! outer classes' arguments after them. Lexical captures are a distinct suffix, not declarations
 //! of the local classifier. Metadata consumes those boundaries without changing semantic types.
 
-use crate::backend::BackendClassifierSource;
+use crate::classifier_facts::BackendClassifierSource;
 use crate::ir::IrFile;
 use crate::metadata::{ClassifierApplication, InnerClassifier};
 use crate::types::TypeName;
@@ -83,7 +83,7 @@ mod tests {
         fn classifier(
             &self,
             _: TypeName,
-        ) -> Option<std::sync::Arc<crate::backend::BackendClassifierFact>> {
+        ) -> Option<std::sync::Arc<crate::classifier_facts::BackendClassifierFact>> {
             None
         }
     }
@@ -131,14 +131,14 @@ mod tests {
 
     struct DependencyFacts(
         TypeName,
-        std::sync::Arc<crate::backend::BackendClassifierFact>,
+        std::sync::Arc<crate::classifier_facts::BackendClassifierFact>,
     );
 
     impl BackendClassifierSource for DependencyFacts {
         fn classifier(
             &self,
             classifier: TypeName,
-        ) -> Option<std::sync::Arc<crate::backend::BackendClassifierFact>> {
+        ) -> Option<std::sync::Arc<crate::classifier_facts::BackendClassifierFact>> {
             (classifier == self.0).then(|| self.1.clone())
         }
     }
@@ -147,8 +147,8 @@ mod tests {
         outer_instance: Option<TypeName>,
         own_type_parameter_count: usize,
         semantic_type_parameter_count: usize,
-    ) -> std::sync::Arc<crate::backend::BackendClassifierFact> {
-        std::sync::Arc::new(crate::backend::BackendClassifierFact {
+    ) -> std::sync::Arc<crate::classifier_facts::BackendClassifierFact> {
+        std::sync::Arc::new(crate::classifier_facts::BackendClassifierFact {
             klib_identity: None,
             runtime_exception: None,
             declaration_name: None,

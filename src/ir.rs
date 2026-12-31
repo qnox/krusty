@@ -52,8 +52,13 @@ mod constants;
 mod constructors;
 mod default_arguments;
 mod endless_loops;
+mod enum_static_member;
+pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
 mod shared_cell_aliases;
+mod type_aliases;
+mod unread_capture_storage;
+pub use type_aliases::{IrTypeAlias, IrTypeAliasFormal};
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
@@ -63,6 +68,7 @@ pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
 mod host_imports;
+mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{
@@ -75,7 +81,9 @@ pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
 };
 mod expression_provenance;
-pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+pub use emitted_body_roots::{
+    emitted_body_roots, emitted_declaration_roots, EmittedDeclaration, EmittedRoot,
+};
 mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
@@ -87,6 +95,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+mod held_types;
 mod inline_copies;
 pub mod number_runtime;
 mod range_runtime;
@@ -128,6 +137,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -164,8 +174,9 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
-    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
+    CallableId, DeclarationId, ExternalCallableId, ExternalPropertyId, PropertyId,
+    ResolvedFunctionOverrideTarget, ResolvedParameterIdentity, ResolvedPropertyOverrideTarget,
+    SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
@@ -1129,7 +1140,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
@@ -1780,6 +1791,9 @@ pub struct IrFile {
     /// Transitive superclass forwarding consumes this coordinate instead of synthetic field names.
     pub class_capture_identities:
         crate::fx_hash::HashMap<(ClassId, u32), crate::fir::ClassCaptureIdentity>,
+    /// The captures whose storage a plugin build retires if still unread once its plugins have
+    /// completed, as `(class, constructor-prefix parameter)`.
+    pub(crate) deferred_capture_storage: crate::fx_hash::HashSet<(ClassId, u32)>,
     /// A local class's capture order by first use (`order[position]` is a field), JVM-applied.
     pub class_capture_order: crate::fx_hash::HashMap<ClassId, Box<[u32]>>,
     /// Anonymous-object super-constructor arguments evaluated at the construction site.
@@ -2079,7 +2093,7 @@ pub struct IrFile {
     /// target's shared enum lowering ([`crate::backend::enums`]) has realized it as an ordinary
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
-    pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
+    pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, EnumInitializer>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
     /// JavaScript host implementations of checked source and dependency declarations.
@@ -2092,8 +2106,8 @@ pub struct IrFile {
         crate::fx_hash::HashMap<crate::types::TypeName, crate::spelling::DeclaredSpellings>,
     /// Where a class's declared superclass stands in its source supertype list, keyed by the class's
     /// fully-qualified name. `@Metadata` lists supertypes in source order (`class C : I, Base(), J`
-    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. Absent when
-    /// the superclass is written first or none is declared.
+    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. A written
+    /// superclass has an entry, `kotlin.Any` included; an implicit one has none.
     pub class_superclass_positions: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     /// The same, for a class PROPERTY, keyed by `(class fully-qualified name, stable declaration
     /// order)`. Source spelling is metadata payload, not declaration identity: an ordinary property
@@ -2703,24 +2717,6 @@ pub struct IrFile {
     pub lambda_sam_jvm_signature: crate::fx_hash::HashMap<u32, (Vec<Ty>, Ty)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAliasFormal {
-    /// Name written by the source declaration and emitted in Kotlin metadata.
-    pub source_name: String,
-    /// Stable semantic identity carried by every resolved occurrence in the expansion.
-    pub semantic_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAlias {
-    pub name: String,
-    pub formals: Vec<IrTypeAliasFormal>,
-    pub expansion: Ty,
-    pub visibility: crate::types::Visibility,
-    pub expansion_spelling: crate::spelling::Spelled,
-    pub source_order: u32,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrAppliedClassifier {
     pub classifier: TypeName,
@@ -3027,10 +3023,10 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
+pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
-pub use exported_entries::RuntimeBinding;
+pub use exported_entries::{EnumInitializer, RuntimeBinding};
 mod function_parameters;
 mod value_class_constructions;
 pub use function_parameters::*;

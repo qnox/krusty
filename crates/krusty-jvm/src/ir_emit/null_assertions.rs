@@ -37,7 +37,9 @@ impl Emitter<'_> {
         // kotlinc lowers the implicit check to a temporary of the checked value
         // (`TypeOperatorLowering`), whose declaration marks the check's line once the
         // value is on the stack: after an inlined operand the mapper wrote nothing yet.
-        if matches!(check, NullCheck::Named { .. }) {
+        if matches!(check, NullCheck::Named { .. })
+            || (matches!(check, NullCheck::Source) && self.declared_assertion == Some(expression))
+        {
             self.mark_expression_start(expression, code);
         }
         code.dup();
