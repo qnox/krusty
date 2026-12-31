@@ -14,6 +14,7 @@ use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands, Defa
 #[cfg(test)]
 mod tests;
 
+mod relocated_super_calls;
 mod super_accessors;
 pub(super) use super_accessors::SuperAccessors;
 
@@ -881,6 +882,7 @@ pub(super) fn realize_super_calls(
     accessors: &mut SuperAccessors,
     jvm_default: crate::ir_emit::JvmDefaultMode,
 ) -> Result<(), ModuleRealizationTarget> {
+    let relocated = relocated_super_calls::find(ir);
     for raw in 0..ir.exprs.len() {
         // `super` dispatch: the checker fixed the supertype declaration, so only the PHYSICAL
         // descriptor is left to choose, and that is a JVM ABI decision derived from the semantic
@@ -940,7 +942,8 @@ pub(super) fn realize_super_calls(
         };
         // A holder static is public, so `super@Outer` from an inner class calls it directly
         // with the outer receiver; only a real nonvirtual dispatch needs the outer accessor.
-        let enclosing_dispatch = enclosing_dispatch && holder.is_none();
+        let through_accessor =
+            (enclosing_dispatch || relocated.contains(&(raw as ExprId))) && holder.is_none();
         let (owner, descriptor, realization) = match holder {
             Some(holder) => (
                 holder.owner,
@@ -1001,7 +1004,7 @@ pub(super) fn realize_super_calls(
             ),
             None => (name, descriptor, source),
         };
-        if enclosing_dispatch {
+        if through_accessor {
             let selected = SuperAccessors::select(
                 ir,
                 classifiers,
