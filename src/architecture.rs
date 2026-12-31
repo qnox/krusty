@@ -656,6 +656,43 @@ mod tests {
     }
 
     #[test]
+    fn klib_reading_does_not_name_the_lowering_or_backend_stages() {
+        // Readers of a KLIB sit below the checker; serializing one is a backend's work.
+        let mut files = rust_files_under("src/klib");
+        files.push(source_path("src/klib.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read KLIB container source");
+            for stage in [
+                "crate::backend",
+                "crate::klib_lowering",
+                "crate::klib_writer",
+            ] {
+                assert!(!text.contains(stage), "{} names {stage}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn the_checker_takes_the_frontend_only_check_from_the_front_end() {
+        // The front end can be run alone without the compiler stage, so the checker and its tests
+        // can stay behind when that stage becomes its own crate.
+        let mut files = Vec::new();
+        for root in ["src/frontend", "src/fir", "src/resolve"] {
+            files.extend(rust_files_under(root));
+        }
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            for name in ["check_frontend_only", "FrontendStage", "FrontendCensus"] {
+                assert!(
+                    !text.contains(&format!("compiler::{name}")),
+                    "{} takes {name} from the compiler stage",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn plugin_runtime_binding_uses_provider_declarations() {
         let path = source_path("src/compiler/backend_handoff/plugin_handoff.rs");
         let text = fs::read_to_string(&path).expect("read plugin runtime handoff");
@@ -1500,6 +1537,8 @@ mod tests {
                 "jvm",
                 "klib",
                 "klib_libraries",
+                // The KLIB serializer, which a KLIB backend test drives directly.
+                "klib_writer",
                 "kotlin_version",
                 // A KSP driver reads resolved declaration headers through the public round
                 // projection, before asking the compiler to check source bodies.

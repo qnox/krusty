@@ -83,6 +83,18 @@ impl IrFile {
         self.add_expr(IrExpr::type_op(op, operand, target))
     }
 
+    /// `Unit` as the value of `effect`, for a consumer that needs a reference where `effect`
+    /// leaves none, such as a type test of a call returning `Unit`. Returns the value read and the
+    /// block that evaluates both.
+    pub(crate) fn unit_after_effect(&mut self, effect: ExprId) -> (ExprId, ExprId) {
+        let unit = self.add_expr(IrExpr::UnitInstance);
+        let block = self.add_expr(IrExpr::Block {
+            stmts: vec![effect],
+            value: Some(unit),
+        });
+        (unit, block)
+    }
+
     /// `value as? target`, for a `value` of the checked type `operand_type`: one evaluation followed
     /// by an `is target` guard, a checked cast on the successful branch, and `null` otherwise.
     /// `IrTypeOp::SafeCast` cannot be a backend no-op: the guarded shape is language semantics, so
