@@ -145,7 +145,22 @@ pub(crate) fn semantic_common_supertype_inner(
     // uncallable `Any`). A differing input shape needs a genuine type meet, which `Ty` cannot yet
     // publish, so it continues through the nominal common-supertype path below.
     if let (TyKind::Fun(left), TyKind::Fun(right)) = (a.non_null().kind(), b.non_null().kind()) {
-        if left.params == right.params
+        // Inputs that are one type up to flexibility (`String` and `String!`) are the same input
+        // shape; the joined function keeps the declared one, as a flexible type is only how a
+        // platform declaration spells it.
+        let same_inputs = left.params.len() == right.params.len()
+            && left
+                .params
+                .iter()
+                .zip(&right.params)
+                .all(|(l, r)| super::override_plans::equivalent(source, *l, *r));
+        let params = left
+            .params
+            .iter()
+            .zip(&right.params)
+            .map(|(l, r)| if l.is_platform_nullable() { *r } else { *l })
+            .collect::<Vec<_>>();
+        if same_inputs
             && left.context_count == right.context_count
             && left.has_receiver == right.has_receiver
             && left.suspend == right.suspend
@@ -153,7 +168,7 @@ pub(crate) fn semantic_common_supertype_inner(
             if let Some(result) =
                 semantic_common_supertype_inner(source, oracle, left.ret, right.ret, visiting)
             {
-                let function = left.with_components(left.params.clone(), result);
+                let function = left.with_components(params.into(), result);
                 return Some(common_result_nullability(a, b, function));
             }
         }
