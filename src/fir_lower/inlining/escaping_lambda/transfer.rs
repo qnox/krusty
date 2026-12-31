@@ -98,9 +98,6 @@ pub(in super::super) fn plan(
             .filter(|(_, capture)| {
                 substituted_inline_lambdas.contains(capture)
                     && !anonymous_owned_substitution_edges.contains(&(copy, **capture))
-                // Direct capture splicing does not own a suspend lambda's continuation-carrying
-                // invoke shape; retain it as an ordinary closure capture for both source and
-                // dependency template closures.
             })
             .map(|(parameter, &lambda)| InlineCapture { parameter, lambda })
             .collect::<Vec<_>>();
@@ -1187,11 +1184,20 @@ fn splice_inline_captures(
     for (capture, uses) in use_sets {
         let slots = transferred_slots.get(&capture.parameter)?;
         for invocation in uses.invocations {
+            // The declaration's own function type, before any call-site substitution: its result
+            // says whether the invoking inline body reads a primitive or an erased value.
+            let declared_result = inline_callee_fn
+                .and_then(|callee| ir.functions.get(callee as usize))
+                .and_then(|callee| callee.params.get(capture.parameter))
+                .and_then(|parameter| parameter.fun_ret());
             splice_captured_lambda_invocation(
                 ir,
                 invocation,
-                capture.lambda,
-                slots,
+                CapturedLambdaSite {
+                    lambda: capture.lambda,
+                    capture_slots: slots,
+                    declared_result,
+                },
                 inline_callee,
                 inline_callee_fn,
                 &mut next_temporary,
@@ -1320,16 +1326,28 @@ fn replaced_parameter_checks(
     Some(result)
 }
 
+/// The lambda an inline declaration invokes, the slots its captures take, and the result of the
+/// declaration's own function type for that parameter.
+struct CapturedLambdaSite<'a> {
+    lambda: ExprId,
+    capture_slots: &'a [u32],
+    declared_result: Option<Ty>,
+}
+
 /// Inline one captured source lambda at its invocation inside an escaping implementation copy.
 fn splice_captured_lambda_invocation(
     ir: &mut crate::ir::IrFile,
     invocation: ExprId,
-    lambda: ExprId,
-    capture_slots: &[u32],
+    site: CapturedLambdaSite<'_>,
     inline_callee: &str,
     inline_callee_fn: Option<crate::ir::FunId>,
     next_temporary: &mut u32,
 ) -> Option<()> {
+    let CapturedLambdaSite {
+        lambda,
+        capture_slots,
+        declared_result,
+    } = site;
     let (args, params) = match ir.expr(invocation).clone() {
         IrExpr::InvokeFunction { args, params, .. } => (args, params),
         _ => return None,
@@ -1442,7 +1460,13 @@ fn splice_captured_lambda_invocation(
     // A suspend lambda's method returns `Any?`: the spliced body's result is converted to it
     // inside the frame, before the lambda's locals end.
     let result = match ir.logical_type(spliced) {
-        Some(body_ty) if continuation == 1 && body_ty.is_jvm_scalar() => {
+        // A result the declaration's function type erases is recorded as converted to `Any?`;
+        // boxing a primitive is the backend's decision. A declared primitive result stays as it
+        // is: the invoking body reads the primitive.
+        Some(_)
+            if continuation == 1
+                && !declared_result.is_some_and(|declared| declared.is_jvm_scalar()) =>
+        {
             let any = Ty::nullable(Ty::obj("kotlin/Any"));
             let converted = ir.add_expr(IrExpr::type_op(
                 crate::ir::IrTypeOp::ImplicitCoercion,
