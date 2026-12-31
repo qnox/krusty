@@ -87,9 +87,7 @@ pub(crate) fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
 }
 
 /// The JVM name and descriptor of the member a class declares with this signature: the forwarder of
-/// an interface member it supplies by delegation, or a property's accessor. Only a result declared
-/// `Unit` returns nothing: a parameter, or a result declared as a type parameter bounded by `Unit`,
-/// carries the object.
+/// an interface member it supplies by delegation, or a property's accessor.
 pub(crate) fn member_entry(
     ir: &IrFile,
     name: &str,
@@ -101,6 +99,8 @@ pub(crate) fn member_entry(
         |ty: Ty| module_member_carrier(ir, super::representation::parameter_bound_underlying(ty));
     let stored = |ty: Ty| stored_value_ty(physical(ty));
     let parameters = params.iter().map(|&ty| stored(ty)).collect::<Vec<_>>();
+    // Only a result declared `Unit` returns nothing: a parameter, or a result declared as a type
+    // parameter bounded by `Unit`, carries the object.
     let result = match *ret {
         Ty::Unit => Ty::Unit,
         declared => stored(declared),
