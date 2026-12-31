@@ -49,7 +49,7 @@ mode=build
 # `build` is the gate profile's code generation; `check` is clippy's, which emits metadata only.
 # Re-measure with `/usr/bin/time -v` (or getrusage in a wrapper) when a crate has grown or split.
 case ${CARGO_PKG_NAME:-}:$crate:$mode$test in
-  krusty:krusty:build-test) peak=13312 ;;
+  krusty:krusty:build-test) peak=13568 ;;
   krusty:krusty:build) peak=7168 ;;
   krusty:krusty:check-test) peak=6144 ;;
   krusty:krusty:check) peak=4352 ;;
@@ -65,6 +65,23 @@ case ${CARGO_PKG_NAME:-}:$crate:$mode$test in
   krusty-jvm:krusty_jvm:check*) peak=1088 ;;
   *) peak=896 ;;
 esac
+
+# The unit-test harness is compiled without incremental state. From scratch it peaks at 13346 MiB;
+# rebuilding it over a previous incremental session loads that session's dependency graph too and
+# passed 13.6 GiB, over the 13.7 GiB a 16 GiB sandbox allows one command. Dropped here and not with
+# CARGO_INCREMENTAL, so every other crate keeps its sessions and Cargo's fingerprints do not change.
+command=("$@")
+if [[ ${CARGO_PKG_NAME:-}:$crate:$mode$test == krusty:krusty:build-test ]]; then
+  kept=()
+  for argument in "${command[@]}"; do
+    if [[ $argument == incremental=* && ${kept[-1]:-} == -C ]]; then
+      unset 'kept[-1]'
+    elif [[ $argument != -Cincremental=* ]]; then
+      kept+=("$argument")
+    fi
+  done
+  command=("${kept[@]}")
+fi
 
 ledger=${KRUSTY_RUSTC_LEDGER:-${XDG_RUNTIME_DIR:-/tmp}/krusty-rustc-memory}
 mkdir -p "$ledger"
@@ -120,4 +137,4 @@ if ! admit; then
   fi
 fi
 exec {admission}>&-
-run_rustc "$@"
+run_rustc "${command[@]}"

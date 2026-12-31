@@ -374,15 +374,12 @@ fn spelling(
     }
 }
 
-fn bound_spellings(
-    semantics: &super::ProductionSignatureSemantics<'_>,
-    scope_owner: DeclarationId,
+fn collect_bound_spellings<T>(
+    headers: &StreamedHeaderModule,
     range: HeaderTypeBoundRange,
     parameters: &[String],
-    scope: &TParams,
-    context: &SpellingContext,
-) -> Option<Vec<Vec<Spelled>>> {
-    let headers = semantics.headers;
+    mut map_bound: impl FnMut(HeaderTypeId) -> Option<T>,
+) -> Option<Vec<Vec<T>>> {
     parameters
         .iter()
         .map(|parameter| {
@@ -391,10 +388,44 @@ fn bound_spellings(
                 .bounds(range)
                 .iter()
                 .filter(|bound| headers.lookup_names.get(bound.parameter) == Some(parameter))
-                .map(|bound| spelling(headers, semantics, scope_owner, bound.ty, scope, context))
+                .map(|bound| map_bound(bound.ty))
                 .collect()
         })
         .collect()
+}
+
+fn source_facts(reference: &crate::ast::TypeRef, annotations: &RecordedTypeAnnotations) -> Spelled {
+    let args = if !reference.fun_params.is_empty() || reference.name == "<fun>" {
+        let mut args = reference
+            .fun_params
+            .iter()
+            .map(|argument| source_facts(argument, annotations))
+            .collect::<Vec<_>>();
+        if !reference.fun_suspend() {
+            args.push(
+                reference
+                    .arg
+                    .as_deref()
+                    .map(|result| source_facts(result, annotations))
+                    .unwrap_or_default(),
+            );
+        }
+        args
+    } else {
+        reference
+            .targs
+            .iter()
+            .map(|argument| source_facts(argument, annotations))
+            .collect()
+    };
+    Spelled {
+        args,
+        annotations: annotations.at(reference.span.lo).to_vec(),
+        parameter_name: annotations
+            .parameter_name_at(reference.span.lo)
+            .map(Into::into),
+        ..Spelled::default()
+    }
 }
 
 fn partial_spelling(
@@ -413,42 +444,6 @@ fn partial_spelling(
         let annotations = context
             .annotations
             .get(&headers.declarations.anchor(scope_owner)?.source)?;
-        fn source_facts(
-            reference: &crate::ast::TypeRef,
-            annotations: &RecordedTypeAnnotations,
-        ) -> Spelled {
-            let args = if !reference.fun_params.is_empty() || reference.name == "<fun>" {
-                let mut args = reference
-                    .fun_params
-                    .iter()
-                    .map(|argument| source_facts(argument, annotations))
-                    .collect::<Vec<_>>();
-                if !reference.fun_suspend() {
-                    args.push(
-                        reference
-                            .arg
-                            .as_deref()
-                            .map(|result| source_facts(result, annotations))
-                            .unwrap_or_default(),
-                    );
-                }
-                args
-            } else {
-                reference
-                    .targs
-                    .iter()
-                    .map(|argument| source_facts(argument, annotations))
-                    .collect()
-            };
-            Spelled {
-                args,
-                annotations: annotations.at(reference.span.lo).to_vec(),
-                parameter_name: annotations
-                    .parameter_name_at(reference.span.lo)
-                    .map(Into::into),
-                ..Spelled::default()
-            }
-        }
         return Some(crate::spelling::DeferredSpellingRole::Active(source_facts(
             &written,
             annotations,
@@ -561,8 +556,15 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                                 )?,
                                 None => selected_empty_spelling(),
                             },
-                            type_param_bounds: bound_spellings(
-                                semantics, stub.id, bounds, &own, &scope, &context,
+                            type_param_bounds: collect_bound_spellings(
+                                headers,
+                                bounds,
+                                &own,
+                                |ty| {
+                                    partial_spelling(
+                                        headers, semantics, stub.id, ty, &scope, &context, deferred,
+                                    )
+                                },
                             )?,
                         })
                     }
@@ -613,8 +615,15 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                                 )?,
                                 None => selected_empty_spelling(),
                             },
-                            type_param_bounds: bound_spellings(
-                                semantics, stub.id, bounds, &own, &scope, &context,
+                            type_param_bounds: collect_bound_spellings(
+                                headers,
+                                bounds,
+                                &own,
+                                |ty| {
+                                    partial_spelling(
+                                        headers, semantics, stub.id, ty, &scope, &context, deferred,
+                                    )
+                                },
                             )?,
                         })
                     }
@@ -670,10 +679,9 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                 } => {
                     let (own, scope) = declaration_scope(headers, stub.id, type_parameters)
                         .expect("compact callable scope must be materializable");
+                    let spell = |ty| spelling(headers, semantics, stub.id, ty, &scope, &context);
                     let ret = match result {
-                        crate::fir::HeaderResultType::Explicit(result) => {
-                            spelling(headers, semantics, stub.id, result, &scope, &context)
-                        }
+                        crate::fir::HeaderResultType::Explicit(result) => spell(result),
                         crate::fir::HeaderResultType::ImplicitUnit
                         | crate::fir::HeaderResultType::Inferred => Some(Spelled::default()),
                     };
@@ -683,26 +691,13 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                             .syntax
                             .parameters(parameters)
                             .iter()
-                            .map(|parameter| {
-                                spelling(
-                                    headers,
-                                    semantics,
-                                    stub.id,
-                                    parameter.ty,
-                                    &scope,
-                                    &context,
-                                )
-                            })
+                            .map(|parameter| spell(parameter.ty))
                             .collect::<Option<Vec<_>>>()?,
                         receiver: match receiver {
-                            Some(receiver) => {
-                                spelling(headers, semantics, stub.id, receiver, &scope, &context)?
-                            }
+                            Some(receiver) => spell(receiver)?,
                             None => Spelled::default(),
                         },
-                        type_param_bounds: bound_spellings(
-                            semantics, stub.id, bounds, &own, &scope, &context,
-                        )?,
+                        type_param_bounds: collect_bound_spellings(headers, bounds, &own, spell)?,
                         ..DeclaredSpellings::default()
                     })
                 }
@@ -717,6 +712,7 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                 } => {
                     let (own, scope) = declaration_scope(headers, stub.id, type_parameters)
                         .expect("compact property scope must be materializable");
+                    let spell = |ty| spelling(headers, semantics, stub.id, ty, &scope, &context);
                     Some(DeclaredSpellings {
                         // An explicit getter return is the property's declared public type when
                         // the property header itself omits one. Semantic header projection uses
@@ -724,41 +720,24 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                         // declaration here instead of treating the body as inferred. Keep the
                         // getter role as a distinct occurrence for getter-specific checks.
                         ret: match declared_type.or(getter_type) {
-                            Some(ty) => {
-                                spelling(headers, semantics, stub.id, ty, &scope, &context)?
-                            }
+                            Some(ty) => spell(ty)?,
                             None => Spelled::default(),
                         },
                         getter_ret: match getter_type {
-                            Some(ty) => {
-                                spelling(headers, semantics, stub.id, ty, &scope, &context)?
-                            }
+                            Some(ty) => spell(ty)?,
                             None => Spelled::default(),
                         },
                         receiver: match receiver {
-                            Some(ty) => {
-                                spelling(headers, semantics, stub.id, ty, &scope, &context)?
-                            }
+                            Some(ty) => spell(ty)?,
                             None => Spelled::default(),
                         },
                         params: headers
                             .syntax
                             .parameters(context_parameters)
                             .iter()
-                            .map(|parameter| {
-                                spelling(
-                                    headers,
-                                    semantics,
-                                    stub.id,
-                                    parameter.ty,
-                                    &scope,
-                                    &context,
-                                )
-                            })
+                            .map(|parameter| spell(parameter.ty))
                             .collect::<Option<Vec<_>>>()?,
-                        type_param_bounds: bound_spellings(
-                            semantics, stub.id, bounds, &own, &scope, &context,
-                        )?,
+                        type_param_bounds: collect_bound_spellings(headers, bounds, &own, spell)?,
                         ..DeclaredSpellings::default()
                     })
                 }
@@ -848,9 +827,9 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                                 spelling(headers, semantics, stub.id, *ty, &scope, &context)
                             })
                             .collect::<Option<Vec<_>>>()?,
-                        type_param_bounds: bound_spellings(
-                            semantics, stub.id, bounds, &own, &scope, &context,
-                        )?,
+                        type_param_bounds: collect_bound_spellings(headers, bounds, &own, |ty| {
+                            spelling(headers, semantics, stub.id, ty, &scope, &context)
+                        })?,
                         ..DeclaredSpellings::default()
                     })
                 }

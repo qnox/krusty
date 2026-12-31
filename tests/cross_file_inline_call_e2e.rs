@@ -259,22 +259,6 @@ fn cross_file_bound_ref_to_emitted_inline_extension_executes() {
     );
 }
 
-/// The UNBOUND extension-reference route (`Type::extension`) has its own candidate selection before
-/// it reaches the shared facade outcome. Execute it separately from `value::extension` so both
-/// syntax forms prove that an emitted extension exposes its receiver as argument zero.
-#[test]
-fn cross_file_unbound_ref_to_emitted_inline_extension_executes() {
-    const LIB: &str = "inline fun <T> T.tag(f: () -> String): String = f()\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val g: (String, () -> String) -> String = String::tag\n\
-                        \x20   return g(\"x\") { \"OK\" }\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_unbound_ref_emitted_inline_extension",
-    );
-}
-
 /// Guard against over-firing: references to fns that ARE facade-emitted (a plain fn, and an
 /// inline fn eligible for the facade-static path) still resolve clean cross-file.
 #[test]

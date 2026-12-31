@@ -292,7 +292,7 @@ pub(super) fn add_late_member_field(
     let physical_name = instance_field_jvm_name(ir, run, c, field_index);
     let descriptor = ir_type_desc(&field.ty);
     let nullability = field_visibility::publishes_field_nullability(c, field_index)
-        .then(|| super::declared_field_annotation(c, field_index))
+        .then(|| super::declared_field_annotation(ir, c, field_index))
         .flatten();
     cw.add_field_late_sig(
         acc,

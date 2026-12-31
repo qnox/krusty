@@ -279,7 +279,7 @@ impl Parameters {
                         if let (false, Some(class)) = (store, checkcast) {
                             out.nodes.push(Node::Insn(Insn::Type {
                                 op: CHECKCAST,
-                                class: class.to_string(),
+                                class: class.to_string().into(),
                             }));
                         }
                     }
@@ -290,9 +290,9 @@ impl Parameters {
                         out.nodes.push(Node::Insn(Insn::Var { op: ALOAD, slot: 0 }));
                         out.nodes.push(Node::Insn(Insn::Field {
                             op: GETFIELD,
-                            owner: owner.to_string(),
-                            name: name.to_string(),
-                            desc: desc.to_string(),
+                            owner: owner.to_string().into(),
+                            name: name.to_string().into(),
+                            desc: desc.to_string().into(),
                         }));
                     }
                     Remapped::Lambda => return Err(InlineError::LambdaParameterAccess),

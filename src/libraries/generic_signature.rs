@@ -5,7 +5,7 @@ use super::SemanticPlatform;
 /// A parsed generic signature in Kotlin's logical shape: formal type-parameter names, an optional
 /// receiver, the value parameters, and the return. Providers normalize their source format into
 /// this one declaration-owned contract before resolution consumes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct GenericSig {
     /// Each formal's declaration identity.
     pub formals: Vec<TyParamName>,
@@ -20,7 +20,7 @@ pub struct GenericSig {
 
 /// Post-substitution policy for a generic callable's return. Keeping this on [`GenericSig`] gives
 /// member, static, and top-level resolution one authoritative fact.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GenericReturnPolicy {
     #[default]
     Exact,

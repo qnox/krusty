@@ -1,0 +1,40 @@
+package powerassert
+
+fun myAssert(cond: Boolean, msg: String) {
+    if (!cond) {
+        error(msg)
+    }
+}
+
+fun myAssert(cond: Boolean) {
+    myAssert(cond, "assertion failed")
+}
+
+class Bag {
+    operator fun contains(value: Int): Boolean = value > 0
+
+    override fun toString(): String = "Bag"
+}
+
+fun held(bag: Bag, value: Int) {
+    myAssert(value in bag)
+}
+
+fun missing(bag: Bag, value: Int) {
+    myAssert(value !in bag)
+}
+
+fun box(): String {
+    var result = ""
+    try {
+        held(Bag(), -1)
+    } catch (e: Throwable) {
+        result = "$result[1:${e.message}]"
+    }
+    try {
+        missing(Bag(), 2)
+    } catch (e: Throwable) {
+        result = "$result[2:${e.message}]"
+    }
+    return result
+}

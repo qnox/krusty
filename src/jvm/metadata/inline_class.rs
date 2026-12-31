@@ -3,7 +3,7 @@
 use super::*;
 
 /// A classpath value class's underlying property and Kotlin type decoded from `@Metadata`.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct InlineClass {
     /// Underlying class name, or `None` when a type parameter erases to `Object`.
     pub underlying_class: Option<String>,

@@ -178,7 +178,7 @@ pub(super) fn regenerate_objects(
                     let Node::Insn(Insn::Field { owner, .. }) = &mut node.nodes[at] else {
                         unreachable!("a table read is a field instruction")
                     };
-                    *owner = copy;
+                    *owner = copy.into();
                 }
                 continue;
             }
@@ -232,8 +232,8 @@ pub(super) fn regenerate_objects(
                 reemit_markers.push(at);
             }
             remapper.add_mapping(class, &copy.name);
-            prior_classes.push((class.clone(), copy.name.clone()));
-            *class = copy.name.clone();
+            prior_classes.push((class.to_string(), copy.name.clone()));
+            *class = copy.name.clone().into();
             copies.insert(at, (copy.name, copy.constructor_desc));
         } else if let Some(new) = constructions
             .by_constructor
@@ -244,9 +244,9 @@ pub(super) fn regenerate_objects(
                 unreachable!("a construction ends at an `<init>` call")
             };
             let (name, new_desc) = &copies[new];
-            *owner = name.clone();
+            *owner = name.clone().into();
             if constructions.lambdas[&at].is_empty() {
-                *desc = new_desc.clone();
+                *desc = new_desc.clone().into();
             }
         } else {
             remapper.remap_insn(insn).map_err(malformed)?;
@@ -254,7 +254,7 @@ pub(super) fn regenerate_objects(
     }
     for block in &mut node.try_catch_blocks {
         if let Some(class) = &mut block.catch_type {
-            *class = remapper.map_type(class).map_err(malformed)?;
+            *class = remapper.map_type(class).map_err(malformed)?.into();
         }
     }
     for local in &mut node.local_variables {
@@ -292,7 +292,7 @@ fn anonymous_singleton_owner(
             owner,
             name,
             ..
-        }) if name == "INSTANCE" && classes.is_anonymous_object(owner) => Some(owner.clone()),
+        }) if name == "INSTANCE" && classes.is_anonymous_object(owner) => Some(owner.to_string()),
         _ => None,
     }
 }
@@ -310,7 +310,7 @@ fn when_mapping_read(
             owner,
             name,
             ..
-        }) if classes.is_when_mappings(owner) => Some((owner.clone(), name.clone())),
+        }) if classes.is_when_mappings(owner) => Some((owner.to_string(), name.to_string())),
         _ => None,
     }
 }
@@ -423,9 +423,9 @@ fn insert_reification_markers(node: &mut MethodNode, removed: &[usize], sites: &
 fn reification_marker() -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: INTRINSICS.to_string(),
-        name: "needClassReification".to_string(),
-        desc: "()V".to_string(),
+        owner: INTRINSICS.to_string().into(),
+        name: "needClassReification".to_string().into(),
+        desc: "()V".to_string().into(),
         interface: false,
     })
 }
@@ -473,7 +473,7 @@ pub(super) fn complete_constructor_calls(
         let Node::Insn(Insn::Method { desc, .. }) = &mut node.nodes[at] else {
             unreachable!("the position is a constructor call");
         };
-        *desc = constructor.desc;
+        *desc = constructor.desc.into();
         node.nodes.splice(
             at..at,
             constructor.captured_loads.into_iter().map(Node::Insn),
@@ -558,7 +558,7 @@ fn pair_constructions(
                 ..
             }) if name == "<init>" && classes.is_regenerated(owner) => {
                 let arguments = descriptors::argument_types(desc)
-                    .ok_or_else(|| malformed(MalformedType(desc.clone())))?
+                    .ok_or_else(|| malformed(MalformedType(desc.to_string())))?
                     .len();
                 let stack = &frame.stack;
                 let receiver = stack
@@ -589,7 +589,7 @@ fn pair_constructions(
                     }
                 }
                 constructions.by_constructor.insert(at, new);
-                constructions.descriptors.insert(at, desc.clone());
+                constructions.descriptors.insert(at, desc.to_string());
                 constructions.lambdas.insert(at, passed);
                 constructions.suspend_values.insert(at, suspend_values);
             }

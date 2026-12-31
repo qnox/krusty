@@ -3,6 +3,8 @@
 #
 #   scripts/platform-libraries.sh make <kotlin-version> <krusty> <kotlin-native-root> <out-dir>
 #
+# Every library is built with -Xskip-def-code: the code of a `.def` file is left out, so the
+# result does not depend on a C compiler on the build machine.
 # For every platform library and target listed below, `krusty cinterop` builds the library from the
 # distribution's own `.def` file under the stock module name. The signatures Kotlin/Native's
 # library declares and krusty's first build does not (`klib dump-metadata-signatures`, `comm -23`)
@@ -67,13 +69,13 @@ make() {
     while read -r dependency; do
       dependencies+=(-library "$out/$version/$target/org.jetbrains.kotlin.native.platform.$dependency.klib")
     done < <(sed -n 's/^depends *= *//p' "$def" | tr ' ' '\n' | sed '/^$/d')
-    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" -nopack \
+    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" -Xskip-def-code -nopack \
       ${dependencies[@]+"${dependencies[@]}"} -o "$first"
     declared_signatures "$root" "$stock" | LC_ALL=C sort -u > "$first.stock"
     declared_signatures "$root" "$first" | LC_ALL=C sort -u > "$first.krusty"
     LC_ALL=C comm -23 "$first.stock" "$first.krusty" > "$first.stock-only"
     mkdir -p "$out/$version/$target"
-    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" \
+    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" -Xskip-def-code \
       ${dependencies[@]+"${dependencies[@]}"} -Xstock-only-signatures "$first.stock-only" \
       -o "$out/$version/$target/$module.klib"
   done
