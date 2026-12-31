@@ -582,11 +582,16 @@ fn realize_expressions(
             let [argument] = args[..] else {
                 return Err(target.into());
             };
-            let parts = vec![*receiver, argument];
+            let receiver = *receiver;
             ir.call_inline_modifiers.remove(&expression);
             ir.call_declared_params.remove(&expression);
             ir.ext_call_source_receiver.remove(&expression);
-            ir.exprs[index] = IrExpr::StringConcat(parts, krusty::ir::IrConcatForm::Template);
+            // A concatenation dispatches nothing: the line a call would enter at its dispatch is
+            // the line of the `StringBuilder` it builds.
+            if let Some(line) = ir.take_dispatch_line(expression) {
+                ir.set_source_line(expression, line);
+            }
+            concatenate_reference_operands(ir, expression, receiver, argument);
             continue;
         }
         // A builtin scalar member (`Int.times`, `Boolean.not()`) is a selected Kotlin declaration
@@ -2435,6 +2440,42 @@ fn logical_descriptor(callable: &krusty::backend::BackendCallableFact) -> String
         None => callable.physical_params.to_vec(),
     };
     krusty::jvm::names::method_descriptor(&parameters, callable.physical_ret)
+}
+
+/// Replace a reference adapter's `String.plus` with the concatenation of its two operands. A bound
+/// receiver is read out of the reference before the `StringBuilder` is built: kotlinc holds it in
+/// an unnamed temporary.
+fn concatenate_reference_operands(
+    ir: &mut IrFile,
+    expression: ExprId,
+    receiver: ExprId,
+    argument: ExprId,
+) {
+    let mut read = receiver;
+    while let IrExpr::TypeOp { arg, .. } = ir.exprs[read as usize] {
+        read = arg;
+    }
+    let form = krusty::ir::IrConcatForm::Template;
+    if !matches!(ir.exprs[read as usize], IrExpr::GetField { .. }) {
+        ir.exprs[expression as usize] = IrExpr::StringConcat(vec![receiver, argument], form);
+        return;
+    }
+    let slot = ir.next_value_slot();
+    let declaration = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty: Ty::String,
+        init: Some(receiver),
+        named: false,
+    });
+    let held = ir.add_expr(IrExpr::GetValue(slot));
+    let concatenation = ir.add_expr(IrExpr::StringConcat(vec![held, argument], form));
+    if let Some(line) = ir.source_line(expression) {
+        ir.set_source_line(concatenation, line);
+    }
+    ir.exprs[expression as usize] = IrExpr::Block {
+        stmts: vec![declaration],
+        value: Some(concatenation),
+    };
 }
 
 #[cfg(test)]
