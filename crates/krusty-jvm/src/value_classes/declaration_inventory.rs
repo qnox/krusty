@@ -9,7 +9,7 @@ use super::representation::has_native_carrier;
 use super::Under;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::referenced_classifiers::{collect_classifier_names, referenced_classifier_names};
-use krusty::ir::{Callee, IrExpr, IrFile, IrVirtualTarget};
+use krusty::ir::{Callee, IrCallableReferenceTarget, IrExpr, IrFile, IrVirtualTarget};
 use krusty::types::{Ty, TypeName};
 
 /// Publish the value classes this file references into its value-class facts, ahead of JVM passes
@@ -23,27 +23,35 @@ pub(crate) fn record_referenced(
     merge_referenced(ir, classifiers, &mut declarations).is_some()
 }
 
-/// As [`record_referenced`], for the signatures of the members that `super` calls and calls of a
-/// delegating class enter: those calls are realized ahead of the file's own inventory.
+/// As [`record_referenced`], for the signatures of the members that `super` calls and the calls and
+/// references of a delegating class's members enter: those are realized ahead of the file's own
+/// inventory.
 pub(crate) fn record_entered_signatures(
     ir: &mut IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,
 ) -> bool {
     let mut pending = Vec::new();
     for expression in &ir.exprs {
-        let IrExpr::Call { callee, .. } = expression else {
-            continue;
-        };
-        let (params, ret) = match &**callee {
-            Callee::Super { params, ret, .. }
-            | Callee::Virtual {
-                params: Some((params, ret)),
-                target: Some(IrVirtualTarget::DelegatedFunction { .. }),
-                ..
-            } => (params, ret),
+        let (parameters, result) = match expression {
+            IrExpr::Call { callee, .. } => match &**callee {
+                Callee::Super { params, ret, .. }
+                | Callee::Virtual {
+                    params: Some((params, ret)),
+                    target: Some(IrVirtualTarget::DelegatedFunction { .. }),
+                    ..
+                } => (params.as_slice(), *ret),
+                _ => continue,
+            },
+            IrExpr::CallableReference(reference) => match &reference.target {
+                IrCallableReferenceTarget::External {
+                    forwarder: Some(forwarder),
+                    ..
+                } => (&*forwarder.parameters, forwarder.results.declared),
+                _ => continue,
+            },
             _ => continue,
         };
-        for &ty in params.iter().chain([ret]) {
+        for &ty in parameters.iter().chain([&result]) {
             collect_classifier_names(ty, &mut pending);
         }
     }

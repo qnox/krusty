@@ -86,6 +86,16 @@ fn realize_reference(
         .reflection_target_param_tys
         .clone()
         .unwrap_or_else(|| fr.target_param_tys[first_call_arg..].to_vec());
+    // A forwarder is named after its Kotlin parameter, boxed or not.
+    if let (
+        krusty::ir::ReflectedCallable::Forwarder {
+            boxed_parameter: true,
+        },
+        Some(parameters),
+    ) = (&fr.reflected, &mut fr.reflection_target_param_tys)
+    {
+        parameters[0] = Ty::nullable(parameters[0]);
+    }
     // A value class's constructor is realized as its static `constructor-impl`, which returns
     // the constructed value's carrier; kotlinc reflects it so and boxes what `invoke` returns.
     let value_class_constructor =
@@ -199,13 +209,6 @@ fn realize_reference(
         fr.target_ret_ty = erase(&erase_ret, callable_under);
     }
     if let Some(parameters) = &mut fr.reflection_target_param_tys {
-        // The method is named after its Kotlin parameter, boxed or not.
-        if let krusty::ir::ReflectedCallable::Forwarder {
-            boxed_parameter: true,
-        } = fr.reflected
-        {
-            parameters[0] = Ty::nullable(parameters[0]);
-        }
         for parameter in parameters {
             *parameter = erase(parameter, callable_under);
         }

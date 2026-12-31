@@ -1620,6 +1620,16 @@ impl Backend for JvmBackend {
         }
         crate::constant_when_subjects::realize(&mut file.ir);
         crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
+        if !crate::value_classes::declaration_inventory::record_entered_signatures(
+            &mut file.ir,
+            &file.classifiers,
+        ) {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "internal error: cyclic value class in a called member".to_string(),
+            );
+            return Vec::new();
+        }
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -1735,16 +1745,6 @@ impl Backend for JvmBackend {
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: cannot realize local JVM property access for {target:?}"),
-            );
-            return Vec::new();
-        }
-        if !crate::value_classes::declaration_inventory::record_entered_signatures(
-            &mut file.ir,
-            &file.classifiers,
-        ) {
-            diags.error(
-                krusty::diag::Span::new(0, 0),
-                "internal error: cyclic value class in a called member".to_string(),
             );
             return Vec::new();
         }
