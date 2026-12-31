@@ -523,6 +523,12 @@ impl BoundNames for ClassNames {
         self.get(name)
     }
 
+    fn alias(&self, name: &str, target: TypeName) -> Option<(Vec<String>, Ty)> {
+        self.alias_expansion(name)
+            .filter(|alias| alias.target == target)
+            .map(|alias| (alias.formals.clone(), alias.expansion))
+    }
+
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
         declared_function_annotations(reference, self)
     }
@@ -551,6 +557,12 @@ impl BoundNames for CheckedBoundNames<'_, '_> {
         }
     }
 
+    fn alias(&self, name: &str, _: TypeName) -> Option<(Vec<String>, Ty)> {
+        // The alias travels on the classifier binding that won the scope tower.
+        let (_, _, alias, _) = self.checker.select_classifier_binding(self.scope, name);
+        alias.map(|alias| (alias.formals, alias.expansion))
+    }
+
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
         self.checker
             .written_function_annotations(self.scope, reference)
@@ -562,16 +574,26 @@ impl BoundNames for CheckedBoundNames<'_, '_> {
 }
 
 /// A written bound read in a streamed declaration's header.
-pub(super) struct StreamedBoundNames<'a, F> {
+pub(super) struct StreamedBoundNames<'a, F, A> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,
     pub(super) table: &'a SymbolTable,
     pub(super) source: crate::fir::SourceFileId,
     pub(super) classifier: F,
+    pub(super) alias: A,
 }
 
-impl<F: Fn(&str) -> Option<TypeName>> BoundNames for StreamedBoundNames<'_, F> {
+impl<F, A> BoundNames for StreamedBoundNames<'_, F, A>
+where
+    F: Fn(&str) -> Option<TypeName>,
+    A: Fn(&str) -> Option<(TypeName, Vec<String>, Ty)>,
+{
     fn classifier(&self, name: &str) -> Option<TypeName> {
         (self.classifier)(name)
+    }
+
+    fn alias(&self, name: &str, _: TypeName) -> Option<(Vec<String>, Ty)> {
+        // As the checked scope's: the alias travels on the winning classifier binding.
+        (self.alias)(name).map(|(_, formals, expansion)| (formals, expansion))
     }
 
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {

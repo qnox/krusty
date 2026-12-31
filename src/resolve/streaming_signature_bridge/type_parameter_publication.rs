@@ -14,12 +14,17 @@ pub(super) type DeclaredBound = (String, crate::fir::HeaderTypeId, TypeRef, crat
 pub(super) fn bound_names<'a>(
     semantics: &'a super::ProductionSignatureSemantics<'_>,
     scope: crate::fir::SignatureScope,
-) -> StreamedBoundNames<'a, impl Fn(&str) -> Option<crate::types::TypeName> + 'a> {
+) -> StreamedBoundNames<
+    'a,
+    impl Fn(&str) -> Option<crate::types::TypeName> + 'a,
+    impl Fn(&str) -> Option<(crate::types::TypeName, Vec<String>, Ty)> + 'a,
+> {
     StreamedBoundNames {
         headers: semantics.headers,
         table: semantics.table,
         source: scope.source,
         classifier: move |name: &str| semantics.qualified_type_classifier(scope, name),
+        alias: move |name: &str| semantics.signature_source_alias_expansion(scope, name),
     }
 }
 
