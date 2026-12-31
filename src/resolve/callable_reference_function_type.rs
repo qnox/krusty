@@ -221,9 +221,12 @@ impl<'a> Checker<'a> {
                 | CallableReferenceTarget::Extension { .. }
                 | CallableReferenceTarget::Member { .. }
                 | CallableReferenceTarget::TopLevelProperty(_) => true,
-                // An extension property's accessor may be inline and reified, which only a
-                // function-typed reference can splice where it is used.
-                CallableReferenceTarget::Property(property) => property.extension_facade.is_none(),
+                // A property reference passed on as a function value is retyped so an inline
+                // callee can splice its accessor. Only a lambda's result keeps the reflective object.
+                CallableReferenceTarget::Property(property) => {
+                    property.extension_facade.is_none()
+                        && self.lambda_returns.bounded_tails.contains(&expression)
+                }
                 CallableReferenceTarget::ClassifierProperty { .. } => false,
             },
             Some(ExprLowering::TopLevelFunctionRef(_)) => true,
