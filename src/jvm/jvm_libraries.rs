@@ -10,11 +10,12 @@ mod callable_availability;
 mod catalog_presence;
 mod class_application_headers;
 mod classfile_member_facts;
-mod collection_barrier_role;
-use collection_barrier_role::collection_barrier_role;
 mod classifier_facet;
 mod classifier_facts;
+mod collection_barrier_role;
 pub(crate) use classfile_member_facts::inherited_by_delegation;
+#[cfg(test)]
+use collection_barrier_role::declared_collection_barrier_role;
 mod classpath_annotation_classes;
 mod collection_canonicalization;
 mod declaration_headers;
@@ -2804,6 +2805,7 @@ impl JvmLibraries {
                 }
             }
         }
+        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if !overloads
             .iter()
             .any(|property| property.producer != PropertyProducer::Field)
@@ -2900,15 +2902,8 @@ impl JvmLibraries {
             use classpath_annotation_classes::java_annotation_element_properties as elements;
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
-        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if let Some(mapping) = mapped_property {
-            // A mapped builtin property and its JVM getter are one property declaration, not a
-            // second source function. Keep the exact realization above, but do not publish the
-            // accessor again in the function namespace (or interface delegation would forward both).
-            functions.overloads.retain(|function| {
-                function.callable.physical_name() != mapping.physical_name
-                    || function.callable.descriptor != mapping.descriptor
-            });
+            self.drop_mapped_property_accessor(cn, mapping, &mut functions);
         }
         self.register_external_callables(
             crate::libraries::Callables::from_parts(functions, PropertySet { overloads }),

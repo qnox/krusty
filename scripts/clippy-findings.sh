@@ -35,14 +35,20 @@ for profile_dir in "$clippy_target"/*/; do
   done <<<"$members"
 done
 
-output=$(mktemp)
-trap 'rm -f "$output"' EXIT
+# `json-diagnostic-short` carries the text `short` prints, and what scripts/sarif-report.sh reads.
+# KRUSTY_CLIPPY_MESSAGES names a file to keep the messages in.
+output="${KRUSTY_CLIPPY_MESSAGES:-$(mktemp)}"
+[ -n "${KRUSTY_CLIPPY_MESSAGES:-}" ] || trap 'rm -f "$output"' EXIT
+rendered() { jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$output"; }
 # CI forces colored Cargo output globally. The parser below consumes the redirected file, so
 # override that setting here: an ANSI prefix before the path would make every diagnostic miss
 # the anchored expression and falsely report an empty finding set.
-if ! CARGO_TERM_COLOR=never CARGO_TARGET_DIR="$clippy_target" cargo clippy --workspace --all-targets --all-features --message-format=short >"$output" 2>&1; then
-  cat "$output" >&2
+if ! CARGO_TERM_COLOR=never CARGO_TARGET_DIR="$clippy_target" cargo clippy --workspace --all-targets --all-features --message-format=json-diagnostic-short >"$output"; then
+  rendered >&2
+  "$(dirname "$0")/sarif-report.sh" clippy "$output"
   exit 1
 fi
-sed -nE 's/^([^:]+):[0-9]+:[0-9]+: warning: (.*)$/\1\t\2/p' "$output" \
+# Cargo prints a diagnostic of several targets once, but its messages repeat it for each.
+rendered | awk '!seen[$0]++' \
+  | sed -nE 's/^([^:]+):[0-9]+:[0-9]+: warning: (.*)$/\1\t\2/p' \
   | LC_ALL=C sort | uniq -c | sed -E 's/^ *([0-9]+) /\1\t/' | LC_ALL=C sort

@@ -521,7 +521,10 @@ pub(super) fn delegated_function_declaration(
         target,
         owner: function.callable.owner,
         semantic_role: function.callable.semantic_role,
-        collection_barrier: function.callable.collection_barrier,
+        collection_barrier: function
+            .callable
+            .collection_barrier
+            .filter(|barrier| !barrier.inherited),
         parameter_identities,
         context_count: function.context_count,
         parameters: resolved_types(parameters.iter().copied())?,
