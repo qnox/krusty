@@ -1,7 +1,7 @@
 //! Checked receiver coordinates on either side of an anonymous constructor header.
 
 use super::capture_field_order::LocalClassCaptureLayouts;
-use super::{AnonymousObjectCapture, CheckerScope, ImplicitReceiver, ReceiverDeclarationRole};
+use super::{AnonymousObjectCapture, ImplicitReceiver, ReceiverDeclarationRole};
 use crate::{ast::DeclId, fx_hash::HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +35,13 @@ pub(crate) struct ConstructorReceiverFrame {
 }
 
 impl ConstructorReceiverFrame {
-    pub(super) fn new(
+    pub(super) fn from_receivers(
         declaration: DeclId,
-        header: &CheckerScope<'_>,
-        construction: &CheckerScope<'_>,
+        header: &[ImplicitReceiver],
+        construction: &[ImplicitReceiver],
     ) -> Self {
-        let construction = declared_coordinates(construction);
-        let receivers = declared_coordinates(header)
+        let construction = receiver_coordinates(construction);
+        let receivers = receiver_coordinates(header)
             .into_iter()
             .filter_map(|(role, header)| {
                 Some((
@@ -87,6 +87,12 @@ impl ConstructorReceiverFrames {
         Some(())
     }
 
+    pub(super) fn contains_active(&self, declaration: DeclId) -> bool {
+        self.active
+            .iter()
+            .any(|frame| frame.declaration == declaration)
+    }
+
     pub(super) fn finished(&self, declaration: DeclId) -> Option<&ConstructorReceiverFrame> {
         self.finished.get(&declaration)
     }
@@ -127,84 +133,115 @@ impl LocalClassCaptureLayouts {
     }
 }
 
-pub(super) fn scoped_construction_sites(
-    frames: &[ConstructorReceiverFrame],
-    scope: &CheckerScope<'_>,
-    depth: usize,
-) -> Vec<ConstructorReceiverProjection> {
-    let role = declared_coordinates(scope)
-        .into_iter()
-        .find_map(|(role, coordinate)| (coordinate.depth == depth).then_some(role));
-    role.map(|role| {
-        frames
-            .iter()
-            .filter_map(|frame| frame.receivers.get(&role).cloned())
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-fn declared_coordinates(
-    scope: &CheckerScope<'_>,
+fn receiver_coordinates(
+    receivers: &[ImplicitReceiver],
 ) -> HashMap<ReceiverDeclarationRole, ReceiverCoordinate> {
-    scope
-        .implicit_receivers_with_declarations()
-        .into_iter()
-        .enumerate()
-        .filter_map(|(depth, (ty, _, identity, class))| {
-            if scope.implicit_receiver_is_singleton(identity) {
-                return None;
-            }
-            let role = if class {
-                ReceiverDeclarationRole::EnclosingClass(ty.non_null().kotlin_class_internal()?)
-            } else {
-                scope.implicit_receiver_role(identity)?
-            };
-            Some((
-                role,
-                ReceiverCoordinate {
-                    current: depth == 0,
-                    depth,
-                },
-            ))
-        })
-        .collect()
+    let mut coordinates = HashMap::default();
+    for receiver in receivers {
+        if receiver.receiver_depth == usize::MAX {
+            continue;
+        }
+        let Some(role) = receiver.receiver_role else {
+            continue;
+        };
+        coordinates.entry(role).or_insert(ReceiverCoordinate {
+            current: receiver.current,
+            depth: receiver.receiver_depth,
+        });
+    }
+    coordinates
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{type_name, Ty};
+
+    fn receiver(
+        role: ReceiverDeclarationRole,
+        depth: usize,
+        class_receiver: bool,
+    ) -> ImplicitReceiver {
+        ImplicitReceiver {
+            receiver_role: Some(role),
+            ty: Ty::obj("Token"),
+            declared_ty: Ty::obj("Token"),
+            identity: (1, depth),
+            extension_receiver: None,
+            class_receiver,
+            current: depth == 0,
+            receiver_depth: depth,
+            dsl_shadowed: false,
+            unavailable: false,
+            proven_present: false,
+        }
+    }
 
     #[test]
-    fn constructor_receiver_frames_distinguish_same_typed_declaration_roles() {
-        let root = CheckerScope::root();
-        let outer = root
-            .function_child(Some(crate::types::Ty::obj("Token")), None, &[])
-            .with_lambda_expression(crate::diag::Span { lo: 7, hi: 19 });
-        let inner = outer
-            .function_child(Some(crate::types::Ty::obj("Token")), None, &[])
-            .with_lambda_expression(crate::diag::Span { lo: 20, hi: 32 });
-        let dispatch = inner.dispatch_receiver_child(crate::types::Ty::obj("Anonymous"));
-        let header = dispatch.singleton_receiver_child(Some(crate::types::Ty::obj("Companion")));
-        let frames = [ConstructorReceiverFrame::new(DeclId(3), &header, &inner)];
-        let nearer = scoped_construction_sites(&frames, &header, 2);
-        let further = scoped_construction_sites(&frames, &header, 3);
-        assert_eq!(nearer.len(), 1);
-        assert_eq!(further.len(), 1);
+    fn constructor_receiver_frames_project_lambdas_and_inner_outer_classes() {
+        let outer_lambda = ReceiverDeclarationRole::Lambda {
+            expression: crate::diag::Span { lo: 7, hi: 19 },
+            slot: crate::resolve::LambdaReceiverSlot::Extension,
+        };
+        let inner_lambda = ReceiverDeclarationRole::Lambda {
+            expression: crate::diag::Span { lo: 20, hi: 32 },
+            slot: crate::resolve::LambdaReceiverSlot::Extension,
+        };
+        let inner_class = ReceiverDeclarationRole::EnclosingClass(type_name("G$In"));
+        let outer_class = ReceiverDeclarationRole::EnclosingClass(type_name("G"));
+        let anon_class = ReceiverDeclarationRole::EnclosingClass(type_name("Anon"));
+
+        let header = vec![
+            receiver(anon_class, 0, true),
+            receiver(inner_lambda, 1, false),
+            receiver(outer_lambda, 2, false),
+            receiver(inner_class, 3, true),
+            receiver(outer_class, 4, true),
+        ];
+        let construction = vec![
+            receiver(inner_lambda, 0, false),
+            receiver(outer_lambda, 1, false),
+            receiver(inner_class, 2, true),
+            receiver(outer_class, 3, true),
+        ];
+        let frame = ConstructorReceiverFrame::from_receivers(DeclId(3), &header, &construction);
+
         assert_eq!(
-            nearer[0].project(2),
+            frame
+                .selected(receiver(inner_lambda, 1, false))
+                .and_then(|projection| projection.project(1)),
             Some(ReceiverCoordinate {
                 current: true,
-                depth: 0
+                depth: 0,
             })
         );
         assert_eq!(
-            further[0].project(3),
+            frame
+                .selected(receiver(outer_lambda, 2, false))
+                .and_then(|projection| projection.project(2)),
             Some(ReceiverCoordinate {
                 current: false,
-                depth: 1
+                depth: 1,
             })
         );
-        assert!(scoped_construction_sites(&frames, &header, 0).is_empty());
+        assert_eq!(
+            frame
+                .selected(receiver(inner_class, 3, true))
+                .and_then(|projection| projection.project(3)),
+            Some(ReceiverCoordinate {
+                current: false,
+                depth: 2,
+            })
+        );
+        assert_eq!(
+            frame
+                .selected(receiver(outer_class, 4, true))
+                .and_then(|projection| projection.project(4)),
+            Some(ReceiverCoordinate {
+                current: false,
+                depth: 3,
+            })
+        );
+        assert!(frame.selected(receiver(anon_class, 0, true)).is_none());
     }
 }

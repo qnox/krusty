@@ -7066,16 +7066,8 @@ impl<'a> Checker<'a> {
                         let extension_declaration = receiver.extension_receiver;
                         let extension_uses_before = extension_declaration
                             .map(|declaration| self.extension_receiver_use_count(declaration));
-                        let captured_field = self
-                            .anonymous_lexical_scope
-                            .owners
-                            .get(&declaration)
-                            .and_then(|owner| {
-                                self.anonymous_receiver_capture_fields
-                                    .get(owner)
-                                    .and_then(|fields| fields.get(&identity))
-                                    .map(|field| (*owner, *field))
-                            });
+                        let captured_field =
+                            self.owner_receiver_capture_field(declaration, identity);
                         let captured_field = match captured_field {
                             Some((declaration, field)) => {
                                 let Some(owner) = self.body_class_storage_owner(declaration) else {
@@ -32275,6 +32267,7 @@ impl<'a> Checker<'a> {
                             declaration: d,
                             owner: current_owner,
                             anonymous: is_anonymous_object,
+                            enclosing_label_depth,
                         },
                     );
                 }

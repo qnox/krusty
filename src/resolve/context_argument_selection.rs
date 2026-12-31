@@ -301,12 +301,11 @@ impl super::Checker<'_> {
                         context_receiver_role: receiver_role
                             .filter(|role| role.is_context_parameter()),
                         narrowed_to: None,
-                        construction_sites:
-                            super::constructor_receiver_frames::scoped_construction_sites(
-                                &self.constructor_receiver_frames,
-                                scope,
-                                receiver_depth,
-                            ),
+                        construction_sites: self
+                            .constructor_receiver_frames
+                            .iter()
+                            .filter_map(|frame| frame.selected(receiver))
+                            .collect(),
                     });
                 (argument, ty)
             }

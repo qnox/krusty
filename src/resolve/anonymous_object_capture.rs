@@ -563,6 +563,23 @@ impl Checker<'_> {
                 .any(|capture| capture.name == candidate.name && capture.source == candidate.source)
     }
 
+    pub(super) fn owner_receiver_capture_field(
+        &self,
+        declaration: DeclId,
+        identity: (usize, usize),
+    ) -> Option<(DeclId, u32)> {
+        self.anonymous_lexical_scope
+            .owners
+            .get(&declaration)
+            .filter(|owner| !self.constructor_receiver_frames.contains_active(**owner))
+            .and_then(|owner| {
+                self.anonymous_receiver_capture_fields
+                    .get(owner)
+                    .and_then(|fields| fields.get(&identity))
+                    .map(|field| (*owner, *field))
+            })
+    }
+
     pub(super) fn refresh_anonymous_receiver_capture_fields(
         &mut self,
         declaration: DeclId,

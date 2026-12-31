@@ -8,8 +8,22 @@ fun <T> build(block: () -> T): T = block()
 
 open class Holder(val reader: Reader)
 
+open class TextHolder(val text: String)
+
+open class OuterHolder(val holder: Holder)
+
 class Host {
     val image = "i"
+
+    inner class Inner {
+        fun direct(): String = object : TextHolder(build { image }) {}.text
+
+        fun nested(): String = object : Holder(build {
+            object : Reader {
+                override fun read(): String = image
+            }
+        }) {}.reader.read()
+    }
 
     fun read(): String {
         val property = object : Holder(build {
@@ -32,6 +46,26 @@ class Host {
         }) {}
         return property.reader.read() + explicit.reader.read() + nested.reader.read()
     }
+
+    fun nestedSuper(): String =
+        object : OuterHolder(build {
+            object : Holder(build {
+                object : Reader {
+                    override fun read(): String = image
+                }
+            }) {}
+        }) {}.holder.reader.read()
+
+    fun outerAlsoCaptures(): String {
+        val outer = object : Holder(build {
+            object : Reader {
+                override fun read(): String = image
+            }
+        }) {
+            fun own() = image
+        }
+        return outer.reader.read() + outer.own()
+    }
 }
 
 fun String.extension(): String {
@@ -44,6 +78,12 @@ fun String.extension(): String {
 }
 
 fun box(): String {
-    val got = Host().read() + "abc".extension()
-    return if (got == "iii3") "OK" else "fail: $got"
+    val host = Host()
+    val got = host.read() +
+        host.Inner().direct() +
+        host.Inner().nested() +
+        host.nestedSuper() +
+        host.outerAlsoCaptures() +
+        "abc".extension()
+    return if (got == "iiiiiiii3") "OK" else "fail: $got"
 }
