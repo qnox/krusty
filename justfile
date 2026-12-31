@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests collect-reports-tests require-checks-tests report-sarif-tests run-jvm-build-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests collect-reports-tests require-checks-tests workflow-expressions-tests report-sarif-tests run-jvm-build-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -133,6 +133,10 @@ collect-reports-tests:
 # The summary step of a job whose checks run on with continue-on-error.
 require-checks-tests:
     bash scripts/test-require-checks.sh
+
+# Status functions outside `if:`, which make GitHub reject the whole workflow.
+workflow-expressions-tests:
+    bash scripts/test-check-workflow-expressions.sh
 
 # The SARIF report of the lint checks that only print what they reject.
 report-sarif-tests:

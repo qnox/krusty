@@ -160,6 +160,10 @@ jobs:
       - name: JDKs are pinned to an exact build
         id: jdk_pins
         run: scripts/check-workflow-pins.sh jdks
+      # A status function outside `if:` makes GitHub reject the whole workflow, with no job and no log.
+      - name: status functions are only used in if
+        id: workflow_expressions
+        run: scripts/check-workflow-expressions.sh
       # The repository cache is 10 GB and evicts by recency: one large writer costs every entry the
       # other jobs restore. A step that saves to it must be listed with its size and refs.
       - name: cache writers are listed
@@ -209,7 +213,8 @@ jobs:
           && (steps.attribution.outcome == 'failure' || steps.intellij_patch.outcome == 'failure'
           || steps.gradle_wrappers.outcome == 'failure' || steps.binary_files.outcome == 'failure'
           || steps.action_pins.outcome == 'failure'
-          || steps.jdk_pins.outcome == 'failure' || steps.cache_writers.outcome == 'failure'
+          || steps.jdk_pins.outcome == 'failure' || steps.workflow_expressions.outcome == 'failure'
+          || steps.cache_writers.outcome == 'failure'
           || steps.site.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
@@ -424,7 +429,7 @@ jobs:
         # Without a checkout (a run cancelled before it) there is nothing to require.
         if: always() && hashFiles('scripts/require-checks.sh') != ''
         env:
-          RUN_CANCELLED: ${{ cancelled() }}
+          RUN_CANCELLED: ${{ job.status == 'cancelled' }}
         run: |
           scripts/require-checks.sh \
             "plugin host tests=${{ steps.plugin-host-tests.outcome }}" \
@@ -2430,7 +2435,7 @@ jobs:
         # Without a checkout (a run cancelled before it) there is nothing to require.
         if: always() && hashFiles('scripts/require-checks.sh') != ''
         env:
-          RUN_CANCELLED: ${{ cancelled() }}
+          RUN_CANCELLED: ${{ job.status == 'cancelled' }}
         run: |
           scripts/require-checks.sh \
             "build-tools=${{ steps.build-tools.outcome }}" \

@@ -235,6 +235,7 @@ step "lint checks on the merge with origin/master (parallel)"
 lint_job "rustfmt" just fmt-check
 lint_job "legacy baseline" just legacy-baseline-check
 lint_job "workflow pins" scripts/check-workflow-pins.sh
+lint_job "workflow expressions" scripts/check-workflow-expressions.sh
 lint_job "cache writers" scripts/check-cache-writers.sh
 lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh origin/master
 lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
