@@ -215,13 +215,15 @@ impl Checker<'_> {
     /// branch's type as its solution; `E?` has no solution of that form, so the join of the
     /// branches is left to the conditional itself.
     fn lambda_producers_return_bare_formal(&self, arguments: &[ExprId]) -> bool {
-        self.lambda_terminal_values(arguments).into_iter().any(|call| {
-            self.unbound_call_result_signature(call)
-                .is_some_and(|signature| {
-                    let ret = signature.ret;
-                    !ret.is_nullable() && ret.ty_param_name().is_some()
-                })
-        })
+        self.lambda_terminal_values(arguments)
+            .into_iter()
+            .any(|call| {
+                self.unbound_call_result_signature(call)
+                    .is_some_and(|signature| {
+                        let ret = signature.ret;
+                        !ret.is_nullable() && ret.ty_param_name().is_some()
+                    })
+            })
     }
 
     /// Record a source constructor call's inferred declaration-order `bindings`, where a type
