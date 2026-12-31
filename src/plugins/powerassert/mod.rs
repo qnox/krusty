@@ -8,7 +8,9 @@
 mod diagram;
 mod transform;
 
-use crate::ir::{Callee, ClassId, ExprId, IrExpr, IrFile};
+use crate::ir::{
+    Callee, ClassId, ExprId, IrConcatForm, IrConcatStep, IrConst, IrExpr, IrFile, IrTypeOp,
+};
 use crate::plugins::cli::PluginOption;
 use crate::plugins::runtime_declarations::{PluginLambda, PluginRuntime, RuntimeOverloads};
 use crate::plugins::{IrPlugin, PluginRejection, PluginSourceView};
@@ -183,21 +185,76 @@ fn written_text<'a>(
     source.text.get(span.lo as usize..span.hi as usize)
 }
 
-/// Whether the message argument at `message` is one kotlinc's plugin keeps.
-fn is_kept_message(ir: &IrFile, source: &PluginSourceView<'_>, message: ExprId) -> bool {
-    match ir.exprs[message as usize] {
-        IrExpr::GetValue(_) => true,
-        // A function reference lowers to a lambda too; only a written function literal is kept.
-        IrExpr::Lambda { .. } => written_text(ir, source, message)
-            .is_some_and(|text| text.starts_with('{') || text.starts_with("fun")),
-        _ => false,
-    }
-}
-
 /// Whether `ty` is a `() -> String` or `() -> Any` message parameter.
 fn is_lazy_message(ty: Ty) -> bool {
     matches!(ty.kind(), TyKind::Fun(FnSig { params, ret, .. })
         if params.is_empty() && (*ret == Ty::String || *ret == Ty::obj("kotlin/Any")))
+}
+
+/// Whether a parameter of type `ty`, which is not `String`, may accept a string: it names `Any`,
+/// a supertype of `String`, or a type parameter.
+fn may_take_a_string(runtime: &dyn PluginRuntime, ty: Ty) -> bool {
+    let ty = ty.non_null();
+    if matches!(ty.kind(), TyKind::TyParam(..)) || ty == Ty::obj("kotlin/Any") {
+        return true;
+    }
+    let Some(wanted) = ty.obj_internal() else {
+        return false;
+    };
+    let mut pending = vec![crate::types::type_name("kotlin/String")];
+    while let Some(classifier) = pending.pop() {
+        if classifier == wanted {
+            return true;
+        }
+        match runtime.classifier(classifier) {
+            Some(declaration) => pending.extend(declaration.supertypes),
+            // Without `String`'s declaration its supertypes are unknown.
+            None if classifier == crate::types::type_name("kotlin/String") => return true,
+            None => {}
+        }
+    }
+    false
+}
+
+/// How the parameter after the condition takes the diagram.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageParameter {
+    /// A function that answers it.
+    Lazy,
+    /// The `String` itself.
+    Text,
+}
+
+impl MessageParameter {
+    fn of(ty: Ty) -> Option<Self> {
+        if is_lazy_message(ty) {
+            Some(Self::Lazy)
+        } else if ty.non_null() == Ty::String {
+            Some(Self::Text)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the message argument at `message` is one kotlinc's plugin keeps.
+    fn keeps(self, ir: &IrFile, source: &PluginSourceView<'_>, message: ExprId) -> bool {
+        match (&ir.exprs[message as usize], self) {
+            (IrExpr::GetValue(_), _) => true,
+            // A function reference lowers to a lambda too; only a written function literal is
+            // kept.
+            (IrExpr::Lambda { .. }, Self::Lazy) => written_text(ir, source, message)
+                .is_some_and(|text| text.starts_with('{') || text.starts_with("fun")),
+            (IrExpr::Const(_), Self::Text) => true,
+            (IrExpr::StringConcat(_, form), Self::Text) => match form {
+                IrConcatForm::Template => true,
+                IrConcatForm::Source(steps) => {
+                    matches!(steps.last(), Some(IrConcatStep::Template(_)))
+                }
+                IrConcatForm::Flattened => false,
+            },
+            _ => false,
+        }
+    }
 }
 
 fn transform_call(
@@ -241,14 +298,9 @@ fn transform_call(
     }
     let written = match params[..] {
         [_] => None,
-        [_, message] if is_lazy_message(message) => Some(args[1]),
+        [_, message] if MessageParameter::of(message).is_some() => Some(args[1]),
         _ => return Err("this signature".to_string()),
     };
-    // Only a lambda, a local and a parameter reach the message: kotlinc's plugin drops any other
-    // message argument without evaluating it, which is not reproduced.
-    if written.is_some_and(|message| !is_kept_message(ir, source, message)) {
-        return Err("a message that is not a lambda or a variable".to_string());
-    }
     // kotlinc's plugin leaves a call whose condition is a literal as it is written.
     if let IrExpr::Const(_) = ir.exprs[args[0] as usize] {
         if matches!(written_text(ir, source, args[0]), Some("true" | "false")) {
@@ -258,6 +310,25 @@ fn transform_call(
     let message_type = match written {
         Some(_) => params[1],
         None => call_message_overload(ir, runtime, site, &mut callee)?,
+    };
+    let parameter = MessageParameter::of(message_type).ok_or("this signature")?;
+    // kotlinc's plugin drops a message argument it cannot reuse, without evaluating it.
+    // A `String` widened to a `String?` parameter is still the message kotlinc's plugin sees.
+    let written = written.map(|message| match ir.exprs[message as usize] {
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } if type_operand == Ty::nullable(Ty::String) => arg,
+        _ => message,
+    });
+    let written = match written {
+        Some(message) if parameter.keeps(ir, source, message) => Some(message),
+        Some(message) if declares_a_function(ir, message) => {
+            return Err("a dropped message that declares a function".to_string());
+        }
+        _ => None,
     };
 
     let condition = args[0];
@@ -273,6 +344,12 @@ fn transform_call(
         marks: Vec::new(),
         values: Vec::new(),
     };
+    // A string is appended where the diagram is built, on every path.
+    let (written, appended) = match parameter {
+        MessageParameter::Text => (None, written),
+        MessageParameter::Lazy => (written, None),
+    };
+    let mut appended = appended.map(|value| AppendedMessage { value, used: false });
     let mut written = written.map(|message| match is_literal(extraction.ir, message) {
         // kotlinc's plugin invokes a written literal inside its own lambda, where it is expanded.
         true => Message::Literal {
@@ -306,6 +383,21 @@ fn transform_call(
     };
     let paths = {
         let mut finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
+            if parameter == MessageParameter::Text {
+                let prefix = appended
+                    .as_mut()
+                    .map_or_else(Vec::new, |message| message.parts(extraction.ir));
+                let text = extraction.message(span, prefix, transform::ValuesIn::Caller);
+                let passed = extraction.again(value)?;
+                return Ok(call_with_message(
+                    extraction.ir,
+                    call,
+                    callee.clone(),
+                    declared_parameters,
+                    passed,
+                    text,
+                ));
+            }
             let values = extraction.values.clone();
             let mut captures = values.clone();
             let mut shared = Vec::new();
@@ -319,7 +411,11 @@ fn transform_call(
                 Some(Message::Literal { .. }) => prefix,
                 _ => None,
             };
-            let body = extraction.message(span, prefix);
+            let body = extraction.message(
+                span,
+                prefix.into_iter().collect(),
+                transform::ValuesIn::Lambda,
+            );
             let (lambda, implementation) = runtime.lambda(
                 extraction.ir,
                 PluginLambda {
@@ -335,18 +431,14 @@ fn transform_call(
             )?;
             place_in_owner(extraction.ir, enclosing, implementation);
             let passed = extraction.again(value)?;
-            let rewritten = extraction.ir.add_expr(IrExpr::Call {
-                callee: callee.clone(),
-                dispatch_receiver: None,
-                args: vec![passed, lambda],
-            });
-            extraction.ir.copy_types(call, rewritten);
-            extraction.ir.copy_position(call, rewritten);
-            extraction
-                .ir
-                .call_declared_params
-                .insert(rewritten, Box::new(declared_parameters));
-            Ok(rewritten)
+            Ok(call_with_message(
+                extraction.ir,
+                call,
+                callee.clone(),
+                declared_parameters,
+                passed,
+                lambda,
+            ))
         };
         extraction.paths(condition, &mut finish)?
     };
@@ -355,6 +447,63 @@ fn transform_call(
         value: Some(paths),
     };
     Ok(())
+}
+
+/// The call of the overload that takes `message` after the condition, standing for `call`.
+fn call_with_message(
+    ir: &mut IrFile,
+    call: ExprId,
+    callee: Box<Callee>,
+    declared_parameters: [Ty; 2],
+    condition: ExprId,
+    message: ExprId,
+) -> ExprId {
+    let rewritten = ir.add_expr(IrExpr::Call {
+        callee,
+        dispatch_receiver: None,
+        args: vec![condition, message],
+    });
+    ir.copy_types(call, rewritten);
+    ir.copy_position(call, rewritten);
+    // A call reordered by named arguments leaves its result type on the block around it, and the
+    // diagram moves the call out from under that block.
+    if ir.checked_type(rewritten).is_none() {
+        if let Some(ret) = returned_type(ir, rewritten) {
+            ir.set_logical_type(rewritten, ret);
+        }
+    }
+    ir.call_declared_params
+        .insert(rewritten, Box::new(declared_parameters));
+    rewritten
+}
+
+/// The result type the function `call` calls declares.
+fn returned_type(ir: &IrFile, call: ExprId) -> Option<Ty> {
+    let IrExpr::Call { callee, .. } = &ir.exprs[call as usize] else {
+        return None;
+    };
+    match &**callee {
+        Callee::External { ret, .. } | Callee::Module { ret, .. } => Some(*ret),
+        Callee::Local { function, .. } => Some(ir.functions[*function as usize].ret),
+        _ => None,
+    }
+}
+
+/// Whether evaluating `expression` would create a function this module emits.
+fn declares_a_function(ir: &IrFile, expression: ExprId) -> bool {
+    let mut pending = vec![expression];
+    while let Some(expression) = pending.pop() {
+        if matches!(
+            ir.exprs[expression as usize],
+            IrExpr::Lambda { .. }
+                | IrExpr::CallableReference(_)
+                | IrExpr::LocalPropertyReference(_)
+        ) {
+            return true;
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    false
 }
 
 const INLINE_MODULE_FUNCTION: &str = "an inline function of this module";
@@ -367,16 +516,36 @@ fn call_message_overload(
     site: &Site,
     callee: &mut Callee,
 ) -> Result<Ty, String> {
-    let takes_message = |params: &[Ty]| {
-        matches!(*params, [condition, message]
-            if condition == Ty::Boolean && is_lazy_message(message))
+    let overloads = runtime.overloads(site.package, &site.name);
+    let taking = |wanted: MessageParameter| {
+        overloads.iter().filter(move |overload| {
+            matches!(*overload.params, [condition, message]
+                if condition == Ty::Boolean && MessageParameter::of(message) == Some(wanted))
+        })
     };
-    let selected = runtime
-        .overloads(site.package, &site.name)
-        .into_iter()
-        .find(|overload| takes_message(&overload.params))
-        .ok_or("a function without an overload that takes a message")?;
-    *callee = runtime.call_overload(ir, &selected)?;
+    // kotlinc's plugin takes a lazy message over a string one.
+    let selected = match taking(MessageParameter::Lazy).next() {
+        Some(selected) => selected,
+        None => {
+            // Among several parameters a string fits, kotlinc takes the first declared, which
+            // the overloads do not record.
+            let other_fits = overloads.iter().any(|overload| {
+                matches!(*overload.params, [condition, message]
+                    if condition == Ty::Boolean
+                        && MessageParameter::of(message).is_none()
+                        && may_take_a_string(runtime, message))
+            });
+            let mut text = taking(MessageParameter::Text);
+            match (text.next(), text.next()) {
+                (Some(selected), None) if !other_fits => selected,
+                (None, _) if !other_fits => {
+                    return Err("a function without an overload that takes a message".to_string());
+                }
+                _ => return Err("a function with several message overloads".to_string()),
+            }
+        }
+    };
+    *callee = runtime.call_overload(ir, selected)?;
     Ok(selected.params[1])
 }
 
@@ -440,6 +609,33 @@ impl Message {
             ret,
             owner: None,
         }))
+    }
+}
+
+/// The constant, template or variable a `String` parameter takes as the message.
+struct AppendedMessage {
+    value: ExprId,
+    used: bool,
+}
+
+impl AppendedMessage {
+    /// What one path's diagram starts with: the message's own parts, which kotlinc's IR
+    /// flattens into the diagram's concatenation.
+    fn parts(&mut self, ir: &mut IrFile) -> Vec<ExprId> {
+        // Every path evaluates its own copy.
+        let value = if std::mem::replace(&mut self.used, true) {
+            crate::ir::clone_expression_with_own_lambdas(ir, self.value)
+        } else {
+            self.value
+        };
+        match &ir.exprs[value as usize] {
+            IrExpr::StringConcat(parts, _) => parts.clone(),
+            // kotlinc writes the `null` of a `String?` message into the diagram's own text.
+            IrExpr::Const(IrConst::Null) => {
+                vec![ir.add_expr(IrExpr::Const(IrConst::String("null".into())))]
+            }
+            _ => vec![value],
+        }
     }
 }
 
