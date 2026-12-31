@@ -10,7 +10,7 @@
 use krusty::fx_hash::{HashMap, HashSet};
 
 use krusty::ir::{ExprId, IrExpr, IrFile};
-use krusty::types::Ty;
+use krusty::types::{Ty, TypeName};
 
 /// The declared types of the slots each retained inline body reads and writes: each lambda's own
 /// parameters, by the slot its bodies read them from, and the locals each template declares, by the
@@ -135,55 +135,88 @@ pub(super) fn erased_type_parameter_boxes(
 }
 
 /// Each expanded inline body whose result is declared as a type parameter erased to a reference and
-/// is a value class constructed there, with that construction. kotlinc boxes it where it is made:
-/// this records on the body that its result is the box, so whoever takes it unboxes, and returns
-/// the construction to box. Any other producer may hold the box already and is left as it is.
+/// is, on every path, a value class constructed there or `null`, with those constructions. kotlinc
+/// boxes each where it is made: this records on the body that its result is the box, so whoever
+/// takes it unboxes, and returns the constructions to box. Any other producer may hold the box
+/// already, so a body with one is left as it is.
 pub(super) fn type_parameter_frame_results(
     ir: &mut IrFile,
     under: &super::Under,
-) -> HashMap<ExprId, ExprId> {
+) -> HashMap<ExprId, Vec<ExprId>> {
     let results = (0..ir.exprs.len() as ExprId)
         .filter_map(|frame| {
-            let declared = ir.inline_declared_type(frame)?;
-            if !ir.is_inline_result_boundary(frame)
-                || !declared.non_null().is_ty_param()
-                || !super::is_ref(&super::erase(&declared, under))
-            {
-                return None;
-            }
-            let IrExpr::Block {
-                value: Some(value), ..
-            } = ir.exprs[frame as usize]
-            else {
-                return None;
-            };
-            let producer = trailing_producer(ir, value);
-            let IrExpr::New { internal, .. } = ir.exprs[producer as usize] else {
-                return None;
-            };
-            under
-                .contains_key(&internal)
-                .then_some((frame, producer, internal))
+            let value = type_parameter_result(ir, under, frame)?;
+            let mut made = Vec::new();
+            let classifier =
+                constructed_results(ir, under, value, &mut made)?.then_some(made.first()?.1)?;
+            made.iter()
+                .all(|&(_, other)| other == classifier)
+                .then_some((frame, made, classifier))
         })
         .collect::<Vec<_>>();
     results
         .into_iter()
-        .map(|(frame, producer, classifier)| {
+        .map(|(frame, made, classifier)| {
             ir.set_physical_type(frame, Ty::obj_name(classifier));
-            (frame, producer)
+            (frame, made.into_iter().map(|(made, _)| made).collect())
         })
         .collect()
 }
 
-/// The expression that produces `value` through trailing blocks. It is boxed where it is produced,
-/// inside any block that declares locals; the emitter writes the box after a spliced lambda's
-/// locals end.
-fn trailing_producer(ir: &IrFile, mut value: ExprId) -> ExprId {
-    while let IrExpr::Block {
-        value: Some(inner), ..
-    } = ir.exprs[value as usize]
+/// The value of `frame`, when it is an expanded inline body declared to return a type parameter
+/// erased to a reference.
+fn type_parameter_result(ir: &IrFile, under: &super::Under, frame: ExprId) -> Option<ExprId> {
+    let declared = ir.inline_declared_type(frame)?;
+    if !ir.is_inline_result_boundary(frame)
+        || !declared.non_null().is_ty_param()
+        || !super::is_ref(&super::erase(&declared, under))
     {
-        value = inner;
+        return None;
     }
-    value
+    match ir.exprs[frame as usize] {
+        IrExpr::Block { value, .. } => value,
+        _ => None,
+    }
+}
+
+/// Collect into `made` the value classes constructed as `value`, through trailing blocks and
+/// branches. `Some(false)` or `None` when some path yields anything else: a construction is boxed
+/// where it is made, inside any block that declares locals, and the emitter writes the box after a
+/// spliced lambda's locals end.
+fn constructed_results(
+    ir: &IrFile,
+    under: &super::Under,
+    value: ExprId,
+    made: &mut Vec<(ExprId, TypeName)>,
+) -> Option<bool> {
+    Some(match &ir.exprs[value as usize] {
+        IrExpr::Block {
+            value: Some(inner), ..
+        } => {
+            // A nested body of this kind boxes its own result.
+            type_parameter_result(ir, under, value).is_none()
+                && constructed_results(ir, under, *inner, made)?
+        }
+        IrExpr::When { branches, .. } => {
+            for &(_, branch) in branches {
+                if !constructed_results(ir, under, branch, made)? {
+                    return Some(false);
+                }
+            }
+            true
+        }
+        IrExpr::New { internal, .. } if under.contains_key(internal) => {
+            made.push((value, *internal));
+            true
+        }
+        IrExpr::Const(krusty::ir::IrConst::Null) | IrExpr::Throw { .. } => true,
+        // A branch joins the others at the type parameter, which does not change what it made.
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } if type_operand.non_null().is_ty_param() => constructed_results(ir, under, *arg, made)?,
+        _ => false,
+    })
 }

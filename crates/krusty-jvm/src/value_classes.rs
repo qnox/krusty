@@ -2705,9 +2705,9 @@ pub(crate) fn lower_value_classes(
                 }
             }
             value_boundaries::record_receiver_boundary(&mut ops, &ir.exprs, &repr_ctx, id, &under);
-            if let Some(&result) = frame_results.get(&id) {
-                if let Repr::Unboxed(x) = repr_ctx.repr(result) {
-                    ops.push((result, repr_ctx.box_op(result, x)));
+            for &made in frame_results.get(&id).into_iter().flatten() {
+                if let Repr::Unboxed(x) = repr_ctx.repr(made) {
+                    ops.push((made, repr_ctx.box_op(made, x)));
                 }
             }
             // A member call (`toString`/`equals`/`hashCode`/user method) on an UNBOXED value class
