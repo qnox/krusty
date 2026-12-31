@@ -30,6 +30,7 @@ impl Parser<'_> {
                 span,
             );
             self.file.operator_token_spans.insert(check.0, token);
+            self.file.membership_token_spans.insert(check.0, membership);
             return check;
         }
         let callee = self.file.add_expr(

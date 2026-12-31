@@ -34,7 +34,7 @@ pub(crate) use external_serializer::{
     custom_class_serializer, generated_external_serializer, plain_enum_serializer,
 };
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
-mod generated_classifier;
+pub(crate) mod generated_classifier;
 mod generated_members;
 mod program_order_metadata;
 mod property_default;
@@ -45,6 +45,7 @@ mod serial_elements;
 mod serial_info;
 mod serialize_body;
 mod serializer_class;
+mod serializer_factory;
 mod synthesized_accessor;
 mod transient_initializer;
 mod type_argument_serializers;
@@ -55,7 +56,6 @@ mod value_class_types;
 
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::kt_string::KtString;
-use crate::libraries::InlineKind;
 use crate::names::property_getter_name;
 use crate::plugins::{
     FrontendCallable, FrontendClassContext, FrontendExpressionContext, IrPlugin, PluginContext,
@@ -70,8 +70,8 @@ use deserialization_constructor::add_cached_descriptor;
 use deserialize_body::DeserializeBody;
 use element_serializer::element_serializer_expr;
 use generated_classifier::{
-    publish_generated_classifier_facts, publish_serializer_accessor_declaration, serializer_name,
-    SERIALIZER_OBJECT_NAME,
+    publish_generated_classifier_facts, publish_serializer_accessor_declaration,
+    publish_serializer_factory_declaration, serializer_name, SERIALIZER_OBJECT_NAME,
 };
 use generated_members::{
     add_serializer_members, descriptor_property, install_inherited_type_parameter_serializers,
@@ -289,8 +289,17 @@ fn frontend_serializer_accessor(ir: &IrFile, owner: crate::types::TypeName) -> O
         plugin: "serialization",
         operation: "serializer",
     };
+    frontend_declaration(ir, owner, &declaration)
+}
+
+/// The function the frontend declared on `owner` for `declaration`.
+fn frontend_declaration(
+    ir: &IrFile,
+    owner: crate::types::TypeName,
+    declaration: &crate::libraries::PluginExpressionDeclaration,
+) -> Option<u32> {
     ir.plugin_declaration_functions
-        .get(&declaration)?
+        .get(declaration)?
         .iter()
         .copied()
         .find(|&function| ir.functions[function as usize].dispatch_receiver == Some(owner))
@@ -873,34 +882,6 @@ fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId, serialized: Ty) -> Ex
     )
 }
 
-/// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):
-/// `ContextualSerializer(<ty>::class)`, wrapped `.nullable` for a nullable property. `None` when the
-/// property isn't contextual or its type has no class internal (a primitive can't be contextual).
-fn contextual_serializer_for(ir: &mut IrFile, is_contextual: bool, ty: &Ty) -> Option<ExprId> {
-    if !is_contextual {
-        return None;
-    }
-    let classifier = ty.non_null().obj_internal()?;
-    let base = build_contextual_serializer(ir, classifier);
-    Some(if is_nullable(ty) {
-        wrap_nullable_serializer(ir, base, *ty)
-    } else {
-        base
-    })
-}
-
-/// `new ContextualSerializer(<type>::class)` — the serializer a `@Contextual` property's serialize and
-/// deserialize bodies fall back to when the cached child serializer is unavailable. Its descriptor
-/// `kind` is CONTEXTUAL; the actual serializer is resolved from the `SerializersModule` at run time.
-fn build_contextual_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;)V",
-        vec![kclass],
-    )
-}
-
 /// `new ContextualSerializer(<type>::class, fallback, typeArgumentsSerializers)` — the serializer
 /// kotlinc builds for every contextual type, a property's or a collection element's alike.
 fn build_contextual_property_serializer(
@@ -910,10 +891,19 @@ fn build_contextual_property_serializer(
     type_arguments: ExprId,
 ) -> ExprId {
     let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;Lkotlinx/serialization/KSerializer;[Lkotlinx/serialization/KSerializer;)V",
-        vec![kclass, fallback, type_arguments],
+    construct_contextual_serializer(ir, vec![kclass, fallback, type_arguments])
+}
+
+/// `new ContextualSerializer(arguments…)` through the runtime constructor the file bound for that
+/// many operands, which every target resolves from the runtime library itself.
+fn construct_contextual_serializer(ir: &mut IrFile, arguments: Vec<ExprId>) -> ExprId {
+    let class = type_name(runtime_bindings::CONTEXTUAL_SERIALIZER);
+    let runtime = runtime_bindings::SerializationRuntime::of(ir);
+    runtime_bindings::SerializationRuntime::construct(
+        ir,
+        class,
+        runtime.standard_constructor(class, arguments.len()),
+        arguments,
     )
 }
 
@@ -1035,7 +1025,12 @@ impl SerializationPlugin {
     /// `private static final Lazy $cachedSerializer$delegate` on the enum, read through a
     /// `public static final Lazy access$get$cachedSerializer$delegate$cp()` accessor. Matches kotlinc's
     /// member set (Companion class + `Companion` field + the accessor; no static `serializer()`).
-    fn add_enum_serializer_companion(ir: &mut IrFile, class_id: u32, class_name: TypeName) {
+    fn add_enum_serializer_companion(
+        ir: &mut IrFile,
+        ctx: &PluginContext,
+        class_id: u32,
+        class_name: TypeName,
+    ) {
         // `$cachedSerializer$delegate = LazyKt.lazy(PUBLICATION) { EnumsKt
         //     .createSimpleEnumSerializer(<name>, E.values()) }`.
         let name = ir.add_expr(IrExpr::Const(IrConst::String(
@@ -1043,7 +1038,7 @@ impl SerializationPlugin {
         )));
         let enums = enum_serializer::enum_values_array(ir, class_name);
         let enum_ser = enum_serializer::factory_call(ir, class_id, name, enums);
-        cached_serializer::add_companion_cached_serializer(ir, class_id, class_name, enum_ser);
+        cached_serializer::add_companion_cached_serializer(ir, ctx, class_id, class_name, enum_ser);
     }
 }
 
@@ -1087,6 +1082,9 @@ impl IrPlugin for SerializationPlugin {
         members: &mut Vec<FrontendCallable>,
     ) {
         publish_serializer_accessor_declaration(ctx, members);
+        if self.associates_serializers {
+            publish_serializer_factory_declaration(ctx, members);
+        }
     }
 
     fn publish_frontend_generated_classifiers(
@@ -1233,6 +1231,7 @@ impl IrPlugin for SerializationPlugin {
         serial_info::record_declared(ir, ctx);
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let accessor = declare_serializer_accessor(ir, class_id);
+            serializer_factory::declare(ir, class_id);
             let class = &ir.classes[class_id as usize];
             if custom_serializer_of(ctx, ir, class_id).is_some() || class.is_enum {
                 continue;
@@ -1282,7 +1281,7 @@ impl IrPlugin for SerializationPlugin {
             // A `@Serializable enum`: no generated `$serializer` — `serializer()` lives on a nested
             // `Companion` and returns a runtime `EnumSerializer(name, E.values())` cached in a `Lazy`.
             if ir.classes[class_id as usize].is_enum {
-                Self::add_enum_serializer_companion(ir, class_id, class_name);
+                Self::add_enum_serializer_companion(ir, ctx, class_id, class_name);
                 continue;
             }
             // A `@Serializable object`: no generated `$serializer` — `serializer()` is a member of
@@ -1315,6 +1314,9 @@ impl IrPlugin for SerializationPlugin {
                 continue;
             }
             pending_caches.extend(serializer_class::complete(self, ir, ctx, class_id));
+        }
+        for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
+            serializer_factory::complete(ir, class_id);
         }
         for (class_id, serialized, foo_fields) in pending_caches {
             if let Some(plan) =
@@ -1507,6 +1509,7 @@ impl IrPlugin for SerializationPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::libraries::InlineKind;
     use crate::plugins::{synthetic_class, PluginHost};
 
     fn jvm_type_descriptor(ty: Ty) -> Option<String> {

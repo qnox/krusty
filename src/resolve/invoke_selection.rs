@@ -584,19 +584,19 @@ impl Checker<'_> {
         if !member_extensions.is_empty() {
             super::member_extension_instantiation::ResultPreference::retain_preferred(
                 &mut member_extensions,
-                |candidate| candidate.1.result_preference,
+                |candidate| candidate.1.ranked.preference,
             );
-            let mut maximal = member_extension_selection::maximal_member_extensions(
+            let maximal = member_extension_selection::maximal_member_extensions(
                 self,
                 &member_extensions,
                 |candidate| candidate.0.priority,
             );
-            let best = maximal
-                .iter()
-                .map(|index| member_extensions[*index].1.score)
-                .max()
-                .unwrap_or_default();
-            maximal.retain(|index| member_extensions[*index].1.score == best);
+            let maximal = member_extension_selection::retain_ranked(
+                &self.fed_source(),
+                &member_extensions,
+                maximal,
+                |candidate| &candidate.1.ranked,
+            );
             let [selected] = maximal.as_slice() else {
                 return None;
             };

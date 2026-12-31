@@ -18,16 +18,14 @@ void kt_os_thread_set(KOsThread *block) {
 }
 
 /* The program's first thread's block. */
-static KOsThread kt_main_os_thread = {.running = 1};
-
-/* Whether a dynamic loader started the program, so the C library owns the thread pointer. */
-static bool kt_loader_started;
+__attribute__((used)) static KOsThread kt_main_os_thread = {.running = 1};
 
 KOsThread *kt_os_thread_self(void) {
     KOsThread *block;
     if (kt_loader_started) {
-        /* The pointer is glibc's thread control block, not a block of ours. Such a program has
-           one thread: the linker refuses one that imports from C and can start another. */
+        /* The pointer is glibc's thread control block, not a block of ours. The program's threads
+           share the first thread's block: they run Kotlin one at a time, and each saves the
+           exception in flight when it gives up the lock. */
         return &kt_main_os_thread;
     }
 #if defined(__x86_64__)
@@ -42,6 +40,31 @@ KOsThread *kt_os_thread_self(void) {
     return block;
 }
 
+#if defined(__x86_64__)
+/* Stores the running thread's block at `*%rdi`, for compiled code under `-Xnative-parallel`. It is
+   called with `preserve_all`, which allows no result, so it leaves every register as it found it
+   (the flags excepted). A program a dynamic loader started has the C library's thread control block
+   at `%fs:0`, not a block of ours, so it gets the first thread's block, as `kt_os_thread_self`
+   answers. */
+__asm__(".text\n"
+        ".globl kt_thread_block_preserved\n"
+        ".type kt_thread_block_preserved, @function\n"
+        "kt_thread_block_preserved:\n"
+        "  pushq %rax\n"
+        "  cmpb $0, kt_loader_started(%rip)\n"
+        "  jne 1f\n"
+        "  movq %fs:0, %rax\n"
+        "  jmp 2f\n"
+        "1:\n"
+        "  leaq kt_main_os_thread(%rip), %rax\n"
+        "2:\n"
+        "  movq %rax, (%rdi)\n"
+        "  popq %rax\n"
+        "  ret\n"
+        ".size kt_thread_block_preserved, .-kt_thread_block_preserved\n");
+#endif
+
+KRef *kt_thread_pending(void) { return (KRef *)&kt_os_thread_self()->pending; }
 /* What `errno` is on a thread with no block of its own: shared, so wrong only for a thread that
    foreign code started without the layer and that races another such thread. */
 static int kt_shared_error;
@@ -51,29 +74,16 @@ __attribute__((weak)) int *__errno_location(void) {
     return self != NULL ? &self->error : &kt_shared_error;
 }
 
-/* Whether the program's first thread has its block: until it does, there is no thread pointer to
-   read (on x86_64 reading one would fault). */
-static bool kt_main_os_thread_set;
-
 /* The runtime's hooks: the program's first thread and every thread `kt_thread_start` makes get a
-   block of their own. These replace the runtime's do-nothing defaults. */
+   block of their own. These replace the runtime's do-nothing defaults. In a dynamic image the C
+   library owns the thread pointer and starts the threads, so there is no block to set. */
 void kt_os_thread_begin(void) {
-    if (!kt_main_os_thread_set) {
-        kt_main_os_thread_set = true;
-        /* The auxiliary vector follows the environment; `AT_BASE` is the loader's load address,
-           present only when the kernel ran an interpreter first. That loader has already set the
-           thread pointer up for the C library, and replacing it breaks every C library function
-           that touches thread-local state (`malloc` first among them). */
-        char **cursor = kt_process_environment();
-        while (*cursor != NULL) {
-            cursor++;
-        }
-        for (const unsigned long *entry = (const unsigned long *)(cursor + 1); entry[0] != 0; entry += 2) {
-            if (entry[0] == 7 /* AT_BASE */ && entry[1] != 0) {
-                kt_loader_started = true;
-                return;
-            }
-        }
+    if (kt_loader_started) {
+        return;
+    }
+    static bool main_thread_set;
+    if (!main_thread_set) {
+        main_thread_set = true;
         kt_os_thread_set(&kt_main_os_thread);
         return;
     }
@@ -162,6 +172,11 @@ static void kt_queue_finished(KOsThread *thread) {
 
 __attribute__((noreturn)) static void kt_os_thread_finish(KOsThread *self, void *result) {
     self->result = result;
+    if (self->lifetime != NULL) {
+        /* Whether the routine returned or called `pthread_exit`. */
+        kt_thread_lifetime_end(self->lifetime);
+        self->lifetime = NULL;
+    }
     uint32_t joinable = KT_OS_THREAD_JOINABLE;
     if (!__atomic_compare_exchange_n(&self->ownership, &joinable, KT_OS_THREAD_FINISHED, false,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -174,10 +189,13 @@ __attribute__((noreturn)) static void kt_os_thread_finish(KOsThread *self, void 
 __attribute__((noreturn)) static void kt_os_thread_main(void *start) {
     KOsThread *self = (KOsThread *)start;
     kt_os_thread_set(self);
+    /* The runtime's record of the thread lasts as long as the thread, so Kotlin run by the routine
+       keeps its thread-local objects across every callback into it. */
+    self->lifetime = kt_thread_lifetime_begin();
     kt_os_thread_finish(self, self->routine(self->argument));
 }
 
-int pthread_create(KOsThread **thread, const void *attributes, void *(*routine)(void *),
+__attribute__((weak)) int pthread_create(KOsThread **thread, const void *attributes, void *(*routine)(void *),
                    void *argument) {
     kt_reap_finished_threads();
     const KThreadAttributes *own = (const KThreadAttributes *)attributes;
@@ -216,7 +234,7 @@ static void kt_wait_for_end(KOsThread *thread) {
     }
 }
 
-int pthread_join(KOsThread *thread, void **result) {
+__attribute__((weak)) int pthread_join(KOsThread *thread, void **result) {
     kt_wait_for_end(thread);
     if (result != NULL) {
         *result = thread->result;

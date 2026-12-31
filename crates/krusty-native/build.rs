@@ -40,6 +40,16 @@ const COMMON_FLAGS: &[&str] = &[
     // One section per function, so the linker can tell which runtime functions a program reaches
     // (the runtime is linked whole, and a definition being present is not a use).
     "-ffunction-sections",
+    // The same for data, so that a reference to a variable names that variable and not the section
+    // that happens to hold it (`runtime_entries` reads the objects to see which functions reach which
+    // globals).
+    "-fdata-sections",
+    // The stack a throwable carries is found by following frame pointers, so the runtime's own
+    // frames keep them.
+    "-fno-omit-frame-pointer",
+    "-fno-optimize-sibling-calls",
+    // Without it `__builtin_sqrt` also calls the libm `sqrt`, to set `errno`; there is no libm.
+    "-fno-math-errno",
     "-O2",
     "-c",
 ];
@@ -54,6 +64,7 @@ const SOURCES: &[&str] = &[
     "krusty_classes.c",
     "krusty_type_reflection.c",
     "krusty_lang.c",
+    "krusty_stack_trace.c",
     "krusty_appendable.c",
     "krusty_fp.c",
     "krusty_regex_decomposition.c",
@@ -67,6 +78,20 @@ const SOURCES: &[&str] = &[
     "krusty_math_powf.c",
     "krusty_math_atan.c",
     "krusty_math_round.c",
+    "krusty_math_log10.c",
+    "krusty_math_log2.c",
+    "krusty_math_log1p.c",
+    "krusty_math_expm1.c",
+    "krusty_math_hyperbolic.c",
+    "krusty_math_inverse_hyperbolic.c",
+    "krusty_math_cbrt.c",
+    "krusty_math_hypot.c",
+    "krusty_math_trigonometry.c",
+    "krusty_math_trigonometry_data.c",
+    "krusty_math_trigonometryf.c",
+    "krusty_math_asin_acos.c",
+    "krusty_math_inverse_trigonometryf.c",
+    "krusty_math_exact.c",
     "krusty_gc.c",
     "krusty_threads.c",
     "krusty_workers.c",
@@ -87,6 +112,7 @@ const HEADERS: &[&str] = &[
     "krusty_darwin_threads.h",
     "krusty_windows_threads.h",
     "krusty_math.h",
+    "krusty_math_trigonometry.h",
     "krusty_rt.h",
     "krusty_internal.h",
     "krusty_posix.h",

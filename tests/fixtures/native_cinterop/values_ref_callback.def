@@ -1,0 +1,4 @@
+package = fixture.valuesref
+headers = values_ref_callback.h
+headerFilter = values_ref_callback.h
+compilerOpts = -I.

@@ -187,6 +187,8 @@ pub(super) struct PreparedMember<'a> {
     /// Members of the class's non-public interfaces this function overrides, by their file-local
     /// signatures in the class's module. The linker installs those interfaces before the class.
     pub(super) installed_overrides: Vec<KlibIrSignature>,
+    /// The function classifiers' `invoke` declarations this function overrides.
+    pub(super) function_type_invokes: Vec<KlibPublicIdSignature>,
     pub(super) visibility: Visibility,
     /// The function's own type parameters and their declared bounds, which a call binds.
     pub(super) formals: Vec<(crate::types::TyParamName, Vec<Ty>)>,
@@ -301,6 +303,7 @@ fn realized_member_override(
             .klib_body_class_contract
             .as_ref()
             .is_some_and(|contract| contract.kind == TypeKind::Interface),
+        suspend: realization.callable.suspend,
     })
 }
 
@@ -1221,6 +1224,7 @@ fn prepare_abstract_member<'a>(
     let MemberOverrides {
         published: overrides,
         installed: installed_overrides,
+        function_type_invokes,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
         function,
@@ -1231,6 +1235,7 @@ fn prepare_abstract_member<'a>(
         header,
         overrides,
         installed_overrides,
+        function_type_invokes,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding: None,
         is_abstract: function.body.is_none(),
@@ -1969,6 +1974,7 @@ fn prepare_member<'a>(
     let MemberOverrides {
         published: overrides,
         installed: installed_overrides,
+        function_type_invokes,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
         function,
@@ -1979,6 +1985,7 @@ fn prepare_member<'a>(
         header,
         overrides,
         installed_overrides,
+        function_type_invokes,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding,
         is_abstract: function.body.is_none()
@@ -1991,6 +1998,7 @@ fn prepare_member<'a>(
 struct MemberOverrides {
     published: Vec<MemberOverride>,
     installed: Vec<KlibIrSignature>,
+    function_type_invokes: Vec<KlibPublicIdSignature>,
 }
 
 fn member_overrides(
@@ -2002,6 +2010,7 @@ fn member_overrides(
     // `Iterable.iterator`, which interface dispatch keys by.
     let mut identities = Vec::<KlibDependencyCallable>::new();
     let mut installed = Vec::new();
+    let mut function_type_invokes = Vec::new();
     for symbol in &function.overridden {
         if symbol.kind != KlibIrSymbolKind::Function {
             return Err(unsupported(
@@ -2010,9 +2019,12 @@ fn member_overrides(
         }
         // The invocation of a function type the class implements is published by the unit that
         // installs the class, as no library serializes it.
-        if super::function_type_invoke::FunctionTypeInvoke::of(scope.declarations, symbol)?
-            .is_some()
-        {
+        function_type_invokes.extend(super::function_type_invoke::invoke_signatures(
+            scope.bodies,
+            scope.module,
+            symbol,
+        ));
+        if super::function_type_invoke::names_function_invoke(symbol) {
             continue;
         }
         // A member of a non-public interface the class implements is no published declaration:
@@ -2206,6 +2218,12 @@ fn member_overrides(
         }
         let declared_signature =
             interface_signature(owner_arena, declared, &declared_types, scope.resolve)?;
+        let suspend = declared.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
+        if suspend != realization.callable.suspend {
+            return Err(mismatch(
+                "an overridden function's suspend modifier disagrees with its provider",
+            ));
+        }
         // The serialized signature keeps dispatch separate. Context and extension receivers
         // occupy value slots before regular parameters on both sides of the override edge.
         if declared.context_parameters.len() != function.context_parameters.len()
@@ -2239,11 +2257,13 @@ fn member_overrides(
             applied_result,
             semantic_role: realization.callable.semantic_role,
             is_interface,
+            suspend,
         });
     }
     Ok(MemberOverrides {
         published: overrides,
         installed,
+        function_type_invokes,
     })
 }
 
