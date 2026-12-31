@@ -178,7 +178,7 @@ impl Checker<'_> {
                             && !self.check_reference_lhs_arity(*root_expression, internal);
                     }
                     if rejected {
-                        return Ok(Some((internal, Ty::Error, false)));
+                        return Ok(Some((internal, Ty::Error, true)));
                     }
                     let (applied, checked) = self.applied_callable_ref_classifier(
                         scope,
@@ -219,7 +219,7 @@ impl Checker<'_> {
                         previous = Some((*segment_expression, internal));
                     }
                     if rejected {
-                        return Ok(Some((internal, Ty::Error, false)));
+                        return Ok(Some((internal, Ty::Error, true)));
                     }
                     let (applied, checked) = self.applied_callable_ref_classifier(
                         scope,
