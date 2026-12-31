@@ -371,6 +371,7 @@ impl Parser<'_> {
                 break;
             }
             stmts.push(self.parse_stmt());
+            self.require_statement_separator();
         }
         self.block_trailing_is_value = saved_block_value;
         // Prepend `val (a, b) = <synthetic-param>` for each destructured parameter (reversed so the
@@ -394,6 +395,7 @@ impl Parser<'_> {
         let end = self.tok().span;
         self.expect(TokenKind::RBrace, "'}'");
         let body = self.block_with_trailing_value(stmts, Span::new(start.lo, end.hi));
+        self.mark_value_unused(body);
         let lam = self
             .file
             .add_expr(Expr::Lambda { params, body }, Span::new(start.lo, end.hi));

@@ -44,7 +44,7 @@ pub(super) fn emit_lambda_class(
     // `-Xlambdas=class`; a SAM class uses the source record while extending `Object`.
     let wide_function_lambda = lambda.sam.is_none() && !extends_lambda;
     let reflection = match &lambda.lambda_origin {
-        Some(_) if wide_function_lambda => None,
+        Some(origin) if wide_function_lambda || origin.deep_copy => None,
         Some(origin) => {
             // A SAM lambda's class is typed by the SAM interface at its source expression, so
             // `lambda.function_type` is the interface type rather than a function type. The
@@ -71,6 +71,7 @@ pub(super) fn emit_lambda_class(
                     .as_ref()
                     .map_or("invoke", |target| target.method.as_str()),
                 &formatter,
+                opts.annotations_in_metadata,
             ) {
                 Ok(reflection) => Some(reflection),
                 Err(error) => {

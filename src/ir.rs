@@ -52,8 +52,13 @@ mod constants;
 mod constructors;
 mod default_arguments;
 mod endless_loops;
+mod enum_static_member;
+pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
 mod shared_cell_aliases;
+mod type_aliases;
+mod unread_capture_storage;
+pub use type_aliases::{IrTypeAlias, IrTypeAliasFormal};
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
@@ -63,6 +68,7 @@ pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
 mod host_imports;
+mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{
@@ -75,7 +81,9 @@ pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
 };
 mod expression_provenance;
-pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+pub use emitted_body_roots::{
+    emitted_body_roots, emitted_declaration_roots, EmittedDeclaration, EmittedRoot,
+};
 mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
@@ -87,13 +95,14 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+mod held_types;
 mod inline_copies;
 pub mod number_runtime;
 mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
+pub use range_runtime::{IrRangeBounds, IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::*;
@@ -128,6 +137,7 @@ mod negations;
 mod node_positions;
 mod node_types;
 pub mod reflected_type_parameters;
+mod safe_call_equality;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
 mod ktype_construction;
@@ -164,8 +174,9 @@ pub use crate::enclosing_declarations::EnclosingDeclaration;
 /// A declared type's checked source spelling, which the IR carries per declaration
 /// ([`IrFile::prop_declared_spellings`]) as part of its contract with backends and plugins.
 pub use crate::fir::{
-    CallableId, ExternalCallableId, ExternalPropertyId, PropertyId, ResolvedFunctionOverrideTarget,
-    ResolvedParameterIdentity, ResolvedPropertyOverrideTarget, SourceFileId,
+    CallableId, DeclarationId, ExternalCallableId, ExternalPropertyId, PropertyId,
+    ResolvedFunctionOverrideTarget, ResolvedParameterIdentity, ResolvedPropertyOverrideTarget,
+    SourceFileId,
 };
 pub use crate::libraries::ZeroDivisorCheck;
 pub use crate::spelling::{Spelled, TypeUseAnnotation};
@@ -215,7 +226,7 @@ pub use intrinsic::IrIntrinsic;
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
-pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
+pub use lifting_sequences::{AddedMember, IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
     IrClassDeclarationContext, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
 };
@@ -1129,7 +1140,7 @@ pub enum ClassOwnership {
     EarlierUnit,
 }
 
-/// A method of a class overriding an abstract member of an interface a KLIB lowering unit
+/// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
 /// installed in the same file ([`IrClass::installed_interface_overrides`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrInstalledOverride {
@@ -1271,6 +1282,10 @@ pub struct IrClass {
     /// (`…$annotationImpl$A$0`), carrying the annotation members in order so the backend emits
     /// per-member accessors plus `equals`/`hashCode`/`toString`/`annotationType`.
     pub annotation_impl_of: Option<TypeName>,
+    /// Whether that implementation is a declared member of its annotation class, providing its
+    /// accessors alone, rather than the implementation an instantiation constructs, which also
+    /// owes the annotation contract's `equals`, `hashCode`, `toString` and `annotationType`.
+    pub annotation_impl_is_member: bool,
     /// `true` for a `sealed class`/`sealed interface`.
     pub is_sealed: bool,
     /// Direct subclasses known from the whole source module.
@@ -1776,6 +1791,9 @@ pub struct IrFile {
     /// Transitive superclass forwarding consumes this coordinate instead of synthetic field names.
     pub class_capture_identities:
         crate::fx_hash::HashMap<(ClassId, u32), crate::fir::ClassCaptureIdentity>,
+    /// The captures whose storage a plugin build retires if still unread once its plugins have
+    /// completed, as `(class, constructor-prefix parameter)`.
+    pub(crate) deferred_capture_storage: crate::fx_hash::HashSet<(ClassId, u32)>,
     /// A local class's capture order by first use (`order[position]` is a field), JVM-applied.
     pub class_capture_order: crate::fx_hash::HashMap<ClassId, Box<[u32]>>,
     /// Anonymous-object super-constructor arguments evaluated at the construction site.
@@ -2088,8 +2106,8 @@ pub struct IrFile {
         crate::fx_hash::HashMap<crate::types::TypeName, crate::spelling::DeclaredSpellings>,
     /// Where a class's declared superclass stands in its source supertype list, keyed by the class's
     /// fully-qualified name. `@Metadata` lists supertypes in source order (`class C : I, Base(), J`
-    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. Absent when
-    /// the superclass is written first or none is declared.
+    /// writes `I, Base, J`), while [`IrClass::superclass`] keeps the superclass apart. A written
+    /// superclass has an entry, `kotlin.Any` included; an implicit one has none.
     pub class_superclass_positions: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
     /// The same, for a class PROPERTY, keyed by `(class fully-qualified name, stable declaration
     /// order)`. Source spelling is metadata payload, not declaration identity: an ordinary property
@@ -2699,24 +2717,6 @@ pub struct IrFile {
     pub lambda_sam_jvm_signature: crate::fx_hash::HashMap<u32, (Vec<Ty>, Ty)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAliasFormal {
-    /// Name written by the source declaration and emitted in Kotlin metadata.
-    pub source_name: String,
-    /// Stable semantic identity carried by every resolved occurrence in the expansion.
-    pub semantic_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAlias {
-    pub name: String,
-    pub formals: Vec<IrTypeAliasFormal>,
-    pub expansion: Ty,
-    pub visibility: crate::types::Visibility,
-    pub expansion_spelling: crate::spelling::Spelled,
-    pub source_order: u32,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrAppliedClassifier {
     pub classifier: TypeName,
@@ -3023,7 +3023,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
+pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
 pub use exported_entries::RuntimeBinding;
@@ -3033,13 +3033,13 @@ pub use function_parameters::*;
 mod traversal;
 pub use traversal::*;
 pub mod clone;
-pub(crate) use clone::clone_expression_dag_reusing;
 #[cfg(test)]
 pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
-    clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
-    clone_function_implementation, relocate_with_operands, remap_direct_children,
+    clone_body_into_declaration, clone_class_method, clone_expression_dag_reusing,
+    clone_expression_with_own_lambdas, clone_function_implementation, clone_initializer_into,
+    relocate_with_operands, remap_direct_children, InitializerDestination,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;
