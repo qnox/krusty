@@ -39,6 +39,8 @@ pub struct IrLiftingEntry {
     /// Set for a copy a compiler plugin wrote in a member it adds: the target emits its method
     /// after every source member's, in the order of the added members.
     pub added_member: Option<AddedMember>,
+    /// See [`crate::ast::LiftingSite::owner_is_local`].
+    pub owner_is_local: bool,
 }
 
 /// The kind of member a compiler plugin adds, in the order kotlinc's plugins declare them.
@@ -152,6 +154,7 @@ impl super::IrFile {
         implementation: super::FunId,
     ) {
         let entries = self.lifting_sequences.entry(sequence.clone()).or_default();
+        let owner_is_local = entries.values().any(|entry| entry.owner_is_local);
         let position = entries.keys().max().map_or(0, |last| last + 1);
         for entry in entries.values_mut().filter(|entry| entry.order >= order) {
             entry.order += 1;
@@ -166,6 +169,7 @@ impl super::IrFile {
                 container: Some(container),
                 order,
                 added_member: None,
+                owner_is_local,
             },
         );
         path.push(crate::fir::FirLiftingStep {
@@ -179,6 +183,7 @@ impl super::IrFile {
                 sequence.clone(),
                 crate::fir::FirLiftingSite {
                     owner: sequence.owner,
+                    owner_is_local,
                     container: sequence.container,
                     path: path.into_boxed_slice(),
                     lifted: true,
@@ -357,6 +362,7 @@ mod tests {
                 container: Some(IrEnclosure::Function(function)),
                 order,
                 added_member: None,
+                owner_is_local: false,
             },
         );
     }

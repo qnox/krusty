@@ -231,6 +231,7 @@ fn shared_delegate_template(is_getter: bool) {
             path: Box::new([]),
             lifted: true,
             in_parameter_default: false,
+            owner_is_local: false,
         },
         line: 1,
     };
