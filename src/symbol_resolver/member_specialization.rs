@@ -100,6 +100,27 @@ pub(super) fn bind_member_return(
     .0
 }
 
+/// The type arguments that leave every formal of `member` unbound in its result.
+pub(super) fn symbolic_formals(member: &FunctionInfo) -> Vec<Ty> {
+    let Some(signature) = member.generic_sig.as_ref() else {
+        return Vec::new();
+    };
+    signature
+        .formals
+        .iter()
+        .enumerate()
+        .map(|(index, formal)| {
+            let bound = signature
+                .formal_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            Ty::ty_param(formal, bound)
+        })
+        .collect()
+}
+
 /// The logical result of the member `o` selected on `recv`, with the type variables it bound.
 pub(super) fn bound_member_return_tracking(
     lib: &dyn SemanticPlatform,

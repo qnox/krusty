@@ -25,7 +25,11 @@ open class Base<T>(val value: T) {
 }
 
 class Derived : Base<String>("abc") {
-    fun size(): Int = super.held().length + super.echo("de").length
+    fun size(): Int = super.held().length + super.echo("de").length + super.echo<String>("f").length
+}
+
+class Listed : java.util.ArrayList<String>() {
+    fun copy(): Array<out String> = super.toArray<String>(arrayOf())
 }
 
 fun box(): String {
@@ -34,8 +38,11 @@ fun box(): String {
     names.add("ab")
     val table = Table()
     table["k"] = 2
+    val listed = Listed()
+    listed.add("z")
     val got = loader.load("java.lang.String").simpleName + loader.loadBoth("java.lang.Integer").simpleName +
         names.first() + names.lengthOfFirst() + names.cut() + names.walk().next() +
-        table.read("k") + Derived().size()
-    return if (got == "StringIntegerab2[ab]ab25") "OK" else "fail: $got"
+        table.read("k") + Derived().size() +
+        listed.copy()[0]
+    return if (got == "StringIntegerab2[ab]ab26z") "OK" else "fail: $got"
 }

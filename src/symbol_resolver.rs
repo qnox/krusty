@@ -144,7 +144,7 @@ pub(crate) use member_specialization::{
 };
 use member_specialization::{
     bound_member_return_tracking, preserve_receiver_identity_bindings, specialize_call_sig,
-    specialize_callable, specialize_member_type,
+    specialize_callable, specialize_member_type, symbolic_formals,
 };
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
@@ -1444,9 +1444,16 @@ impl<'a> SymbolResolver<'a> {
         if selected.flags.is_abstract {
             return None;
         }
-        // A super call takes the same declared result an ordinary call of the member does.
-        let (ret, _) =
-            bound_member_return_tracking(self.lib, &self.src, &selected, recv, args, &[]);
+        // A super call takes the same declared result an ordinary call of the member does. The
+        // member's own formals stay symbolic: the checker binds them at the call.
+        let (ret, _) = bound_member_return_tracking(
+            self.lib,
+            &self.src,
+            &selected,
+            recv,
+            args,
+            &symbolic_formals(&selected),
+        );
         Some(selected.member_with_return(ret))
     }
 
