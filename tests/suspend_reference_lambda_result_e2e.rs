@@ -17,3 +17,15 @@ fn a_reference_converts_to_a_suspend_type_where_the_result_type_is_known() {
     let source = include_str!("box_regressions/SuspendReferenceConvertedWhereResultTypeIsKnown.kt");
     assert_eq!(common::expect_box_run_with_stdlib(source, "Main"), "OK");
 }
+
+// A suspend reference needs no conversion where the result is inferred. It stays outside the shared
+// regression inventory because kotlinc casts `run`'s result to `KFunction` before the expected type.
+#[test]
+fn a_suspend_reference_returned_where_the_result_is_inferred_is_accepted() {
+    let source = r#"suspend fun slen(s: String): Int = s.length
+val suspendResult: suspend (String) -> Int = run { ::slen }
+
+fun box(): String = if (suspendResult.hashCode() == 0) "unused" else "OK"
+"#;
+    assert_eq!(common::expect_box_run_with_stdlib(source, "Main"), "OK");
+}

@@ -1,10 +1,8 @@
 fun len(s: String): Int = s.length
-suspend fun slen(s: String): Int = s.length
 
 val direct: suspend (String) -> Int = ::len
 val parenthesized: suspend (String) -> Int = (::len)
 fun branches(first: Boolean): suspend (String) -> Int = if (first) ::len else ::len
-val suspendResult: suspend (String) -> Int = run { ::slen }
 val declaredResult: () -> suspend (String) -> Int = { ::len }
 val anonymousResult: () -> suspend (String) -> Int = fun(): suspend (String) -> Int { return ::len }
 
