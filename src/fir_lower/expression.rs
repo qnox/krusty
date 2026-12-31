@@ -2114,9 +2114,16 @@ impl BodyLowering<'_> {
             Some(slot) => (None, slot),
             None => {
                 let temporary = self.allocate_temporary();
+                // A generic external call's result is stored as the call returned it, and the
+                // read that follows the check narrows it.
+                let stored_type = if self.leaves_erased_call_result(value) {
+                    Ty::nullable(Ty::obj("java/lang/Object"))
+                } else {
+                    source_type
+                };
                 let stored = self.ir.add_expr(IrExpr::Variable {
                     index: temporary,
-                    ty: source_type,
+                    ty: stored_type,
                     init: Some(value),
                     named: false,
                 });
@@ -2142,6 +2149,25 @@ impl BodyLowering<'_> {
             stmts: stored.into_iter().chain([check]).collect(),
             value: Some(result),
         })
+    }
+
+    /// `value` is a block whose result is a call to an external generic callable that substitutes
+    /// its type parameters, so the call returns the erased type until a consumer narrows it.
+    fn leaves_erased_call_result(&self, value: ExprId) -> bool {
+        let mut current = value;
+        while let Some(IrExpr::Block {
+            value: Some(next), ..
+        }) = self.ir.exprs.get(current as usize)
+        {
+            current = *next;
+        }
+        match self.ir.exprs.get(current as usize) {
+            Some(IrExpr::Call { callee, .. }) => matches!(
+                &**callee,
+                crate::ir::Callee::External { substitutions, .. } if !substitutions.is_empty()
+            ),
+            _ => false,
+        }
     }
 
     /// A fresh read of `slot`: a stable binding the checked value already read (`stable`), or the
