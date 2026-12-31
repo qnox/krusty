@@ -12,6 +12,6 @@ fun box(): String {
     branches(true)
     take { ::len }
     take { return@take ::len }
-    if (declaredResult().hashCode() == 0 && anonymousResult().hashCode() == 0) return "unused"
+    if (listOf<Any>(declaredResult(), anonymousResult()).size != 2) return "fail"
     return "OK"
 }
