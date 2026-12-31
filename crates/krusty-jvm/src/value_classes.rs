@@ -3,7 +3,7 @@
 
 mod accessor_names;
 mod adapter_realization;
-mod aggregate_boundaries;
+pub(crate) mod aggregate_boundaries;
 mod any_member_calls;
 mod body_scopes;
 mod boxed_generic_overrides;

@@ -7,12 +7,22 @@
 //! `StringBuilder.append(Object)` and boxes, unless it is an unboxed value or a boxed value-class
 //! operand whose semantic type carries an unboxed representation (non-null value classes and
 //! nullable value classes over non-null reference carriers), which kotlinc unboxes and renders
-//! through `"null"` on `null` or static `toString-impl` over its carrier.
+//! through `"null"` on `null` or static `toString-impl` over its carrier. A part whose type is a type
+//! parameter bounded by such a class is not one: kotlinc boxes it.
 
 use super::value_boundaries::record_value_boundary;
 use super::{BoxOp, Repr, ReprCtx, Under};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{ExprId, IrExpr};
+use krusty::types::{Ty, TyKind};
+
+/// Whether a value of type `ty` is a type parameter's: `T`, `T?` or `T & Any`.
+pub(crate) fn is_type_parameter_value(ty: Ty) -> bool {
+    match ty.non_null().kind() {
+        TyKind::DefinitelyNotNull(inner) => is_type_parameter_value(inner),
+        _ => ty.non_null().is_ty_param(),
+    }
+}
 
 pub(super) fn record(
     exprs: &[IrExpr],
@@ -54,7 +64,13 @@ pub(super) fn record(
                 Repr::NotVc => "NotVc",
             }
         );
-        let template_renders_value_class = template && !repr_ctx.is_ty_param_operand(element);
+        // A type parameter's value is rendered as any other `Object`, whatever class bounds it.
+        let template_renders_value_class = template
+            && !repr_ctx.is_ty_param_operand(element)
+            && !repr_ctx
+                .types
+                .get(&element)
+                .is_some_and(is_type_parameter_value);
         if template_renders_value_class && rendered_value_class_text.contains(&element) {
             continue;
         }

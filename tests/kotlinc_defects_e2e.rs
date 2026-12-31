@@ -1005,6 +1005,18 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::JvmIndyTemplateRendersCarrierOfTypeParameter => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/boundedTypeParameterInAnIndyTemplate.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("n-1 na nb nnull Name(text=c)".to_string()),
+            fixed: Outcome::Answer(
+                "n4294967295 nName(text=a) nName(text=b) nnull Name(text=c)".to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeEqualityReceiverIsNotChecked => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/nonNullEqualityOfNull.kt"),
@@ -1581,16 +1593,16 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             let source = source.as_str();
             let classpath = jvm_dependencies(defect);
             let mut arguments = common::language_directives::kotlinc_args(source);
-            arguments.extend(plugin_arguments(source));
+            let mut options = plugin_arguments(source);
+            options.extend(jvm_target_arguments(source));
+            arguments.extend(options.iter().cloned());
             arguments.extend(classpath_flag(&classpath).into_iter().flatten());
             let (code, _) = common::reference_compiler_run(&[("Main.kt", source)], &arguments);
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
                 Outcome::Answer(common::kotlinc_box_result_with_arguments(
-                    source,
-                    &classpath,
-                    &plugin_arguments(source),
+                    source, &classpath, &options,
                 ))
             })
         }
@@ -1935,6 +1947,15 @@ fn classpath_flag(classpath: &[std::path::PathBuf]) -> Option<[String; 2]> {
 }
 
 /// The source directive spellings that the Krusty CLI accepts for either release.
+/// The `-jvm-target` a program's `// JVM_TARGET:` directive asks both compilers for.
+fn jvm_target_arguments(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("// JVM_TARGET:"))
+        .map(|target| vec!["-jvm-target".to_string(), target.trim().to_string()])
+        .unwrap_or_default()
+}
+
 fn language_arguments(source: &str) -> Vec<String> {
     source
         .lines()
@@ -2031,6 +2052,7 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
         .args(["-d", output.to_str().expect("UTF-8 output"), "-no-reflect"])
         .args(classpath_flag(&dependencies).into_iter().flatten())
         .args(language_arguments(source))
+        .args(jvm_target_arguments(source))
         .args(plugin_arguments(source))
         .args(arguments)
         .arg(&path)
