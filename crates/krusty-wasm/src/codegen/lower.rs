@@ -799,6 +799,10 @@ fn expression_type(
         | IrExpr::PropertyWrite { .. }
         | IrExpr::While { .. }
         | IrExpr::InlineFrameMarker
+        // The node leaves nothing on the stack whatever type is recorded beside it, as when an
+        // expanded dependency body records the erased `T` its value stands for; a use that wants
+        // the `Unit` object converts from `Unit`.
+        | IrExpr::UnitInstance
         | IrExpr::Block { value: None, .. } => Ty::Unit,
         IrExpr::Block {
             value: Some(value), ..
@@ -988,6 +992,11 @@ struct Body<'a> {
     /// is emitted: a block's type is its value's, and that value can be a variable the block
     /// itself declares (`n++` is `{ val old = n; n = old + 1; old }`).
     declared: HashMap<u32, Ty>,
+    /// Calls a declaration-result coercion checks at their declared result: the call is
+    /// emitted at that result, and the coercion tests the reference it leaves.
+    declared_reads: HashSet<u32>,
+    /// The operand already on the stack, whose read takes it as it is.
+    emitted_operand: Option<u32>,
     /// The initializer of each variable of the body that nothing assigns again; empty where the
     /// body's variables are not inventoried.
     initializers: HashMap<u32, krusty::ir::ExprId>,
@@ -1071,6 +1080,8 @@ impl<'a> Body<'a> {
                 .collect(),
             cells: HashMap::default(),
             declared,
+            declared_reads: HashSet::default(),
+            emitted_operand: None,
             initializers: HashMap::default(),
             result,
             depth: 0,
@@ -1149,6 +1160,14 @@ impl<'a> Body<'a> {
     /// yields nothing. A read of a value slot has its declaration's type. Anything else without
     /// a checked type declines rather than have this generator infer one.
     fn type_of(&self, id: u32) -> Result<Option<Ty>, Unsupported> {
+        if let Some(&declared) = self
+            .declared_reads
+            .contains(&id)
+            .then(|| self.ir.call_declared_ret.get(&id))
+            .flatten()
+        {
+            return Ok(Some(declared));
+        }
         expression_type(self.ir, &self.declared, id)
     }
 
@@ -1234,6 +1253,16 @@ impl<'a> Body<'a> {
 
     /// Evaluate `id` and convert its value to the carrier of `target`.
     fn value(&mut self, id: u32, target: Ty) -> Result<(), Unsupported> {
+        if self
+            .emitted_operand
+            .take_if(|emitted| *emitted == id)
+            .is_some()
+        {
+            let source = self
+                .type_of(id)?
+                .ok_or("an operand emitted without a type")?;
+            return self.coerce_emitted_value(source, target);
+        }
         let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
         let id = if target.non_null().is_ty_param() {
             self.smart_cast_ref_operand(id)?
@@ -2926,6 +2955,7 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::PropertyReference { .. } => "PropertyReference",
         IrCheckedOperation::ForeignStructCall { .. } => "ForeignStructCall",
         IrCheckedOperation::StaticCStructEntry { .. } => "StaticCStructEntry",
+        IrCheckedOperation::IndirectCCall { .. } => "IndirectCCall",
     }
 }
 

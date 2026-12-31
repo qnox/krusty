@@ -19,9 +19,11 @@
 
 use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
+pub use dependency_intrinsics::DependencyOperations;
 #[cfg(feature = "test-support")]
 mod driver_entries;
 mod foreign_struct_calls;
+mod indirect_c_calls;
 mod interop_type_of;
 mod ktype_arguments;
 mod values_ref_calls;
@@ -95,6 +97,7 @@ pub struct CraneliftBackend {
     target: NativeTarget,
     entry: krusty::backend::ProgramEntry,
     verify: bool,
+    dependency_operations: DependencyOperations,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
     #[cfg(feature = "test-support")]
@@ -107,6 +110,7 @@ impl CraneliftBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
+            dependency_operations: DependencyOperations::default(),
             separate_actualization: None,
             #[cfg(feature = "test-support")]
             driver_exports: None,
@@ -128,6 +132,12 @@ impl CraneliftBackend {
     /// fail at the lowering that produced it rather than as a miscompiled program.
     pub fn verified(mut self) -> Self {
         self.verify = true;
+        self
+    }
+
+    /// Answer these dependency operations instead of asking for the standard library's bodies.
+    pub fn with_dependency_operations(mut self, operations: DependencyOperations) -> Self {
+        self.dependency_operations = operations;
         self
     }
 
@@ -779,7 +789,7 @@ impl Backend for CraneliftBackend {
         &self,
         operation: krusty::backend::BackendCompilerIntrinsic,
     ) -> bool {
-        dependency_intrinsics::operation_plan(operation).is_some()
+        self.dependency_operations.realize(operation)
     }
 
     fn realizes_dependency_callable(
@@ -1240,6 +1250,48 @@ mod tests {
             phase: IrStaticPhases::default(),
         });
 
+        // The shape common lowering gives a library file initializer: a flag read, the flag set, then
+        // the initializers.
+        let unset = unit1_ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        unit1_ir.set_logical_type(unset, Ty::Boolean);
+        unit1_ir.statics.push(IrStatic {
+            name: "fileInitialized".to_owned(),
+            ty: Ty::Boolean,
+            init: Some(unset),
+            is_var: true,
+            is_const: false,
+            is_lateinit: false,
+            owner: None,
+            visibility: Visibility::Private,
+            erased_declared_ty: None,
+            accessors: IrStaticAccessors {
+                getter: IrStaticAccessor::Absent,
+                setter: IrStaticAccessor::Absent,
+            },
+            line: 0,
+            accessor_lines: Default::default(),
+            source_order: u32::MAX,
+            property_delegate: false,
+            deferred: false,
+            phase: IrStaticPhases::default(),
+        });
+        let flag_read = unit1_ir.add_expr(IrExpr::GetStatic(1));
+        unit1_ir.set_logical_type(flag_read, Ty::Boolean);
+        let flag_return = unit1_ir.add_expr(IrExpr::Return(None));
+        unit1_ir.set_logical_type(flag_return, Ty::Nothing);
+        let flag_check = unit1_ir.add_expr(IrExpr::When {
+            branches: vec![(Some(flag_read), flag_return)],
+            origin: krusty::ir::IrWhenOrigin::Synthesized,
+        });
+        unit1_ir.set_logical_type(flag_check, Ty::Unit);
+        let flag_true = unit1_ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        unit1_ir.set_logical_type(flag_true, Ty::Boolean);
+        let flag_mark = unit1_ir.add_expr(IrExpr::SetStatic {
+            index: 1,
+            value: flag_true,
+        });
+        unit1_ir.set_logical_type(flag_mark, Ty::Unit);
+
         let init_seed = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(11)));
         unit1_ir.set_logical_type(init_seed, Ty::Int);
         let init_store = unit1_ir.add_expr(IrExpr::SetStatic {
@@ -1248,7 +1300,7 @@ mod tests {
         });
         unit1_ir.set_logical_type(init_store, Ty::Unit);
         let init_body = unit1_ir.add_expr(IrExpr::Block {
-            stmts: vec![init_store],
+            stmts: vec![flag_check, flag_mark, init_store],
             value: None,
         });
         unit1_ir.callable_scopes.insert(init_body);
