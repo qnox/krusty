@@ -3070,6 +3070,7 @@ impl Classpath {
             }
             cur = ci.super_class;
         }
+        self.add_unforwarded_part_statics(root, &root_ci, &mut out);
         out
     }
 
