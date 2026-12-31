@@ -30,7 +30,7 @@ impl Checker<'_> {
             &mut crate::fx_hash::HashSet::default(),
             &mut properties,
         );
-        effective_properties(&source, properties)
+        self.effective_properties(applied, properties)
     }
 }
 
@@ -175,31 +175,56 @@ fn collect_scoped_properties(
     }
 }
 
-/// One entry per name. The walk visits supertypes before the classifier that declares or
-/// overrides, so a later declaration replaces an earlier one, unless the earlier one is strictly
-/// narrower, as it is when two supertypes that do not override one another both declare the
-/// name. An override is never wider than what it overrides, so it always replaces.
-fn effective_properties(
-    source: &dyn SymbolSource,
-    properties: Vec<ScopedProperty>,
-) -> Vec<ScopedProperty> {
-    let subtype = |one: &ScopedProperty, other: &ScopedProperty| {
-        crate::symbol_resolver::resolution_subtype(source, one.ty, other.ty)
-    };
-    let mut effective = Vec::<ScopedProperty>::with_capacity(properties.len());
-    let mut positions = crate::fx_hash::HashMap::default();
-    for property in properties {
-        let Some(&position) = positions.get(&property.name) else {
-            positions.insert(property.name.clone(), effective.len());
-            effective.push(property);
-            continue;
-        };
-        let held = &effective[position];
-        let narrower_stays = subtype(held, &property)
-            && (!subtype(&property, held) || (held.is_var && !property.is_var));
-        if !narrower_stays {
-            effective[position] = property;
+impl Checker<'_> {
+    /// One entry per name. The walk visits supertypes before the classifier that declares or
+    /// overrides, so the last entry is the effective one. A name declared more than once may be a
+    /// fake override of supertypes that do not override one another, which member selection
+    /// decides: its called declaration, type and mutability.
+    fn effective_properties(
+        &self,
+        receiver: Ty,
+        properties: Vec<ScopedProperty>,
+    ) -> Vec<ScopedProperty> {
+        let mut declarations = crate::fx_hash::HashMap::<String, Vec<ScopedProperty>>::default();
+        let mut names = Vec::new();
+        for property in properties.into_iter().rev() {
+            let entry = declarations.entry(property.name.clone()).or_default();
+            if entry.is_empty() {
+                names.push(property.name.clone());
+            }
+            entry.push(property);
         }
+        names
+            .into_iter()
+            .rev()
+            .filter_map(|name| {
+                let mut declared = declarations.remove(&name)?;
+                let selected = (declared.len() > 1)
+                    .then(|| self.resolver().select_member_property(receiver, &name))
+                    .flatten();
+                let Some((selected_ty, property)) =
+                    selected.and_then(|selected| Some((selected.ty, selected.property?)))
+                else {
+                    return Some(declared.swap_remove(0));
+                };
+                // A write through this binding targets the declaration that has the setter.
+                let target = declared
+                    .iter()
+                    .position(|candidate| {
+                        property.setter_declaration.is_some()
+                            && candidate.stable_declaration == property.setter_declaration
+                    })
+                    .or_else(|| {
+                        declared
+                            .iter()
+                            .position(|candidate| candidate.owner == property.owner)
+                    })
+                    .unwrap_or(0);
+                let mut effective = declared.swap_remove(target);
+                effective.ty = selected_ty;
+                effective.is_var = property.setter.is_some();
+                Some(effective)
+            })
+            .collect()
     }
-    effective
 }
