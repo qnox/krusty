@@ -6,6 +6,16 @@
 
 use super::*;
 
+/// The names a written bound is read through, at the declaration that writes it.
+pub(crate) trait BoundNames {
+    /// The classifier `name` binds to.
+    fn classifier(&self, name: &str) -> Option<TypeName>;
+    /// The type-use annotations the function type `reference` writes.
+    fn function_annotations(&self, reference: &TypeRef) -> Vec<crate::types::FnAnnotation>;
+    /// The function type kinds those annotations may name.
+    fn function_type_kinds(&self) -> crate::types::FunctionTypeKinds;
+}
+
 /// Generic type parameters in scope, each with its JVM erasure. A parameter with a wrappable standard
 /// primitive upper bound (`<T : Int>`) erases to that PRIMITIVE — kotlinc specializes it (descriptor
 /// `(I)I`, not `(Object)Object`); every other parameter erases to `java/lang/Object`.
@@ -290,9 +300,9 @@ impl TParams {
     pub(crate) fn symbolic_from_decl_with(
         names: &[String],
         bounds: &[(String, TypeRef)],
-        resolve: &dyn Fn(&str) -> Option<TypeName>,
+        written: &dyn BoundNames,
     ) -> Self {
-        Self::symbolic_from_decl_enclosing(names, bounds, resolve, &|_| None)
+        Self::symbolic_from_decl_enclosing(names, bounds, written, &|_| None)
     }
 
     /// As [`Self::symbolic_from_decl_with`], but a bound may also name a type parameter of an
@@ -302,7 +312,7 @@ impl TParams {
     pub(crate) fn symbolic_from_decl_enclosing(
         names: &[String],
         bounds: &[(String, TypeRef)],
-        resolve: &dyn Fn(&str) -> Option<TypeName>,
+        written: &dyn BoundNames,
         enclosing: &dyn Fn(&str) -> Option<Ty>,
     ) -> Self {
         let implicit = Ty::nullable(Ty::obj("kotlin/Any"));
@@ -313,16 +323,16 @@ impl TParams {
             names: &[String],
             bounds: &[(String, TypeRef)],
             enclosing: &dyn Fn(&str) -> Option<Ty>,
-            resolve: &dyn Fn(&str) -> Option<TypeName>,
+            written: &dyn BoundNames,
             visiting: &mut crate::fx_hash::HashSet<String>,
         ) -> Ty {
             // The declaration's own formals shadow an enclosing declaration's same-named ones:
             // in `class C<T> { fun <T, S : T?> f() }` the bound of `S` is the function's `T`.
-            tparam_bound_semantic_with(bound, resolve, &mut |candidate| {
+            tparam_bound_semantic_with(bound, written, &mut |candidate| {
                 if names.iter().any(|name| name == candidate) {
                     return Some(Ty::ty_param(
                         candidate,
-                        parameter_bound(candidate, names, bounds, resolve, enclosing, visiting),
+                        parameter_bound(candidate, names, bounds, written, enclosing, visiting),
                     ));
                 }
                 enclosing(candidate)
@@ -332,7 +342,7 @@ impl TParams {
             name: &str,
             names: &[String],
             bounds: &[(String, TypeRef)],
-            resolve: &dyn Fn(&str) -> Option<TypeName>,
+            written: &dyn BoundNames,
             enclosing: &dyn Fn(&str) -> Option<Ty>,
             visiting: &mut crate::fx_hash::HashSet<String>,
         ) -> Ty {
@@ -354,10 +364,10 @@ impl TParams {
                 {
                     Ty::ty_param(
                         &bound.name,
-                        parameter_bound(&bound.name, names, bounds, resolve, enclosing, visiting),
+                        parameter_bound(&bound.name, names, bounds, written, enclosing, visiting),
                     )
                 }
-                Some(bound) => semantic_bound(bound, names, bounds, enclosing, resolve, visiting),
+                Some(bound) => semantic_bound(bound, names, bounds, enclosing, written, visiting),
                 None => implicit,
             };
             visiting.remove(name);
@@ -382,7 +392,7 @@ impl TParams {
                                 &bound.name,
                                 names,
                                 bounds,
-                                resolve,
+                                written,
                                 enclosing,
                                 &mut crate::fx_hash::HashSet::default(),
                             ),
@@ -393,7 +403,7 @@ impl TParams {
                             names,
                             bounds,
                             enclosing,
-                            resolve,
+                            written,
                             &mut crate::fx_hash::HashSet::default(),
                         )
                     }
@@ -422,7 +432,7 @@ impl TParams {
                     .then_some(candidate.name.as_str())
                 })
                 .flat_map(|inherited| {
-                    declared_tparam_semantic_bounds(inherited, names, bounds, resolve)
+                    declared_tparam_semantic_bounds(inherited, names, bounds, written)
                 })
             {
                 if inherited != bound && !extra_bounds.contains(&inherited) {
@@ -483,9 +493,9 @@ impl TParams {
         &self,
         names: &[String],
         bounds: &[(String, TypeRef)],
-        resolve: &dyn Fn(&str) -> Option<TypeName>,
+        written: &dyn BoundNames,
     ) -> Self {
-        let declared = TParams::symbolic_from_decl_enclosing(names, bounds, resolve, &|name| {
+        let declared = TParams::symbolic_from_decl_enclosing(names, bounds, written, &|name| {
             self.erasure.get(name).copied()
         });
         let mut out = self.clone();
@@ -529,7 +539,7 @@ pub(crate) fn declared_tparam_semantic_bound(
     name: &str,
     names: &[String],
     bounds: &[(String, TypeRef)],
-    resolve: &dyn Fn(&str) -> Option<TypeName>,
+    written: &dyn BoundNames,
 ) -> Option<Ty> {
     let mut current = name;
     let mut seen = crate::fx_hash::HashSet::default();
@@ -550,7 +560,7 @@ pub(crate) fn declared_tparam_semantic_bound(
             current = &bound.name;
             continue;
         }
-        return Some(tparam_bound_semantic(bound, resolve));
+        return Some(tparam_bound_semantic(bound, written));
     }
 }
 
@@ -562,13 +572,13 @@ fn declared_tparam_semantic_bounds(
     name: &str,
     names: &[String],
     bounds: &[(String, TypeRef)],
-    resolve: &dyn Fn(&str) -> Option<TypeName>,
+    written: &dyn BoundNames,
 ) -> Vec<Ty> {
     fn collect(
         current: &str,
         names: &[String],
         bounds: &[(String, TypeRef)],
-        resolve: &dyn Fn(&str) -> Option<TypeName>,
+        written: &dyn BoundNames,
         visiting: &mut crate::fx_hash::HashSet<String>,
         out: &mut Vec<Ty>,
     ) {
@@ -586,9 +596,9 @@ fn declared_tparam_semantic_bounds(
                 && bound.fun_params.is_empty()
                 && names.iter().any(|candidate| candidate == &bound.name);
             if parameter_bound {
-                collect(&bound.name, names, bounds, resolve, visiting, out);
+                collect(&bound.name, names, bounds, written, visiting, out);
             } else {
-                let ty = tparam_bound_semantic(bound, resolve);
+                let ty = tparam_bound_semantic(bound, written);
                 if !out.contains(&ty) {
                     out.push(ty);
                 }
@@ -602,7 +612,7 @@ fn declared_tparam_semantic_bounds(
         name,
         names,
         bounds,
-        resolve,
+        written,
         &mut crate::fx_hash::HashSet::default(),
         &mut out,
     );
@@ -612,7 +622,7 @@ fn declared_tparam_semantic_bounds(
 /// Resolve a type-parameter bound without erasing nullability.
 fn tparam_bound_semantic_with(
     b: &TypeRef,
-    resolve: &dyn Fn(&str) -> Option<TypeName>,
+    written: &dyn BoundNames,
     parameter: &mut dyn FnMut(&str) -> Option<Ty>,
 ) -> Ty {
     let parameter_reference = (b.arg.is_none() && b.targs.is_empty() && b.fun_params.is_empty())
@@ -622,20 +632,20 @@ fn tparam_bound_semantic_with(
         .or_else(|| {
             typeref_leaf(
                 b,
-                &mut |component| tparam_bound_semantic_with(component, resolve, parameter),
-                Vec::new(),
-                &Default::default(),
+                &mut |component| tparam_bound_semantic_with(component, written, parameter),
+                written.function_annotations(b),
+                &written.function_type_kinds(),
             )
         })
         .or_else(|| {
-            resolve(&b.name).map(|internal| {
+            written.classifier(&b.name).map(|internal| {
                 let arguments = b
                     .targs
                     .iter()
                     .map(|argument| {
                         projected_typeref_argument(
                             argument,
-                            tparam_bound_semantic_with(argument, resolve, parameter),
+                            tparam_bound_semantic_with(argument, written, parameter),
                             Ty::nullable(Ty::obj("kotlin/Any")),
                         )
                     })
@@ -656,8 +666,8 @@ fn tparam_bound_semantic_with(
     }
 }
 
-fn tparam_bound_semantic(b: &TypeRef, resolve: &dyn Fn(&str) -> Option<TypeName>) -> Ty {
-    tparam_bound_semantic_with(b, resolve, &mut |_| None)
+fn tparam_bound_semantic(b: &TypeRef, written: &dyn BoundNames) -> Ty {
+    tparam_bound_semantic_with(b, written, &mut |_| None)
 }
 
 #[cfg(test)]
@@ -690,11 +700,23 @@ mod tests {
             ("U".to_string(), dnn),
             ("V".to_string(), type_ref("U")),
         ];
-        let tparams = TParams::symbolic_from_decl_with(&names, &bounds, &|name| {
-            (name == "kotlin/CharSequence")
-                .then(|| Ty::obj("kotlin/CharSequence").obj_internal())
-                .flatten()
-        });
+        struct CharSequenceOnly;
+        impl BoundNames for CharSequenceOnly {
+            fn classifier(&self, name: &str) -> Option<TypeName> {
+                (name == "kotlin/CharSequence")
+                    .then(|| Ty::obj("kotlin/CharSequence").obj_internal())
+                    .flatten()
+            }
+
+            fn function_annotations(&self, _: &TypeRef) -> Vec<crate::types::FnAnnotation> {
+                Vec::new()
+            }
+
+            fn function_type_kinds(&self) -> crate::types::FunctionTypeKinds {
+                Default::default()
+            }
+        }
+        let tparams = TParams::symbolic_from_decl_with(&names, &bounds, &CharSequenceOnly);
 
         assert!(tparams.bound("T").upper_bound_admits_null());
         assert!(!tparams.bound("U").upper_bound_admits_null());

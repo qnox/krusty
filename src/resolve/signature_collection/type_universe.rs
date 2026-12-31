@@ -1064,7 +1064,7 @@ pub(in crate::resolve) fn source_alias_expansion(
         return unresolved_alias_seed(declaration, formals);
     }
     let mut diags = DiagSink::new();
-    let symbolic = TParams::symbolic_from_decl_with(formals, &[], &|_| None);
+    let symbolic = TParams::symbolic_from_decl_with(formals, &[], names);
     let expansion = ty_of_ref(target, names, &symbolic, &mut diags);
     if expansion.mentions_error() {
         // A target that is already an unresolved alias has its error expansion. This alias is

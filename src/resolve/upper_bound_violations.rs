@@ -1133,7 +1133,7 @@ impl<'a> Checker<'a> {
                 .symbolic_extended_with(
                     &function.type_params,
                     &function.type_param_bounds,
-                    &|name| self.select_classifier(&method_scope, name).found(),
+                    &self.bound_names(&method_scope),
                 )
                 .alpha_renamed_declaration(
                     &function.type_params,
@@ -1252,7 +1252,7 @@ impl<'a> Checker<'a> {
                 .symbolic_extended_with(
                     &property.type_params,
                     &property.type_param_bounds,
-                    &|name| self.select_classifier(&property_scope, name).found(),
+                    &self.bound_names(&property_scope),
                 )
                 .alpha_renamed_declaration(
                     &property.type_params,

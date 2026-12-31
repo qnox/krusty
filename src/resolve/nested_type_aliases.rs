@@ -95,15 +95,14 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         alias: &crate::ast::TypeAliasDecl,
     ) -> Option<LexicalTypeAlias> {
-        let parameters = TParams::symbolic_from_decl_with(&alias.type_params, &[], &|name| {
-            self.select_classifier(scope, name).found()
-        })
-        .alpha_renamed_declaration(
-            &alias.type_params,
-            self.compilation_id,
-            self.file_index,
-            alias.span.lo,
-        );
+        let parameters =
+            TParams::symbolic_from_decl_with(&alias.type_params, &[], &self.bound_names(scope))
+                .alpha_renamed_declaration(
+                    &alias.type_params,
+                    self.compilation_id,
+                    self.file_index,
+                    alias.span.lo,
+                );
         let declaration_scope = scope.child(ScopeKind::Block);
         declaration_scope.declare_tparams(&alias.type_params, &parameters, |_| false);
         let expansion = self.resolve_alias_declaration_target(&declaration_scope, &alias.target);

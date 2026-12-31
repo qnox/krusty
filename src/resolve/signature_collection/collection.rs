@@ -412,7 +412,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let semantic_tp = TParams::symbolic_from_decl_with(
                         &callable_header.type_parameters,
                         &callable_header.bounds,
-                        &|n| class_names.get(n),
+                        &class_names,
                     )
                     .alpha_renamed_declaration(
                         &callable_header.type_parameters,
@@ -1263,7 +1263,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 .symbolic_extended_with(
                                     &declaration.names,
                                     &declaration.bounds,
-                                    &|name| class_names.get(name),
+                                    &class_names,
                                 )
                                 .alpha_renamed_declaration(
                                     &declaration.names,
@@ -1294,7 +1294,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .symbolic_extended_with(
                             &classifier_header.type_parameters,
                             &classifier_header.bounds,
-                            &|name| bound_class_names.get(name),
+                            &bound_class_names,
                         )
                         .alpha_renamed_declaration(
                             &classifier_header.type_parameters,
@@ -1765,7 +1765,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 let symbolic_companion_tparams = TParams::symbolic_from_decl_with(
                                     &companion_header.type_parameters,
                                     &companion_header.bounds,
-                                    &|name| class_names.get(name),
+                                    &class_names,
                                 )
                                 .alpha_renamed_declaration(
                                     &companion_header.type_parameters,
@@ -2019,7 +2019,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             .symbolic_extended_with(
                                 &property_header.type_parameters,
                                 &property_header.bounds,
-                                &resolve,
+                                &class_names,
                             )
                             .alpha_renamed_declaration(
                                 &property_header.type_parameters,
@@ -2547,7 +2547,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 .symbolic_extended_with(
                                     &method_header.type_parameters,
                                     &method_header.bounds,
-                                    &|name| class_names.get(name),
+                                    &class_names,
                                 )
                                 .alpha_renamed_declaration(
                                     &method_header.type_parameters,
@@ -3479,7 +3479,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         let semantic_tparams = TParams::symbolic_from_decl_with(
                             &property_header.type_parameters,
                             &property_header.bounds,
-                            &resolve,
+                            &class_names,
                         )
                         .alpha_renamed_declaration(
                             &property_header.type_parameters,
@@ -3548,7 +3548,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     &property_header.type_parameters[index],
                                     &property_header.type_parameters,
                                     &property_header.bounds,
-                                    &resolve,
+                                    &class_names,
                                 )
                                 .is_none_or(Ty::is_nullable)
                             });
@@ -3697,11 +3697,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     // `getX()`. An expression getter may supply its inferred type; block getters still
                     // require an annotation because the lightweight signature inferer has no block flow.
                     let is_computed = has_custom_getter && !has_initializer;
-                    let resolve = |name: &str| class_names.get(name);
                     let property_tparams = TParams::symbolic_from_decl_with(
                         &property_header.type_parameters,
                         &property_header.bounds,
-                        &resolve,
+                        &class_names,
                     )
                     .alpha_renamed_declaration(
                         &property_header.type_parameters,

@@ -409,8 +409,10 @@ fun nullable(s: (@Composable suspend () -> Unit)?) {}
 fun local() {
     val s: (@Composable suspend () -> Unit)? = null
 }
+
+fun <T : @Composable suspend () -> Unit> bound() {}
 ";
-    assert_kinds_match_kotlinc("suspend-conflict", PROGRAM, 4);
+    assert_kinds_match_kotlinc("suspend-conflict", PROGRAM, 5);
 }
 
 /// A function type a library declares with a kind's annotation is of that kind wherever it is
@@ -583,4 +585,35 @@ fun read(panel: Panel) {
         let plain = front_end_diagnostics_on(shared, &[PROGRAM], Default::default());
         assert_eq!(plain, Vec::new());
     });
+}
+
+/// A type parameter's bound written with a registered kind's annotation is a type of that kind.
+#[test]
+fn a_type_parameter_bound_takes_the_kind_its_annotation_names() {
+    const PROGRAM: &str = "\
+package p
+
+import androidx.compose.runtime.Composable
+
+fun <T : @Composable () -> Unit> function(c: T) {
+    val same: @Composable () -> Unit = c
+    val plain: () -> Unit = c
+}
+
+fun <T> constrained(c: T) where T : @Composable () -> Unit {
+    val plain: () -> Unit = c
+}
+
+class Holder<T : @Composable () -> Unit>(val c: T) {
+    fun read() {
+        val same: @Composable () -> Unit = c
+        val plain: () -> Unit = c
+    }
+
+    fun <R : @Composable () -> Int> member(r: R) {
+        val plain: () -> Int = r
+    }
+}
+";
+    assert_kinds_match_kotlinc("bounds", PROGRAM, 4);
 }

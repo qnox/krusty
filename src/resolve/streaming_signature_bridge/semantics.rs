@@ -232,7 +232,10 @@ impl ProductionSignatureSemantics<'_> {
         let semantic = super::super::TParams::symbolic_from_decl_enclosing(
             &source_names,
             &declared_bounds,
-            &|name| self.qualified_type_classifier(scope, name),
+            &super::super::source_type_resolution::StreamedBoundNames {
+                semantics: self,
+                scope,
+            },
             &|name| enclosing.contains(name).then(|| enclosing.bound(name)),
         )
         .alpha_renamed_declaration(

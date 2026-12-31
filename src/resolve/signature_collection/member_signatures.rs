@@ -47,9 +47,7 @@ pub(in crate::resolve) fn enum_entry_member_signature(
 ) -> Signature {
     let header = legacy_callable_header(method);
     let method_tparams = enclosing_tparams
-        .symbolic_extended_with(&header.type_parameters, &header.bounds, &|name| {
-            classes.get(name)
-        })
+        .symbolic_extended_with(&header.type_parameters, &header.bounds, classes)
         .alpha_renamed_declaration(
             &header.type_parameters,
             compilation_id,
@@ -438,9 +436,7 @@ pub(in crate::resolve) fn declared_member_callable_headers(
         }
         if !header.type_parameters.is_empty() || !class_type_parameters.is_empty() {
             let symbolic_method_tparams = symbolic_class_tparams
-                .symbolic_extended_with(&header.type_parameters, &header.bounds, &|name| {
-                    classes.get(name)
-                })
+                .symbolic_extended_with(&header.type_parameters, &header.bounds, *classes)
                 .alpha_renamed_declaration(
                     &header.type_parameters,
                     *compilation_id,

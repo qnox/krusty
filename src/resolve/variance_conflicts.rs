@@ -300,9 +300,11 @@ impl Checker<'_> {
         let scope = &method_scope;
         let parameters = scope
             .visible_tparams()
-            .symbolic_extended_with(&method.type_params, &method.type_param_bounds, &|name| {
-                self.select_classifier(scope, name).found()
-            })
+            .symbolic_extended_with(
+                &method.type_params,
+                &method.type_param_bounds,
+                &self.bound_names(scope),
+            )
             .alpha_renamed_declaration(
                 &method.type_params,
                 self.compilation_id,
@@ -375,7 +377,7 @@ impl Checker<'_> {
             .symbolic_extended_with(
                 &property.type_params,
                 &property.type_param_bounds,
-                &|name| self.select_classifier(scope, name).found(),
+                &self.bound_names(scope),
             )
             .alpha_renamed_declaration(
                 &property.type_params,
