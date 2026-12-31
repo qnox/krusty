@@ -2232,8 +2232,45 @@ fn struct_value_klib(scratch: &Path) -> PathBuf {
     library
 }
 
+// PLATFORM-SPECIFIC: as above, through the `invoke` of a C function pointer.
+const STRUCT_POINTER_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.structvalue.*
+import kotlinx.cinterop.*
+
+fun box(): String {
+    val pair = sv_make_pair(1.5, 2.5)
+    if (sv_pair_sum_pointer()!!(pair) != 4.0) return \"pair\"
+    val mixed = sv_make_mixed_pointer()!!(3, 0.5)
+    if (sv_mixed_sum(mixed) != 3.5) return \"mixed\"
+    val big = sv_make_big(1, 2, 3)
+    if (sv_big_sum_pointer()!!(10, big, 100) != 160L) return \"big\"
+    return \"OK\"
+}
+";
+
+const STRUCT_POINTER_C: &str = r#"
+typedef struct { double x; double y; } SvPair;
+typedef struct { long a; double b; } SvMixed;
+typedef struct { long a; long b; long c; } SvBig;
+SvPair sv_make_pair(double x, double y) { SvPair r; r.x = x; r.y = y; return r; }
+SvBig sv_make_big(long a, long b, long c) { SvBig r; r.a = a; r.b = b; r.c = c; return r; }
+double sv_mixed_sum(SvMixed mixed) { return (double)mixed.a + mixed.b; }
+static double pair_sum(SvPair pair) { return pair.x + pair.y; }
+static SvMixed make_mixed(long a, double b) { SvMixed r; r.a = a; r.b = b; return r; }
+static long big_sum(long scale, SvBig big, long offset) { return scale * (big.a + big.b + big.c) + offset; }
+double (*sv_pair_sum_pointer(void))(SvPair) { return pair_sum; }
+SvMixed (*sv_make_mixed_pointer(void))(long, double) { return make_mixed; }
+long (*sv_big_sum_pointer(void))(long, SvBig, long) { return big_sum; }
+"#;
+
 /// Build the struct fixture and run `consumer` against the C functions in `STRUCT_CLASSES_C`.
 fn run_struct_consumer(consumer: &str, message: &str) {
+    run_struct_consumer_over(consumer, STRUCT_CLASSES_C, message);
+}
+
+/// Build the struct fixture and run `consumer` against the C functions in `c_source`.
+fn run_struct_consumer_over(consumer: &str, c_source: &str, message: &str) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
@@ -2249,7 +2286,7 @@ fn run_struct_consumer(consumer: &str, message: &str) {
     objects.push(super::interop::c_object(
         &super::interop::c_compiler().expect("a host C compiler"),
         &scratch.0,
-        STRUCT_CLASSES_C,
+        c_source,
     ));
     assert_eq!(
         run_static(target, &scratch.0, &objects),
@@ -2310,6 +2347,15 @@ fn c_struct_calls_keep_their_scratch_locals_in_a_suspend_function() {
     run_struct_consumer(
         STRUCT_SUSPEND_CONSUMER,
         "a struct value lives across suspensions and a finally",
+    );
+}
+
+#[test]
+fn c_function_pointers_pass_and_return_structs_by_value() {
+    run_struct_consumer_over(
+        STRUCT_POINTER_CONSUMER,
+        STRUCT_POINTER_C,
+        "a struct crosses a C function pointer as the C compiler's own functions expect",
     );
 }
 
