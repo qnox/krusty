@@ -11,6 +11,7 @@ use crate::fir::{
 use crate::types::{EqualityMode, Ty};
 
 use super::{BodyCheckFailure, BodyFirChecker, FirExprKind};
+use crate::ast::Expr;
 
 impl BodyFirChecker<'_> {
     /// An `if`: each branch converted to the expression's type, and a missing `else` published as
@@ -19,10 +20,16 @@ impl BodyFirChecker<'_> {
     pub(super) fn conditional(
         &mut self,
         expression: ExprId,
-        cond: ExprId,
-        then_branch: ExprId,
-        else_branch: Option<ExprId>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
+        let &Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } = self.file.expr(expression)
+        else {
+            unreachable!("conditional is dispatched on an `if`");
+        };
         let result_ty = self.expression_type(expression)?;
         let then_origin = self.expression_origin(then_branch)?;
         let checked_then = self.expression(then_branch)?;
@@ -219,17 +226,28 @@ impl BodyFirChecker<'_> {
                 let checked = self.expression(arm.body)?;
                 // A branch written as a lambda, or as a block whose value is one, is still that
                 // function until the conversion recorded for the expected fun interface is applied.
-                let result = if self.branch_has_recorded_sam(arm.body) {
+                let recorded_sam = self.branch_has_recorded_sam(arm.body);
+                let result = if recorded_sam {
                     let target = self.expression_type(expression)?;
                     self.with_recorded_sam_conversion(arm.body, checked, target)?
                 } else {
                     checked
+                };
+                let result_ty = self.expression_type(expression)?;
+                let result_origin = self.expression_origin(arm.body)?;
+                // A `Unit` `when` joins no value: its arms convert nothing, and an arm already
+                // converted to its fun interface holds the conversion.
+                let result_conversion = if result_ty.get() == Ty::Unit || recorded_sam {
+                    None
+                } else {
+                    self.selected_value_conversion(arm.body, result, result_ty, result_origin)?
                 };
                 Ok(FirWhenBranch {
                     origin,
                     conditions: conditions.into_boxed_slice(),
                     guard,
                     result,
+                    result_conversion,
                 })
             })
             .collect::<Result<Vec<_>, BodyCheckFailure>>();

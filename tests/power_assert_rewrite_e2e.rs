@@ -126,17 +126,28 @@ fn compile_with_rewrite(
     source: &str,
     classpath: Vec<PathBuf>,
 ) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
+    compile_with_rewrite_of(source, classpath, &["kotlin.require"])
+}
+
+/// [`compile_with_rewrite`] drawing the calls of `functions`.
+fn compile_with_rewrite_of(
+    source: &str,
+    classpath: Vec<PathBuf>,
+    functions: &[&str],
+) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
     let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_POWER_ASSERT\n")
         .next()
         .expect("the Power-Assert corpus");
     let mut config = PluginConfig::none();
     let jar = corpus.plugin_jar().expect("the Power-Assert plugin jar");
     config.plugin_jars.push(jar.display().to_string());
-    config.options.push(PluginOption {
-        id: POWER_ASSERT_PLUGIN_ID.to_string(),
-        key: "function".to_string(),
-        value: "kotlin.require".to_string(),
-    });
+    config
+        .options
+        .extend(functions.iter().map(|function| PluginOption {
+            id: POWER_ASSERT_PLUGIN_ID.to_string(),
+            key: "function".to_string(),
+            value: function.to_string(),
+        }));
     let release = krusty::kotlin_version::environment_release().to_string();
     let resolved = PluginRegistry::with_builtins().resolve(&Activation {
         config: &config,
@@ -256,17 +267,12 @@ fn a_message_reads_what_its_class_captures() {
     assert_box_ok(CAPTURING_MESSAGES);
 }
 
-/// kotlinc's plugin drops these messages without evaluating them, so they are not compiled.
+/// kotlinc's plugin drops these messages without evaluating them. A dropped function reference
+/// would still leave its class behind, so it is not compiled.
 #[test]
-fn a_message_that_is_not_a_lambda_or_a_variable_is_rejected() {
+fn a_dropped_message_that_declares_a_function_is_rejected() {
     let source = r#"
 fun lazyMsg() = "ref"
-
-fun make(): () -> String = { "made" }
-
-fun called(a: Int) {
-    require(a == 2, make())
-}
 
 fun referenced(a: Int) {
     require(a == 2, ::lazyMsg)
@@ -274,11 +280,64 @@ fun referenced(a: Int) {
 "#;
     let errors = compile_with_rewrite(source, vec![common::stdlib_jar()]).err();
     let rejected =
-        "krusty does not support Power-Assert of a message that is not a lambda or a variable yet";
-    assert_eq!(
-        errors,
-        Some(vec![rejected.to_string(), rejected.to_string()])
-    );
+        "krusty does not support Power-Assert of a dropped message that declares a function yet";
+    assert_eq!(errors, Some(vec![rejected.to_string()]));
+}
+
+/// Which of a function's overloads kotlinc would take depends on their declaration order when a
+/// string fits more than one.
+#[test]
+fn a_call_that_fits_several_string_overloads_is_rejected() {
+    let source = r#"
+package checks
+
+fun check(condition: Boolean) {}
+
+fun check(condition: Boolean, message: Comparable<String>) {}
+
+fun check(condition: Boolean, message: String) {}
+
+fun called(a: Int) {
+    check(a == 2)
+}
+"#;
+    let errors =
+        compile_with_rewrite_of(source, vec![common::stdlib_jar()], &["checks.check"]).err();
+    let rejected =
+        "krusty does not support Power-Assert of a function with several message overloads yet";
+    assert_eq!(errors, Some(vec![rejected.to_string()]));
+}
+
+/// An overload that takes something a string is not leaves the string one as the only choice.
+#[test]
+fn an_overload_that_takes_no_string_does_not_compete() {
+    let source = r#"
+package checks
+
+fun check(condition: Boolean) {}
+
+fun check(condition: Boolean, message: Int) {}
+
+fun check(condition: Boolean, message: String) {
+    if (!condition) throw IllegalStateException(message)
+}
+
+fun box(): String {
+    val a = 1
+    return try {
+        check(a == 2)
+        "passed"
+    } catch (e: IllegalStateException) {
+        if (e.message == "\ncheck(a == 2)\n      | |\n      | false\n      1\n") "OK" else "${e.message}"
+    }
+}
+"#;
+    let classes = compile_with_rewrite_of(source, vec![common::stdlib_jar()], &["checks.check"])
+        .expect("the string overload is selected");
+    let classpath = [common::stdlib_jar()];
+    let box_class = common::find_box_class(&classes).expect("a class with box()");
+    let result = common::run_box(&classes, &box_class, &classpath);
+    assert_eq!(result.as_deref(), Some("OK"));
 }
 
 /// Calls compared class for class with kotlinc's plugin, with and without a message literal.
@@ -293,6 +352,55 @@ fun both(a: Int, b: Int) {
 
 fun either(a: Int, b: Int) {
     require(a == 2 || b == 1)
+}
+
+fun checked(value: Any, other: Any) {
+    require(value is String)
+    require(value !is Int)
+    require((other as String).length > 2)
+}
+
+fun mutable(value: Any) {
+    require((value as MutableList<*>).size > 0)
+}
+
+fun narrowed(value: Any) {
+    require(value is String && value.length > 2)
+}
+
+fun narrowedCast(value: Any) {
+    require(value is String && (value as String).length > 2)
+}
+
+class Holder(val count: Int) {
+    fun doubled(): Int = count * 2
+}
+
+fun Holder.positive() {
+    require(count > 0)
+}
+
+fun Holder.large() {
+    require(doubled() > 2 && this.count > 1)
+}
+
+const val NO = false
+
+fun named(n: Int) {
+    require(if (n > 0) NO else n < -1)
+}
+
+fun chosen(n: Int) {
+    require(if (n > 0) n > 1 else n < -1)
+    require(if (n > 0) true else n < -1)
+    require(when { n > 0 -> n > 1; else -> n < -1 })
+}
+
+fun contained(n: Int, known: List<Int>, text: String) {
+    require(n in known)
+    require(n !in known)
+    require(!(n in known))
+    require("a" in text)
 }
 
 fun worded(count: Int) {
@@ -325,6 +433,164 @@ fn the_built_in_version_writes_the_bytes_the_plugin_writes() {
     )
     .expect("the reference compiler");
     let classes = compile_with_rewrite(DIAGRAMS_ONLY, classpath).expect("krusty compiles");
+    let written = classes
+        .iter()
+        .find(|(name, _)| name == "MainKt")
+        .map(|(_, bytes)| bytes);
+    assert!(
+        written == Some(&reference.reference_bytes),
+        "MainKt must be byte-identical to kotlinc's:\n{}",
+        reference.reference
+    );
+}
+
+#[test]
+fn an_inline_or_member_function_of_the_module_is_rejected() {
+    let inline = r#"
+package demo
+
+inline fun checked(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+
+fun total(count: Int) {
+    checked(count == 3) { "three" }
+}
+"#;
+    let member = r#"
+package demo
+
+object Checks {
+    fun checked(condition: Boolean, message: () -> String) {
+        if (!condition) throw IllegalStateException(message())
+    }
+}
+
+fun total(count: Int) {
+    Checks.checked(count == 3) { "three" }
+}
+"#;
+    let classpath = vec![common::stdlib_jar()];
+    assert_eq!(
+        compile_with_rewrite_of(inline, classpath.clone(), &["demo.checked"]).err(),
+        Some(vec![
+            "krusty does not support Power-Assert of an inline function of this module yet"
+                .to_string()
+        ])
+    );
+    assert_eq!(
+        compile_with_rewrite_of(member, classpath, &["demo.Checks.checked"]).err(),
+        Some(vec![
+            "krusty does not support Power-Assert of a call with a receiver yet".to_string()
+        ])
+    );
+}
+
+/// A function's overloads are one set, whether the module or a dependency declares each.
+#[test]
+fn the_overload_with_a_message_may_be_declared_apart_from_the_called_function() {
+    let library = common::kotlinc_library(
+        r#"
+package demo
+
+fun libraryMessage(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+
+fun moduleMessage(condition: Boolean) {
+    if (!condition) throw IllegalStateException("no diagram")
+}
+"#,
+    )
+    .expect("the reference compiler");
+    let source = r#"
+package demo
+
+fun libraryMessage(condition: Boolean) {
+    if (!condition) throw IllegalStateException("no diagram")
+}
+
+fun moduleMessage(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+
+fun shown(block: () -> Unit): String =
+    try {
+        block()
+        "passed"
+    } catch (e: IllegalStateException) {
+        "${e.message}"
+    }
+
+fun box(): String {
+    val a = 1
+    val fromLibrary = shown { libraryMessage(a == 2) }
+    val fromModule = shown { moduleMessage(a == 3) }
+    val expected = "\nlibraryMessage(a == 2)\n               | |\n               | false\n               1\n"
+    val other = "\nmoduleMessage(a == 3)\n              | |\n              | false\n              1\n"
+    return if (fromLibrary == expected && fromModule == other) "OK" else "FAIL: $fromLibrary$fromModule"
+}
+"#;
+    let classpath = vec![library, common::stdlib_jar()];
+    let classes = compile_with_rewrite_of(
+        source,
+        classpath.clone(),
+        &["demo.libraryMessage", "demo.moduleMessage"],
+    )
+    .expect("krusty compiles");
+    let box_class = common::find_box_class(&classes).expect("a class with box()");
+    let result = common::run_box(&classes, &box_class, &classpath);
+    assert_eq!(result.as_deref(), Some("OK"));
+}
+
+/// A dependency's assert function that is not inline, so the message lambda is a method of its own.
+const NOT_INLINE: &str = r#"
+import demo.checked
+
+fun total(count: Int) {
+    checked(count == 3)
+}
+
+fun worded(count: Int) {
+    checked(count == 3) { "count was $count" }
+}
+"#;
+
+#[test]
+fn a_function_that_is_not_inline_is_rewritten_to_the_bytes_the_plugin_writes() {
+    let library = common::kotlinc_library(
+        r#"
+package demo
+
+fun checked(condition: Boolean) {
+    if (!condition) throw IllegalStateException("no diagram")
+}
+
+fun checked(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+"#,
+    )
+    .expect("the reference compiler");
+    let classpath = vec![library, common::stdlib_jar()];
+    let plugin =
+        super::compiler_plugin_fixture::kotlinc_plugin_jar("power-assert-compiler-plugin.jar");
+    let kotlinc_options = [
+        format!("-Xplugin={}", plugin.display()),
+        "-P".to_string(),
+        format!("plugin:{POWER_ASSERT_PLUGIN_ID}:function=demo.checked"),
+    ];
+    let reference = common::compare_with_kotlinc_plugin(
+        "Main",
+        NOT_INLINE,
+        "MainKt",
+        &classpath,
+        "1.8",
+        &kotlinc_options,
+    )
+    .expect("the reference compiler");
+    let classes =
+        compile_with_rewrite_of(NOT_INLINE, classpath, &["demo.checked"]).expect("krusty compiles");
     let written = classes
         .iter()
         .find(|(name, _)| name == "MainKt")

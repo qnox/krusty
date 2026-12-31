@@ -1,16 +1,84 @@
 //! Joins that keep several unrelated most-specific common supertypes as an intersection.
 
 use crate::assignable::TypeOracle;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 /// The intersection of `parts`, or the single part when only one remains.
-pub(super) fn intersect_parts(parts: &[Ty]) -> Option<Ty> {
+///
+/// Parts that share one classifier below `Any` approximate to it where a supertype is wanted, as
+/// kotlinc's common supertype of an intersection does.
+pub(super) fn intersect_parts(
+    source: &dyn SymbolSource,
+    oracle: &dyn TypeOracle,
+    parts: &[Ty],
+    visiting: &mut crate::fx_hash::HashSet<(Ty, Ty)>,
+) -> Option<Ty> {
     match parts {
         [] => None,
         [single] => Some(*single),
-        parts => Some(Ty::intersection(parts)),
+        parts => {
+            let upper = shared_classifier(source, oracle, parts, visiting);
+            Some(Ty::intersection_approximated_to(parts, upper))
+        }
     }
+}
+
+/// The one most specific classifier below `Any` that every part is, applied as the parts reach it.
+/// Several unrelated most specific ones give way to the classifiers above them.
+///
+/// It reads each declared hierarchy once. Joining the parts instead would join the intersections
+/// met on the way up again for every level of the hierarchy.
+fn shared_classifier(
+    source: &dyn SymbolSource,
+    oracle: &dyn TypeOracle,
+    parts: &[Ty],
+    visiting: &mut crate::fx_hash::HashSet<(Ty, Ty)>,
+) -> Option<Ty> {
+    let hierarchies = parts
+        .iter()
+        .map(|part| {
+            crate::symbol_resolver::applied_hierarchy(source, part.non_null())
+                .into_iter()
+                .map(|(owner, applied, _)| (owner, applied))
+                .collect::<HashMap<_, _>>()
+        })
+        .collect::<Vec<_>>();
+    let (first, rest) = hierarchies.split_first()?;
+    let any = crate::types::wk::any();
+    let mut common = first
+        .keys()
+        .copied()
+        .filter(|owner| *owner != any && rest.iter().all(|other| other.contains_key(owner)))
+        .map(|owner| {
+            let ancestors = crate::symbol_resolver::applied_hierarchy(source, Ty::obj_name(owner))
+                .into_iter()
+                .skip(1)
+                .map(|(ancestor, _, _)| ancestor)
+                .collect::<HashSet<_>>();
+            (owner, ancestors)
+        })
+        .collect::<HashMap<_, _>>();
+    let owner = loop {
+        let most_specific = common
+            .keys()
+            .copied()
+            .filter(|owner| !common.values().any(|ancestors| ancestors.contains(owner)))
+            .collect::<Vec<_>>();
+        match most_specific.as_slice() {
+            [] => return None,
+            [owner] => break *owner,
+            several => {
+                for owner in several {
+                    common.remove(owner);
+                }
+            }
+        }
+    };
+    rest.iter().try_fold(first[&owner], |joined, other| {
+        super::join_applied_classifier(source, oracle, owner, joined, other[&owner], visiting)
+    })
 }
 
 /// The join when an operand is itself an intersection, `None` when neither operand is one.
@@ -41,11 +109,12 @@ pub(super) fn join_intersection_operand(
             })
             .map(Ty::non_null)
             .collect::<Vec<_>>();
-        if joined.len() > 1 {
+        // `Any` is implied by every other part; it stands alone only when no component shares more.
+        if joined.iter().any(|part| *part != any) {
             joined.retain(|part| *part != any);
         }
         return Some(
-            intersect_parts(&joined)
+            intersect_parts(source, oracle, &joined, visiting)
                 .map(|joined| super::common_result_nullability(left, right, joined)),
         );
     }
@@ -75,5 +144,5 @@ pub(super) fn join_most_specific(
             super::join_applied_classifier(source, oracle, owner, left, right, visiting)
         })
         .collect::<Option<Vec<_>>>()?;
-    intersect_parts(&joined)
+    intersect_parts(source, oracle, &joined, visiting)
 }

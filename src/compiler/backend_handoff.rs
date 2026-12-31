@@ -14,6 +14,7 @@ use crate::fir::SourceFileId;
 use crate::resolve::PassTwoSymbols;
 
 mod annotation_defaults;
+mod module_functions;
 mod plugin_handoff;
 
 pub(super) use annotation_defaults::SourceAnnotationDefaults;
@@ -27,6 +28,8 @@ pub(super) struct ModuleEmission<'a> {
     pub stems: &'a [String],
     /// Where each checked node came from, for a backend to place what it reports.
     pub origins: &'a crate::fir::OriginStore,
+    /// The module's declarations, for plugins that rewrite calls of its functions.
+    pub index: &'a crate::fir::ResolvedModuleIndex,
     pub source_annotation_defaults: Option<&'a SourceAnnotationDefaults>,
     /// Actual typealias identities that a common source spelled as expects before realization.
     pub common_expect_aliases: Option<&'a crate::fx_hash::HashSet<crate::types::TypeName>>,
@@ -35,6 +38,9 @@ pub(super) struct ModuleEmission<'a> {
     /// The dependency classes whose supertype members the backend dispatches itself
     /// ([`crate::backend::Backend::dispatched_dependency_classes`]).
     pub dispatched_classes: &'a [crate::types::TypeName],
+    /// The constructors the target's rewrites build for calls a library body makes
+    /// ([`crate::backend::target_calls::TargetCalls::added_constructors`]).
+    pub added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
     /// The backend appends a `CharSequence` to a `StringBuilder` through its `length` and `get`
     /// ([`crate::backend::Backend::appends_char_sequences_by_index`]).
     pub appends_char_sequences_by_index: bool,
@@ -113,6 +119,7 @@ pub(super) fn checked_ir_file<'a>(
         symbols.semantic_platform(),
         module.dispatched_classes,
         &source_read_objects(&ir),
+        module.added_constructors,
     ) {
         diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
         return None;
@@ -120,6 +127,7 @@ pub(super) fn checked_ir_file<'a>(
     if let Err(identity) = super::builtin_implementations::record_checked(
         &mut callables,
         &ir,
+        symbols.number_runtime(),
         crate::resolve::RepresentedOverrides::new(
             symbols.semantic_platform(),
             module.dispatched_classes,
@@ -140,8 +148,12 @@ pub(super) fn checked_ir_file<'a>(
         .unwrap_or_default();
     let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
     parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
-    let mut runtime =
-        plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers, source);
+    let mut runtime = plugin_handoff::HandoffRuntime::new(
+        symbols.plugin_runtime(),
+        &classifiers,
+        module.index,
+        source,
+    );
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
         symbols.native_plugins(),
@@ -154,6 +166,7 @@ pub(super) fn checked_ir_file<'a>(
                 source,
                 origins: module.origins,
                 callables: &callables,
+                index: module.index,
                 parameters: &parameters,
             },
         },
@@ -210,6 +223,7 @@ pub(super) fn checked_ir_file<'a>(
         stems: module.stems,
         origins: module.origins,
         plugins_realized: false,
+        safe_call_equalities_folded: false,
     })
 }
 
@@ -256,16 +270,18 @@ pub(super) fn record_checked_klib_dependency_facts(
     platform: &dyn crate::libraries::SemanticPlatform,
     represented: &[crate::types::TypeName],
     read_objects: &[crate::types::TypeName],
+    added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
 ) -> Result<(), String> {
     let Some(dependency_bodies) = platform.klib_dependency_body_facts() else {
         return Ok(());
     };
-    let checked = crate::resolve::for_checked_klib_bodies_reading(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
         platform,
         dependency_bodies.bodies(),
         callables.klib_body_callables(),
         represented,
         read_objects,
+        added_constructors,
     )
     .map_err(|error| error.to_string())?;
     callables
@@ -296,6 +312,9 @@ pub(super) fn prepare_common_ir(
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
     file.realize_plugins();
+    // Coroutine lowering hoists an equality's operands, so the guard has to own the other one
+    // before then.
+    file.fold_safe_call_equalities();
     crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {
@@ -338,20 +357,49 @@ pub(super) fn prepare_common_ir(
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if let Some(calls) = preparation.target_calls {
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        let ktype_arguments_targets =
+            crate::backend::target_calls::ktype_arguments_targets(&file.ir, provider);
+        let projection_list = projection_list(provider);
+        let reflect_type_of_targets =
+            crate::backend::target_calls::reflect_type_of_targets(&file.ir, &file.callables);
+        let ktype_construction = crate::resolve::ktype_selection::selected_construction(provider);
+        let foreign_struct_targets =
+            crate::backend::target_calls::foreign_struct_targets(&file.ir, provider);
+        let static_c_function_targets =
+            crate::backend::target_calls::static_c_function_targets(&file.ir, provider);
+        let struct_bridge = (!foreign_struct_targets.is_empty()
+            || !static_c_function_targets.is_empty())
+        .then(|| crate::backend::target_calls::struct_bridge(provider))
+        .flatten();
+        let values_ref_targets =
+            crate::backend::target_calls::values_ref_targets(&file.ir, provider);
+        let memory_scope = (!values_ref_targets.is_empty())
+            .then(|| crate::backend::target_calls::memory_scope_bridge(provider))
+            .flatten();
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,
+                reflect_type_of_targets: &reflect_type_of_targets,
+                ktype_construction: ktype_construction.as_ref(),
+                ktype_arguments_targets: &ktype_arguments_targets,
+                projection_list: projection_list.as_ref(),
+                foreign_struct_targets: &foreign_struct_targets,
+                struct_bridge: struct_bridge.as_ref(),
+                static_c_function_targets: &static_c_function_targets,
+                values_ref_targets: &values_ref_targets,
+                memory_scope: memory_scope.as_ref(),
                 classifiers: &file.classifiers,
             },
-        )
-        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+        )?;
     }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
+    // Every constructor a later module may call, an abstract class's included: its subclass's
+    // `super(…)` reaches the entry that fills its omitted defaults.
     let exported_constructors = file
         .dependency_exports
-        .constructors()
+        .constructor_declarations()
         .iter()
         .map(|(constructor, _)| *constructor)
         .collect::<Vec<_>>();
@@ -416,11 +464,15 @@ pub(super) fn prepare_common_ir(
         provider,
         represented,
         &source_read_objects(&file.ir),
+        preparation
+            .target_calls
+            .and_then(|calls| calls.added_constructors),
     )
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     super::builtin_implementations::record_checked(
         &mut callables,
         &file.ir,
+        numbers,
         crate::resolve::RepresentedOverrides::new(provider, represented),
     )
     .map_err(|identity| {
@@ -439,4 +491,12 @@ pub(super) fn prepare_common_ir(
         })?;
     file.callables = callables;
     Ok(())
+}
+
+/// The stdlib constructor that builds a `KType`'s `arguments`, as a file-level runtime
+/// construction, when the platform declares it.
+pub(super) fn projection_list(
+    provider: &dyn crate::libraries::SemanticPlatform,
+) -> Option<crate::ir::IrRuntimeConstruction> {
+    crate::resolve::ktype_selection::selected_projection_list(provider)
 }

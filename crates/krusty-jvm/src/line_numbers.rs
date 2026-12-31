@@ -244,7 +244,7 @@ pub(crate) fn realizes_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
         )
 }
 
-fn is_bytecode_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
+pub(crate) fn is_bytecode_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
     matches!(
         ir.expr(expression),
         IrExpr::Call { callee, .. }

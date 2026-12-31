@@ -233,7 +233,7 @@ pub(super) fn bind_member_return_from_call_args_tracking(
 /// Receiver substitution must preserve a caller's still-symbolic type parameter. General call
 /// inference intentionally ignores `T = T`, but a selected member on `Owner<T>` returning that same
 /// `T` must not erase it to its upper bound while the enclosing generic declaration is being checked.
-pub(super) fn preserve_receiver_identity_bindings(
+pub(crate) fn preserve_receiver_identity_bindings(
     declared: Ty,
     actual: Ty,
     bindings: &mut GSigBinds,
@@ -1233,6 +1233,25 @@ fn specialized_params(
         }
     }
     specialized
+}
+
+/// The declared result of a member specialized for `receiver`, recorded on the member. A
+/// declaration that returns a bare type parameter hands the call an erased reference the call site
+/// reads at the receiver's argument. Metadata members already publish that declaration; one read
+/// from a class file alone does not, and the receiver's binding is about to replace it.
+pub(super) fn specialize_declared_result(function: &mut FunctionInfo, receiver: Ty) -> Ty {
+    let declared_result = function
+        .generic_sig
+        .as_ref()
+        .map_or(function.callable.ret, |signature| signature.ret);
+    if function.callable.declared_ret.is_none() && declared_result.is_ty_param() {
+        function.callable.declared_ret = Some(declared_result);
+    }
+    function
+        .callable
+        .enhanced_result
+        .specialize(receiver.kotlin_class_internal(), declared_result);
+    declared_result
 }
 
 #[cfg(test)]

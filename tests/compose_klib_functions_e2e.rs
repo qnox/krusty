@@ -3,8 +3,8 @@
 //! against.
 
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::KlibPlatform;
+use krusty::klib_writer::backend::KlibBackend;
 
 use crate::common;
 
@@ -129,6 +129,7 @@ fn kotlinc_library(work: &std::path::Path, source: &str) -> std::path::PathBuf {
     options.extend(
         corpus
             .compiler_arguments(
+                source,
                 krusty::kotlin_version::environment_release(),
                 krusty::compilation_target::CompilationTarget::Native,
             )
@@ -499,6 +500,7 @@ fn kotlinc_native_composes_a_call_of_a_krusty_written_composable() {
     options.extend(
         corpus
             .compiler_arguments(
+                CONSUMER,
                 krusty::kotlin_version::environment_release(),
                 krusty::compilation_target::CompilationTarget::Native,
             )

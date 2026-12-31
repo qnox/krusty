@@ -140,6 +140,42 @@ pub(in super::super) fn realizes_dependency_getter(
     pair_symbol(signature).is_some() || indexed_value_symbol(signature).is_some()
 }
 
+/// Whether the runtime leaves a member of `Pair` or `IndexedValue` to the library's own body: the
+/// runtime answers exactly the members `pair_symbol` and `indexed_value_symbol` name and the
+/// members of `kotlin.Any`, so `copy` and every other member run their serialized bodies.
+pub(in super::super) fn leaves_represented_member_to_library(
+    declaration: krusty::backend::DependencyCallableSignature<'_>,
+) -> bool {
+    let krusty::types::SemanticCallableOwner::Classifier(owner) = declaration.owner else {
+        return false;
+    };
+    if declaration.kind != krusty::libraries::ExternalCallableKind::Member {
+        return false;
+    }
+    let signature = super::super::super::intrinsics::FunctionSignature::new(
+        super::super::super::intrinsics::DeclarationOwner::callable(owner, Some(declaration.owner)),
+        declaration.name,
+        declaration.parameters,
+        declaration.result,
+    );
+    let is_pair = super::super::super::intrinsics::classifier_matches(owner, "kotlin/Pair");
+    let is_indexed_value = super::super::super::intrinsics::classifier_matches(
+        owner,
+        "kotlin/collections/IndexedValue",
+    );
+    let answered = pair_symbol(signature).is_some()
+        || indexed_value_symbol(signature).is_some()
+        || matches!(
+            (declaration.name, declaration.parameters, declaration.result),
+            ("equals", [parameter], Ty::Boolean) if *parameter == any()
+        )
+        || matches!(
+            (declaration.name, declaration.parameters, declaration.result),
+            ("hashCode", [], Ty::Int) | ("toString", [], Ty::String)
+        );
+    (is_pair || is_indexed_value) && !answered
+}
+
 /// The type one of those reads answers with: the index is an `Int`, the value a reference.
 pub(super) fn indexed_value_getter_ty(name: &str) -> Ty {
     match name {
@@ -249,6 +285,10 @@ fn list_symbol(
             vec![any(), Ty::Int],
             Ty::Unit,
         ),
+        // `ArrayList.trimToSize`: drops the spare capacity, which is still a modification.
+        ("trimToSize", [], Ty::Unit) if mutates => {
+            ("kt_mutable_list_trim_to_size", vec![any()], Ty::Unit)
+        }
         ("removeAt", [Ty::Int], ret) if mutates && ret.is_reference() => {
             ("kt_mutable_list_remove_at", vec![any(), Ty::Int], any())
         }
@@ -286,6 +326,24 @@ fn list_iterator_symbol(
     declaration: classifier_shapes::CollectionDeclaration,
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
 ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    // `MutableListIterator.set` replaces the element the last step answered, in the list the
+    // runtime's iterator walks. A source class that implements the interface answers it itself.
+    if declaration.mutates(&[CollectionKind::ListIterator]) {
+        match (signature.name, signature.params, signature.ret) {
+            ("set", [_], Ty::Unit) => {
+                return Some(("kt_list_iterator_set", vec![any(), any()], Ty::Unit));
+            }
+            ("add", [_], Ty::Unit) => {
+                return Some(("kt_list_iterator_add", vec![any(), any()], Ty::Unit));
+            }
+            _ => {}
+        }
+    }
+    if declaration.mutates(&[CollectionKind::Iterator, CollectionKind::ListIterator])
+        && (signature.name, signature.params, signature.ret) == ("remove", &[][..], Ty::Unit)
+    {
+        return Some(("kt_iterator_remove", vec![any()], Ty::Unit));
+    }
     if !declaration.reads(&[CollectionKind::ListIterator]) {
         return None;
     }
@@ -409,6 +467,68 @@ pub(super) struct RuntimeEntry<'c> {
     pub(super) answer: Ty,
 }
 
+/// The runtime entry that takes or answers a bare scalar where the call site holds one: an element
+/// read at an `Int` site hands over the number rather than a box the site would unbox, and an
+/// `Int` appended to a list is stored as the number rather than as a box made for it. The twin and
+/// the generic entry do the same thing to any list; only what travels between them differs, so
+/// any list the generic entry handles, the twin handles. A set or a map asked for a number is
+/// asked with the number, where the generic entry would be handed a box made only for the
+/// question. `operands` are the physical types of the call's arguments.
+pub(super) fn scalar_entry(
+    symbol: &str,
+    carried: &[Ty],
+    answer: Ty,
+    operands: &[Option<Ty>],
+    ret: Ty,
+) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    Some(match (symbol, operands, ret) {
+        ("kt_list_get", _, Ty::Int) => ("kt_list_get_int", carried.to_vec(), Ty::Int),
+        ("kt_iterator_next", _, Ty::Int) => ("kt_iterator_next_int", carried.to_vec(), Ty::Int),
+        ("kt_mutable_list_add", [Some(Ty::Int)], _) if answer == Ty::Boolean => (
+            "kt_mutable_list_add_int",
+            vec![carried[0], Ty::Int],
+            Ty::Boolean,
+        ),
+        ("kt_mutable_collection_add", [Some(Ty::Int)], _) if answer == Ty::Boolean => (
+            "kt_mutable_collection_add_int",
+            vec![carried[0], Ty::Int],
+            Ty::Boolean,
+        ),
+        (
+            "kt_set_contains" | "kt_map_contains_key" | "kt_map_get",
+            [Some(key @ (Ty::Int | Ty::Long))],
+            _,
+        ) => (
+            number_key_entry(symbol, *key)?,
+            vec![carried[0], *key],
+            answer,
+        ),
+        _ => return None,
+    })
+}
+
+/// The entry that asks a set or a map for a key the site holds as a number, without a box made
+/// only to ask with.
+fn number_key_entry(symbol: &str, key: Ty) -> Option<&'static str> {
+    Some(match (symbol, key) {
+        ("kt_set_contains", Ty::Int) => "kt_set_contains_int",
+        ("kt_set_contains", Ty::Long) => "kt_set_contains_long",
+        ("kt_map_contains_key", Ty::Int) => "kt_map_contains_key_int",
+        ("kt_map_contains_key", Ty::Long) => "kt_map_contains_key_long",
+        ("kt_map_get", Ty::Int) => "kt_map_get_int",
+        ("kt_map_get", Ty::Long) => "kt_map_get_long",
+        _ => return None,
+    })
+}
+
+/// The receiver, operands and result type of a call whose member the program's classes may
+/// implement.
+pub(super) struct MemberOperands<'a> {
+    pub(super) receiver: u32,
+    pub(super) args: &'a [u32],
+    pub(super) ret: Ty,
+}
+
 impl BodyLowering<'_, '_, '_> {
     /// Realize the selected provider's storage plan, never a callable spelling or substituted
     /// physical parameter. Packed mutable storage copies the array; readonly storage wraps it.
@@ -503,13 +623,10 @@ impl BodyLowering<'_, '_, '_> {
         // Each operand once, at whatever type it already has; every arm converts from there.
         let mut operands = Vec::with_capacity(args.len());
         for argument in args {
-            let Some(value) = self.expression(*argument)? else {
+            let Some(operand) = self.handed_over(*argument)? else {
                 return Ok(None);
             };
-            if self.terminated {
-                return Ok(None);
-            }
-            operands.push((value, self.physical_type(*argument)));
+            operands.push(operand);
         }
         let produced = self.dispatch_by_implementor_with(
             implementors,
@@ -779,6 +896,7 @@ impl BodyLowering<'_, '_, '_> {
     /// [`FileLowering::implements_unwalkable_collection_of`].
     pub(super) fn iteration_member(
         &mut self,
+        site: u32,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
         receiver: u32,
         args: &[u32],
@@ -815,7 +933,70 @@ impl BodyLowering<'_, '_, '_> {
         if carried.len() != args.len() + 1 {
             return None;
         }
+        if symbol == "kt_iterable_iterator"
+            && args.is_empty()
+            && self.keeps_loop_iterator_in_frame(site)
+        {
+            return Some(self.frame_loop_iterator(receiver, answer, ret));
+        }
         Some(self.list_call(symbol, &carried, answer, receiver, args, ret))
+    }
+
+    /// Whether the iterator the `iterator()` call at `site` makes never leaves its function, in a frame whose locals stay
+    /// in the machine stack: a suspend function's locals live in its continuation across a
+    /// suspension, and a pointer into the frame would not survive one.
+    pub(super) fn keeps_loop_iterator_in_frame(&self, site: u32) -> bool {
+        self.frame.iterators.contains(&site)
+            && matches!(self.scope, krusty::ir::IrEnclosure::Function(function)
+                if !self.file.ir.suspend_funs.contains(&function))
+    }
+
+    /// The iterator of a `for` loop over `receiver`, built in 32 bytes of this frame when the
+    /// runtime's own list answers (see `kt_iterable_iterator_in_frame`). The loop's `hasNext()` and
+    /// `next()` are the only readers of the local that holds it, so it never outlives the frame.
+    fn frame_loop_iterator(
+        &mut self,
+        receiver: u32,
+        answer: Ty,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let iterable = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.frame_iterator_of(iterable, answer, ret)
+    }
+
+    /// The iterator over the evaluated `iterable`, built in 32 bytes of this frame; the shared end of
+    /// the direct path above and of the runtime arm of an interface call (`runtime_entry_call`).
+    pub(super) fn frame_iterator_of(
+        &mut self,
+        iterable: Value,
+        answer: Ty,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let slot = self
+            .builder
+            .create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                32,
+                3,
+            ));
+        let frame = self.builder.ins().stack_addr(super::types::I64, slot, 0);
+        let any = || Ty::obj("kotlin/Any");
+        let Some(value) = self.runtime_call(
+            "kt_iterable_iterator_in_frame",
+            &[any(), any()],
+            any(),
+            &[frame, iterable],
+        )?
+        else {
+            return Ok(None);
+        };
+        if self.terminated {
+            return Ok(Some(value));
+        }
+        self.convert(value, Some(answer), ret)
     }
 
     /// A complete stdlib collection declaration whose body the active provider cannot publish.
@@ -1039,10 +1220,14 @@ impl BodyLowering<'_, '_, '_> {
         internal: krusty::types::TypeName,
         target: krusty::fir::ExternalCallableId,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
+        operands: MemberOperands<'_>,
+        stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
+        let MemberOperands {
+            receiver,
+            args,
+            ret,
+        } = operands;
         let name = signature.name;
         // A member Kotlin gives a SPECIAL BRIDGE is not this dispatch's to make, except the `Map` reads
         // the runtime's own thunks guard (`KType.map_members`): a call through the
@@ -1108,7 +1293,49 @@ impl BodyLowering<'_, '_, '_> {
             carried: &carried,
             answer,
         };
+        // The member's interface stub reaches every implementation record, this file's classes
+        // included, so the call costs the same however many classes implement the interface: the
+        // runtime's own objects answer through its entry point and any other through the stub.
+        if let Some((identity, params)) = stub {
+            if args.is_empty()
+                && !super::super::super::intrinsics::is_comparable_compare_to(signature)
+            {
+                return Some(
+                    self.member_by_stub(identity, params, signature, runtime, receiver, ret),
+                );
+            }
+        }
         Some(self.member_by_implementor(&implementors, runtime, receiver, args, ret))
+    }
+
+    /// A member with no operands on an object any unit may have made: see
+    /// [`BodyLowering::collection_interface_call`].
+    fn member_by_stub(
+        &mut self,
+        identity: Vec<u8>,
+        params: &[Ty],
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        runtime: RuntimeEntry<'_>,
+        receiver: u32,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (number, declared) = self.interface_stub_number(identity, &signature, params)?;
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.collection_interface_call(
+            "kt_has_no_interface_table",
+            runtime,
+            super::implementor_dispatch::InterfaceStub {
+                number,
+                params: &declared,
+                ret: signature.ret,
+            },
+            object,
+            &[],
+            ret,
+        )
     }
 
     /// One of those, with the runtime entry point as the last arm.
@@ -1133,13 +1360,10 @@ impl BodyLowering<'_, '_, '_> {
         // from that to the one it wants. Evaluating per arm would run a side effect twice.
         let mut operands = Vec::with_capacity(args.len());
         for argument in args {
-            let Some(value) = self.expression(*argument)? else {
+            let Some(operand) = self.handed_over(*argument)? else {
                 return Ok(None);
             };
-            if self.terminated {
-                return Ok(None);
-            }
-            operands.push((value, self.physical_type(*argument)));
+            operands.push(operand);
         }
         let runtime_params: Vec<Ty> = carried.to_vec();
         let runtime_operands = operands.clone();
@@ -1197,6 +1421,17 @@ impl BodyLowering<'_, '_, '_> {
         args: &[u32],
         ret: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        let physical: Vec<Option<Ty>> = args
+            .iter()
+            .map(|argument| self.handed_over_type(*argument))
+            .collect();
+        let scalar = scalar_entry(symbol, carried, answer, &physical, ret);
+        let (symbol, carried, answer) = match &scalar {
+            Some((entry, entry_carried, entry_answer)) => {
+                (*entry, entry_carried.as_slice(), *entry_answer)
+            }
+            None => (symbol, carried, answer),
+        };
         let mut operands = vec![self.reference(receiver)?];
         for (argument, ty) in args.iter().zip(&carried[1..]) {
             let Some(value) = self.coerce(*argument, *ty)? else {
@@ -1363,6 +1598,26 @@ mod tests {
         assert!(list_iterator_symbol(steps, next_index).is_some());
         assert!(list_iterator_symbol(steps, long_index).is_none());
         assert!(list_iterator_symbol(face(CollectionKind::Iterator, false), previous).is_none());
+
+        // `set` is the mutable face's: the read-only `ListIterator` declares none.
+        let set_params = [element];
+        let set = signature(
+            "kotlin/collections/MutableListIterator",
+            "set",
+            &set_params,
+            Ty::Unit,
+        );
+        assert!(list_iterator_symbol(face(CollectionKind::ListIterator, true), set).is_some());
+        assert!(list_iterator_symbol(steps, set).is_none());
+
+        let remove = signature(
+            "kotlin/collections/MutableIterator",
+            "remove",
+            &[],
+            Ty::Unit,
+        );
+        assert!(list_iterator_symbol(face(CollectionKind::Iterator, true), remove).is_some());
+        assert!(list_iterator_symbol(face(CollectionKind::Iterator, false), remove).is_none());
     }
 
     #[test]

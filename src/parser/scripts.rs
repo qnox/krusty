@@ -95,6 +95,10 @@ impl Parser<'_> {
                 continue;
             }
             let statement = self.parse_stmt();
+            // kotlinc: a script initializer's expression is never used as a value.
+            if let Stmt::Expr(expression) = *self.file.stmt(statement) {
+                self.mark_value_unused(expression);
+            }
             let span = self.file.stmt_spans[statement.0 as usize];
             trailing_statement = Some(statement);
             let block = self.file.add_expr(
@@ -310,6 +314,7 @@ fn script_constructor_parameter(parameter: &ScriptParameter) -> PropParam {
         name: parameter.name.clone(),
         ty,
         span: zero,
+        binding_start: 0,
         declaration_span: zero,
         decl_line: 0,
         decl_start_line: 0,

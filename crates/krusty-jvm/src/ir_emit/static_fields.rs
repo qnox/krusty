@@ -9,6 +9,7 @@
 //! field is null.
 
 use super::field_visibility::annotated_field_modifiers;
+use super::null_assertions::PropertyReadRealization;
 use super::*;
 
 /// The visibility of a hoisted `lateinit` property's one physical outer field. Kotlin exposes
@@ -137,7 +138,7 @@ pub(super) fn emit_statics(ir: &IrFile, facade: &str, cw: &mut ClassWriter, env:
         // A reference-typed facade static carries kotlinc's nullability annotation like any other
         // backing field, except a `lateinit` one, which holds null until assigned.
         let field_ann = (!s.is_lateinit)
-            .then(|| super::declared_static_annotation(s))
+            .then(|| super::declared_static_annotation(ir, s))
             .flatten();
         // A `const val` initialized by a compile-time literal carries a `ConstantValue` attribute (the
         // JVM initializes the field; its `<clinit>` store is omitted below) — byte-identical to kotlinc.
@@ -368,7 +369,7 @@ pub(super) fn emit_default_static_accessor(
     // it there published a non-null `String` setter for a `var x: Label?` and refused the null
     // the property accepts, so the declaration's own recorded type answers instead.
     let accessor_ty = s.erased_declared_ty.unwrap_or(s.ty);
-    let acc_ann = crate::declared_type_nullability::declared_annotation(accessor_ty, jt);
+    let acc_ann = crate::declared_type_nullability::declared_annotation(ir, accessor_ty, jt);
     // The accessors erase the property's type arguments in their descriptors, so each carries the
     // same generic `Signature` its backing field does — kotlinc signs `getXs()` as
     // `()Ljava/util/List<Ljava/lang/String;>;` and `setXs(List)` as `(Ljava/util/List<…>;)V`.
@@ -395,9 +396,11 @@ pub(super) fn emit_default_static_accessor(
             // The guard checks the stored value: a non-null `N` over a `String?` carrier admits
             // null there, so kotlinc emits none.
             param_assertions
-                && crate::declared_type_nullability::declared_reference_nullability(accessor_ty)
-                    == 1
-                && field_nullability_kind(s.ty) == 1,
+                && crate::declared_type_nullability::declared_reference_nullability(
+                    ir,
+                    accessor_ty,
+                ) == 1
+                && field_nullability_kind(ir, s.ty) == 1,
         );
         return;
     }
@@ -810,7 +813,7 @@ fn declare_static_field(
     // Reference-typed statics, including private hoisted fields, carry nullability annotations,
     // except a `lateinit` one, which holds null until assigned.
     let ann = (!synthetic && !s.is_lateinit)
-        .then(|| super::declared_static_annotation(s))
+        .then(|| super::declared_static_annotation(ir, s))
         .flatten();
     let signature = signature_formatter
         .for_static(static_index)
@@ -1569,6 +1572,10 @@ impl Emitter<'_> {
                     &type_descriptor(jt),
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
+                self.record_property_read_realization(
+                    expr,
+                    PropertyReadRealization::Named(name.clone()),
+                );
                 emit_hoisted_lateinit_guard = is_lateinit && !probe;
             }
             StaticReadTarget::CompanionHoistedBridge(owner) => {
@@ -1590,6 +1597,10 @@ impl Emitter<'_> {
                     &type_descriptor(jt),
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
+                self.record_property_read_realization(
+                    expr,
+                    PropertyReadRealization::Named(name.clone()),
+                );
                 emit_use_lateinit_guard = is_lateinit && !probe;
             }
             StaticReadTarget::FacadeGetter => {
@@ -1854,16 +1865,17 @@ impl Emitter<'_> {
         code.invokestatic(method, words, 0);
     }
 
-    /// Whether the code being emitted may name top-level property `index`'s facade field: it is
-    /// the facade's own code, and not a body a caller may splice into another class. Such a body (a
-    /// non-private inline function, or code copied from one) reaches a non-private property through
-    /// its accessors, as kotlinc does in a public inline scope; a private property has none and
-    /// keeps its field, and a `@JvmField` property's field is public.
+    /// Whether the code being emitted may name top-level property `index`'s facade field. A
+    /// `@JvmField` property's field is its public surface, so every class of the file names it.
+    /// Otherwise it is the facade's own code, and not a body a caller may splice into another
+    /// class: such a body (a non-private inline function, or code copied from one) reaches a
+    /// non-private property through its accessors, as kotlinc does in a public inline scope; a
+    /// private property has none and keeps its field.
     fn facade_field_reachable(&self, index: u32) -> bool {
-        self.static_owner == Some(StaticOwner::Facade)
-            && (!self.export_private_calls
-                || self.ir.statics[index as usize].visibility.is_private()
-                || self.ir.is_jvm_field_static(index))
+        self.ir.is_jvm_field_static(index)
+            || (self.static_owner == Some(StaticOwner::Facade)
+                && (!self.export_private_calls
+                    || self.ir.statics[index as usize].visibility.is_private()))
     }
 
     /// kotlinc keeps a `lateinit` property's default accessors even inside the facade that owns
@@ -2001,7 +2013,8 @@ pub(super) fn declare_interface_statics(
             .for_static(static_index as u32)
             .field_signature(&property.ty, None, property.is_var)
             .filter(|_| !property.property_delegate);
-        let nullability = crate::declared_type_nullability::declared_annotation(property.ty, jt);
+        let nullability =
+            crate::declared_type_nullability::declared_annotation(ir, property.ty, jt);
         // An interface field is public, static, and final. A companion-block property still
         // publishes its accessor; this field is what that accessor reads, under the same
         // physical name. A private field is not a legal interface member. Companion constants
@@ -2053,7 +2066,7 @@ pub(super) fn declare_interface_statics(
             .for_static(static_index as u32)
             .field_signature(&s.ty, None, s.is_var)
             .filter(|_| !s.property_delegate);
-        let nullability = crate::declared_type_nullability::declared_annotation(s.ty, jt);
+        let nullability = crate::declared_type_nullability::declared_annotation(ir, s.ty, jt);
         cw.add_field_late_sig(
             0x0019,
             &s.name,
