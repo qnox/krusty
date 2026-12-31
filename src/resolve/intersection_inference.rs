@@ -975,6 +975,9 @@ impl Checker<'_> {
             Default::default(),
             ret,
         );
+        // A method type parameter bounded by the classifier's (`<R : T> resume(value: R)`) makes
+        // its argument evidence for the receiver's still-open builder variable.
+        self.publish_postponed_declaration_bounds(call, &signature, &bindings);
         ret
     }
 
