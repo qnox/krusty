@@ -52,7 +52,16 @@ impl Checker<'_> {
                 self.equality_operand_type(scope, subject, cnd)
             }
             (Some(subject), false) => {
-                self.expr_expected(scope, cnd, subject.through_scalar_bound())
+                // A literal is typed by the scalar a bound names, wherever it is written among
+                // them, and by the first bound when none does.
+                let bounds = self.when_subject_bounds(subject);
+                let expected = bounds
+                    .iter()
+                    .map(|bound| bound.non_null())
+                    .find(|bound| bound.is_builtin_scalar())
+                    .or_else(|| bounds.first().map(|bound| bound.non_null()))
+                    .unwrap_or(subject);
+                self.expr_expected(scope, cnd, expected)
             }
             _ => self.expr(scope, cnd),
         }
@@ -524,9 +533,14 @@ impl Checker<'_> {
         }
     }
 
-    /// An actual can add sealed descendants that the common fragment cannot know about.
+    /// An actual can add sealed descendants that the common fragment cannot know about. A type
+    /// parameter is not itself such a subject, whatever bounds it: kotlinc treats its `when` as any
+    /// other non-exhaustive one.
     fn is_expect_sealed_subject(&self, ty: Ty) -> bool {
         use crate::fir::DeclarationFlags;
+        if self.when_subject_bounds(ty) != [ty] {
+            return false;
+        }
         let Some(index) = self.resolved_index else {
             return false;
         };
@@ -566,15 +580,52 @@ impl Checker<'_> {
         subject_ty: Option<Ty>,
         arms: &[WhenArm],
     ) -> Option<Vec<String>> {
+        // Only a type check is read against a type parameter itself. Otherwise its values have
+        // the branches of any one of its bounds, and the ones reported missing are the first
+        // bound's. An `expect sealed` bound lends it none: the actual may add subclasses the
+        // common fragment cannot name.
         self.when_type_check_missing_branches(subject_ty, arms)
             .or_else(|| {
-                self.when_sealed_missing_branches(scope, subject_expression, subject_ty, arms)
+                let bounds = match subject_ty {
+                    Some(subject) => self.when_subject_bounds(subject),
+                    None => Vec::new(),
+                };
+                let through_bounds = subject_ty.is_some_and(|subject| bounds != [subject]);
+                let mut first_missing = None;
+                for (position, &bound) in bounds.iter().enumerate() {
+                    if through_bounds && self.is_expect_sealed_subject(bound) {
+                        continue;
+                    }
+                    let missing = self.when_classifier_missing_branches(
+                        scope,
+                        subject_expression,
+                        bound,
+                        arms,
+                    );
+                    if missing.as_ref().is_some_and(Vec::is_empty) {
+                        return missing;
+                    }
+                    if position == 0 {
+                        first_missing = missing;
+                    }
+                }
+                first_missing
             })
+    }
+
+    /// The branches a sealed hierarchy, an enum or `Boolean` still lacks for `subject`.
+    fn when_classifier_missing_branches(
+        &self,
+        scope: &CheckerScope<'_>,
+        subject_expression: Option<ExprId>,
+        subject: Ty,
+        arms: &[WhenArm],
+    ) -> Option<Vec<String>> {
+        let subject = Some(subject);
+        self.when_sealed_missing_branches(scope, subject_expression, subject, arms)
+            .or_else(|| self.when_enum_missing_branches(scope, subject_expression, subject, arms))
             .or_else(|| {
-                self.when_enum_missing_branches(scope, subject_expression, subject_ty, arms)
-            })
-            .or_else(|| {
-                self.when_boolean_missing_branches(scope, subject_expression, subject_ty, arms)
+                self.when_boolean_missing_branches(scope, subject_expression, subject, arms)
             })
     }
 
