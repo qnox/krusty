@@ -9,7 +9,7 @@ use crate::diag::DiagSink;
 use crate::diag::Span;
 use crate::diagnostic_wording::unresolved_type_reference;
 use crate::plugins::function_type_kinds::FunctionTypeKinds;
-use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
+use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TypeName};
 
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
@@ -481,12 +481,7 @@ pub(super) fn ty_of_ref_with(
         report_suspend_kind_conflict(classes.function_type_kinds(), base, written, diags);
     }
     let base = if reference.definitely_non_null() {
-        match base.kind() {
-            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
-                base.with_symbol_bound(bound.non_null())
-            }
-            _ => base,
-        }
+        base.marked_definitely_not_null()
     } else {
         base
     };
