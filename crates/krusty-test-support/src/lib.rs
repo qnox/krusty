@@ -4,7 +4,9 @@
 //! claimed until the completed run is consumed, so a later writer cannot acquire an earlier writer's ownership.
 //! Numeric claim order preserves dependency/KSP order without depending on completion order.
 
+pub mod fixture_klib;
 pub mod jvm_launcher_banner;
+pub mod live_reference;
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};

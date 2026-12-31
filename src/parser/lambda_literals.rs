@@ -9,6 +9,17 @@
 
 use super::*;
 
+/// Where a scan stands in `parameter (, parameter)* ->`.
+#[derive(Clone, Copy)]
+enum ParameterList {
+    /// A parameter or the arrow comes next.
+    Parameter,
+    /// A name or a destructuring group was just read.
+    AfterParameter,
+    /// Inside a parameter's declared type.
+    Type,
+}
+
 /// The open naming scopes, innermost last, and each lambda literal parsed so far with the depth it
 /// took its name at.
 #[derive(Default)]
@@ -93,6 +104,72 @@ impl Parser<'_> {
         }
     }
 
+    /// Whether the tokens from index `from` are a lambda's parameter list and its `->`, as
+    /// opposed to statements. Only a parameter list may precede the arrow, so an arrow that
+    /// belongs to a function type a statement writes (`{ it as () -> String }`,
+    /// `{ provide<() -> R>() }`) does not make the braces a parameterised lambda.
+    pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
+        use ParameterList::{AfterParameter, Parameter, Type};
+        let mut at = Parameter;
+        // Open `(`/`[`/`{` groups, and the `<` of a type outside them. Inside a group `<` and
+        // `>` are not tracked: an annotation argument writes them as comparisons.
+        let (mut groups, mut angles) = (0usize, 0usize);
+        for (index, token) in self.t.iter().enumerate().skip(from) {
+            let kind = token.kind;
+            if groups > 0 {
+                match kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => groups += 1,
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => groups -= 1,
+                    TokenKind::Eof => return false,
+                    _ => {}
+                }
+                continue;
+            }
+            if angles > 0 {
+                match kind {
+                    TokenKind::Lt => angles += 1,
+                    TokenKind::Gt => angles -= 1,
+                    TokenKind::LParen | TokenKind::LBracket => groups += 1,
+                    TokenKind::RBrace | TokenKind::Eof => return false,
+                    _ => {}
+                }
+                continue;
+            }
+            at = match (at, kind) {
+                (_, TokenKind::Arrow) => return true,
+                (_, TokenKind::Semicolon | TokenKind::Newline) => at,
+                // `object` opens an object expression; it is never a parameter's name.
+                (Parameter, TokenKind::Ident) if self.t[index].text(self.src) != "object" => {
+                    AfterParameter
+                }
+                (Parameter, TokenKind::LParen | TokenKind::LBracket) => {
+                    groups = 1;
+                    AfterParameter
+                }
+                (AfterParameter | Type, TokenKind::Comma) => Parameter,
+                (AfterParameter, TokenKind::Colon) => Type,
+                (Type, TokenKind::LParen) => {
+                    groups = 1;
+                    Type
+                }
+                (Type, TokenKind::Lt) => {
+                    angles = 1;
+                    Type
+                }
+                (
+                    Type,
+                    TokenKind::Ident
+                    | TokenKind::Dot
+                    | TokenKind::Question
+                    | TokenKind::Amp
+                    | TokenKind::At,
+                ) => Type,
+                _ => return false,
+            };
+        }
+        false
+    }
+
     pub(super) fn parse_lambda(&mut self) -> ExprId {
         let lambda = self.with_newlines_significant(Self::parse_lambda_literal);
         let scopes = &self.lambda_label_scopes.scopes;
@@ -157,11 +234,13 @@ impl Parser<'_> {
                             }
                             self.bump();
                         }
+                        let annotations = self.parse_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        self.hold_destructuring_entry_annotations(name_span, annotations);
                         let entry_span = if had_kw { kw_span } else { name_span };
                         let mut property_span = name_span;
                         let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
@@ -219,11 +298,13 @@ impl Parser<'_> {
                         if had_kw {
                             self.bump();
                         }
+                        let annotations = self.parse_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        self.hold_destructuring_entry_annotations(name_span, annotations);
                         let entry_span = if had_kw { kw_span } else { name_span };
                         let entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                         entries.push(DestructureEntry {
@@ -298,6 +379,7 @@ impl Parser<'_> {
             let init = self.file.add_expr(Expr::Name(synth), sp);
             let d = self.file.add_stmt(Stmt::Destructure { entries, init }, sp);
             self.file.destructuring.lambda_parameters.insert(d);
+            self.attach_destructuring_entry_annotations(d);
             if source_props.iter().any(|s| s.is_some()) {
                 self.file
                     .destructuring
@@ -312,6 +394,7 @@ impl Parser<'_> {
         let end = self.tok().span;
         self.expect(TokenKind::RBrace, "'}'");
         let body = self.block_with_trailing_value(stmts, Span::new(start.lo, end.hi));
+        self.mark_value_unused(body);
         let lam = self
             .file
             .add_expr(Expr::Lambda { params, body }, Span::new(start.lo, end.hi));

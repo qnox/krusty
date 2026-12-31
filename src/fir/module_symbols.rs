@@ -6,9 +6,9 @@
 //! physical storage decisions.
 
 use crate::libraries::{
-    CallSig, Callables, FnFlags, FnKind, FunctionInfo, FunctionSet, GenericReturnPolicy,
-    GenericSig, InlineKind, LibraryCallable, LibraryMember, MemberRealization, Origin, ParamList,
-    PropKind, PropertyInfo, PropertySet, ResolvedSymbols,
+    CallSig, Callables, ClassifierFacet, FnFlags, FnKind, FunctionInfo, FunctionSet,
+    GenericReturnPolicy, GenericSig, InlineKind, LibraryCallable, LibraryMember, MemberRealization,
+    Origin, ParamList, PropKind, PropertyInfo, PropertySet, ResolvedSymbols,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{stored_value_ty, Ty, TyKind, TypeName};
@@ -97,12 +97,20 @@ impl StreamedModuleProjectionCacheRef<'_> {
 /// Transient semantic projections shared by the bounded checkers of one Pass-2 source stream.
 /// The cache contains no syntax, source coordinates, or temporary signature graph. Publishing a
 /// body-local declaration changes the stable index size and invalidates every earlier projection.
+/// The symbol records one source view built, by name. A source view sees its own declarations, so
+/// it is part of the key.
+type SymbolRecords = crate::fx_hash::HashMap<
+    (Option<u32>, SymbolNamespace),
+    crate::fx_hash::HashMap<Box<str>, std::sync::Arc<ResolvedSymbols>>,
+>;
+
 #[derive(Default)]
 pub(crate) struct StreamedModuleProjectionCache {
     declaration_count: std::cell::Cell<usize>,
     classifiers: std::cell::RefCell<
         crate::fx_hash::HashMap<DeclarationId, std::sync::Arc<crate::libraries::LibraryType>>,
     >,
+    records: std::cell::RefCell<SymbolRecords>,
 }
 
 impl StreamedModuleProjectionCache {
@@ -111,6 +119,7 @@ impl StreamedModuleProjectionCache {
             return;
         }
         self.classifiers.borrow_mut().clear();
+        self.records.borrow_mut().clear();
         self.declaration_count.set(declaration_count);
     }
 }
@@ -824,6 +833,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             name: name.to_owned(),
             physical_name: None,
             reflection_name: Some(name.to_owned()),
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,
@@ -1016,6 +1026,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            hidden_renamed: false,
             realizes_kotlin_property: false,
         };
         function.visibility = header.visibility;
@@ -1324,6 +1335,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                hidden_renamed: false,
                 realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
@@ -1795,6 +1807,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                hidden_renamed: false,
                 realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
@@ -2081,19 +2094,94 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
     }
 
     fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
+        if let Some(record) = self.built_record(namespace, name) {
+            return record;
+        }
+        let record = std::sync::Arc::new(self.build_record(namespace, name));
+        self.cache
+            .get()
+            .records
+            .borrow_mut()
+            .entry((self.source_file, namespace))
+            .or_default()
+            .insert(name.into(), record.clone());
+        record
+    }
+
+    fn classifier_symbols(
+        &self,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> std::sync::Arc<ClassifierFacet> {
+        std::sync::Arc::new(match self.built_record(namespace, name) {
+            Some(record) => record.classifier_facet(),
+            None => self.classifier_half(namespace, name),
+        })
+    }
+}
+
+impl StreamedModuleSymbols<'_> {
+    /// The record this source view already built for the key.
+    fn built_record(
+        &self,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> Option<std::sync::Arc<ResolvedSymbols>> {
+        let cache = self.cache.get();
+        cache.prepare(self.index.declaration_count());
+        cache
+            .records
+            .borrow()
+            .get(&(self.source_file, namespace))
+            .and_then(|records| records.get(name))
+            .cloned()
+    }
+
+    /// The classifier the key names in this source view, which needs no callable.
+    fn classifier_half(&self, namespace: SymbolNamespace, name: &str) -> ClassifierFacet {
         let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
             self.index
                 .classifier_in_source(*internal, self.source_file)
                 .is_some()
         });
         let type_alias = self.type_alias_at(namespace, name);
-        let stable_classifier_name = type_alias
+        let classifier_name = type_alias
             .as_ref()
             .map(|alias| alias.target)
             .or(ordinary_classifier);
-        let classifier = stable_classifier_name
+        let classifier = classifier_name
             .and_then(|internal| self.stable_classifier(internal))
             .map(|classifier| self.with_visible_constructors(classifier));
+        // A classifier of a fragment that refines this one is no candidate in it either.
+        let hidden = classifier.as_ref().is_some_and(|classifier| {
+            !self.index.source_sees(
+                self.source_file,
+                classifier.source_file,
+                classifier.stable_declaration,
+            )
+        });
+        if hidden {
+            return ClassifierFacet::default();
+        }
+        ClassifierFacet {
+            classifier_name,
+            classifier_declaration: type_alias
+                .map(crate::libraries::ClassifierDeclaration::TypeAlias)
+                .or_else(|| {
+                    ordinary_classifier.map(crate::libraries::ClassifierDeclaration::Ordinary)
+                }),
+            classifier,
+            builtin_classifier: false,
+        }
+    }
+
+    fn build_record(&self, namespace: SymbolNamespace, name: &str) -> ResolvedSymbols {
+        let ClassifierFacet {
+            classifier_name,
+            classifier_declaration,
+            classifier,
+            builtin_classifier,
+        } = self.classifier_half(namespace, name);
         let mut functions = FunctionSet::default();
         let mut properties = PropertySet::default();
         let in_package = matches!(namespace, SymbolNamespace::Package(_));
@@ -2113,25 +2201,6 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             functions.overloads.extend(associated_functions);
             properties.overloads.extend(associated_properties);
         }
-        // A classifier of a fragment that refines this one is no candidate in it either.
-        let classifier_hidden = classifier.as_ref().is_some_and(|classifier| {
-            !self.index.source_sees(
-                self.source_file,
-                classifier.source_file,
-                classifier.stable_declaration,
-            )
-        });
-        let (stable_classifier_name, type_alias, ordinary_classifier, classifier) =
-            if classifier_hidden {
-                (None, None, None, None)
-            } else {
-                (
-                    stable_classifier_name,
-                    type_alias,
-                    ordinary_classifier,
-                    classifier,
-                )
-            };
         // A HIDDEN-deprecated declaration stays in binary form but is never a Kotlin candidate.
         functions
             .overloads
@@ -2147,14 +2216,10 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 overloads: properties.overloads,
             },
         );
-        std::sync::Arc::new(ResolvedSymbols {
-            builtin_classifier: false,
-            classifier_name: stable_classifier_name,
-            classifier_declaration: type_alias
-                .map(crate::libraries::ClassifierDeclaration::TypeAlias)
-                .or_else(|| {
-                    ordinary_classifier.map(crate::libraries::ClassifierDeclaration::Ordinary)
-                }),
+        ResolvedSymbols {
+            builtin_classifier,
+            classifier_name,
+            classifier_declaration,
             classifier,
             callables,
             companion_extensions: Callables::from_parts(
@@ -2165,8 +2230,8 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                     overloads: companion_properties,
                 },
             ),
-            importable_declaration: stable_classifier_name.is_some(),
-        })
+            importable_declaration: classifier_name.is_some(),
+        }
     }
 }
 

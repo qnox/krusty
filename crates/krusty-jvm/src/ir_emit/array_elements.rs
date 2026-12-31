@@ -192,6 +192,9 @@ impl Emitter<'_> {
         value: ExprId,
         code: &mut CodeBuilder,
     ) -> Ty {
+        if let Some(boxed) = self.smart_cast_box_read(value) {
+            return self.emit_consumed_operand(boxed, code);
+        }
         let operand = self.slot_operand(value);
         self.emit_slot_operand(operand, Ty::obj("java/lang/Object"), code)
     }

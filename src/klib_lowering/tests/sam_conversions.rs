@@ -274,7 +274,7 @@ fn official_sam_conversions_freeze_and_lower_file_initializer_and_prepared_frame
             )
         );
         super::demo_package::assert_unit_is_empty(&unchecked);
-        let checked = crate::resolve::for_checked_klib_bodies(
+        let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
             &libraries,
             libraries.declaration_bodies(),
             [callable],
@@ -442,7 +442,7 @@ fn official_sam_conversions_freeze_and_lower_file_initializer_and_prepared_frame
         .callable
         .external_identity
         .unwrap();
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -631,7 +631,7 @@ fn native_converted_lambdas_freeze_and_lower_the_same_checked_declaration() {
         )
     );
     super::demo_package::assert_unit_is_empty(&unchecked);
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -699,7 +699,7 @@ fn native_converted_lambdas_freeze_and_lower_the_same_checked_declaration() {
         .external_callable(function.callable.external_identity.unwrap())
         .unwrap();
     let other_callable = other_selected.klib_body_callable().unwrap();
-    let other_checked = crate::resolve::for_checked_klib_bodies(
+    let other_checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [other_callable],

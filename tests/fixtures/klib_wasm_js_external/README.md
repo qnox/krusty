@@ -1,6 +1,6 @@
 # Kotlin/Wasm external JavaScript declarations
 
-`host.klib` contains Kotlin/Wasm 2.5.0 output with source paths relative to this directory. The callers read top-level external properties and invoke methods on their external interface. One property shares a name with the loader’s instance exports. The narrow numeric results cross from a host method and property as JavaScript numbers. Another caller passes a Kotlin lambda to a file-private external function, and the host retains and invokes it twice after registration. `Host.mjs` supplies the host bindings before the generated loader runs.
+`host.klib` is not committed: the tests build it from the sources here with the newest supported kotlinc-wasm (`krusty_test_support::fixture_klib`), with source paths relative to this directory. The callers read top-level external properties and invoke methods on their external interface. One property shares a name with the loader’s instance exports. The narrow numeric results cross from a host method and property as JavaScript numbers. Another caller passes a Kotlin lambda to a file-private external function, and the host retains and invokes it twice after registration. `Host.mjs` supplies the host bindings before the generated loader runs.
 
 From this directory, set `stdlib` to the Kotlin/Wasm JS standard library and run the reference compiler.
 

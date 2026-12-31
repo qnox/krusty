@@ -642,6 +642,11 @@ pub(super) fn finalize_constructors(
         let prefix_shift = outer_shift
             .checked_add(capture_shift)
             .ok_or(FirFileLoweringFailure::ValueIdentityOverflow)?;
+        let external_target =
+            external_target.map(|target| crate::ir::IrExternalConstructorTarget {
+                prefix: prefix_shift,
+                ..target
+            });
         if constructor.ordinal == 0 {
             let class = &mut ir.classes[constructor.class as usize];
             if owner == class.fq_name {

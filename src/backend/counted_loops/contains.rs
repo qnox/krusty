@@ -25,7 +25,9 @@ use crate::ir::{
 use crate::types::Ty;
 
 use super::header::Direction;
-use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
+use super::membership_calls::{
+    ComparableMembership, IndicesBound, IndicesMembership, ValueMembership,
+};
 use super::{
     constant_bound, converted_constant, unsigned_widening, CounterLoopStyle, HeaderInlining,
     Realizer,
@@ -73,6 +75,58 @@ impl Realizer<'_> {
         })
     }
 
+    /// The node testing membership in a range value: `range.first <= x && x <= range.last`, the
+    /// range stored first unless reading it again has no effect.
+    pub(super) fn value_contains(&mut self, membership: &ValueMembership) -> IrExpr {
+        let (declaration, range) = self.temporary_if_necessary(membership.range);
+        let start = self.bound_read(range, membership.view, membership.bounds.first);
+        let again = self.reread(range);
+        let end = self.bound_read(again, membership.view, membership.bounds.last);
+        let test = self.range_contains(&Membership {
+            operation: FirRangeOperation::Through,
+            value: membership.value,
+            start,
+            end,
+            comparison: membership.comparison,
+        });
+        let Some(declaration) = declaration else {
+            return test;
+        };
+        let test = self.add_checked(test, Ty::Boolean);
+        IrExpr::Block {
+            stmts: vec![declaration],
+            value: Some(test),
+        }
+    }
+
+    /// `receiver.property`, read on `receiver` as the class `view`.
+    fn bound_read(
+        &mut self,
+        receiver: ExprId,
+        view: Ty,
+        property: crate::ir::IrRuntimeProperty,
+    ) -> ExprId {
+        let read = self.add_checked(
+            IrExpr::Checked(Box::new(
+                crate::ir::IrCheckedOperation::ExternalPropertyRead {
+                    target: property.property,
+                    dispatch: crate::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(receiver),
+                    arguments: Vec::new(),
+                    parameters: Vec::new(),
+                    result: property.ty,
+                    substitutions: Vec::new(),
+                    source_receiver: Some(view),
+                },
+            )),
+            property.ty,
+        );
+        if let Some(class) = view.non_null().obj_internal() {
+            self.ir.dispatch_classes.insert(read, class);
+        }
+        read
+    }
+
     /// The size an `indices` range of `receiver` ends before: an array's own size, or the selected
     /// member read on the receiver as the class the `indices` extension declares it.
     fn indices_size(&mut self, receiver: ExprId, bound: &IndicesBound) -> ExprId {
@@ -102,25 +156,7 @@ impl Realizer<'_> {
         } else {
             self.add_checked(IrExpr::type_op(IrTypeOp::Cast, receiver, view), view)
         };
-        let read = self.add_checked(
-            IrExpr::Checked(Box::new(
-                crate::ir::IrCheckedOperation::ExternalPropertyRead {
-                    target: property.property,
-                    dispatch: crate::ir::IrPropertyDispatch::Ordinary,
-                    receiver: Some(receiver),
-                    arguments: Vec::new(),
-                    parameters: Vec::new(),
-                    result: property.ty,
-                    substitutions: Vec::new(),
-                    source_receiver: Some(view),
-                },
-            )),
-            property.ty,
-        );
-        if let Some(class) = class {
-            self.ir.dispatch_classes.insert(read, class);
-        }
-        read
+        self.bound_read(receiver, view, property)
     }
 
     /// The node testing `membership` (before an `!in` negates it).
@@ -449,12 +485,12 @@ impl Realizer<'_> {
         {
             return operand;
         }
-        // An unsigned constant is not folded: kotlinc converts it with the inline member like any
-        // other unsigned operand.
-        let widening = (self.inlining == HeaderInlining::Kotlinc)
-            .then(|| unsigned_widening(self.ir, operand, target).cloned())
-            .flatten();
-        if let Some(constant) = constant_bound(self.ir, operand).filter(|_| widening.is_none()) {
+        // A wider unsigned type takes the selected conversion on every target: a coercion of the
+        // signed carrier would sign-extend. kotlinc converts an unsigned constant with the inline
+        // member like any other operand, so only a target that inlines nothing folds one.
+        let widening = unsigned_widening(self.ir, operand, target).cloned();
+        let folds = widening.is_none() || self.inlining != HeaderInlining::Kotlinc;
+        if let Some(constant) = constant_bound(self.ir, operand).filter(|_| folds) {
             if let Some(converted) = converted_constant(&constant, target) {
                 let converted = self.add_checked(IrExpr::Const(converted), target);
                 return self.derived_constant(operand, converted);

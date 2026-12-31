@@ -1,5 +1,6 @@
 //! Materialized dependency storage and its private initialization frame in this closed unit.
 
+use super::super::function_type_invoke::InvokeImplementation;
 use super::super::member_override_abi::MemberSignature;
 use super::*;
 use crate::fx_hash::HashSet;
@@ -237,8 +238,8 @@ impl<'u, 's> Linker<'u, 's> {
             let delegate = secondary_delegation(&plan, superclass, self.constructors)?;
             let secondaries = &mut ir.classes[class as usize].secondary_ctors;
             secondaries.push(materialized_secondary(
-                plan.header.outer.is_some(),
                 plan.header.function,
+                plan.header.outer.is_some(),
                 &header,
                 delegate,
                 initialize,
@@ -424,41 +425,12 @@ impl<'u, 's> Linker<'u, 's> {
         }
         let classifier = delegation.header.contract.classifier;
         let header = super::super::function_lowering::initializer_header(&delegation.header)?;
-        let function = declare_function(ir, &header);
-        ir.functions[function as usize].is_static = false;
-        ir.functions[function as usize].dispatch_receiver = Some(classifier);
-        ir.set_method_visibility(function, crate::types::Visibility::Private);
-        let method = u32::try_from(ir.classes[class as usize].methods.len())
-            .expect("a method index fits u32");
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
         let self_type = ir.declared_class_self_type(classifier).ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(
                 "a materialized class has no declared self type".to_owned(),
             )
         })?;
-        let receiver = ir.add_expr(IrExpr::GetValue(0));
-        ir.set_logical_type(receiver, self_type);
-        let args = header
-            .params()
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                let value = ir.add_expr(IrExpr::GetValue(
-                    u32::try_from(index + 1).expect("a value index fits u32"),
-                ));
-                ir.set_logical_type(value, *ty);
-                Some(value)
-            })
-            .collect();
-        let run = ir.add_expr(IrExpr::MethodCall {
-            class,
-            index: method,
-            receiver,
-            args,
-            type_arguments: Box::default(),
-        });
-        ir.set_logical_type(run, Ty::Unit);
+        let (function, run) = secondary_initializer(ir, class, self_type, &header);
         // The target is the primary constructor, or the materialized secondary one at its place.
         let delegate = match self
             .constructors
@@ -490,8 +462,8 @@ impl<'u, 's> Linker<'u, 's> {
         };
         let secondaries = &mut ir.classes[class as usize].secondary_ctors;
         secondaries.push(materialized_secondary(
-            delegation.header.outer.is_some(),
             delegation.header.function,
+            delegation.header.outer.is_some(),
             &header,
             delegate,
             run,
@@ -517,6 +489,7 @@ impl<'u, 's> Linker<'u, 's> {
                 super::PendingInitialization::OwnDelegation {
                     secondary,
                     arguments: delegation.arguments,
+                    prefix: delegation.prefix,
                 },
             )),
             value_member: Some(super::MemberClass {
@@ -1137,6 +1110,9 @@ impl<'u, 's> Linker<'u, 's> {
         for identity in &constructors {
             let constructor = match self.sources.callees.get(identity) {
                 Some(KlibCalleeFact::Selected(callables)) => callables[0],
+                // A class without a primary constructor lists each initializing constructor; one
+                // the program's closure never reaches is called by nothing, so it is not laid out.
+                None => continue,
                 _ => {
                     return Err(KlibBodyDeclineReason::SignatureMismatch(
                         "a class member's constructor has no unique provider declaration"
@@ -1157,7 +1133,9 @@ impl<'u, 's> Linker<'u, 's> {
             }
             class = Some(materialized);
         }
-        Ok(class.expect("a class has an initializing constructor"))
+        class.ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a class member whose constructors the program never reaches",
+        ))
     }
 
     /// Whether this unit emits the override `function` of a class of `module`: the program's
@@ -1335,7 +1313,7 @@ impl<'u, 's> Linker<'u, 's> {
     ) -> Result<(), KlibBodyDeclineReason> {
         // The implementation's own method when this unit declared it, and otherwise the
         // declaration the earlier unit exported (`realized`), which the edge names by callable.
-        let (method, name, params, result, parameter_identities) = match realized {
+        let (method, name, params, result, parameter_identities, suspend) = match realized {
             None => {
                 let Some(method) = self.declared_member(body) else {
                     return Ok(());
@@ -1355,6 +1333,7 @@ impl<'u, 's> Linker<'u, 's> {
                     function.params.clone(),
                     function.ret,
                     identities,
+                    ir.suspend_funs.contains(&method),
                 )
             }
             Some(selected) => {
@@ -1365,6 +1344,9 @@ impl<'u, 's> Linker<'u, 's> {
                     signature.params,
                     signature.ret,
                     signature.identities,
+                    selected
+                        .declaration_modifiers()
+                        .is_some_and(|flags| flags.is_suspend()),
                 )
             }
         };
@@ -1416,6 +1398,16 @@ impl<'u, 's> Linker<'u, 's> {
             if records.iter().any(|edge| edge.overridden == overridden) {
                 continue;
             }
+            if overridden_declaration
+                .declaration_modifiers()
+                .is_some_and(|flags| flags.is_suspend())
+                != suspend
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an inherited implementation's suspend modifier differs from its member declaration"
+                        .to_owned(),
+                ));
+            }
             records.push(crate::ir::IrFunctionOverride {
                 implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
                     implementation,
@@ -1436,7 +1428,7 @@ impl<'u, 's> Linker<'u, 's> {
                 implementation_parameter_identities: parameter_identities.clone(),
                 overridden_parameter_identities: signature.identities,
                 implementation_result: result,
-                suspend: false,
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 0,
             });
@@ -1610,8 +1602,18 @@ impl<'u, 's> Linker<'u, 's> {
             ir.functions[declared as usize].params.clone(),
             ir.functions[declared as usize].ret,
         );
+        let suspend = ir.suspend_funs.contains(&declared);
         let implementation_signature = MemberSignature::selected(selected, self.sources.bodies)?;
         for (declaration, target, owner, interface) in edges {
+            if declaration
+                .declaration_modifiers()
+                .is_some_and(|flags| flags.is_suspend())
+                != suspend
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an override's suspend modifier differs from its member declaration".to_owned(),
+                ));
+            }
             let declaration_signature =
                 MemberSignature::selected(declaration, self.sources.bodies)?;
             let (applied_parameters, applied_result) = self.applied_override_signature(
@@ -1644,11 +1646,31 @@ impl<'u, 's> Linker<'u, 's> {
                         .clone(),
                     overridden_parameter_identities: declaration_signature.identities,
                     implementation_result: result,
-                    suspend: false,
+                    suspend,
                     has_kotlin_superclass_override: false,
                     depth: 0,
                 });
         }
+        let suspend = ir.suspend_funs.contains(&declared);
+        super::super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &identity.module,
+            ir,
+            &function.overridden,
+            InvokeImplementation {
+                implementation: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
+                    implementation,
+                )),
+                function: Some(declared),
+                owner: implementation_owner,
+                name: &function.name,
+                parameters: &params,
+                parameter_identities: selected.parameter_identities(),
+                result,
+                suspend,
+            },
+        )?;
         if realized_earlier {
             // An earlier unit published this member; this unit's copy only completes the class's
             // table and is called through that export.
@@ -1726,13 +1748,52 @@ fn secondary_delegation(
     })
 }
 
-/// The secondary constructor `plan` initializes its class through: it delegates to `delegate`,
-/// whose arguments its initialization lowers, then runs `initialize`, the class's own field and
-/// initializer effects. It is a realization of a library declaration, which publishes its own
-/// Kotlin metadata, so it records none here.
+/// Declare the private method that runs the constructor's statements after its delegation.
+pub(super) fn secondary_initializer(
+    ir: &mut IrFile,
+    class: crate::ir::ClassId,
+    self_type: Ty,
+    header: &super::super::function_lowering::FunctionHeader,
+) -> (crate::ir::FunId, crate::ir::ExprId) {
+    let classifier = ir.classes[class as usize].fq_name_id();
+    let function = declare_function(ir, header);
+    ir.functions[function as usize].is_static = false;
+    ir.functions[function as usize].dispatch_receiver = Some(classifier);
+    ir.set_method_visibility(function, crate::types::Visibility::Private);
+    let method =
+        u32::try_from(ir.classes[class as usize].methods.len()).expect("a method index fits u32");
+    ir.classes[class as usize].methods.push(function);
+    ir.note_class_method(class, function);
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    ir.set_logical_type(receiver, self_type);
+    let args = header
+        .params()
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            let value = ir.add_expr(IrExpr::GetValue(
+                u32::try_from(index + 1).expect("a value index fits u32"),
+            ));
+            ir.set_logical_type(value, *ty);
+            Some(value)
+        })
+        .collect();
+    let run = ir.add_expr(IrExpr::MethodCall {
+        class,
+        index: method,
+        receiver,
+        args,
+        type_arguments: Box::default(),
+    });
+    ir.set_logical_type(run, Ty::Unit);
+    (function, run)
+}
+
+/// The class's secondary constructor delegates to `delegate` before running `initialize`.
+/// The producer owns its Kotlin metadata.
 pub(super) fn materialized_secondary(
-    inner: bool,
     function: &crate::metadata::klib_ir::tree::KlibIrFunction,
+    inner: bool,
     header: &super::super::function_lowering::FunctionHeader,
     delegate: crate::ir::CtorDelegateTarget,
     initialize: crate::ir::ExprId,

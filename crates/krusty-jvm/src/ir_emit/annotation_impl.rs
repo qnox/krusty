@@ -3,9 +3,10 @@
 //! and `toString`.
 
 use super::metadata_policy::finish_local_synthetic_class;
+use super::signature_formatter::Wildcards;
 use super::{
-    constructor_defaults, emit_return, jvm_declared_ty, load, new_registered_writer, slot_words,
-    EmitEnv, EmitOptions, EmitRun,
+    constructor_defaults, emit_return, jvm_declared_ty, load, new_registered_writer_generic,
+    slot_words, EmitEnv, EmitOptions, EmitRun, JvmSignatureFormatter,
 };
 use krusty::backend::annotation_members::{
     AnnotationInstancePlan, AnnotationValueComparison, ANNOTATION_MEMBER_HASH_MULTIPLIER,
@@ -13,66 +14,73 @@ use krusty::backend::annotation_members::{
 use krusty::ir::IrFile;
 use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
 use krusty::jvm::names::type_descriptor;
-use krusty::types::Ty;
+use krusty::types::{Ty, TypeName};
 
 /// Descriptor and generic signature of one annotation-interface member.
 ///
 /// A `KClass` member's descriptor is `()Ljava/lang/Class;` (or `[Ljava/lang/Class;` for an array).
 /// The signature keeps the type argument (`()Ljava/lang/Class<*>;`, `()Ljava/lang/Class<Ljava/lang/String;>;`).
+/// kotlinc maps an annotation member's result with every declaration-site variance written, even a
+/// redundant one (`Two<String, List<+Ljava/lang/String;>>`).
 pub(super) fn annotation_interface_member(
-    formatter: &super::JvmSignatureFormatter<'_>,
+    formatter: &JvmSignatureFormatter<'_>,
     ty: Ty,
 ) -> (String, Option<String>) {
     let stored = crate::annotation_kclass::annotation_member_jvm_type(jvm_declared_ty(&ty));
     let descriptor = format!("(){}", type_descriptor(stored));
     let signature = annotation_kclass_signature(formatter, ty).or_else(|| {
-        let result = formatter.method_ty(&ty, super::signature_formatter::Wildcards::Suppressed)?;
+        let result = formatter.method_ty(&ty, Wildcards::Generic)?;
         (result != type_descriptor(stored)).then(|| format!("(){result}"))
     });
     (descriptor, signature)
 }
 
 /// Generic `Signature` of the impl constructor, when a parameter carries a type argument the
-/// descriptor erases. kotlinc writes `(Lkotlin/reflect/KClass<*>;)V` for a `KClass<*>` member and
-/// omits the attribute when it would only repeat the descriptor.
+/// descriptor erases. It is an ordinary parameter list (`(Lv/One<Ljava/lang/Integer;>;)V`,
+/// `(Lkotlin/reflect/KClass<*>;)V`), so it takes the parameter wildcard mode.
 fn annotation_impl_constructor_signature(
-    ir: &IrFile,
-    env: &EmitEnv<'_>,
-    members: &[(String, Ty)],
+    formatter: &JvmSignatureFormatter<'_>,
+    members: &[Ty],
     descriptor: &str,
 ) -> Option<String> {
-    let formatter = super::signature_formatter::JvmSignatureFormatter::new(ir, env);
     let mut signature = String::from("(");
-    for (_, ty) in members {
-        signature.push_str(&constructor_parameter_signature(&formatter, *ty)?);
+    for ty in members {
+        signature.push_str(&formatter.method_ty(ty, Wildcards::Declared)?);
     }
     signature.push_str(")V");
     (signature != descriptor).then_some(signature)
 }
 
-/// One constructor parameter. A `KClass` member keeps its type argument (`Lkotlin/reflect/KClass<*>;`);
-/// every other parameter is already the descriptor, which carries no type argument of its own.
-fn constructor_parameter_signature(
-    formatter: &super::signature_formatter::JvmSignatureFormatter<'_>,
-    ty: Ty,
+/// The generic `Signature` of the field that stores one member, when its type has arguments the
+/// descriptor erases. The accessor of the implementation class carries none.
+fn annotation_impl_field_signature(
+    formatter: &JvmSignatureFormatter<'_>,
+    declared: Ty,
+    stored: Ty,
 ) -> Option<String> {
-    use crate::annotation_kclass::{
-        is_annotation_kclass, is_annotation_kclass_array, kclass_argument, KClassArgument,
-    };
-    let (prefix, owner) = if is_annotation_kclass(ty) {
-        ("Lkotlin/reflect/KClass<", ty)
-    } else if is_annotation_kclass_array(ty) {
-        ("[Lkotlin/reflect/KClass<", ty.non_null().array_elem()?)
-    } else {
-        return Some(type_descriptor(ty));
-    };
-    let rendered = match kclass_argument(owner)? {
-        KClassArgument::Star => "*".to_string(),
-        KClassArgument::Projected(argument) => {
-            formatter.ty_at(&argument, super::signature_formatter::Wildcards::Generic)?
-        }
-    };
-    Some(format!("{prefix}{rendered}>;"))
+    if let Some(signature) = stored_kclass_field_signature(declared) {
+        return Some(signature.to_string());
+    }
+    let signature = formatter.method_ty(&declared, Wildcards::Suppressed)?;
+    (signature != type_descriptor(stored)).then_some(signature)
+}
+
+/// The implementation class of a generic annotation implements that interface applied to its own
+/// parameters, which the class itself does not declare (`Ljava/lang/Object;Lv/Two<TK;TV;>;`).
+fn annotation_impl_class_signature(env: &EmitEnv<'_>, interface: TypeName) -> Option<String> {
+    let classifier = env.signature_symbols.classifier(interface)?;
+    let parameters = &classifier.own_type_parameter_names;
+    if parameters.is_empty() {
+        return None;
+    }
+    let arguments: String = parameters
+        .iter()
+        .map(|parameter| format!("T{parameter};"))
+        .collect();
+    Some(format!(
+        "Ljava/lang/Object;L{}<{arguments}>;",
+        interface.render()
+    ))
 }
 
 /// The generic `Signature` of the field that stores a `KClass` member: `Class<*>` (`Class<*>[]` for
@@ -89,10 +97,7 @@ fn stored_kclass_field_signature(declared: Ty) -> Option<&'static str> {
     }
 }
 
-fn annotation_kclass_signature(
-    formatter: &super::JvmSignatureFormatter<'_>,
-    ty: Ty,
-) -> Option<String> {
+fn annotation_kclass_signature(formatter: &JvmSignatureFormatter<'_>, ty: Ty) -> Option<String> {
     use crate::annotation_kclass::{
         is_annotation_kclass, is_annotation_kclass_array, kclass_argument, KClassArgument,
     };
@@ -105,9 +110,7 @@ fn annotation_kclass_signature(
     };
     let rendered = match kclass_argument(argument_owner)? {
         KClassArgument::Star => "*".to_string(),
-        KClassArgument::Projected(argument) => {
-            formatter.ty_at(&argument, super::signature_formatter::Wildcards::Generic)?
-        }
+        KClassArgument::Projected(argument) => formatter.ty_at(&argument, Wildcards::Generic)?,
     };
     Some(format!("{prefix}{rendered}>;"))
 }
@@ -174,7 +177,7 @@ fn prim_wrapper(t: Ty) -> Option<(&'static str, &'static str)> {
 pub(super) fn emit_annotation_impl_class(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
-    iface_name: krusty::types::TypeName,
+    iface_name: TypeName,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
@@ -185,6 +188,9 @@ pub(super) fn emit_annotation_impl_class(
     // Semantic member types. A `KClass` member stays `KClass` here: the constructor receives that
     // value. The field and the accessor store `java.lang.Class` instead.
     let plan = AnnotationInstancePlan::of(c);
+    // The JVM mapping below drops type arguments, which only the generic signatures keep.
+    let applied: Vec<Ty> = plan.members.iter().map(|member| member.ty).collect();
+    let formatter = JvmSignatureFormatter::new(ir, env);
     let members: Vec<(String, Ty)> = plan
         .members
         .iter()
@@ -195,19 +201,32 @@ pub(super) fn emit_annotation_impl_class(
         .map(|(_, ty)| crate::annotation_kclass::annotation_member_jvm_type(*ty))
         .collect();
     let hides_constructor = ir.has_value_param_ctor_of(c.fq_name_id());
-    let mut cw = new_registered_writer(env, &fq, "java/lang/Object", opts);
+    let class_signature = annotation_impl_class_signature(env, iface_name);
+    let mut cw = new_registered_writer_generic(
+        env,
+        &fq,
+        class_signature.as_deref(),
+        "java/lang/Object",
+        opts,
+    );
+    if let Some(signature) = &class_signature {
+        cw.set_signature(signature);
+    }
     cw.set_access(0x0001 | 0x0010 | 0x0020 | 0x1000); // PUBLIC | FINAL | SUPER | SYNTHETIC
     cw.add_interface(iface);
-    let (owner, method) = env
-        .inner_classes
-        .enclosure_of(c)
-        .expect("an annotation implementation has an owner");
-    assert!(
-        method.is_none(),
-        "an annotation implementation is enclosed by its owner as a whole"
-    );
-    cw.set_enclosure(owner, None);
-    for ((name, declared), jt) in members.iter().zip(&stored) {
+    // A member `Impl` is declared by its annotation class and records no enclosure.
+    if !c.annotation_impl_is_member {
+        let (owner, method) = env
+            .inner_classes
+            .enclosure_of(c)
+            .expect("an annotation implementation has an owner");
+        assert!(
+            method.is_none(),
+            "an annotation implementation is enclosed by its owner as a whole"
+        );
+        cw.set_enclosure(owner, None);
+    }
+    for (((name, _), declared), jt) in members.iter().zip(&applied).zip(&stored) {
         // SYNTHETIC: nothing in source declares these — the class is generated for an annotation
         // instantiation, and kotlinc marks its fields and member accessors so tooling skips them.
         // The constructor and the `Object` overrides are NOT marked, which is kotlinc's split.
@@ -217,7 +236,11 @@ pub(super) fn emit_annotation_impl_class(
             access,
             name,
             &type_descriptor(*jt),
-            stored_kclass_field_signature(*declared),
+            // kotlinc writes the member `Impl`'s `Class` fields raw.
+            (!c.annotation_impl_is_member)
+                .then(|| annotation_impl_field_signature(&formatter, *declared, *jt))
+                .flatten()
+                .as_deref(),
             None,
             None,
         );
@@ -234,8 +257,22 @@ pub(super) fn emit_annotation_impl_class(
                 .map(|(_, jt)| type_descriptor(*jt))
                 .collect::<String>()
         );
-        let signature = annotation_impl_constructor_signature(ir, env, &members, &desc);
-        cw.reserve_method_pool("<init>", &desc, signature.as_deref(), &[]);
+        let signature = annotation_impl_constructor_signature(&formatter, &applied, &desc);
+        // The member `Impl` states its parameters' nullability, as a declared class does, unless
+        // a value-class member makes its constructor private.
+        let parameter_nullability = members
+            .iter()
+            .map(|(_, jt)| {
+                (c.annotation_impl_is_member && !hides_constructor && jt.is_reference())
+                    .then_some("Lorg/jetbrains/annotations/NotNull;")
+            })
+            .collect::<Vec<_>>();
+        let annotation_types = parameter_nullability
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        cw.reserve_method_pool("<init>", &desc, signature.as_deref(), &annotation_types);
         let mut ctor = CodeBuilder::new(1 + params_words);
         // Every REFERENCE member is guarded at entry, before `super()` — kotlinc's shape, and the
         // same `Intrinsics.checkNotNullParameter` any non-null parameter gets. An annotation member
@@ -320,6 +357,7 @@ pub(super) fn emit_annotation_impl_class(
             );
         }
         cw.set_method_debug("<init>", &desc, None, &locals);
+        cw.set_method_nullability("<init>", &desc, None, &parameter_nullability);
         // A default on any annotation member (`annotation class C(val i: Int = 1)`) → the same synthetic
         // `<init>(members…, int mask, DefaultConstructorMarker)` overload an ordinary class gets. The impl
         // class is what `C()` actually constructs, so without it a call omitting a default targets a
@@ -338,7 +376,7 @@ pub(super) fn emit_annotation_impl_class(
                     real_params: &param_tys,
                     defaults,
                     secondary_lines: None,
-                    target_uses_marker_accessor: false,
+                    target_uses_marker_accessor: hides_constructor,
                     deprecated: false,
                     access: 0x1001,
                 },
@@ -369,28 +407,35 @@ pub(super) fn emit_annotation_impl_class(
         );
     }
 
-    emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored, &plan);
-    let declared = declared_member_types(ir, c, &stored);
-    emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &plan);
-    emit_annotation_tostring(env.run, &mut cw, &fq, &stored, &declared, &plan);
-    // annotationType(): return <iface>.class. LAST, after the `Object` overrides — kotlinc's member
-    // order, and the method table is part of the class file, so emitting it beside the member
-    // accessors diverged from the reference on every annotation that is instantiated.
-    {
-        cw.reserve_method_pool("annotationType", "()Ljava/lang/Class;", None, &[]);
-        let mut m = CodeBuilder::new(1);
-        m.ldc_class(iface, &mut cw);
-        m.areturn();
-        // SYNTHETIC like the accessors: `annotationType()` is the `Annotation` contract, not a
-        // source declaration.
-        env.run
-            .finish_code::<0x1011>(&mut cw, "annotationType", "()Ljava/lang/Class;", &mut m, 1);
-        cw.set_method_debug(
-            "annotationType",
-            "()Ljava/lang/Class;",
-            None,
-            &[("this".to_string(), format!("L{fq};"), 0)],
-        );
+    if !c.annotation_impl_is_member {
+        emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored, &plan);
+        let declared = declared_member_types(ir, c, &stored);
+        emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &plan);
+        emit_annotation_tostring(env.run, &mut cw, &fq, &stored, &declared, &plan);
+        // annotationType(): return <iface>.class. LAST, after the `Object` overrides — kotlinc's member
+        // order, and the method table is part of the class file, so emitting it beside the member
+        // accessors diverged from the reference on every annotation that is instantiated.
+        {
+            cw.reserve_method_pool("annotationType", "()Ljava/lang/Class;", None, &[]);
+            let mut m = CodeBuilder::new(1);
+            m.ldc_class(iface, &mut cw);
+            m.areturn();
+            // SYNTHETIC like the accessors: `annotationType()` is the `Annotation` contract, not a
+            // source declaration.
+            env.run.finish_code::<0x1011>(
+                &mut cw,
+                "annotationType",
+                "()Ljava/lang/Class;",
+                &mut m,
+                1,
+            );
+            cw.set_method_debug(
+                "annotationType",
+                "()Ljava/lang/Class;",
+                None,
+                &[("this".to_string(), format!("L{fq};"), 0)],
+            );
+        }
     }
     if hides_constructor {
         let parameters: Vec<Ty> = members.iter().map(|(_, ty)| *ty).collect();
@@ -414,6 +459,16 @@ pub(super) fn emit_annotation_impl_class(
             env.metadata_stamp,
             super::metadata_policy::synthetic_class_xi(super::metadata_policy::SYNTHETIC_LOCAL)
                 | super::metadata_policy::METADATA_PUBLIC_ABI_FLAG,
+            &[],
+            &[],
+        );
+        return env.run.finish_class(cw);
+    }
+    if c.annotation_impl_is_member {
+        cw.set_kotlin_metadata(
+            3,
+            env.metadata_stamp,
+            super::metadata_policy::synthetic_class_xi(super::metadata_policy::SYNTHETIC_PUBLIC),
             &[],
             &[],
         );

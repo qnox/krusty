@@ -22,7 +22,7 @@ use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
 use krusty::jvm::classfile::{
     ClassWriter, CodeBuilder, CoroutineOutcome, CoroutineRequest, TransformedCoroutine,
 };
-use krusty::types::{Ty, TypeName};
+use krusty::types::{InlineExpansionMode, Ty, TypeName};
 
 /// The suspension points of the function being emitted, by call, with each callee's declared
 /// result, and the continuation reads written as fake continuations. Empty for every function the
@@ -632,6 +632,15 @@ impl Emitter<'_> {
             }
         }
         if discarded || jvm_declared_ty(&result) == Ty::Unit {
+            // A value class result is the carrier its unboxing left, which kotlinc casts to
+            // before dropping it.
+            if let Some(&(_, carrier)) = self.transformed_suspensions.resumed_boxes.get(&e) {
+                let class = krusty::jvm::names::instanceof_internal_name(
+                    super::ir_ty_to_jvm(&carrier).non_null(),
+                );
+                let class = self.cw.class_ref(&class);
+                code.checkcast(class);
+            }
             code.pop();
         } else {
             self.coerce_erased_suspension_result(result, code);
@@ -879,10 +888,71 @@ impl Emitter<'_> {
         }
     }
 
+    /// Leave unmarked, while a lambda of a body kept for inlining is emitted, the invokes in
+    /// `body` of a captured inline parameter: `captures` are the values the lambda captures, which
+    /// its body numbers first. Returns what [`Self::restore_inlined_invokes`] takes back.
+    pub(super) fn leave_captured_invokes_unmarked(
+        &mut self,
+        body: ExprId,
+        captures: &[ExprId],
+    ) -> Vec<ExprId> {
+        if !self.transformed_suspensions.kept_for_inlining {
+            return Vec::new();
+        }
+        let inline_captures: HashSet<u32> = captures
+            .iter()
+            .enumerate()
+            .filter(|(_, &capture)| match self.ir.expr(capture) {
+                IrExpr::GetValue(value) => self.is_inline_parameter_value(*value),
+                _ => false,
+            })
+            .filter_map(|(position, _)| u32::try_from(position).ok())
+            .collect();
+        let mut added = Vec::new();
+        let mut pending = vec![body];
+        while let Some(expression) = pending.pop() {
+            if let IrExpr::InvokeFunction { func, .. } = self.ir.expr(expression) {
+                if matches!(self.ir.expr(*func), IrExpr::GetValue(value) if inline_captures.contains(value))
+                    && self.transformed_suspensions.inlined.insert(expression)
+                {
+                    added.push(expression);
+                }
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        added
+    }
+
+    pub(super) fn restore_inlined_invokes(&mut self, added: Vec<ExprId>) {
+        for call in added {
+            self.transformed_suspensions.inlined.remove(&call);
+        }
+    }
+
+    /// Whether `value` of the function being written is one of its inline parameters.
+    fn is_inline_parameter_value(&self, value: u32) -> bool {
+        self.function.is_some_and(|fid| {
+            let receiver = u32::from(!self.ir.functions[fid as usize].is_static);
+            value.checked_sub(receiver).and_then(|parameter| {
+                let info = self.ir.facts(fid).params.as_ref()?;
+                info.expansion_modes.get(parameter as usize)
+            }) == Some(&InlineExpansionMode::Splice)
+        })
+    }
+
     /// Whether the body is kept for an inlining caller, whose continuation it borrows: see
     /// [`Self::leave_inlined_invokes_unmarked`].
     pub(super) fn borrows_caller_continuation(&self) -> bool {
         self.transformed_suspensions.kept_for_inlining
+    }
+
+    /// Whether `e` is an invoke of an inline lambda parameter in a body kept for inlining: the
+    /// inlining caller replaces it with the lambda's body, which may suspend, so the operands
+    /// below it are held in locals as they are across any other suspension.
+    pub(super) fn is_inlined_invoke(&self, e: ExprId) -> bool {
+        self.transformed_suspensions.inlined.contains(&e)
     }
 
     /// Record that call `e` was spliced in place rather than emitted as a real invoke, so it

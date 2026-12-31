@@ -159,9 +159,9 @@ pub fn realize(
 pub(crate) struct MembershipDependencies {
     /// An unsigned counter's `uintCompare`/`ulongCompare`, `Comparable.compareTo`.
     pub(crate) orderings: Vec<crate::fir::ExternalCallableId>,
-    /// The size an `indices` range of a `Collection`, a `CharSequence` or an unsigned array ends
-    /// before.
-    pub(crate) sizes: Vec<crate::fir::ExternalPropertyId>,
+    /// The members range membership reads: the size an `indices` range of a `Collection`, a
+    /// `CharSequence` or an unsigned array ends before, and a range value's bounds.
+    pub(crate) properties: Vec<crate::fir::ExternalPropertyId>,
     /// The `toUInt()`/`toULong()` a narrower unsigned operand converts with.
     pub(crate) conversions: Vec<crate::fir::ExternalCallableId>,
 }
@@ -214,7 +214,29 @@ pub(crate) fn membership_dependencies(
             ),
             membership_calls::MembershipTest::Indices(membership) => {
                 if let membership_calls::IndicesBound::Member { property, .. } = membership.bound {
-                    dependencies.sizes.push(property.property);
+                    dependencies.properties.push(property.property);
+                }
+            }
+            membership_calls::MembershipTest::Value(membership) => {
+                dependencies.properties.extend([
+                    membership.bounds.first.property,
+                    membership.bounds.last.property,
+                ]);
+                dependencies.orderings.extend(
+                    ir.range_runtime
+                        .unsigned_compare(membership.comparison)
+                        .map(|compare| compare.function),
+                );
+                dependencies.conversions.extend(
+                    unsigned_widening(ir, membership.value, membership.comparison)
+                        .map(|conversion| conversion.function),
+                );
+                for bound in [membership.bounds.first, membership.bounds.last] {
+                    dependencies.conversions.extend(
+                        ir.range_runtime
+                            .unsigned_widening(bound.ty, membership.comparison)
+                            .map(|widening| widening.function),
+                    );
                 }
             }
         }
@@ -240,6 +262,10 @@ fn realize_memberships(
             let first_generated = ir.exprs.len();
             let unsigned_compare = match &call.test {
                 membership_calls::MembershipTest::Scalar(membership) => ir
+                    .range_runtime
+                    .unsigned_compare(membership.comparison)
+                    .cloned(),
+                membership_calls::MembershipTest::Value(membership) => ir
                     .range_runtime
                     .unsigned_compare(membership.comparison)
                     .cloned(),
@@ -270,6 +296,9 @@ fn realize_memberships(
                 membership_calls::MembershipTest::Indices(membership) => {
                     realizer.indices_contains(membership)
                 }
+                membership_calls::MembershipTest::Value(membership) => {
+                    realizer.value_contains(membership)
+                }
                 membership_calls::MembershipTest::Comparable(membership) => realizer
                     .comparable_range_contains(
                         membership,
@@ -282,7 +311,9 @@ fn realize_memberships(
             let inlined_calls = std::mem::take(&mut realizer.inlined_calls);
             let derived_constants = std::mem::take(&mut realizer.derived_constants);
             // The call no longer builds its range; no use of the literal remains.
-            ir.exprs[call.range as usize] = IrExpr::Const(IrConst::Boolean(false));
+            if let Some(literal) = call.literal {
+                ir.exprs[literal as usize] = IrExpr::Const(IrConst::Boolean(false));
+            }
             finish_membership(
                 ir,
                 expression as ExprId,

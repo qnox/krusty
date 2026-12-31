@@ -79,6 +79,20 @@ impl BodyLowering<'_> {
         coercion
     }
 
+    /// The value a written cast takes from `lowered`: a property read without the coercion its
+    /// smart cast gave it, when the checker planned the cast against the `declared` type.
+    pub(super) fn declared_cast_operand(&self, lowered: ExprId, declared: Option<Ty>) -> ExprId {
+        match self.ir.expr(lowered) {
+            IrExpr::TypeOp { arg, .. }
+                if declared.is_some()
+                    && self.ir.declaration_result_coercions.contains(&lowered) =>
+            {
+                *arg
+            }
+            _ => lowered,
+        }
+    }
+
     /// A property read has no call to carry the declaration's result type, so the read carries
     /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
     /// which the storage type a target gives the read cannot say.
@@ -102,6 +116,14 @@ impl BodyLowering<'_> {
         };
         if is_read {
             self.ir.call_declared_ret.insert(read, declared);
+        }
+        // The read itself has the declaration's result: the conversion above it narrows it.
+        if matches!(
+            self.ir.expr(read),
+            IrExpr::Checked(operation)
+                if matches!(**operation, crate::ir::IrCheckedOperation::PropertyRead { .. })
+        ) {
+            self.ir.set_logical_type_if_absent(read, declared);
         }
     }
 }

@@ -96,3 +96,9 @@ impl IntoIterator for TypeNameList {
         self.to_vec().into_iter()
     }
 }
+
+impl crate::canonical::Canonical for TypeNameList {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.names.encode(out);
+    }
+}
