@@ -3077,10 +3077,8 @@ compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNull
 compiler/testData/diagnostics/tests/jSpecifySimple.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractFakeOverrideSuperCall.kt
-compiler/testData/diagnostics/tests/java8Overrides/defaultVsAbstract.kt
 compiler/testData/diagnostics/tests/java8Overrides/hidingMethodOfAny.kt
 compiler/testData/diagnostics/tests/java8Overrides/implementingMethodOfAny.kt
-compiler/testData/diagnostics/tests/java8Overrides/kt45508.kt
 compiler/testData/diagnostics/tests/java8Overrides/overridingMethodOfAnyChain.kt
 compiler/testData/diagnostics/tests/java8Overrides/overridingMethodOfAnyDiamond.kt
 compiler/testData/diagnostics/tests/javac/Annotations.kt
@@ -3835,8 +3833,6 @@ compiler/testData/diagnostics/tests/override/ConflictingFunctionSignatureFromSup
 compiler/testData/diagnostics/tests/override/ConflictingPropertySignatureFromSuperclass.kt
 compiler/testData/diagnostics/tests/override/Delegation.kt
 compiler/testData/diagnostics/tests/override/DuplicateMethod.kt
-compiler/testData/diagnostics/tests/override/FakeOverrideDifferentDeclarationSignatures.kt
-compiler/testData/diagnostics/tests/override/FakeOverrideModality2.kt
 compiler/testData/diagnostics/tests/override/Generics.kt
 compiler/testData/diagnostics/tests/override/MissingDelegate.kt
 compiler/testData/diagnostics/tests/override/MultipleDefaultParametersInSupertypes.kt
@@ -3848,7 +3844,6 @@ compiler/testData/diagnostics/tests/override/NoInapplicableOperatorModifierOnAny
 compiler/testData/diagnostics/tests/override/NoOverrideAndWeakenedVisibilityOnOneLine.kt
 compiler/testData/diagnostics/tests/override/NonGenerics.kt
 compiler/testData/diagnostics/tests/override/ObjectDelegationManyImpl.kt
-compiler/testData/diagnostics/tests/override/ParentInheritsManyImplementations.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/conflictingInherited.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/covariantOverrides.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/flexibleReturnTypeList.kt
@@ -4187,7 +4182,6 @@ compiler/testData/diagnostics/tests/regressions/kt1736.kt
 compiler/testData/diagnostics/tests/regressions/kt235.kt
 compiler/testData/diagnostics/tests/regressions/kt251.kt
 compiler/testData/diagnostics/tests/regressions/kt282.kt
-compiler/testData/diagnostics/tests/regressions/kt302.kt
 compiler/testData/diagnostics/tests/regressions/kt30245.kt
 compiler/testData/diagnostics/tests/regressions/kt30245_legacy.kt
 compiler/testData/diagnostics/tests/regressions/kt307.kt
