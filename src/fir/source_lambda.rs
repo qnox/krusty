@@ -80,12 +80,12 @@ impl FirSourceLambda {
         self.suspend
     }
 
-    /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     /// Whether the lambda's result is an enhanced Java value.
     pub const fn enhanced_result(&self) -> bool {
         self.enhanced_result
     }
 
+    /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub const fn restricted_receiver(&self) -> bool {
         self.restricted_receiver
     }

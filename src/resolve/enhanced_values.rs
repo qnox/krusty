@@ -175,8 +175,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Publish the checked terminal value's marks onto the lambda expression. A `Unit`-coerced
-    /// body has no value result, so a previous provisional check must not leave marks behind.
     /// Whether the lambda's result is a platform type only because its value is an enhanced Java
     /// result, which kotlinc publishes as that value's type with `EnhancedNullability`.
     pub(super) fn lambda_result_is_enhanced(&self, lambda: ExprId, result: Ty) -> bool {
@@ -188,6 +186,8 @@ impl Checker<'_> {
                 .is_some_and(TypeEnhancement::head)
     }
 
+    /// Publish the checked terminal value's marks onto the lambda expression. A `Unit`-coerced
+    /// body has no value result, so a previous provisional check must not leave marks behind.
     pub(super) fn record_lambda_result_enhancement(
         &mut self,
         lambda: ExprId,
