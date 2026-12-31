@@ -95,6 +95,31 @@ git checkout -q -- src/diag.rs 2>/dev/null || printf 'fn f() { sink.error(1); si
 printf 'struct Ir {\n    pub a: u32,\n    pub(crate) b: u32,\n    c: u32,\n    d: u32,\n}\n' >src/ir.rs
 "$script" check shapes.tsv >/dev/null 2>&1 && fail "check accepted a new struct field"
 
+# With KRUSTY_TEST_REPORTS, a failed check leaves a SARIF report of each row above its baseline,
+# at that row of the baseline file; a passing check leaves none.
+reports="$fixture/reports"
+printf '# legacy surface\n2\tuses\tunify_ty\n5\tlines\tsrc/bridge*\n' >sarif.tsv
+printf 'fn unify_ty() {}\nfn a() { unify_ty(); }\n' >src/lib.rs
+KRUSTY_TEST_REPORTS="$reports" "$script" check sarif.tsv >/dev/null 2>&1 || fail "check rejected a tree at its baseline"
+[ ! -e "$reports/legacy-ratchet.sarif" ] || fail "a passing check wrote a SARIF report"
+printf 'fn unify_ty() {}\nfn a() { unify_ty(); unify_ty(); }\n' >src/lib.rs
+KRUSTY_TEST_REPORTS="$reports" "$script" check sarif.tsv >/dev/null 2>&1 && fail "check accepted a new use"
+sarif="$reports/legacy-ratchet.sarif"
+if [ ! -s "$sarif" ]; then
+    fail "a failed check wrote no SARIF report"
+else
+    got=$(jq -r '.version, (.runs[0].results | length), .runs[0].results[0].ruleId, .runs[0].results[0].level,
+        .runs[0].results[0].message.text,
+        .runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
+        .runs[0].results[0].locations[0].physicalLocation.region.startLine' "$sarif" 2>&1)
+    want=$'2.1.0\n1\nlegacy-ratchet\nerror\nlegacy-ratchet: uses unify_ty is 3, above the 2 allowed.\nsarif.tsv\n2'
+    [ "$got" = "$want" ] || fail "SARIF report: expected '$want', got '$got'"
+fi
+# Without the variable no report is written, and the check still fails.
+rm -rf "$reports"
+"$script" check sarif.tsv >/dev/null 2>&1 && fail "check accepted a new use"
+[ ! -e "$reports" ] || fail "a check without KRUSTY_TEST_REPORTS wrote reports"
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures legacy-ratchet test(s) failed" >&2
     exit 1

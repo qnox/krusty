@@ -118,10 +118,29 @@ measure() {
     esac
 }
 
+# With KRUSTY_TEST_REPORTS, the rows above their baseline as a SARIF report, each at its row of the
+# baseline file. Like scripts/sarif-report.sh it never fails the check: the log already has the rows.
+sarif_report() {
+    [ -n "${KRUSTY_TEST_REPORTS:-}" ] || return 0
+    mkdir -p "$KRUSTY_TEST_REPORTS" &&
+        jq -n --rawfile rows "$above" --arg uri "$baseline" '{
+            "$schema": "https://json.schemastore.org/sarif-2.1.0.json", version: "2.1.0",
+            runs: [{tool: {driver: {name: "legacy-ratchet", informationUri: "https://github.com/qnox/krusty/blob/master/scripts/legacy-ratchet.sh",
+                    rules: [{id: "legacy-ratchet", shortDescription: {text: "A legacy surface row measures above its baseline"}}]}},
+                results: [$rows | split("\n")[] | select(. != "") | split("\t") | {
+                    ruleId: "legacy-ratchet", level: "error", message: {text: .[1]},
+                    locations: [{physicalLocation: {artifactLocation: {uri: $uri}, region: {startLine: (.[0] | tonumber)}}}]}]}]
+        }' >"$KRUSTY_TEST_REPORTS/legacy-ratchet.sarif" ||
+        echo "legacy-ratchet: could not write the SARIF report" >&2
+}
+
 fail=0
+row=0
 output=$(mktemp)
-trap 'rm -f "$output"' EXIT
+above=$(mktemp)
+trap 'rm -f "$output" "$above"' EXIT
 while IFS= read -r line || [ -n "$line" ]; do
+    row=$((row + 1))
     if [ -z "$line" ] || [ "${line#\#}" != "$line" ]; then
         printf '%s\n' "$line" >>"$output"
         continue
@@ -138,7 +157,9 @@ while IFS= read -r line || [ -n "$line" ]; do
     case "$mode" in
     check)
         if [ "$current" -gt "$allowed" ]; then
-            echo "legacy-ratchet: $kind $subject is $current, above the $allowed allowed." >&2
+            message="legacy-ratchet: $kind $subject is $current, above the $allowed allowed."
+            echo "$message" >&2
+            printf '%s\t%s\n' "$row" "$message" >>"$above"
             fail=1
         elif [ "$current" -lt "$allowed" ]; then
             echo "legacy-ratchet: $kind $subject is $current, below the $allowed allowed; run 'just legacy-baseline' to lock it in."
@@ -159,6 +180,7 @@ done <"$baseline"
 case "$mode" in
 check)
     if [ "$fail" -ne 0 ]; then
+        sarif_report
         cat >&2 <<'EOF'
 legacy-ratchet: the legacy surface grew. Route the change through the shared path, or delete the
 path it patches, instead of adding to a duplicate (AGENTS.md, "Phase ownership").

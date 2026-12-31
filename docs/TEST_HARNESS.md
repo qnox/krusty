@@ -66,6 +66,8 @@ With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the f
 - **SARIF** for diagnostics. `scripts/sarif-report.sh` hands `clippy-sarif` the errors of a build that
   did not compile, or the findings `just clippy-baseline-check` rejected. `scripts/run-jvm-build.sh`
   does the same with `errorformat` for the kotlinc and javac errors of a Gradle or Maven build.
+  `just legacy-baseline-check` writes `legacy-ratchet.sarif`, one result per row above its baseline,
+  at that row of `legacy-baseline.tsv`, with the count and the allowance in its message.
 
 The CI jobs set the variable, add the JUnit reports Gradle writes itself, and upload the directory as
 the artifact `reports-<job id>`, on success and failure alike. A failure outside these (a formatting
