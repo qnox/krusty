@@ -136,34 +136,66 @@ KRef kt_box_ulong(kt_long value) {
 /* Unboxing a `null` is Kotlin's `NullPointerException`, the one `!!` raises. `kt_throw` records it
    and RETURNS, so each of these returns too — falling through would read the value out of the null
    just rejected. The zero is never read: the caller checks the pending slot first. */
-kt_byte kt_unbox_ubyte(KRef value) {
+__attribute__((noinline, cold)) static kt_byte kt_unbox_ubyte_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ubyte);
+    }
+    return 0;
+}
+
+kt_byte kt_unbox_ubyte(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ubyte, 0)) {
+        return kt_unbox_ubyte_fails(value);
     }
     return value->as.byte_value;
 }
 
-kt_short kt_unbox_ushort(KRef value) {
+__attribute__((noinline, cold)) static kt_short kt_unbox_ushort_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ushort);
+    }
+    return 0;
+}
+
+kt_short kt_unbox_ushort(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ushort, 0)) {
+        return kt_unbox_ushort_fails(value);
     }
     return value->as.short_value;
 }
 
-kt_int kt_unbox_uint(KRef value) {
+__attribute__((noinline, cold)) static kt_int kt_unbox_uint_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_uint);
+    }
+    return 0;
+}
+
+kt_int kt_unbox_uint(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_uint, 0)) {
+        return kt_unbox_uint_fails(value);
     }
     return value->as.int_value;
 }
 
-kt_long kt_unbox_ulong(KRef value) {
+__attribute__((noinline, cold)) static kt_long kt_unbox_ulong_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ulong);
+    }
+    return 0;
+}
+
+kt_long kt_unbox_ulong(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ulong, 0)) {
+        return kt_unbox_ulong_fails(value);
     }
     return value->as.long_value;
 }
@@ -1079,8 +1111,7 @@ kt_int kt_reference_hash_code(KRef self) {
    the `catch` that names it, and registering the slot is what keeps it alive across the
    allocations a `finally` or a handler's own code may perform along the way.
 
-   `kt_pending_root` is what makes the registration happen once, from whichever entry point runs
-   first, rather than needing a startup hook the generated program has to remember to call.
+   The collector marks the running thread's slot itself, so nothing registers it as a root.
 
    The slot is EXPORTED because generated code reads it directly rather than through a call. That
    is not a micro-optimization: a call clobbers the caller-saved registers, so putting one after
@@ -1088,14 +1119,6 @@ kt_int kt_reference_hash_code(KRef self) {
    A 100,000-deep recursion in the corpus overflowed its stack on exactly that. A load and a
    perfectly predicted branch per call that can throw is the whole price of this design. */
 KRef kt_pending;
-static kt_boolean kt_pending_root;
-
-static void kt_pending_register(void) {
-    if (!kt_pending_root) {
-        kt_pending_root = 1;
-        kt_gc_add_global_root((void **)&kt_pending);
-    }
-}
 
 /* `throw e`: record it and RETURN. The caller's next act is the check below, which is what turns
    the return into propagation. Not unwind tables, because this target has no unwinder: it would
@@ -1104,12 +1127,11 @@ static void kt_pending_register(void) {
    cannot express that, so a value kept in a register across a `try` would be stale after the jump.
    A pending slot is ordinary control flow, identical on every architecture. */
 void kt_throw(KRef thrown) {
-    kt_pending_register();
-    kt_pending = thrown;
+    KT_PENDING = thrown;
 }
 
 /* The in-flight exception, for the check a call site makes and for the clause that matches it. */
-KRef kt_pending_exception(void) { return kt_pending; }
+KRef kt_pending_exception(void) { return KT_PENDING; }
 
 void kt_wrap_initialization_failure(void) {
     KRef cause = kt_pending_exception();
@@ -1139,7 +1161,7 @@ void kt_wrap_legacy_file_initialization_failure(void) {
 }
 
 /* A `catch` clause took it: nothing is in flight any more. */
-void kt_clear_pending(void) { kt_pending = NULL; }
+void kt_clear_pending(void) { KT_PENDING = NULL; }
 
 /* Nothing handled it. Kotlin ends the program, reporting the exception on stderr; 134 is the code
    this target uses for every abnormal end. Called once, where the generated entry has run the
@@ -1162,7 +1184,7 @@ static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t 
     KRef storage = NULL;
     const char *bytes = kt_render(thrown, &length, &storage);
     if (kt_raised()) {
-        const KType *raised = kt_pending->header.type;
+        const KType *raised = KT_PENDING->header.type;
         kt_sys_write(2, "\nException: ", 12);
         kt_sys_write(2, raised->name, raised->name_length);
         kt_sys_write(2, " thrown from the UncaughtExceptionHandler in thread \"", 53);
@@ -1189,10 +1211,10 @@ static void kt_report_and_terminate(KRef thrown, const char *header, size_t head
 }
 
 void kt_report_uncaught(const char *thread, size_t thread_length) {
-    if (kt_pending == NULL) {
+    if (KT_PENDING == NULL) {
         return;
     }
-    KRef uncaught = kt_pending;
+    KRef uncaught = KT_PENDING;
     kt_clear_pending();
     kt_sys_write(2, "Exception in thread \"", 21);
     kt_sys_write(2, thread, thread_length);
@@ -1214,10 +1236,10 @@ __attribute__((weak)) void Kotlin_runUnhandledExceptionHook(KRef thrown) { kt_th
    program carries on. */
 void Kotlin_processUnhandledException(KRef thrown) {
     Kotlin_runUnhandledExceptionHook(thrown);
-    if (kt_pending == NULL) {
+    if (KT_PENDING == NULL) {
         return;
     }
-    KRef raised = kt_pending;
+    KRef raised = KT_PENDING;
     kt_clear_pending();
     char name[20];
     size_t length = kt_current_thread_name(name);

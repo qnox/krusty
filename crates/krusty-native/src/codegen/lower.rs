@@ -17,6 +17,7 @@ mod arithmetic;
 mod arrays;
 use arrays::IndexCheck;
 mod boxed;
+mod builtin_overrides;
 mod c_abi;
 mod c_globals;
 mod calls;
@@ -31,6 +32,7 @@ mod conditions;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
+mod construct_names;
 mod dispatch;
 mod dominated_null_checks;
 mod entry;
@@ -41,9 +43,11 @@ mod expression_types;
 mod frame_objects;
 mod generated_property_reads;
 mod image_symbols;
+mod initializer_lock;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
+use construct_names::{callee_kind, describe};
 pub use declared_capabilities::ProgramDeclarations;
 mod associated_objects;
 mod atomic_accesses;
@@ -69,12 +73,15 @@ mod ranges;
 mod references;
 mod reified_templates;
 mod representation;
+mod safepoints;
 mod scalar_handover;
+pub(super) use scalar_handover::type_inline_locals;
 mod scope;
 mod static_c_function;
 mod statics;
 mod strings;
 mod struct_members;
+mod thread_state;
 mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
@@ -257,6 +264,7 @@ pub fn lower_file(
     stem: &str,
     entry: Option<Entry>,
     verify: bool,
+    parallel: bool,
 ) -> Result<Lowered, Unsupported> {
     let FileInput {
         #[cfg(feature = "test-support")]
@@ -335,6 +343,7 @@ pub fn lower_file(
     );
 
     let mut lowering = FileLowering {
+        parallel,
         ir,
         source,
         classifiers,
@@ -437,7 +446,7 @@ pub fn lower_file(
     let initialized_enum: HashMap<_, _> = ir
         .enum_initializers()
         .iter()
-        .map(|(&class, &initializer)| (initializer as usize, class))
+        .map(|(&class, initializer)| (initializer.function as usize, class))
         .collect();
     for index in leaf_inlining::first_lowered(ir) {
         lowering.define_function(index, initialized_enum.get(&index).copied())?;
@@ -568,6 +577,8 @@ pub(super) fn extended_elsewhere(
 }
 
 struct FileLowering<'a> {
+    /// `-Xnative-parallel`: the program entry tells the runtime its threads may run in parallel.
+    parallel: bool,
     ir: &'a IrFile,
     /// The global symbols the linked runtime defines.
     runtime_symbols: &'a krusty::fx_hash::HashSet<String>,
@@ -1155,7 +1166,7 @@ impl<'a> FileLowering<'a> {
                 }
                 lowering.frame = lowering.frame_facts(body);
                 lowering.scalar_reads = lowering.scalar_reads(body);
-                lowering.statement(body)
+                lowering.function_body_under_the_lock(index, initialized_enum, body)
             },
         );
         // A REIFIED declaration whose body this generator cannot lower gets a TRAP for a body.
@@ -1822,6 +1833,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             broken: false,
         });
         self.continue_in(body_block);
+        self.safepoint_poll()?;
         self.statement(body)?;
         if !self.terminated {
             self.builder.ins().jump(update_block.unwrap_or(header), &[]);
@@ -2046,6 +2058,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             {
                 let operation = (**operation).clone();
                 Some(self.static_c_struct_entry(&operation))
+            }
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::IndirectCCall { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.indirect_c_call(&operation))
             }
             IrExpr::Checked(operation) => self.emitted_dependency_property(id, operation),
             _ => None,
@@ -2896,125 +2917,8 @@ fn parameter_slot(ty: Ty) -> Ty {
     }
 }
 
-fn callee_kind(callee: &Callee) -> &'static str {
-    match callee {
-        Callee::Local { .. } => "local",
-        Callee::ClassStatic { .. }
-        | Callee::ClassStaticWithDefaults { .. }
-        | Callee::ClassStaticDefault { .. } => "class-static",
-        Callee::LocalDefault(_) | Callee::LocalWithDefaults { .. } => "defaulted",
-        Callee::Intrinsic { .. } => "intrinsic",
-        Callee::CrossFile { .. } => "cross-file",
-        Callee::Module { .. }
-        | Callee::ModuleWithDefaults { .. }
-        | Callee::ModuleDefaultEntry { .. }
-        | Callee::ModuleConstructorDefaultEntry { .. } => "same-module",
-        Callee::DependencySupportEntry { .. } => "dependency-support",
-        Callee::External { .. } => "dependency",
-        Callee::Static { .. } => "static",
-        Callee::Virtual { .. } => "virtual",
-        Callee::Super { .. } => "super",
-        Callee::ValueClassAdapter { .. } => "value-class adapter",
-        Callee::Special { .. } => "special",
-    }
-}
-
-/// A short phrase naming the construct, for the declining diagnostic.
-fn describe(node: &IrExpr) -> String {
-    // A CHECKED callable reference is one whose invocation common lowering did not turn into an
-    // adapter, so the target is what says which piece of work it is. Reporting the node alone put
-    // every one of them under one line of the backlog, which cannot be worked from.
-    if let IrExpr::CallableReference(reference) = node {
-        use krusty::ir::IrCallableReferenceTarget as Target;
-        return match &reference.target {
-            Target::Module(_) => {
-                "a reference to a declaration of this file, kept as a reflection value".to_string()
-            }
-            Target::Constructor { .. } => "a reference to a CONSTRUCTOR".to_string(),
-            Target::External { .. } => "a reference to a DEPENDENCY declaration".to_string(),
-            Target::Classifier { .. } => {
-                "a reference to a classifier's implicit member".to_string()
-            }
-            Target::Local { .. } => "a reference to a local declaration".to_string(),
-            Target::FunctionValueConversion { .. } => {
-                "a reference adapting another function value".to_string()
-            }
-            Target::FunctionInvoke => {
-                "a reference to a function value's `invoke` declaration".to_string()
-            }
-            Target::Property(_) => "a property reference read as a function value".to_string(),
-        };
-    }
-    // The first two identifiers, not one: `Checked(Call { … })` and `Checked(PropertyRead { … })`
-    // are different pieces of work, and a backlog that lumps them together cannot be worked from.
-    let debug = format!("{node:?}");
-    let mut identifiers = debug
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|piece| !piece.is_empty());
-    let head = identifiers.next().unwrap_or("expression");
-    match (head, identifiers.next()) {
-        ("Checked", Some(operation)) => format!("`Checked({operation})`"),
-        _ => format!("`{head}`"),
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use cranelift_codegen::ir::ArgumentExtension;
-    use cranelift_codegen::settings::OptLevel;
-
-    #[test]
-    fn a_nullable_primitive_is_carried_as_a_reference() {
-        assert_eq!(machine_carrier(Ty::Int), Carrier::Scalar(types::I32, true));
-        assert_eq!(
-            machine_carrier(Ty::nullable(Ty::Int)),
-            Carrier::Ref,
-            "`Int?` must represent `null`, so it boxes exactly as it does on the JVM"
-        );
-        assert_eq!(machine_carrier(Ty::Unit), Carrier::Void);
-        assert_eq!(machine_carrier(Ty::String), Carrier::Ref);
-    }
-
-    #[test]
-    fn narrow_scalars_extend_to_the_c_abi_by_their_kotlin_signedness() {
-        // `Byte` is signed and `Char` is not; passing either to the runtime in a 32-bit register
-        // must extend it the way the C prototype's type does, or `kt_println_char('é')` prints a
-        // negative code point.
-        assert!(
-            machine_carrier(Ty::Byte).abi_param().unwrap().extension == ArgumentExtension::Sext
-        );
-        assert!(
-            machine_carrier(Ty::Char).abi_param().unwrap().extension == ArgumentExtension::Uext
-        );
-        assert!(
-            machine_carrier(Ty::Boolean).abi_param().unwrap().extension == ArgumentExtension::Uext
-        );
-        assert!(machine_carrier(Ty::Int).abi_param().unwrap().extension == ArgumentExtension::None);
-    }
-
-    #[test]
-    fn only_a_verified_build_runs_the_cranelift_verifier() {
-        for &target in NativeTarget::ALL {
-            assert!(
-                !isa_for(target, false).unwrap().flags().enable_verifier(),
-                "{target}"
-            );
-            assert!(
-                isa_for(target, true).unwrap().flags().enable_verifier(),
-                "{target}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_target_compiles_with_the_optimizer() {
-        for &target in NativeTarget::ALL {
-            let isa = isa_for(target, false).unwrap();
-            assert!(isa.flags().opt_level() == OptLevel::Speed, "{target}");
-        }
-    }
-}
+mod tests;
 
 /// The interface member numbers one source module's files take beyond the module's own, shared
 /// by every file of it: what keeps one stub number naming one member module-wide.

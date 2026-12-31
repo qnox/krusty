@@ -276,6 +276,9 @@ pub enum CollectionBarrierOutcome {
 pub struct CollectionBarrier {
     pub checked_parameters: &'static [u16],
     pub outcome: CollectionBarrierOutcome,
+    /// The role is that of the declaration this class member overrides (`AbstractList.contains`,
+    /// `TreeMap.get`). A call takes it; an override takes it from that declaration's own edge.
+    pub inherited: bool,
 }
 
 /// One member (constructor, member function/property accessor, or companion member) of a library
@@ -1281,6 +1284,9 @@ pub struct CallSig {
     pub vararg_index: Option<usize>,
     /// A callable-reference specialization's note that the result is the callable's own type parameter.
     pub result_is_own_type_parameter: bool,
+    /// A callable-reference specialization's note of which declaration parameters are the
+    /// callable's own type parameter specialized to a flexible type.
+    pub flexible_formal_params: Box<[bool]>,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
     /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
     /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
