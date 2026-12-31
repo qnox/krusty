@@ -28,6 +28,17 @@ fn calls_path() -> &'static str {
     });
     &PATH
 }
+
+fn discarded_results_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/DiscardedResults.kt"
+        )
+    });
+    &PATH
+}
 fn properties_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -2278,4 +2289,20 @@ fn collect_class_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     walk(root, root, &mut out);
     out
+}
+
+/// A value no one takes is coerced to `Unit`, inside the braces of a branch or a `finally`.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_discarded_results_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, discarded_results_path());
+    let expected = kotlinc_dump(&runtime, discarded_results_path());
+    let out = temporary("krusty-discarded-results-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
 }

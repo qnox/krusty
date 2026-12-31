@@ -741,6 +741,7 @@ internal class ModuleWriter(
                         IrTypeOperator.SAFE_CAST -> 3
                         IrTypeOperator.IMPLICIT_CAST -> 4
                         IrTypeOperator.IMPLICIT_NOTNULL -> 5
+                        IrTypeOperator.IMPLICIT_COERCION_TO_UNIT -> 6
                         else -> throw uncovered(expression, "a ${expression.operator} type operator")
                     },
                 )

@@ -68,33 +68,47 @@ impl BodyEncoder<'_, '_> {
         conversion: Option<FirConversion>,
         span: Span,
     ) -> Result<ExpressionIr, Refusal> {
-        let body = self.observed.body;
-        if conversion.is_none() {
-            if let Some(node) = body.expr(value) {
-                if let FirExprKind::Block {
-                    statements,
-                    result: None,
-                } = &node.kind
-                {
-                    if let [only] = statements.as_ref() {
-                        if let Some(FirStatementKind::Expression(expression)) =
-                            body.statement(*only).map(|statement| &statement.kind)
-                        {
-                            let block = self.span(node.origin);
-                            let written = body
-                                .expr(*expression)
-                                .map(|expression| self.span(expression.origin));
-                            if let (Ok(block), Some(Ok(written))) = (block, written) {
-                                if block == written {
-                                    return self.expression(*expression);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        match self
+            .unbraced_statement(value)
+            .filter(|_| conversion.is_none())
+        {
+            Some(statement) => self.expression(statement),
+            None => self.converted(value, conversion, span),
         }
-        self.converted(value, conversion, span)
+    }
+
+    /// A branch's result in a `when` that has no value.
+    fn discarded_branch_result(
+        &mut self,
+        value: FirExprId,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        match self.unbraced_statement(value) {
+            Some(statement) => self.discarded(statement, span),
+            None => self.discarded(value, span),
+        }
+    }
+
+    /// The statement an unbraced branch is, which the body holds as a block of one.
+    fn unbraced_statement(&self, value: FirExprId) -> Option<FirExprId> {
+        let body = self.observed.body;
+        let node = body.expr(value)?;
+        let FirExprKind::Block {
+            statements,
+            result: None,
+        } = &node.kind
+        else {
+            return None;
+        };
+        let [only] = statements.as_ref() else {
+            return None;
+        };
+        let FirStatementKind::Expression(expression) = body.statement(*only)?.kind else {
+            return None;
+        };
+        let block = self.span(node.origin).ok()?;
+        let written = self.span(body.expr(expression)?.origin).ok()?;
+        (block == written).then_some(expression)
     }
 
     pub(super) fn when_expression(
@@ -131,10 +145,20 @@ impl BodyEncoder<'_, '_> {
                 Some(subject)
             }
         };
+        let has_else = when
+            .branches
+            .iter()
+            .any(|branch| branch.conditions.is_empty() && branch.guard.is_none());
+        // A `when` that can fall through has no value, so no branch's value is used.
+        let discards = !has_else && !when.deeply_exhaustive;
         let mut branches = Vec::with_capacity(when.branches.len() + 1);
         for branch in when.branches {
             let condition = self.when_condition(branch, subject)?;
-            let result = self.branch_result(branch.result, None, span)?;
+            let result = if discards {
+                self.discarded_branch_result(branch.result, span)?
+            } else {
+                self.branch_result(branch.result, None, span)?
+            };
             let condition = match condition {
                 Some(condition) => condition,
                 None => bool_const(result.span, true),
@@ -148,10 +172,6 @@ impl BodyEncoder<'_, '_> {
                 result,
             });
         }
-        let has_else = when
-            .branches
-            .iter()
-            .any(|branch| branch.conditions.is_empty() && branch.guard.is_none());
         if when.deeply_exhaustive && !has_else {
             let result = self.when_failure(when.subject_failure, subject, ir_span, span)?;
             branches.push(BranchIr {

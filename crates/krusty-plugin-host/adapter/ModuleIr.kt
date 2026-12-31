@@ -946,6 +946,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             3 -> IrTypeOperator.SAFE_CAST
             4 -> IrTypeOperator.IMPLICIT_CAST
             5 -> IrTypeOperator.IMPLICIT_NOTNULL
+            6 -> IrTypeOperator.IMPLICIT_COERCION_TO_UNIT
             else -> throw Refused("unknown type operator $tag")
         }
         val typeOperand = readTypeNode()

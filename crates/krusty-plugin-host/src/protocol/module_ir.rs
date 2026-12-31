@@ -393,6 +393,7 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                 TypeOperator::SafeCast => 3,
                 TypeOperator::ImplicitCast => 4,
                 TypeOperator::ImplicitNotNull => 5,
+                TypeOperator::ImplicitCoercionToUnit => 6,
             });
             put_type(payload, &operation.type_operand);
             put_type(payload, &operation.ty);
@@ -824,6 +825,7 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                 3 => TypeOperator::SafeCast,
                 4 => TypeOperator::ImplicitCast,
                 5 => TypeOperator::ImplicitNotNull,
+                6 => TypeOperator::ImplicitCoercionToUnit,
                 tag => return Err(malformed(format!("unknown type operator {tag}"))),
             },
             type_operand: read_type(payload)?,
