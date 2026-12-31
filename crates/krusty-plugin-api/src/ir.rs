@@ -15,5 +15,5 @@ pub use module::{
     Constant, ConstructorIr, ExpressionIr, ExpressionKind, FieldWriteIr, FileIr,
     FunctionExpressionIr, FunctionIr, InitializerIr, LoopBodyIr, LoopIr, Modality, ModuleIr,
     ParameterIr, PropertyIr, SecondaryConstructorIr, Span, StatementIr, TryIr, TypeOperator,
-    TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    TypeOperatorIr, UpdateOrigin, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };

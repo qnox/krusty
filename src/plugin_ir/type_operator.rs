@@ -1,7 +1,7 @@
 //! `is`, `!is`, `as`, `as?` and the casts a smart cast inserts, as kotlinc's IR writes them.
 
 use krusty_plugin_api::ir::{
-    ExpressionIr, ExpressionKind, StatementIr, TypeOperator, TypeOperatorIr,
+    BlockOrigin, ExpressionIr, ExpressionKind, StatementIr, TypeOperator, TypeOperatorIr,
 };
 
 use super::function::BodyEncoder;
@@ -99,7 +99,14 @@ impl BodyEncoder<'_, '_> {
         if self.is_unit_or_nothing(last.unwrap_or(value)) {
             return Ok(encoded);
         }
-        if let (Some(_), ExpressionKind::Block(block)) = (last, &mut encoded.kind) {
+        // An increment's block is a value of its own, coerced as a whole.
+        let is_increment = matches!(
+            &encoded.kind,
+            ExpressionKind::Block(block) if matches!(block.origin, BlockOrigin::Update(_))
+        );
+        if let (Some(_), ExpressionKind::Block(block), false) =
+            (last, &mut encoded.kind, is_increment)
+        {
             block.ty = self.ty(Ty::Unit, span)?;
             if let Some(StatementIr::Expression(result)) = block.statements.pop() {
                 let coerced = self.coerced_to_unit(result, span)?;

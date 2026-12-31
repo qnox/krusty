@@ -524,7 +524,11 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     Some(FirExprKind::Block {
                         statements: block,
                         result,
-                    }) => {
+                    }) if self
+                        .calls
+                        .update(body_span_of_root)
+                        .is_none_or(|update| !update.is_increment()) =>
+                    {
                         for &statement in block.iter() {
                             statements.push(self.statement(statement)?);
                         }
@@ -861,10 +865,17 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 conversion,
             } => {
                 let target = self.value(*target, span)?;
-                ExpressionKind::SetValue {
+                let mut write = ExpressionKind::SetValue {
                     value: target,
                     to: Box::new(self.converted(*value, *conversion, span)?),
+                    origin: None,
+                };
+                if let Some(update) = self.calls.update(span) {
+                    if !update.is_increment() {
+                        self.augmented_write(&mut write, update, span)?;
+                    }
                 }
+                write
             }
             FirExprKind::Jump {
                 kind: FirJumpKind::Return { target_depth: 0 },
@@ -882,7 +893,16 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 let Some(written) = self.calls.get(span) else {
                     return Err(self.refuse(span, "a call not written as a call"));
                 };
-                return self.call_expression(call, expression.ty.get(), span, written);
+                let mut encoded = self.call_expression(call, expression.ty.get(), span, written)?;
+                // `plusAssign` and its siblings are the statement itself.
+                if let Some(update) = self
+                    .calls
+                    .update(span)
+                    .filter(|update| !update.is_increment())
+                {
+                    self.augmented_call(&mut encoded, update, span)?;
+                }
+                return Ok(encoded);
             }
             FirExprKind::ConstructorCall(call) => {
                 let constructed = self.constructor_call(call, expression.ty.get(), span)?;
@@ -992,6 +1012,15 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 });
             }
             FirExprKind::Block { statements, result } => {
+                if let Some(update) = self
+                    .calls
+                    .update(span)
+                    .filter(|update| update.is_increment())
+                {
+                    if let Some(increment) = self.local_increment(id, update, span)? {
+                        return Ok(increment);
+                    }
+                }
                 let saved = self.values.len();
                 let mut block_stmts =
                     Vec::with_capacity(statements.len() + usize::from(result.is_some()));

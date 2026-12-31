@@ -283,10 +283,13 @@ pub enum ExpressionKind {
     GetImplicitArgument(ValueId),
     /// A primary constructor's parameter as the initializer of the property it declares.
     GetInitializerParameter(ValueId),
-    /// A plain assignment, `value = to`.
+    /// The variable's value as an increment, decrement or augmented assignment reads it.
+    GetUpdatedValue(ValueId, UpdateOrigin),
+    /// An assignment, `value = to`. `origin` is the update that wrote it, `None` for a plain one.
     SetValue {
         value: ValueId,
         to: Box<ExpressionIr>,
+        origin: Option<UpdateOrigin>,
     },
     /// Returns from the function whose body it is in.
     Return(Box<ExpressionIr>),
@@ -346,6 +349,22 @@ pub enum BlockOrigin {
     None,
     /// A `when` with its subject's variable.
     When,
+    /// An increment or decrement of a local variable.
+    Update(UpdateOrigin),
+}
+
+/// The `++`, `--` or augmented assignment an element is part of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateOrigin {
+    PrefixIncrement,
+    PrefixDecrement,
+    PostfixIncrement,
+    PostfixDecrement,
+    PlusAssign,
+    MinusAssign,
+    TimesAssign,
+    DivideAssign,
+    RemainderAssign,
 }
 
 /// A `while` or `do`-`while` loop.
@@ -474,6 +493,8 @@ pub enum CallOrigin {
     Range,
     /// The `rangeUntil` call `a..<b` selected.
     RangeUntil,
+    /// The operator call an increment, decrement or augmented assignment selected.
+    Update(UpdateOrigin),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

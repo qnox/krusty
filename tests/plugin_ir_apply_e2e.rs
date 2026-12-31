@@ -35,6 +35,8 @@ mod loops_rewrite;
 mod synthetic_power_assert;
 #[path = "plugin_ir_apply_e2e/type_operator_rewrite.rs"]
 mod type_operator_rewrite;
+#[path = "plugin_ir_apply_e2e/updates_rewrite.rs"]
+mod updates_rewrite;
 #[path = "plugin_ir_apply_e2e/when_rewrite.rs"]
 mod when_rewrite;
 
@@ -392,6 +394,7 @@ fn plugin_rewrites_constants_locals_assignments_and_module_calls() {
             StatementIr::Expression(expr(ExpressionKind::SetValue {
                 value: ValueId(1),
                 to: Box::new(expr(ExpressionKind::Constant(Constant::Long(20)))),
+                origin: None,
             })),
             StatementIr::Variable(VariableIr {
                 span: Span::UNDEFINED,
@@ -716,6 +719,7 @@ fn plugin_refusals_report_plugin_refusal_and_emit_nothing() {
             StatementIr::Expression(expr(ExpressionKind::SetValue {
                 value: ValueId(1),
                 to: Box::new(expr(ExpressionKind::Constant(Constant::Int(2)))),
+                origin: None,
             }));
         Ok(out)
     });
@@ -860,6 +864,7 @@ fn plugin_type_checks_and_shape_refusals() {
                 to: Box::new(expr(ExpressionKind::Constant(Constant::String(
                     "no".into(),
                 )))),
+                origin: None,
             }));
         Ok(out)
     });
@@ -1651,6 +1656,7 @@ fn power_assert_ir_constructs_refuse_invalid_shapes_explicitly() {
                         statements: vec![StatementIr::Expression(expr(ExpressionKind::SetValue {
                             value: ValueId(0),
                             to: Box::new(expr(ExpressionKind::Constant(Constant::Int(2)))),
+                            origin: None,
                         }))],
                     },
                 },

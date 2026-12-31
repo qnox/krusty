@@ -247,6 +247,7 @@ fn bind_expression(
         | ExpressionKind::GetValue(_)
         | ExpressionKind::GetImplicitArgument(_)
         | ExpressionKind::GetInitializerParameter(_)
+        | ExpressionKind::GetUpdatedValue(..)
         | ExpressionKind::GetObject(_)
         | ExpressionKind::Break(_)
         | ExpressionKind::Continue(_) => Ok(()),

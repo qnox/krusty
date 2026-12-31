@@ -857,13 +857,19 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             2 -> {
                 val id = readInt()
+                val origin = readByte().toInt().let { if (it == 0) IrStatementOrigin.EQ else updateOrigin(it) }
                 val to = readExpression()
                 Node { function, values ->
                     IrSetValueImpl(
                         start, end, builtIns.unitType, value(values, id).symbol, to.expression(function, values),
-                        IrStatementOrigin.EQ,
+                        origin,
                     )
                 }
+            }
+            22 -> {
+                val id = readInt()
+                val origin = updateOrigin(readByte().toInt())
+                Node { _, values -> IrGetValueImpl(start, end, value(values, id).symbol, origin) }
             }
             3 -> {
                 val value = readExpression()
@@ -940,7 +946,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val origin = when (val tag = readByte().toInt()) {
             0 -> null
             1 -> IrStatementOrigin.WHEN
-            else -> throw Refused("unknown block origin $tag")
+            else -> updateOrigin(tag - 1)
         }
         val statements = readList { readStatement() }
         return Node { function, values ->
@@ -1393,8 +1399,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         16 -> IrStatementOrigin.NOT_IN
         17 -> IrStatementOrigin.RANGE
         18 -> IrStatementOrigin.RANGE_UNTIL
-        else -> throw Refused("unknown call origin $tag")
+        else -> updateOrigin(tag - 18)
     }
+
+    private fun updateOrigin(tag: Int): IrStatementOrigin =
+        UPDATE_ORIGINS.getOrNull(tag - 1) ?: throw Refused("unknown update origin $tag")
 
     /** The module's [index]th property of the [file]th file, or of its [classIdx]th class. */
     private fun property(file: Int, classIdx: Int?, index: Int): IrProperty {
