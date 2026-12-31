@@ -486,3 +486,25 @@ fun test(flag: Boolean) {
 ";
     assert_kinds_match_kotlinc("lambda", PROGRAM, 2);
 }
+
+/// One function type is of one kind: a `suspend` type written with a registered kind's annotation
+/// asks for two, which kotlinc reports at the start of the written type.
+#[test]
+fn a_suspend_function_type_cannot_also_take_a_plugin_kind() {
+    const PROGRAM: &str = "\
+package p
+
+import androidx.compose.runtime.Composable
+
+typealias Both = suspend @Composable () -> Unit
+
+fun parameter(s: @Composable suspend () -> Unit) {}
+
+fun nullable(s: (@Composable suspend () -> Unit)?) {}
+
+fun local() {
+    val s: (@Composable suspend () -> Unit)? = null
+}
+";
+    assert_kinds_match_kotlinc("suspend-conflict", PROGRAM, 4);
+}

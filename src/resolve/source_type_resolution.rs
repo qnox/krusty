@@ -6,6 +6,7 @@
 
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
+use crate::diag::Span;
 use crate::diagnostic_wording::unresolved_type_reference;
 use crate::plugins::function_type_kinds::FunctionTypeKinds;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TypeName};
@@ -475,6 +476,10 @@ pub(super) fn ty_of_ref_with(
         }
         Ty::Error
     };
+    if function_syntax {
+        let written = classes.written_type_span(reference.span);
+        report_suspend_kind_conflict(classes.function_type_kinds(), base, written, diags);
+    }
     let base = if reference.definitely_non_null() {
         base.marked_definitely_not_null()
     } else {
@@ -484,6 +489,27 @@ pub(super) fn ty_of_ref_with(
         return Ty::nullable(base);
     }
     base
+}
+
+/// Report `reference` when the function type it wrote asks for two kinds.
+fn report_suspend_kind_conflict(
+    kinds: &FunctionTypeKinds,
+    written: Ty,
+    span: Span,
+    diags: &mut DiagSink,
+) {
+    let Some(annotation) = kinds.suspend_conflict(written) else {
+        return;
+    };
+    let annotation = annotation.render();
+    let name = annotation.rsplit(['/', '.']).next().unwrap_or(&annotation);
+    diags.error(
+        span,
+        format!(
+            "multiple function type conversions are prohibited for a single type. \
+             Detected type conversions: [suspend, @{name}]"
+        ),
+    );
 }
 
 impl Checker<'_> {
@@ -496,12 +522,17 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let annotations = self.written_function_annotations(scope, reference);
         let kinds = self.native_plugins.function_type_kinds();
-        typeref_leaf(
+        let written = typeref_leaf(
             reference,
             &mut |component| self.type_ref_ty(scope, component),
             annotations,
             &kinds,
-        )
+        );
+        if let Some(ty) = written {
+            let span = self.file.written_type_span(reference.span);
+            report_suspend_kind_conflict(&kinds, ty, span, self.diags);
+        }
+        written
     }
 
     /// [`Self::written_function_type`] for a speculative resolution that reports nothing.

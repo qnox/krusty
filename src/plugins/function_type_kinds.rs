@@ -33,6 +33,23 @@ impl FunctionTypeKinds {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The annotation of the kind `ty` took although it is also `suspend`, which asks one
+    /// function type to be of two kinds.
+    pub(crate) fn suspend_conflict(&self, ty: Ty) -> Option<TypeName> {
+        let TyKind::Fun(signature) = ty.non_null().kind() else {
+            return None;
+        };
+        let prefix = signature.kind.filter(|_| signature.suspend)?;
+        self.0
+            .iter()
+            .find(|kind| kind.classifier_prefix == prefix)
+            .map(|kind| kind.annotation)
+    }
+
     /// The kind that the first of `annotations` naming one names.
     pub(crate) fn named_by(
         &self,

@@ -7,9 +7,21 @@
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn parse_leading_type_annotations(&mut self) -> Span {
+    /// Parse the modifiers leading a type: annotations and `suspend`, in either order. The
+    /// annotations belong to the first token that is not one, which is also the returned span;
+    /// the flag says whether `suspend` was written.
+    pub(super) fn parse_type_modifiers(&mut self) -> (Span, bool) {
         let mut annotations = Vec::new();
-        while self.at(TokenKind::At) {
+        let mut suspend = None;
+        loop {
+            if suspend.is_none() && self.at(TokenKind::Ident) && self.keyword_text("suspend") {
+                suspend = Some(self.tok().span);
+                self.bump(); // 'suspend'
+                continue;
+            }
+            if !self.at(TokenKind::At) {
+                break;
+            }
             let at = self.tok().span.lo;
             self.bump(); // '@'
             let (name, annotation_span, name_end) = self.parse_annotation_reference();
@@ -39,11 +51,11 @@ impl Parser<'_> {
             // Physical line breaks are absent from this token view. An explicit semicolon
             // remains for the ordinary type parser to reject.
         }
-        let span = self.tok().span;
+        let span = suspend.unwrap_or_else(|| self.tok().span);
         if !annotations.is_empty() {
             self.file.type_annotations.insert(span.lo, annotations);
         }
-        span
+        (span, suspend.is_some())
     }
 
     /// Extend a parsed receiver through its enclosing parentheses, keeping its annotations.
