@@ -61,6 +61,14 @@ pub enum ClassKind {
     Class,
     Interface,
     Object,
+    /// An interface declared with the Kotlin functional interface modifier.
+    FunInterface,
+}
+
+impl ClassKind {
+    pub fn is_interface(self) -> bool {
+        matches!(self, Self::Interface | Self::FunInterface)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

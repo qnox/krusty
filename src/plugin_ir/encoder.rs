@@ -384,7 +384,7 @@ impl ModuleIrEncoder<'_> {
                 continue;
             };
             if !matches!(syntax.body, FunBody::None)
-                || !(syntax.is_abstract() || header.kind == ClassKind::Interface)
+                || !(syntax.is_abstract() || header.kind.is_interface())
             {
                 continue;
             }
@@ -989,7 +989,6 @@ fn encode_class_header(
     }
     if syntax.is_data
         || syntax.is_value
-        || syntax.is_fun_interface
         || syntax.inner_of.is_some()
         || !syntax.interface_delegations.is_empty()
         || !syntax.enum_entries.is_empty()
@@ -1000,13 +999,17 @@ fn encode_class_header(
     let kind = if syntax.singleton && syntax.kind == AstClassKind::Class {
         ClassKind::Object
     } else if !syntax.singleton && syntax.kind == AstClassKind::Interface {
-        ClassKind::Interface
+        if syntax.is_fun_interface {
+            ClassKind::FunInterface
+        } else {
+            ClassKind::Interface
+        }
     } else if !syntax.singleton && syntax.kind == AstClassKind::Class {
         ClassKind::Class
     } else {
         return Err(refuse(format!("the kind of `{name}`")));
     };
-    let modality = if kind == ClassKind::Interface {
+    let modality = if kind.is_interface() {
         Modality::Abstract
     } else {
         match syntax.modality {

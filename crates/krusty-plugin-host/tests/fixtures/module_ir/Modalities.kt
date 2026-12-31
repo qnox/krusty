@@ -42,3 +42,8 @@ open class Plain {
 
 fun drive(source: Source, base: Base, plain: Plain): Int =
     source.twice() + base.run() + plain.value() + source.read()
+
+fun interface Action {
+    fun run()
+    fun invokeTwice() { run(); run() }
+}

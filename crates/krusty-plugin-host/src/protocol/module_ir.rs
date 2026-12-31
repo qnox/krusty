@@ -57,6 +57,7 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
         ClassKind::Class => 0,
         ClassKind::Interface => 1,
         ClassKind::Object => 2,
+        ClassKind::FunInterface => 3,
     });
     put_visibility(payload, class.visibility);
     put_modality(payload, class.modality);
@@ -550,6 +551,7 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
             0 => ClassKind::Class,
             1 => ClassKind::Interface,
             2 => ClassKind::Object,
+            3 => ClassKind::FunInterface,
             tag => return Err(malformed(format!("unknown class kind {tag}"))),
         },
         visibility: read_visibility(payload)?,
