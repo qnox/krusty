@@ -621,7 +621,7 @@ impl BodyLowering<'_> {
             }
             (LoopBinding::WithIndex(with_index), None) if !with_index.reads_value() => self
                 .iterator_call(
-                    &Self::undeclared_next(next),
+                    &self.undeclared_next(next),
                     iterator_read,
                     iterator_local_ty,
                 )?,
@@ -744,6 +744,11 @@ impl BodyLowering<'_> {
             &context_parameter_types,
             &call.substitutions,
         )?;
+        let declared_result = self
+            .declared_call_result(&call.target)
+            .map(|declared| declared.get());
+        let result = self.declaration_result(result, declared_result, call.result.get(), 0);
+        self.ir.set_logical_type(result, call.result.get());
         let Some(check) = call.result_check else {
             return Ok(result);
         };
