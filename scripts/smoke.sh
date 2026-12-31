@@ -73,6 +73,8 @@
 # KRUSTY_SMOKE_NO_BUILD_LOCK=1 (skip the machine-wide build lock, below),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
 # CARGO_INCREMENTAL (default 0: the builds keep no incremental state; 1 keeps it, at about 20 GB).
+# KRUSTY_HARNESS_OPT_LEVEL (default 0, the krusty unit-test harness alone; empty keeps the gate
+# profile's level), KRUSTY_SMOKE_LIB_TEST_TIMEOUT_SECONDS (its deadline, default 600),
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -193,6 +195,17 @@ if [ -n "${KRUSTY_SMOKE_PRINT_JVM_SCOPE:-}" ]; then
   exit 0
 fi
 
+# The krusty unit-test harness is by far the heaviest compile. Unoptimized it peaks about 2.4 GiB
+# lower and builds four times faster, so a sandbox has room to spare for it; it runs slower, so it
+# gets a deadline of its own below, and is removed afterwards so no later cargo run takes it for the
+# gate profile's.
+export KRUSTY_HARNESS_OPT_LEVEL="${KRUSTY_HARNESS_OPT_LEVEL-0}"
+# The setting alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL:-}" = 1 ]; then
+  printf '%s\n' "$KRUSTY_HARNESS_OPT_LEVEL"
+  exit 0
+fi
+
 # The budget alone, for the scenario test: no checks, no build.
 if [ "${KRUSTY_SMOKE_PRINT_RUSTC_MEMORY:-}" = 1 ]; then
   budget_rustc_memory
@@ -210,7 +223,7 @@ cleanup() {
   [ -z "$merge_dir" ] || { git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true; rm -rf "$merge_dir"; }
   [ -z "$lint_logs" ] || rm -rf "$lint_logs"
   [ -z "$logdir" ] || rm -rf "$logdir"
-  [ -z "$artifacts" ] || rm -f "$artifacts"
+  [ -z "$artifacts" ] || { drop_overridden_harness "$artifacts"; rm -f "$artifacts"; }
 }
 trap cleanup EXIT
 
@@ -344,7 +357,10 @@ step "lib tests"
 for package in "${libs[@]}"; do
   lib_bin="$(binary "${package//-/_}" lib)"
   [ -x "$lib_bin" ] || { echo "smoke: no lib test binary for $package" >&2; exit 1; }
-  if ! run_with_deadline "$KRUSTY_TEST_TIMEOUT_SECONDS" "$lib_bin" -q; then
+  deadline=$KRUSTY_TEST_TIMEOUT_SECONDS
+  # The unoptimized harness takes about two minutes on an idle 4-CPU host.
+  [ "$package" != krusty ] || deadline="${KRUSTY_SMOKE_LIB_TEST_TIMEOUT_SECONDS:-600}"
+  if ! run_with_deadline "$deadline" "$lib_bin" -q; then
     [ "$provision_failed" = 0 ] || echo "smoke: environment: the lib tests failed after a failed download (see the environment lines above); a failure naming that artifact is the environment, not the change" >&2
     exit 1
   fi

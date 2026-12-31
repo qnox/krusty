@@ -179,6 +179,12 @@ actual=$(env -u CARGO_INCREMENTAL KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/
 actual=$(CARGO_INCREMENTAL=1 KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/smoke.sh master)
 [ "$actual" = 1 ] || fail "an explicit CARGO_INCREMENTAL is kept: got '$actual'"
 
+# Smoke builds the unit-test harness unoptimized unless the caller asks otherwise.
+actual=$(env -u KRUSTY_HARNESS_OPT_LEVEL KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL=1 bash scripts/smoke.sh master)
+[ "$actual" = 0 ] || fail "smoke builds the harness unoptimized: got '$actual'"
+actual=$(KRUSTY_HARNESS_OPT_LEVEL=2 KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL=1 bash scripts/smoke.sh master)
+[ "$actual" = 2 ] || fail "an explicit harness optimization is kept: got '$actual'"
+
 # The lint list is read from the merge with origin/master, so a branch behind master runs master's
 # checks, never a list naming a script the merged tree no longer has.
 git checkout -q master
