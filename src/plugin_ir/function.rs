@@ -524,11 +524,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     Some(FirExprKind::Block {
                         statements: block,
                         result,
-                    }) if self
-                        .calls
-                        .update(body_span_of_root)
-                        .is_none_or(|update| !update.is_increment()) =>
-                    {
+                    }) if self.calls.update(body_span_of_root).is_none() => {
                         for &statement in block.iter() {
                             statements.push(self.statement(statement)?);
                         }
@@ -954,6 +950,11 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 substitutions,
                 ..
             } => {
+                if let Some(update) = self.calls.update(span) {
+                    if let Some(encoded) = self.property_update(id, update, span)? {
+                        return Ok(encoded);
+                    }
+                }
                 if extension_receiver.is_some()
                     || !context_arguments.is_empty()
                     || !substitutions.is_empty()
@@ -1012,13 +1013,14 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 });
             }
             FirExprKind::Block { statements, result } => {
-                if let Some(update) = self
-                    .calls
-                    .update(span)
-                    .filter(|update| update.is_increment())
-                {
-                    if let Some(increment) = self.local_increment(id, update, span)? {
-                        return Ok(increment);
+                if let Some(update) = self.calls.update(span) {
+                    if let Some(encoded) = self.property_update(id, update, span)? {
+                        return Ok(encoded);
+                    }
+                    if update.is_increment() {
+                        if let Some(increment) = self.local_increment(id, update, span)? {
+                            return Ok(increment);
+                        }
                     }
                 }
                 let saved = self.values.len();
@@ -1838,7 +1840,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
 
     /// A read of a property as the call of its getter, or, when `written` carries the assigned
     /// value, a write as the call of its setter: kotlinc's IR spells both as calls.
-    fn property_call(
+    pub(super) fn property_call(
         &mut self,
         target: &FirPropertyTarget,
         dispatch_receiver: Option<&crate::fir::FirReceiver>,

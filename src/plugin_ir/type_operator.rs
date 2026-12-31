@@ -92,6 +92,15 @@ impl BodyEncoder<'_, '_> {
         span: Span,
     ) -> Result<ExpressionIr, Refusal> {
         let mut encoded = self.expression(value)?;
+        // An increment's block is a value of its own, coerced as a whole wherever its value is
+        // dropped, though checked FIR may already have dropped it.
+        if let ExpressionKind::Block(block) = &encoded.kind {
+            if matches!(block.origin, BlockOrigin::Update(_))
+                && block.ty != self.ty(Ty::Unit, span)?
+            {
+                return self.coerced_to_unit(encoded, span);
+            }
+        }
         let last = match self.observed.body.expr(value).map(|value| &value.kind) {
             Some(FirExprKind::Block { result, .. }) => *result,
             _ => None,
@@ -99,14 +108,7 @@ impl BodyEncoder<'_, '_> {
         if self.is_unit_or_nothing(last.unwrap_or(value)) {
             return Ok(encoded);
         }
-        // An increment's block is a value of its own, coerced as a whole.
-        let is_increment = matches!(
-            &encoded.kind,
-            ExpressionKind::Block(block) if matches!(block.origin, BlockOrigin::Update(_))
-        );
-        if let (Some(_), ExpressionKind::Block(block), false) =
-            (last, &mut encoded.kind, is_increment)
-        {
+        if let (Some(_), ExpressionKind::Block(block)) = (last, &mut encoded.kind) {
             block.ty = self.ty(Ty::Unit, span)?;
             if let Some(StatementIr::Expression(result)) = block.statements.pop() {
                 let coerced = self.coerced_to_unit(result, span)?;

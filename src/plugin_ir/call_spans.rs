@@ -3,7 +3,7 @@
 //! the span of its syntax. So does a property read through a receiver (`a.p`), the call of its getter, and a write to
 //! one (`a.p = v`), the call of its setter.
 
-use super::updates::Update;
+use super::updates::{Update, Written};
 use crate::ast::{BinOp, Expr, ExprId, File, Stmt};
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
@@ -46,7 +46,7 @@ impl CallSpans {
         let mut negated_memberships = HashSet::default();
         let mut membership_ranges = HashMap::default();
         let loop_labels = loop_labels(file);
-        let updates = updates(file);
+        let updates = updates(file, &outer_spans);
         for (id, expr) in file.expr_arena.iter().enumerate() {
             let expr_id = ExprId(id as u32);
             if let Expr::Try { catches, .. } = expr {
@@ -142,7 +142,10 @@ impl CallSpans {
             }
         }
         for (id, stmt) in file.stmt_arena.iter().enumerate() {
-            let (Stmt::Assign { value, .. }, Some(&span)) = (stmt, file.stmt_spans.get(id)) else {
+            let (Stmt::Assign { value, .. } | Stmt::AssignMember { value, .. }) = stmt else {
+                continue;
+            };
+            let Some(&span) = file.stmt_spans.get(id) else {
                 continue;
             };
             if let (true, Some(operator)) = (updates.contains_key(&span), file.expr_span(*value)) {
@@ -332,7 +335,7 @@ fn compute_expression_spans(file: &File) -> (Vec<Option<Span>>, Vec<Option<Span>
     (effective, outer)
 }
 
-fn updates(file: &File) -> HashMap<Span, Update> {
+fn updates(file: &File, outer_spans: &[Option<Span>]) -> HashMap<Span, Update> {
     let increment = |dec, prefix| match (dec, prefix) {
         (false, true) => UpdateOrigin::PrefixIncrement,
         (true, true) => UpdateOrigin::PrefixDecrement,
@@ -357,35 +360,103 @@ fn updates(file: &File) -> HashMap<Span, Update> {
             continue;
         };
         let origin = increment(*dec, *prefix);
-        updates.insert(span, Update { origin, target });
+        let written = None;
+        updates.insert(
+            span,
+            Update {
+                origin,
+                target,
+                written,
+            },
+        );
     }
+    // Where the receiver and the name of the member `read` reads stand.
+    let written = |read: ExprId| {
+        let Expr::Member { receiver, name } = file.expr(read) else {
+            return None;
+        };
+        Some(Written {
+            receiver: outer_spans.get(receiver.0 as usize).copied().flatten()?,
+            name: file.member_name_span(read, name).lo,
+        })
+    };
     for (id, stmt) in file.stmt_arena.iter().enumerate() {
-        let (Some(&span), Some(&target)) = (
+        let (Some(&span), Some(&(mut target))) = (
             file.stmt_spans.get(id),
             file.assignment_target_spans.get(&(id as u32)),
         ) else {
             continue;
         };
-        let origin = match stmt {
-            Stmt::IncDec { dec, prefix, .. } => increment(*dec, *prefix),
-            Stmt::Assign { value, .. } => match file.expr(*value) {
-                Expr::Binary { op, lhs, .. }
-                    if file.compound_assignment_read_spans.contains_key(&lhs.0) =>
-                {
-                    match op {
-                        BinOp::Add => UpdateOrigin::PlusAssign,
-                        BinOp::Sub => UpdateOrigin::MinusAssign,
-                        BinOp::Mul => UpdateOrigin::TimesAssign,
-                        BinOp::Div => UpdateOrigin::DivideAssign,
-                        BinOp::Rem => UpdateOrigin::RemainderAssign,
-                        _ => continue,
-                    }
-                }
-                _ => continue,
+        // The operator of `target op= value`, which the parser wrote as `target = read op value`.
+        let augmented = |value: &ExprId| {
+            let Expr::Binary { op, lhs, .. } = file.expr(*value) else {
+                return None;
+            };
+            if !file.compound_assignment_read_spans.contains_key(&lhs.0) {
+                return None;
+            }
+            let origin = match op {
+                BinOp::Add => UpdateOrigin::PlusAssign,
+                BinOp::Sub => UpdateOrigin::MinusAssign,
+                BinOp::Mul => UpdateOrigin::TimesAssign,
+                BinOp::Div => UpdateOrigin::DivideAssign,
+                BinOp::Rem => UpdateOrigin::RemainderAssign,
+                _ => return None,
+            };
+            Some((origin, *lhs))
+        };
+        let (origin, written) = match stmt {
+            Stmt::IncDec { dec, prefix, .. } => (increment(*dec, *prefix), None),
+            Stmt::Assign { value, .. } => match augmented(value) {
+                Some((origin, _)) => (origin, None),
+                None => continue,
             },
+            Stmt::AssignMember { value, .. } => {
+                let Some((origin, read)) = augmented(value) else {
+                    continue;
+                };
+                // The read it expanded to stands at the operator, and records where the name is.
+                let written = written(read).and_then(|written| {
+                    let name = file.compound_assignment_read_spans.get(&read.0)?.lo;
+                    Some(Written { name, ..written })
+                });
+                // The target written is the receiver through the name.
+                if let Some(written) = written {
+                    target = Span::new(written.receiver.lo, target.hi);
+                }
+                (origin, written)
+            }
             _ => continue,
         };
-        updates.insert(span, Update { origin, target });
+        updates.insert(
+            span,
+            Update {
+                origin,
+                target,
+                written,
+            },
+        );
+    }
+    // `a.b++` is the block the parser expanded it into, over the statement it expanded to.
+    for (&block, access) in &file.incdec_accesses {
+        let (Stmt::Local { init: read, .. }, Stmt::IncDec { dec, .. }) =
+            (file.stmt(access.value), file.stmt(access.update))
+        else {
+            continue;
+        };
+        let (Some(span), Some(target), Some(written)) =
+            (file.expr_span(block), file.expr_span(*read), written(*read))
+        else {
+            continue;
+        };
+        updates.insert(
+            span,
+            Update {
+                origin: increment(*dec, access.prefix),
+                target,
+                written: Some(written),
+            },
+        );
     }
     updates
 }
