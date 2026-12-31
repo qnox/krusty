@@ -1006,6 +1006,9 @@ fn flexible_bound_matches(comparison: ShapeComparison<'_>, inner: Ty, other: Ty)
     same_type_argument_with(comparison, other, inner)
         || same_type_argument_with(comparison, other, inner.definitely_non_null())
         || same_type_argument_with(comparison, other, Ty::nullable(inner))
+        // `(T & Any)!` spans `T & Any` to `T?`, so `T` itself lies inside it.
+        || matches!(inner.kind(), TyKind::DefinitelyNotNull(original)
+            if same_type_argument_with(comparison, other, original))
         || (upper != inner
             && (same_type_argument_with(comparison, other, upper)
                 || same_type_argument_with(comparison, other, Ty::nullable(upper))))
