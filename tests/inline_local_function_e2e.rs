@@ -86,3 +86,31 @@ fn a_local_class_in_an_inline_function_is_rejected_with_its_member_functions() {
          inline fun d() { run { class L2 { inner class M { fun k() {} } } } }\n",
     );
 }
+
+#[test]
+fn a_local_data_class_in_an_inline_function_reports_its_synthesized_functions() {
+    assert_matches_kotlinc(
+        "inline fun a() {\n\
+         \x20   data class D(val x: Int, val y: String)\n\
+         \x20   data class E(val x: Int) { fun m() {} }\n\
+         }\n",
+    );
+}
+
+#[test]
+fn a_local_enum_class_in_an_inline_function_is_rejected() {
+    assert_matches_kotlinc(
+        "inline fun b() {\n\
+         \x20   enum class En { X, Y; fun m() {} }\n\
+         }\n",
+    );
+}
+
+#[test]
+fn a_local_annotation_class_in_an_inline_function_is_rejected() {
+    assert_matches_kotlinc(
+        "inline fun c() {\n\
+         \x20   annotation class An(val v: Int)\n\
+         }\n",
+    );
+}

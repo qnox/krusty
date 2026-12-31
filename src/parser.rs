@@ -1692,6 +1692,7 @@ impl<'a> Parser<'a> {
         self.restore_lexical_type_parameter_scope(lexical_scope);
         let declaration = ClassDecl {
             name_span,
+            keyword_span: object_keyword.unwrap_or(start),
             primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: visibility_of(modifiers),
@@ -2329,6 +2330,7 @@ impl<'a> Parser<'a> {
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
+            keyword_span: start,
             primary_ctor_modifiers,
             name,
             visibility: Visibility::Public,
@@ -2494,6 +2496,7 @@ impl<'a> Parser<'a> {
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
+            keyword_span: start,
             primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: Visibility::Public,
@@ -2618,6 +2621,7 @@ impl<'a> Parser<'a> {
             primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name: name.clone(),
             name_span: span,
+            keyword_span: span,
             visibility: Visibility::Public,
             annotations: Vec::new(),
             annotation_args: Vec::new(),
@@ -2750,6 +2754,7 @@ impl<'a> Parser<'a> {
         let end = self.t[self.i.saturating_sub(1)].span;
         ClassDecl {
             name_span,
+            keyword_span: start,
             primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: Visibility::Public,

@@ -275,24 +275,25 @@ impl Checker<'_> {
     /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
     /// the `fun` keyword, which starts the declaration's span.
     pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
-        if !self.in_inline_body()
-            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
-        {
-            return;
-        }
-        let keyword = Span {
+        self.report_local_function_in_inline_body(Span {
             lo: function.span.lo,
             hi: function.span.lo + "fun".len() as u32,
-        };
-        self.diags.report_error(
-            keyword,
-            crate::diagnostic_wording::local_function_in_inline(),
-        );
+        });
     }
 
-    /// kotlinc does not yet support a class declared inside an `inline` body, nor the member
-    /// functions of that class. The class report spans its `class` or `interface` keyword, which
-    /// starts the declaration's span; each member function is reported like a local function.
+    fn report_local_function_in_inline_body(&mut self, span: Span) {
+        if self.in_inline_body()
+            && !self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
+            self.diags
+                .report_error(span, crate::diagnostic_wording::local_function_in_inline());
+        }
+    }
+
+    /// kotlinc does not yet support a class declared inside an `inline` body, nor the functions
+    /// of that class, written or synthesized. The class report spans its introducing keyword. An
+    /// enum's `values`/`valueOf` are reported there too; a data class's `copy` at its `(` and each
+    /// `componentN` at its property parameter.
     pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
         if !self.in_inline_body()
             || class.is_singleton()
@@ -300,18 +301,24 @@ impl Checker<'_> {
         {
             return;
         }
-        let keyword_len = match class.kind {
-            ClassKind::Class => "class".len(),
-            ClassKind::Interface => "interface".len(),
-            ClassKind::Enum | ClassKind::Annotation => return,
-        };
         self.diags.report_error(
-            Span {
-                lo: class.span.lo,
-                hi: class.span.lo + keyword_len as u32,
-            },
+            class.keyword_span,
             crate::diagnostic_wording::local_class_in_inline(),
         );
+        if class.kind == ClassKind::Enum {
+            self.report_local_function_in_inline_body(class.keyword_span);
+        }
+        if class.is_data {
+            if let Some(parameters) = class.primary_constructor_parameters_span {
+                self.report_local_function_in_inline_body(Span {
+                    lo: parameters.lo,
+                    hi: parameters.lo + 1,
+                });
+            }
+            for property in class.props.iter().filter(|property| property.is_property) {
+                self.report_local_function_in_inline_body(property.declaration_span);
+            }
+        }
         for method in &class.methods {
             self.reject_local_function_in_inline_body(method);
         }

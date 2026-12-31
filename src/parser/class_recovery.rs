@@ -8,6 +8,7 @@ use crate::types::Visibility;
 pub(super) fn error_class_decl(span: Span) -> ClassDecl {
     ClassDecl {
         name_span: span,
+        keyword_span: span,
         primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
         name: "<error>".to_string(),
         visibility: Visibility::Public,
