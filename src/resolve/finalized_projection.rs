@@ -6,6 +6,7 @@
 //! it performs no source lookup and no spelling-based matching.
 
 mod plugin_declared_classes;
+pub(in crate::resolve) use plugin_declared_classes::has_backing_field;
 
 use super::{Signature, SymbolTable};
 use crate::fir::{DeclarationId, ResolvedModuleIndex};

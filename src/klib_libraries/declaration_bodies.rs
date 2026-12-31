@@ -41,7 +41,7 @@ mod stock_only;
 
 pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
-use signature_conversion::declaration_signature;
+pub(super) use signature_conversion::declaration_signature;
 use signature_conversion::ir_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
@@ -828,22 +828,6 @@ impl KlibDeclarationBodies {
             }
         }
         reachable
-    }
-
-    /// The exact callable references of the tree that declares `identity`: every call,
-    /// construction and callable reference of the function and of what is nested in it. No
-    /// inherited alias enters the declaration index or the narrower intrinsic-support call graph.
-    pub(crate) fn tree_references(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Vec<KlibDeclarationSignature> {
-        let Some((arena, _)) = self.function(identity) else {
-            return Vec::new();
-        };
-        arena
-            .callable_symbols_of_every_function()
-            .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .collect()
     }
 
     /// Every exact callable reference these bodies serialize, by the module serializing them,
