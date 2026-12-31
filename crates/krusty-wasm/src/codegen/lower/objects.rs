@@ -7,7 +7,7 @@
 //! `$Object` for its table. The frontend proved the value is of the class; the cast is what tells
 //! the validator.
 
-use krusty::backend::class_tables::module_slots::PlanKey;
+use krusty::backend::class_tables::module_slots::{PlanKey, PlannedMember};
 use krusty::backend::class_tables::{
     function_key, member_property_access, AccessorRole, AnyMember, MemberPropertyAccess, SlotKey,
 };
@@ -630,43 +630,41 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// A call of `callable`, a member of `owner`, a class another file of the module declares:
-    /// through the slot the module plan numbers it, in the table type every file reads from the
-    /// plan (`super::super::module_tables`).
+    /// A call of the member `target` selects of `owner`, a class another file of the module
+    /// declares: through the slot the module plan numbers it, in the table type every file reads
+    /// from the plan (`super::super::module_tables`). The slot may hold a member that carries its
+    /// result another way than the `result` the caller declares, as a delegating class's does.
     fn planned_dispatch(
         &mut self,
-        owner: krusty::types::TypeName,
-        callable: krusty::fir::CallableId,
-        params: &[Ty],
+        owner: TypeName,
+        target: &IrVirtualTarget,
+        result: Option<Ty>,
         receiver: u32,
         args: &[u32],
     ) -> Result<(), Unsupported> {
         let table = self.planned_tables[&owner].clone()?;
-        let slot = self
-            .plan
-            .table(owner)
-            .and_then(Result::ok)
-            .and_then(|planned| {
-                planned
-                    .slots
-                    .get(&krusty::backend::class_tables::module_slots::PlanKey::Callable(callable))
-                    .copied()
-            })
-            .ok_or("a member with no module-wide slot")?;
+        let Some(PlannedMember::Slot {
+            slot,
+            parameters,
+            result: answered,
+        }) = self.plan.dispatched_member(owner, target)?
+        else {
+            return Err("a member with no module-wide slot".to_string());
+        };
         let ty = table
             .slot_types
             .get(slot as usize)
             .copied()
             .flatten()
             .ok_or("a call through a slot with no signature")?;
-        if params.len() != args.len() {
+        if parameters.len() != args.len() {
             return Err("a call whose arguments do not match its parameters".into());
         }
         let this = self.local(REFERENCE);
         self.value(receiver, Ty::obj_name(owner))?;
         self.code.local_tee(this);
-        for (&arg, &param) in args.iter().zip(params) {
-            self.argument(arg, param)?;
+        for (&arg, &parameter) in args.iter().zip(parameters) {
+            self.argument(arg, parameter)?;
         }
         self.code.local_get(this);
         self.table_of_object();
@@ -674,7 +672,11 @@ impl Body<'_> {
             .ref_cast(false, HeapType::Concrete(table.table_type))
             .struct_get(table.table_type, slot_field(slot))
             .call_ref(ty);
-        Ok(())
+        let result = result.ok_or("a call of another file's class with no declared result")?;
+        if answered == result {
+            return Ok(());
+        }
+        self.coerce_emitted_value(answered, result)
     }
 
     /// The member of this module's interfaces numbered `number`, taking `params` after its
@@ -1010,19 +1012,11 @@ impl Body<'_> {
                         _ => Ok(()),
                     };
                 }
-                if let (
-                    None,
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
-                    | IrVirtualTarget::DelegatedFunction {
-                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
-                        ..
-                    },
-                    Some((params, _)),
-                ) = (self.ir.class_id_by_name(*owner), target, params)
+                if self.ir.class_id_by_name(*owner).is_none()
+                    && self.planned_tables.contains_key(owner)
                 {
-                    if self.planned_tables.contains_key(owner) {
-                        return self.planned_dispatch(*owner, *callable, params, receiver, args);
-                    }
+                    let result = params.as_ref().map(|(_, result)| *result);
+                    return self.planned_dispatch(*owner, target, result, receiver, args);
                 }
                 let class = self
                     .classes
