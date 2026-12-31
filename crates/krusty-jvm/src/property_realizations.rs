@@ -11,7 +11,7 @@ use krusty::fx_hash::HashMap;
 use krusty::fir::PropertyId;
 use krusty::ir::ExprId;
 use krusty::jvm::inline::PropertyAccess;
-use krusty::types::{TypeName, Visibility};
+use krusty::types::{Ty, TypeName, Visibility};
 
 /// Whether a checked Kotlin property declaration admits the JVM's `@JvmField` realization.
 ///
@@ -55,6 +55,7 @@ pub(crate) struct PropertyRealizations {
     /// The current-module property whose getter a realized `super` call invokes. The realized
     /// call keeps only its physical spelling, so its property identity is carried here.
     super_getters: HashMap<ExprId, PropertyId>,
+    boxed_super_calls: HashMap<ExprId, Ty>,
 }
 
 impl PropertyRealizations {
@@ -74,6 +75,18 @@ impl PropertyRealizations {
 
     pub(crate) fn record_super_getter(&mut self, call: ExprId, property: PropertyId) {
         self.super_getters.insert(call, property);
+    }
+
+    /// `call` is a realized `super` call of a delegation forwarder that returns the wrapper of its
+    /// scalar `result`.
+    pub(crate) fn record_boxed_super_call(&mut self, call: ExprId, result: Ty) {
+        self.boxed_super_calls.insert(call, result);
+    }
+
+    pub(crate) fn boxed_super_calls(&self) -> impl Iterator<Item = (ExprId, Ty)> + '_ {
+        self.boxed_super_calls
+            .iter()
+            .map(|(&call, &result)| (call, result))
     }
 
     /// The realized `super` getter calls, each with the property whose getter it invokes.

@@ -149,8 +149,9 @@ impl EmittedShape for Emitter<'_> {
                 }
                 // A sibling file's function is one `invokestatic`, and a member of a sibling-file
                 // or classpath class one `invokevirtual`/`invokeinterface` (or the `invokestatic`
-                // of a `@JvmStatic` or access bridge) over its sequenced operands.
-                Callee::CrossFile { .. } | Callee::Virtual { .. } => true,
+                // of a `@JvmStatic` or access bridge) over its sequenced operands. A `super` call is
+                // one `invokespecial`.
+                Callee::CrossFile { .. } | Callee::Virtual { .. } | Callee::Special { .. } => true,
                 Callee::Intrinsic { operation, .. } => straight_line_intrinsic(operation),
                 _ => false,
             },
