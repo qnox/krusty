@@ -1,5 +1,9 @@
 //! CityHash64 (version 1.1), the hash Kotlin applies to a mangled declaration signature to form the
 //! member id of a public `IdSignature`.
+//!
+//! Third-party: CityHash, by Geoff Pike and Jyrki Alakuijala. Copyright (c) 2011 Google, Inc., under
+//! the MIT license reproduced in `THIRD_PARTY_NOTICES.md`. This is a Rust rendering of the
+//! algorithm as the Kotlin compiler's `CityHash.kt` carries it.
 
 const K0: u64 = 0xc3a5_c85c_97cb_3127;
 const K1: u64 = 0xb492_b66f_be98_f273;
