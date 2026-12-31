@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests collect-reports-tests run-jvm-build-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -77,6 +77,10 @@ attribution-tests:
 clippy-findings-tests:
     bash scripts/test-clippy-findings.sh
 
+# The smoke check's up-front checks, against disposable clones and stand-in tools.
+smoke-preflight-tests:
+    bash scripts/test-smoke-preflight.sh
+
 # The smoke check's lane selection, against a disposable repository with deleted and renamed paths.
 smoke-selection-tests:
     bash scripts/test-smoke-selection.sh
@@ -95,6 +99,7 @@ versioning-tests:
     bash scripts/test-sort-kotlin-versions.sh
     bash scripts/test-reference-toolchain.sh
     bash scripts/test-install-maven.sh
+    bash scripts/test-install-bazelisk.sh
     bash scripts/test-check-intellij-patch.sh
     bash scripts/test-provision-jdks.sh
     bash scripts/test-provision-plugin-jars.sh
@@ -113,9 +118,21 @@ memory-workers-tests:
 rustc-without-pipelining-tests:
     bash scripts/test-rustc-without-pipelining.sh
 
+# The wrapper that holds a compile back until its memory fits, with stand-in compilers.
+rustc-memory-admission-tests:
+    bash scripts/test-rustc-memory-admission.sh
+
 # A test binary's CI log: progress while it runs, every failure in full, no passing-test lines.
 quiet-test-binary-tests:
     bash scripts/test-quiet-test-binary.sh
+
+# The last step before a job uploads its JUnit and SARIF reports.
+collect-reports-tests:
+    bash scripts/test-collect-reports.sh
+
+# The wrapper that reports a Gradle or Maven build's compile errors as SARIF.
+run-jvm-build-tests:
+    bash scripts/test-run-jvm-build.sh
 
 # The release job's signing key id selection, against keys generated in a throwaway keyring, its
 # Maven Central upload, against a stand-in Gradle build and Central Portal, and the Gradle wrapper
@@ -130,6 +147,9 @@ release-tests:
     bash scripts/test-publish-maven-central.sh
     bash scripts/test-check-gradle-wrappers.sh
     bash scripts/test-check-binary-files.sh
+    bash scripts/test-check-third-party-notices.sh
+    bash scripts/test-dependency-notices.sh
+    bash scripts/test-just-without-rust.sh
     bash scripts/test-check-cache-writers.sh
 
 # Run the LSP package without coverage instrumentation.
@@ -138,15 +158,16 @@ test-lsp:
 
 # rustfmt must be clean (the repo is fully formatted; `just fmt` fixes any drift). The e2e target
 # declares its `tests/*_e2e.rs` modules through a macro, which `cargo fmt` does not follow, so those
-# files are passed to rustfmt directly.
+# files are passed to rustfmt directly. So are the modules the Native conformance test declares
+# from tests/kotlin_box_native_conformance/ the same way.
 fmt-check:
     cargo fmt --all --check
-    rustfmt --edition 2021 --check tests/*_e2e.rs
+    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Apply rustfmt across the workspace.
 fmt:
     cargo fmt --all
-    rustfmt --edition 2021 tests/*_e2e.rs
+    rustfmt --edition 2021 tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Emit current clippy findings as a stable, line-number-independent fingerprint set:
 #   <count><TAB><file><TAB><message>   (one per file+message, so a new occurrence bumps the count)
@@ -166,7 +187,9 @@ clippy-baseline-check:
     set -euo pipefail
     base="clippy-baseline.tsv"
     [ -f "$base" ] || { echo "missing $base — run 'just clippy-baseline'" >&2; exit 1; }
-    cur="$(just clippy-findings)"
+    messages="$(mktemp)" new="$(mktemp)"
+    trap 'rm -f "$messages" "$new"' EXIT
+    cur="$(KRUSTY_CLIPPY_MESSAGES="$messages" just clippy-findings)"
     fail=0
     while IFS=$'\t' read -r cnt file msg; do
         [ -z "${file:-}" ] && continue
@@ -174,10 +197,12 @@ clippy-baseline-check:
         b=${b:-0}
         if [ "$cnt" -gt "$b" ]; then
             echo "NEW clippy finding ($cnt > $b allowed) — $file: $msg" >&2
+            printf '%s\t%s\n' "$file" "$msg" >>"$new"
             fail=1
         fi
     done <<< "$cur"
     if [ "$fail" -ne 0 ]; then
+        scripts/sarif-report.sh clippy "$messages" "$new"
         echo "clippy: new findings beyond baseline. Fix them, or 'just clippy-baseline' if intentional." >&2
         exit 1
     fi
@@ -277,6 +302,7 @@ conformance-one VERSION:
     export KRUSTY_KOTLINC="$kc"
     export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
     export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+    just platform-libraries "$v" >/dev/null
     bin="$(just conformance-bin)"
     just conformance-run "$bin" "$v"
     bash scripts/native-conformance-run.sh "$bin"
@@ -336,28 +362,35 @@ mutants *ARGS:
 kotlinc VERSION=`just max-version`:
     @scripts/provision-kotlinc.sh "{{VERSION}}" "$PWD/target/cache/kotlinc/{{VERSION}}"
 
-# Regenerate krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*`
-# interop libraries) for one release into crates/krusty-native/platform, the bytes the compiler
-# carries. The second recipe is CI's check that the carried bytes are what the first makes.
+# Make krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*` interop
+# libraries) for one release into target/cache/platform-libraries/<release>/<target>/, where the
+# compiler and the tests find them. They are made from the distribution's `.def` files by the krusty
+# this checkout builds, and are never checked in. Made again whenever the krusty binary or the script that
+# makes them changes (a recorded digest of both), so a changed generator never leaves stale libraries.
 platform-libraries VERSION=`just max-version`:
     #!/usr/bin/env bash
     set -euo pipefail
-    root="$(just kotlin-native "{{VERSION}}")"
-    cargo build --profile gate -p krusty-cli --bin krusty
-    scripts/platform-libraries.sh make "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
-      "$PWD/crates/krusty-native/platform"
-
-platform-libraries-check VERSION=`just max-version`:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ ! -d "crates/krusty-native/platform/{{VERSION}}" ]; then
-      echo "krusty carries no platform libraries for {{VERSION}}"
+    # KRUSTY_BIN names a krusty binary built elsewhere (CI's tool-bins artifact), so a job that
+    # already has one never compiles the compiler again just to make libraries.
+    if [ -n "${KRUSTY_BIN:-}" ]; then
+      krusty="$KRUSTY_BIN"
+      [ -x "$krusty" ] || { echo "KRUSTY_BIN $krusty is not an executable krusty" >&2; exit 1; }
+    else
+      cargo build --profile gate -p krusty-cli --bin krusty
+      krusty="$PWD/target/gate/krusty"
+    fi
+    out="$PWD/target/cache/platform-libraries"
+    stamp="$out/{{VERSION}}/.made"
+    digest="$(cat "$krusty" scripts/platform-libraries.sh | sha256sum | cut -d' ' -f1)"
+    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$digest" ]; then
+      echo "$out/{{VERSION}}"
       exit 0
     fi
     root="$(just kotlin-native "{{VERSION}}")"
-    cargo build --profile gate -p krusty-cli --bin krusty
-    scripts/platform-libraries.sh check "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
-      "$PWD/crates/krusty-native/platform"
+    rm -rf "$out/{{VERSION}}"
+    KRUSTY_LANGUAGE_VERSION="{{VERSION}}" scripts/platform-libraries.sh make "{{VERSION}}" "$krusty" "$root" "$out" >&2
+    echo "$digest" > "$stamp"
+    echo "$out/{{VERSION}}"
 
 # Regenerate krusty's copy of one kotlinc release's argument table, language feature table and
 # diagnostic names from that release's distribution (crates/krusty-cli/src/kotlinc_arguments/releases/<ver>.tsv,
@@ -927,17 +960,42 @@ package TARGET PRODUCT="krusty":
     bindir="target/{{TARGET}}/release"
     name="${product}-${ver}-{{TARGET}}"
     mkdir -p dist
+    # The compiler reads its platform libraries from `platform-libraries/` beside the executable,
+    # so a user's build needs no Kotlin/Native distribution. They are made here from sources, for
+    # every supported release; they do not depend on the host the archive is for.
+    staging="$(mktemp -d)"
+    trap 'rm -rf "$staging"' EXIT
+    if [[ "{{TARGET}}" == *windows* ]]; then binary="${product}.exe"; else binary="$product"; fi
+    cp "$bindir/$binary" "$staging/"
+    # The Apache license and the notices of the code krusty carries travel with the binary.
+    cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
+    # So do the license notices of the crates linked into this binary for this target. The script
+    # refuses a crate that offers no permissive license.
+    if [ "$product" = krusty ]; then cargo_package=krusty-cli; else cargo_package="$product"; fi
+    python3 scripts/dependency-notices.py "$cargo_package" "{{TARGET}}" > "$staging/THIRD_PARTY_DEPENDENCY_NOTICES.md"
+    if [ "$product" = krusty ]; then
+        mkdir -p "$staging/platform-libraries"
+        for release in $(just supported-kotlin | tr , ' '); do
+            # Release CI makes them once and hands every host the same directory; elsewhere they
+            # are made here.
+            made="$PWD/target/cache/platform-libraries/$release"
+            [ -d "$made/linux_x64" ] || just platform-libraries "$release" >/dev/null
+            mkdir -p "$staging/platform-libraries/$release"
+            cp -R "$made/." "$staging/platform-libraries/$release/"
+            rm -f "$staging/platform-libraries/$release/.made"
+        done
+    fi
     if [[ "{{TARGET}}" == *windows* ]]; then
         out="$PWD/dist/${name}.zip"
         rm -f "$out"
         if command -v 7z >/dev/null 2>&1; then
-            ( cd "$bindir" && 7z a -tzip "$out" "${product}.exe" >/dev/null )
+            ( cd "$staging" && 7z a -tzip "$out" * >/dev/null )
         else
-            ( cd "$bindir" && zip -q "$out" "${product}.exe" )
+            ( cd "$staging" && zip -qr "$out" * )
         fi
         echo "dist/${name}.zip"
     else
-        tar -C "$bindir" -czf "dist/${name}.tar.gz" "$product"
+        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_DEPENDENCY_NOTICES.md $([ "$product" = krusty ] && echo platform-libraries)
         echo "dist/${name}.tar.gz"
     fi
 
@@ -953,6 +1011,7 @@ package-zed:
     mkdir -p "$staging"
     cp -R "$src/." "$staging/"
     rm -rf "$staging/target"
+    cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
     sed -i.bak -E "s/^version = \".*\"/version = \"$(just max-version)\"/" "$staging/extension.toml"
     rm -f "$staging/extension.toml.bak"
     mkdir -p dist

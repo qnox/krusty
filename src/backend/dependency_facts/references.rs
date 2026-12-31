@@ -308,6 +308,20 @@ impl ReferencedDependencies {
             | IrCheckedOperation::ExternalPropertyWrite { target, .. } => {
                 self.properties.insert(*target);
             }
+            // A direct call names the C function it calls; one through a pointer replaces the
+            // bodyless `invoke` declaration it names.
+            IrCheckedOperation::ForeignStructCall {
+                target,
+                pointer: None,
+                ..
+            }
+            | IrCheckedOperation::StaticCStructEntry { target, .. } => {
+                self.callables.insert(*target);
+            }
+            IrCheckedOperation::ForeignStructCall { .. } => {}
+            // The call goes through the address the pointer holds; the `invoke` declaration it
+            // replaces has no body to emit.
+            IrCheckedOperation::IndirectCCall { .. } => {}
             IrCheckedOperation::RangeLoop {
                 source,
                 unsigned_compare,

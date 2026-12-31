@@ -40,6 +40,10 @@ const COMMON_FLAGS: &[&str] = &[
     // One section per function, so the linker can tell which runtime functions a program reaches
     // (the runtime is linked whole, and a definition being present is not a use).
     "-ffunction-sections",
+    // The stack a throwable carries is found by following frame pointers, so the runtime's own
+    // frames keep them.
+    "-fno-omit-frame-pointer",
+    "-fno-optimize-sibling-calls",
     "-O2",
     "-c",
 ];
@@ -54,6 +58,7 @@ const SOURCES: &[&str] = &[
     "krusty_classes.c",
     "krusty_type_reflection.c",
     "krusty_lang.c",
+    "krusty_stack_trace.c",
     "krusty_appendable.c",
     "krusty_fp.c",
     "krusty_regex_decomposition.c",
@@ -61,6 +66,8 @@ const SOURCES: &[&str] = &[
     "krusty_math_data.c",
     "krusty_math_exp.c",
     "krusty_math_expf.c",
+    "krusty_math_log.c",
+    "krusty_math_logf.c",
     "krusty_math_pow.c",
     "krusty_math_powf.c",
     "krusty_math_atan.c",
@@ -75,6 +82,7 @@ const SOURCES: &[&str] = &[
     "krusty_posix_net.c",
     "krusty_posix_process.c",
     "krusty_posix_string.c",
+    "krusty_posix_sort.c",
 ];
 const HEADERS: &[&str] = &[
     "krusty_sys.h",

@@ -8,6 +8,10 @@
 //! instruction, so every value prints the same digits the library's own module prints. A module
 //! carries them only once a conversion needs them. For Kotlin 2.5 the same conversion entries
 //! instead call the bodies from the selected standard library.
+//!
+//! Third-party: the Kotlin/Wasm standard library's `Number2String.kt` (JetBrains s.r.o. and Kotlin
+//! Programming Language contributors, Apache 2.0), itself based on the AssemblyScript standard
+//! library's `util/number.ts` (Apache 2.0). See `THIRD_PARTY_NOTICES.md`.
 
 use super::*;
 

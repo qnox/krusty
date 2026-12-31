@@ -64,7 +64,18 @@ impl BodyFirChecker<'_> {
             .info
             .delegate_getvalue(delegate)
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-        let get_value = self.delegate_call_target(delegate, delegate_ty, get_value_target)?;
+        // `provideDelegate` supplies the delegate: `getValue` and `setValue` are members of what it
+        // returns, not of the expression written after `by`.
+        let provide = self
+            .info
+            .delegate_provide(delegate)
+            .map(|target| self.delegate_call_target(delegate, delegate_ty, target))
+            .transpose()?;
+        let convention_receiver = provide
+            .as_ref()
+            .map_or(delegate_ty, |provide| provide.result);
+        let get_value =
+            self.delegate_call_target(delegate, convention_receiver, get_value_target)?;
         let get_value_dispatch =
             self.local_delegate_dispatch_parameter(&get_value, get_value_target)?;
         let (set_value, set_value_dispatch) = if mutable {
@@ -72,7 +83,7 @@ impl BodyFirChecker<'_> {
                 .info
                 .delegate_setvalue(delegate)
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-            let call = self.delegate_call_target(delegate, delegate_ty, target)?;
+            let call = self.delegate_call_target(delegate, convention_receiver, target)?;
             let dispatch = self.local_delegate_dispatch_parameter(&call, target)?;
             (Some(call), dispatch)
         } else {
@@ -81,9 +92,8 @@ impl BodyFirChecker<'_> {
 
         let declaration = self.allocate_local_delegated_property();
         let mut initializer = self.expression(delegate)?;
-        let storage_ty = if let Some(provide) = self.info.delegate_provide(delegate) {
+        let storage_ty = if let Some(provide) = provide {
             let delegate_origin = self.expression_origin(delegate)?;
-            let provide = self.delegate_call_target(delegate, delegate_ty, provide)?;
             let reference = self.local_property_reference(
                 delegate_origin,
                 declaration,
@@ -637,6 +647,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -655,6 +666,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: true,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -672,6 +684,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -1453,6 +1466,7 @@ mod tests {
             object_receiver: None,
             context_parameter: true,
             context_receiver_role: None,
+            narrowed_to: None,
             construction_sites: Vec::new(),
         };
         let resolved = |ty| {

@@ -42,6 +42,8 @@ pub struct KlibBodyClassContract {
     /// For the generated companion of a Native interop struct, which has no body: what its
     /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` determine.
     pub(crate) struct_type: Option<CStructVarType>,
+    /// For an interop struct class, the size and scalar leaves a C call passes it by value by.
+    pub(crate) struct_layout: Option<CStructLayout>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,6 +60,22 @@ pub(crate) struct CStructVarType {
     pub(crate) align: i32,
     /// The primary constructor of `kotlinx.cinterop.CStructVar.Type` the object delegates to.
     pub(crate) super_constructor: super::KlibDependencyCallable,
+}
+
+/// The layout of an interop struct as a C call sees it: its size and every scalar it holds, nested
+/// structs flattened, so a target can classify how the C ABI passes it by value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CStructLayout {
+    pub size: u32,
+    pub scalars: Box<[CStructScalar]>,
+}
+
+/// One scalar of a [`CStructLayout`]: where it starts, its width, and whether it is floating point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CStructScalar {
+    pub offset: u32,
+    pub size: u32,
+    pub float: bool,
 }
 
 const VAR_TYPE: &str = "kotlinx/cinterop/internal/CStruct$VarType";
@@ -150,12 +168,11 @@ impl KlibBodyClassContract {
     }
 
     /// Whether a support unit emits this class's members as functions of their receiver value,
-    /// materializing no class: a final builtin type of the common type model that is not a value
-    /// class, whose values the target carries itself, `Array<T>` included. Such a member
+    /// materializing no class: a final builtin type of the common type model, whose values the
+    /// target carries itself, `Array<T>` and the unsigned value classes included. Such a member
     /// dispatches statically.
     pub(crate) fn emits_receiver_members(&self) -> bool {
         self.is_builtin_type()
-            && !self.is_value
             && self.kind == super::TypeKind::Class
             && self.modality == KotlinModality::Final
     }

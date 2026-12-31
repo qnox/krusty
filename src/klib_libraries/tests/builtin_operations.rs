@@ -11,6 +11,39 @@ use crate::symbol_source::SymbolNamespace;
 use crate::types::{type_name, ArrayFactoryKind, SemanticCallRole, Ty};
 
 #[test]
+fn a_struct_a_manifest_forward_declares_is_a_class_and_no_other_struct_is() {
+    use super::super::external_identities::ExternalIdentities;
+    use super::super::inventory::PackageInventory;
+
+    let mut inventory = PackageInventory::from_packages(Vec::new()).expect("empty KLIB inventory");
+    inventory
+        .attach_forward_declarations(["cnames.structs.__dirstream", "objcnames.classes.NSObject"]);
+    let identities = ExternalIdentities::default();
+    let package = SymbolNamespace::Package(type_name("cnames/structs"));
+    let declared = declared_symbols(&inventory, &identities, package, "__dirstream");
+    let class = declared
+        .classifier
+        .expect("the forward-declared struct class");
+    assert_eq!(
+        class.supertypes.iter_ids().collect::<Vec<_>>(),
+        [type_name("kotlinx/cinterop/COpaque")]
+    );
+    assert!(
+        declared_symbols(&inventory, &identities, package, "undeclared")
+            .classifier
+            .is_none()
+    );
+    assert!(declared_symbols(
+        &inventory,
+        &identities,
+        SymbolNamespace::Package(type_name("objcnames/classes")),
+        "NSObject"
+    )
+    .classifier
+    .is_none());
+}
+
+#[test]
 fn language_function_invocations_have_opaque_classifier_owned_identities() {
     use super::super::external_identities::ExternalIdentities;
     use super::super::inventory::PackageInventory;
@@ -287,6 +320,44 @@ fn a_kcallable_name_property_is_the_callable_reference_name() {
         .map(|property| property.getter.semantic_role)
         .collect();
     assert_eq!(roles, [Some(SemanticCallRole::KotlinCallableReferenceName)]);
+}
+
+/// Of the standard library's `toList` overloads, the `Iterable` one alone is the snapshot a target
+/// may answer with its own list.
+#[test]
+fn target_stdlib_iterable_to_list_is_the_one_snapshot_declaration() {
+    for target in [
+        crate::compilation_target::CompilationTarget::Native,
+        crate::compilation_target::CompilationTarget::WasmJs,
+        crate::compilation_target::CompilationTarget::WasmWasi,
+    ] {
+        let Some(libraries) = target_stdlib(target) else {
+            continue;
+        };
+        let symbols = declared_symbols(
+            &libraries.inventory,
+            &libraries.per.identities,
+            SymbolNamespace::Package(type_name("kotlin/collections")),
+            "toList",
+        );
+        let snapshots = symbols
+            .callables
+            .functions()
+            .iter()
+            .filter(|function| {
+                function.callable.compiler_intrinsic == Some(CompilerIntrinsic::IterableToList)
+            })
+            .map(|function| function.semantic_receiver())
+            .collect::<Vec<_>>();
+        let [Some(receiver)] = snapshots.as_slice() else {
+            panic!("{target:?}: {snapshots:?}");
+        };
+        assert_eq!(
+            receiver.obj_internal(),
+            Some(crate::types::wk::iterable()),
+            "{target:?}"
+        );
+    }
 }
 
 #[test]

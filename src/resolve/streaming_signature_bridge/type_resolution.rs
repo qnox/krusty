@@ -241,9 +241,7 @@ impl ProductionSignatureSemantics<'_> {
         span: crate::diag::Span,
         spelling: &str,
     ) -> crate::fir::DiagnosticId {
-        let miss = self
-            .qualified_type_classifier_binding(lookup_scope, spelling)
-            .1;
+        let (_, miss) = self.qualified_type_classifier_binding(lookup_scope, spelling);
         let owner = (diagnostic_scope.owner, diagnostic_scope.source);
         if let Some(crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates)) = &miss {
             let message = match self.with_resolver(lookup_scope, |resolver| {
@@ -257,15 +255,16 @@ impl ProductionSignatureSemantics<'_> {
             };
             return self.record_source_diagnostic_at(owner.0, owner.1, span, message);
         }
-        let segment = match miss {
-            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => segment.name,
-            _ => spelling.to_string(),
-        };
+        let segment = crate::symbol_resolver::ClassifierMiss::unresolved_segment(miss, spelling);
+        let span = self
+            .headers
+            .syntax
+            .type_segment_span(owner.1, span, segment.index);
         self.record_source_diagnostic_at(
             owner.0,
             owner.1,
             span,
-            crate::diagnostic_wording::unresolved_type_reference(&segment),
+            crate::diagnostic_wording::unresolved_type_reference(&segment.name),
         )
     }
 }

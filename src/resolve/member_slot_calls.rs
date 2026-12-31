@@ -52,6 +52,17 @@ impl Checker<'_> {
                 }
             }
         }
+        let mut beside_cast =
+            self.members_beside_smart_cast(scope, &tower_rung, rt, name, &member_overloads);
+        let beside_count = beside_cast
+            .iter()
+            .map(|group| group.members.len())
+            .sum::<usize>();
+        member_overloads.extend(
+            beside_cast
+                .iter()
+                .flat_map(|group| group.members.iter().cloned()),
+        );
         let mut extension_overloads = callables
             .functions()
             .iter()
@@ -126,32 +137,57 @@ impl Checker<'_> {
             }
         }
         // kotlinc lists a member level's constructors ahead of its functions.
-        let overloads = inner_constructors
-            .iter()
-            .chain(&member_overloads)
-            .chain(&extension_overloads)
-            .cloned()
-            .collect::<Vec<_>>();
-        let rejected_candidates = overloads.clone();
-        let extension_offset = inner_constructors.len() + member_overloads.len();
-        let extension_family = extension_offset..extension_offset + extension_overloads.len();
+        let (rejected_candidates, extension_offset, extension_family, mapping, selection) = loop {
+            let overloads = inner_constructors
+                .iter()
+                .chain(&member_overloads)
+                .chain(&extension_overloads)
+                .cloned()
+                .collect::<Vec<_>>();
+            let rejected_candidates = overloads.clone();
+            let extension_offset = inner_constructors.len() + member_overloads.len();
+            let extension_family = extension_offset..extension_offset + extension_overloads.len();
 
-        let mut mapping = MappingRecord::default();
-        let selection = self.select_callable_candidate(
-            scope,
-            CallArgs {
-                call,
-                args,
-                arg_tys: &arg_tys,
-            },
-            &type_arguments,
-            Some(rt),
-            CallResultConstraint::direct(expected),
-            RecordedFamily {
-                overloads,
-                mapping: Some(&mut mapping),
-            },
-        );
+            let mut mapping = MappingRecord::default();
+            let selection = self.select_callable_candidate(
+                scope,
+                CallArgs {
+                    call,
+                    args,
+                    arg_tys: &arg_tys,
+                },
+                &type_arguments,
+                Some(rt),
+                CallResultConstraint::direct(expected),
+                RecordedFamily {
+                    overloads,
+                    mapping: Some(&mut mapping),
+                },
+            );
+            // Candidates beside the cast are discriminated when they are ambiguous with the
+            // narrowed type's: the call keeps the smart-cast scope's.
+            if let Some(CallableCandidateSelection::Ambiguous(_, positions)) = &selection {
+                if !beside_cast.is_empty() {
+                    let beside_start =
+                        inner_constructors.len() + member_overloads.len() - beside_count;
+                    let beside = |position: &usize| {
+                        (beside_start..beside_start + beside_count).contains(position)
+                    };
+                    if positions.iter().any(beside) && !positions.iter().all(beside) {
+                        member_overloads.truncate(member_overloads.len() - beside_count);
+                        beside_cast.clear();
+                        continue;
+                    }
+                }
+            }
+            break (
+                rejected_candidates,
+                extension_offset,
+                extension_family,
+                mapping,
+                selection,
+            );
+        };
         let selected = match selection {
             Some(CallableCandidateSelection::Selected(selected)) => {
                 if let Some(alias) = selected.info.constructor_alias() {
@@ -276,10 +312,26 @@ impl Checker<'_> {
             }
         };
 
-        let unnarrowed = self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected);
+        let selected_beside = beside_cast.iter().find(|group| {
+            group.members.iter().any(|member| {
+                crate::symbol_resolver::same_callable_declaration(member, &selected)
+                    && member.semantic_params() == selected.semantic_params()
+            })
+        });
+        // A member of a type only a cast proved is called through that smart cast.
+        if let (Some(group), Some(receiver)) = (
+            selected_beside.filter(|group| !group.declared),
+            tower_rung.explicit_receiver,
+        ) {
+            self.project_receiver_view(receiver, group.view);
+        }
+        let unnarrowed = selected_beside
+            .filter(|group| group.declared || tower_rung.explicit_receiver.is_none())
+            .map(|group| group.view)
+            .or_else(|| self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected));
         match unnarrowed {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(call, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&call),
+            Some(declared) => self.unnarrowed_reads.dispatch_calls.insert(call, declared),
+            None => self.unnarrowed_reads.dispatch_calls.remove(&call),
         };
         let selected_receiver = unnarrowed
             // A type parameter's lookup receiver is its complete declared bound intersection;

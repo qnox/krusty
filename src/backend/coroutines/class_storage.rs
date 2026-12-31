@@ -76,8 +76,8 @@ pub(super) fn plan_frame_values(
         else {
             continue;
         };
-        if let IrExpr::RefNew { elem, .. } = ir.expr(*initializer) {
-            shared_cell_elements.insert(*index, *elem);
+        if let Some(element) = ir.shared_cell_element(*initializer) {
+            shared_cell_elements.insert(*index, element);
         }
     }
 
@@ -383,6 +383,14 @@ impl MachineStorage for ContinuationFields {
                     // call of a declaration outside the current module's suspend set.
                     Callee::External { params, ret, .. } | Callee::Super { params, ret, .. } => {
                         params.push(continuation_ty);
+                        *ret = any;
+                    }
+                    // The entry's masks number the declaration's own parameters, so the
+                    // continuation follows them instead of joining the frame.
+                    Callee::ModuleDefaultEntry {
+                        continuation, ret, ..
+                    } => {
+                        *continuation = Some(continuation_ty);
                         *ret = any;
                     }
                     Callee::Module { params, ret, .. } | Callee::CrossFile { params, ret, .. } => {

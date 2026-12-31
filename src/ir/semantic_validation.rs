@@ -228,6 +228,34 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
             }
             Ok(())
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            reject_all(
+                "static C struct entry parameter",
+                parameters.iter().copied(),
+            )?;
+            reject("static C struct entry result", *result)?;
+            reject("static C struct entry function result", *function_result)?;
+            Ok(())
+        }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        } => {
+            reject_all("foreign struct call parameter", parameters.iter().copied())?;
+            reject("foreign struct call result", *result)?;
+            Ok(())
+        }
+        IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
+        } => {
+            reject_all("indirect C call parameter", parameters.iter().copied())?;
+            reject("indirect C call result", *result)?;
+            Ok(())
+        }
         IrCheckedOperation::ExternalPropertyRead {
             parameters,
             result,
@@ -533,11 +561,6 @@ fn validate_class(class: &IrClass) -> Result<(), UndeterminedIrType> {
     }
     for argument in &class.ctor_args {
         reject("constructor argument", argument.ty)?;
-        if let super::IrCtorParameterProvenance::InterfaceDelegate { interface, .. } =
-            argument.provenance
-        {
-            reject("constructor delegate interface", interface)?;
-        }
         if let Some(declared) = argument.declared_ty {
             reject("declared constructor argument", declared)?;
         }

@@ -910,6 +910,14 @@ impl ActiveSourceDeclarations {
         })
     }
 
+    pub(crate) fn class_method_declaration(
+        &self,
+        class: DeclId,
+        index: u32,
+    ) -> Option<DeclarationId> {
+        self.first_bound(ActiveDeclarationRef::ClassMethod { class, index })
+    }
+
     pub(crate) fn class_initializer_declaration(
         &self,
         class: DeclId,
