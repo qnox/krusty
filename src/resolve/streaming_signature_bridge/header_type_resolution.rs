@@ -40,7 +40,8 @@ impl ProductionSignatureSemantics<'_> {
         }
         match graph.expr(expression)? {
             crate::fir::SigExpr::Type { syntax, .. }
-            | crate::fir::SigExpr::ContextualType { syntax, .. } => self
+            | crate::fir::SigExpr::ContextualType { syntax, .. }
+            | crate::fir::SigExpr::RuntimeTypeOperand { syntax, .. } => self
                 .selected_types
                 .graph_spelling(graph.written_type_id(syntax)),
             crate::fir::SigExpr::Nullable(inner)

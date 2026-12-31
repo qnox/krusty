@@ -9,7 +9,9 @@
 //! `invoke` returns. The lambda's code goes through the same sorter as the body's, so its locals
 //! share the numbering the body's locals get.
 
-use crate::jvm::bytecode_passes::coroutines::markers::inline_call_marker;
+use crate::jvm::bytecode_passes::coroutines::markers::{
+    inline_call_marker, int_constant, is_suspend_inline_marker, SuspendMarker,
+};
 use crate::jvm::bytecode_passes::descriptors;
 use crate::jvm::method_node::{Category, Insn, LabelId, LocalVariable, MethodNode, Node};
 
@@ -138,6 +140,13 @@ pub(super) struct Context<'a> {
     /// Whether each expanded lambda is bracketed by `InlineMarker.beforeInlineCall` and
     /// `afterInlineCall` (`addInlineMarker`), for FixStack to save the operand stack around it.
     pub inline_markers: bool,
+    /// Whether the body is also kept as it was before each invoke of a function value the call
+    /// does not inline was surrounded by suspend markers (see [`Expanded::unmarked`]).
+    pub keep_unmarked: bool,
+    /// Whether the body is compiled in an inline function's own scope, where kotlinc's
+    /// `MethodInliner` drops the marker that said an expanded lambda's result was an inline
+    /// suspend call's (`mark(AFTER_INLINE_SUSPEND)`); a caller outside one keeps it.
+    pub in_inline_function: bool,
 }
 
 /// kotlinc's `calcMarkerShift`: past the last inline marker variable, in the slots the prepared
@@ -370,7 +379,13 @@ pub fn expand(
     };
     let mut invokes = invokes.into_iter();
     let mut suspend_invokes = Vec::new();
-    for entry in &node.nodes {
+    // The `mark(AFTER_INLINE_SUSPEND)` call that followed an invoke the lambda's body replaced.
+    let mut consumed_marker = 0;
+    for (at, entry) in node.nodes.iter().enumerate() {
+        if consumed_marker > 0 {
+            consumed_marker -= 1;
+            continue;
+        }
         match entry {
             Node::Line { line, start } => {
                 if !context.inline_only {
@@ -414,6 +429,11 @@ pub fn expand(
                                 node: &mut numbered_lambdas[lambda],
                             }),
                         )?;
+                        if context.in_inline_function
+                            && follows_after_inline_suspend_marker(&node.nodes, at)
+                        {
+                            consumed_marker = 2;
+                        }
                     }
                 }
             }
@@ -441,11 +461,23 @@ pub fn expand(
         out.local_variables.push(local);
     }
     out.max_locals = sorter.max_locals();
+    let unmarked = context.keep_unmarked.then(|| out.clone());
     super::suspend_invoke_markers::surround_invokes(&mut out, &suspend_invokes)?;
     Ok(Expanded {
         node: out,
         lambda_blocks,
+        unmarked,
     })
+}
+
+/// Whether `mark(AFTER_INLINE_SUSPEND)` is the call right after the node at `at`.
+fn follows_after_inline_suspend_marker(nodes: &[Node], at: usize) -> bool {
+    matches!(
+        nodes.get(at + 1..at + 3),
+        Some([push, call])
+            if int_constant(push) == Some(SuspendMarker::AfterInlineSuspend as i32)
+                && is_suspend_inline_marker(call)
+    )
 }
 
 /// A body with its lambdas expanded.
@@ -453,6 +485,9 @@ pub(super) struct Expanded {
     pub node: MethodNode,
     /// How many of its try/catch blocks, first in its table, come from the lambdas.
     pub lambda_blocks: usize,
+    /// The body before its non-inlined suspend invokes were surrounded by suspend markers, which
+    /// kotlinc adds only to the copy a state machine is built from.
+    pub unmarked: Option<MethodNode>,
 }
 
 /// The caller's scope numbering at one `invoke`, and the lambda's node as earlier expansions
@@ -652,10 +687,13 @@ fn inline_lambda(
         lambdas: &[],
         inline_only: false,
         inline_markers: false,
+        keep_unmarked: false,
+        in_inline_function: false,
     };
     let Expanded {
         mut node,
         lambda_blocks,
+        ..
     } = expand(&node, &context, invokes, &mut CallerLines, None)?;
     super::try_blocks::order_around_finally_blocks(&mut node, lambda_blocks);
     preparation::remove_closure_assertions(&mut node)?;

@@ -4,7 +4,8 @@
 use super::*;
 use crate::ir::{ClassId, IrBinOp, IrCheckedOperation};
 use crate::libraries::AtomicOperation;
-use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
+use crate::metadata::klib_ir::tree::{KlibIrArguments, KlibIrMemberAccess};
+use crate::metadata::klib_ir::KlibIrSignature;
 
 /// The receivers a property reference's access binds. A slot the producer left empty binds none:
 /// a `PROPERTY_REFERENCE_FOR_DELEGATE` reference serializes its receiver slot as absent.
@@ -375,6 +376,21 @@ impl<'a> BodyLowering<'a> {
             }
         }
         let Some(frame) = self.instance_storage.as_ref() else {
+            // A read of a class this unit does not materialize goes through the property's
+            // getter, as a source read of the property does.
+            if let (None, Some(receiver)) = (value, receiver) {
+                if let Some(getter) = self.linker.field_getter(self.function.symbol, symbol) {
+                    if let KlibIrSignature::Accessor(accessor) = &getter.signature {
+                        let access = KlibIrMemberAccess {
+                            symbol: getter.clone(),
+                            arguments: KlibIrArguments::Flat(vec![Some(receiver)]),
+                            type_arguments: Vec::new(),
+                            origin: None,
+                        };
+                        return self.accessor_call(accessor, &access, ty);
+                    }
+                }
+            }
             return unsupported(if value.is_some() {
                 "a field write"
             } else {

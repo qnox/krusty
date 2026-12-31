@@ -97,6 +97,16 @@ impl ClassWriter {
         }
     }
 
+    /// Intern a method's `LocalVariableTable` strings before it is added. kotlinc visits the table
+    /// after the body and before the frames' classes, so a method whose table is attached after its
+    /// frames were written reserves the strings here, once its body has interned its constants.
+    pub fn reserve_local_table_names(&mut self, locals: &[(String, String, u16)]) {
+        for (name, descriptor, _) in locals {
+            self.cp.utf8(name);
+            self.cp.utf8(descriptor);
+        }
+    }
+
     /// Intern an `init` block's local names before the constructor's parameter rows, so a kept
     /// local's strings precede `this` the way kotlinc visits them.
     pub fn reserve_ranged_local_names(&mut self, locals: &[(u16, u16, u16, String, String)]) {
@@ -394,7 +404,10 @@ impl CodeBuilder {
     /// entries at `pc`, where `InplaceArgumentsMethodTransformer` leaves the call's line label.
     pub fn mark_in_place_call_line(&mut self, index: usize, pc: u16, line: u32) {
         let line = line.min(u32::from(u16::MAX)) as u16;
-        if !self.lines.mark(line) || self.dead || self.bytes.len() > u16::MAX as usize {
+        // A body that never returns (`error(..)`) leaves the code dead by the time its arguments
+        // are done, yet `pc` is where it began, in live code: the entry still belongs there.
+        let begins_dead = self.dead && usize::from(pc) >= self.bytes.len();
+        if !self.lines.mark(line) || begins_dead || self.bytes.len() > u16::MAX as usize {
             return;
         }
         self.settle_dead_line(pc);

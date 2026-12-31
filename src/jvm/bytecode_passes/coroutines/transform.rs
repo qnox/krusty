@@ -408,6 +408,9 @@ pub(crate) fn transform_named_function(
         }
         drop_suspension_markers(&mut method);
         drop_unbox_inline_class_markers(&mut method, &points);
+        // kotlinc returns here and hands the body to the optimizer's mandatory normalization,
+        // which moves a `new`/`dup` that FixStack saved down to its constructor call.
+        process_uninitialized_stores(&mut method)?;
         return Ok(Transformed::TailCalls(Box::new(finish_method(
             method, owner,
         )?)));

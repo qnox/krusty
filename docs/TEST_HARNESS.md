@@ -74,6 +74,13 @@ when the test step fails. These are outputs of the original attempt, not diagnos
   more than it looks: kotlinc is the correctness oracle, so a change validated
   without it has been checked against an expectation rather than against the reference — which is
   exactly the mistake the differential harness exists to prevent.
+- **Test-input KLIBs are built from their sources, not committed.** `scripts/check-binary-files.sh`
+  fails on a tracked binary that `scripts/binary-files.allowlist` does not list. A fixture KLIB comes
+  from `krusty_test_support::fixture_klib`, which runs the kotlinc-js/kotlinc-wasm of the release that
+  originally wrote it. Two older releases are therefore downloaded besides the supported ones: 2.0.0
+  and 2.3.20, each with its Wasm JS standard library, only when a fixture is not already cached.
+  Integration tests record the archive under the shared reference archive; the library's unit tests
+  keep it in `fixture-klibs` under `KRUSTY_DEPS_CACHE` (default `target/cache`).
 - Use focused harness runs, not raw `cargo test`, while iterating. Standalone suites still use `./run-tests.sh --test <name> -- --nocapture`; grouped e2e tests use a test-name filter, e.g. `./run-tests.sh --test e2e lambda_e2e::lambdas_run -- --nocapture`.
 - Use `./run-tests.sh --survey --parse-only --report /tmp/krusty-parse.tsv` for the syntax-only
   conformance gate. It parses every Kotlin block independently, ignores Java fixture blocks, checks
@@ -507,6 +514,20 @@ same default the tests read; export one value for both), with
 retries, and fails when one cannot be fetched. A test process fetches a missing jar lazily under one
 shared download budget, so a slow transfer there starves every later case; the conformance rows run
 this script first, with a cache keyed by the descriptors.
+
+`scripts/smoke.sh` runs `scripts/smoke-provision.sh` after building the test binaries and before the
+lib tests, because a few lib tests read downloads they do not provision themselves and an empty cache
+(a fresh checkout, or a sandbox restarted with its caches gone) made them fail like a real regression.
+It runs the script above, then the krusty lib test binary's ignored
+`toolchain::tests::provision_lib_test_downloads`, which resolves the coroutines runtime and the target
+stdlib KLIBs through the same `crate::toolchain` functions the tests call, so the coordinates live in
+one place. Cached artifacts are skipped, so a warm cache prints nothing. A download that fails prints
+`smoke: environment: could not download <artifact> (<reason>); lib tests that need it will fail` and
+smoke keeps going: the lib tests that do not need it still run, a test that does fails with its own
+message, and a failing lib run after such a line ends with an `environment` summary line, so a missing
+download is not mistaken for a test failure. `KRUSTY_SMOKE_PROVISION=0` skips the step and
+`KRUSTY_SMOKE_PROVISION_TIMEOUT_SECONDS` (default 3600) bounds each of its two sources.
+`just smoke-provision-tests` covers it offline.
 
 ## CLI Corpus Ratchet
 

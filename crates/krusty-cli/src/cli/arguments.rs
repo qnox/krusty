@@ -172,14 +172,20 @@ pub(super) fn take_reference_version(arguments: Vec<String>, opts: &mut Options)
     rest
 }
 
-/// `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` are krusty's own arguments, which kotlinc
-/// does not have: the compilation fixes those quirks of the reference release
-/// ([`QuirkFixes::from_argument`]) instead of reproducing them.
+/// `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior` and `-Xkotlinc-native-runtime` are krusty's
+/// own arguments, which kotlinc does not have: the compilation fixes those quirks of the reference
+/// release instead of reproducing them, or reproduces the Native runtime details it otherwise
+/// leaves out ([`QuirkFixes::from_argument`]).
 pub(super) fn take_quirk_fixes(arguments: Vec<String>, opts: &mut Options) -> Vec<String> {
     let mut rest = Vec::with_capacity(arguments.len());
     let mut sources_only = false;
     for argument in arguments {
         sources_only |= argument == "--";
+        // The JVM is kotlinc-compatible already; Kotlin/Native reads the choice from the options.
+        if !sources_only && argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
+            opts.kotlinc_compatible = true;
+            continue;
+        }
         match QuirkFixes::from_argument(&argument).filter(|_| !sources_only) {
             Some(Ok(fixes)) => opts.quirk_fixes = opts.quirk_fixes.union(fixes),
             Some(Err(error)) => opts.errors.push(error),
@@ -449,6 +455,14 @@ pub(super) fn apply(
                 "unknown `-Xwhen-expressions` mode: {text}\nSupported modes: inline, indy"
             )),
         },
+        "-Xjsr305" => {
+            for value in list {
+                if !opts.jsr305.accept(value) {
+                    opts.errors
+                        .push(format!("unknown `-Xjsr305` value: {value}"));
+                }
+            }
+        }
         "-opt-in" => opts
             .opt_in
             .extend(list.iter().filter(|marker| !marker.is_empty()).cloned()),

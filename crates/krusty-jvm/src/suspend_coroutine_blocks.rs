@@ -71,6 +71,7 @@ mod tests {
             name: "suspendCoroutine".into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: krusty::types::type_name("kotlin/coroutines/ContinuationKt"),
             visibility: krusty::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Package(owner)),

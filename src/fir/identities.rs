@@ -11,6 +11,15 @@ macro_rules! u32_id {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(u32);
 
+        u32_id!(@impl $name);
+    };
+    (unordered $name:ident) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub struct $name(u32);
+
+        u32_id!(@impl $name);
+    };
+    (@impl $name:ident) => {
         impl $name {
             pub const fn from_raw(raw: u32) -> Self {
                 Self(raw)
@@ -79,12 +88,12 @@ u32_id!(FirCastParameterNamesId);
 u32_id!(CallableId);
 // Provider-owned identity of a callable outside the current source module. The provider and
 // backend share the corresponding realization table; FIR carries only this opaque identity.
-u32_id!(ExternalCallableId);
+u32_id!(unordered ExternalCallableId);
 // Provider-owned identity of a Kotlin property outside the current source module. A target backend
 // maps this semantic declaration plus the FIR read/write operation to its physical realization.
 // It is deliberately distinct from ExternalCallableId: a property is not its getter, setter, or
 // backing field.
-u32_id!(ExternalPropertyId);
+u32_id!(unordered ExternalPropertyId);
 u32_id!(PropertyId);
 u32_id!(DeclarationNameId);
 

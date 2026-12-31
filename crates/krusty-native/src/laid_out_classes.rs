@@ -84,6 +84,10 @@ pub(crate) struct LaidOutClass {
     /// Exact KLIB constructor entries rebound for a selected declaration in this module.
     pub(crate) published_constructors:
         HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
+    /// Exact KLIB constructors' default-argument entries: the initializer taking the constructor's
+    /// whole frame and the omission masks.
+    pub(crate) published_constructor_defaults:
+        HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
     /// Exact KLIB method bodies a checked `super` call may name from a consumer module.
     pub(crate) published_methods: HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
 }
@@ -108,6 +112,10 @@ pub(crate) struct PublishedNativeClassLayout {
     /// Interface member identities are module-local numbers in the producer, so persist keys.
     pub(crate) interface_bodies: HashMap<Vec<u8>, ObjectFunction>,
     pub(crate) constructors: HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
+    /// The default-argument entry of each constructor in [`Self::constructors`] that declares
+    /// defaults.
+    pub(crate) constructor_defaults:
+        HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
     pub(crate) methods: HashMap<krusty::backend::KlibDependencyCallable, ObjectFunction>,
     pub(crate) activation: ObjectFunction,
     /// Stable dependency-interface member identity to the actual linked Native implementation.
@@ -356,6 +364,7 @@ impl LaidOutClasses {
                     activation: layout.activation.clone(),
                     dependency_implementations,
                     published_constructors: layout.constructors.clone(),
+                    published_constructor_defaults: layout.constructor_defaults.clone(),
                     published_methods: layout.methods.clone(),
                 },
             );
@@ -591,6 +600,7 @@ mod descriptor_tests {
             vtable: Vec::new(),
             interface_bodies: HashMap::default(),
             constructors: HashMap::default(),
+            constructor_defaults: HashMap::default(),
             methods: HashMap::default(),
             activation: ObjectFunction::Linked {
                 symbol: "kt_sample_activate".into(),
@@ -811,6 +821,7 @@ mod tests {
             activation: ObjectFunction::Local(String::new()),
             dependency_implementations: Vec::new(),
             published_constructors: krusty::fx_hash::HashMap::default(),
+            published_constructor_defaults: krusty::fx_hash::HashMap::default(),
             published_methods: krusty::fx_hash::HashMap::default(),
         }
     }

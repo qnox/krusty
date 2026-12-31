@@ -311,6 +311,11 @@ pub enum FirIntrinsic {
     PrimitiveArrayNew {
         element: ResolvedTy,
     },
+    /// `enumValueOf<T>(name)` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumValueOf {
+        classifier: ResolvedTy,
+    },
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
@@ -733,6 +738,17 @@ pub struct FirAnonymousObject {
     pub decl_line: u32,
     pub decl_start_line: u32,
     pub decl_end_line: u32,
+    /// The source lines of each declared method, for the same reason as the object's own.
+    pub method_lines: Box<[FirMethodLines]>,
+}
+
+/// The source lines of one method of an anonymous object, keyed by its stable declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirMethodLines {
+    pub declaration: DeclarationId,
+    pub decl_line: u32,
+    pub signature_line: u32,
+    pub end_line: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -772,6 +788,11 @@ pub struct FirCastPlan {
     /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
     /// only type arguments or nullability.
     pub same_erased_upper_bound: bool,
+    /// The operand's class is already a subtype of `T`'s, or the same class with other type
+    /// arguments, nullability aside (`x as Any`, `x as X` over an `X`): the cast checks no class
+    /// at run time. Whether a null operand is rejected is the representation's decision, as
+    /// kotlinc's boxed value-class casts show.
+    pub statically_satisfied: bool,
     /// The parameter names the target's function types were written with, interned in the body
     /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
     pub parameter_names: Option<FirCastParameterNamesId>,
@@ -2561,6 +2582,20 @@ impl FirBody {
 
     pub(crate) fn expr_mut(&mut self, id: FirExprId) -> Option<&mut FirExpr> {
         self.expressions.get_mut(id.raw() as usize)
+    }
+
+    /// The superclass operands this anonymous constructor takes from its construction site. Each
+    /// one is a constructor parameter that no source value names.
+    pub(crate) fn forwarded_super_argument_count(&self) -> u32 {
+        let slots = self
+            .expressions
+            .iter()
+            .filter_map(|expression| match expression.kind {
+                FirExprKind::ForwardedSuperArgument { slot } => Some(slot),
+                _ => None,
+            });
+        let distinct = slots.collect::<std::collections::BTreeSet<_>>();
+        u32::try_from(distinct.len()).expect("too many forwarded super arguments")
     }
 
     pub fn expression_count(&self) -> usize {

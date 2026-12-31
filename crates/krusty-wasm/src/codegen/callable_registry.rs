@@ -493,12 +493,6 @@ impl CallableRegistry {
                     if !defaults.is_empty() && default_entry.is_none() {
                         continue;
                     }
-                    if callable.compiler_operation()
-                        == Some(krusty::backend::BackendCompilerIntrinsic::TypeOf)
-                    {
-                        // `typeOf` keeps its checked call, and emission makes the `KType` it names.
-                        continue;
-                    }
                     if super::lower::library_members::target_owns_call(
                         ir, callables, expression, callable,
                     ) {
@@ -1086,6 +1080,7 @@ mod tests {
             name: "fromBits".to_string(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: type_name("kotlin/Float"),
             visibility: krusty::types::Visibility::Public,
             declaration_owner: None,

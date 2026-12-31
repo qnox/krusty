@@ -241,6 +241,7 @@ pub(super) fn lambda_class_capture(
         IrLambdaCapture::Value {
             source_name,
             inlined,
+            ..
         } => CaptureNames::value(source_name, *inlined),
         &IrLambdaCapture::ConstructorReceiver { owner, parameter } => {
             constructor_receiver(ir, owner, parameter)?

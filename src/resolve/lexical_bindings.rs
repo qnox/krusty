@@ -99,6 +99,12 @@ pub(crate) struct LexicalValueDeclaration {
     role: LexicalValueRole,
 }
 
+impl LexicalValueDeclaration {
+    pub(super) fn role(self) -> LexicalValueRole {
+        self.role
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum LexicalValueRole {
     Parameter(Span),

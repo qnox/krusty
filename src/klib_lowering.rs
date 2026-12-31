@@ -48,7 +48,6 @@ mod program_redeclarations;
 mod property_references;
 mod receiver_members;
 mod same_library_class;
-mod same_library_secondary;
 mod serialized_class_contract;
 mod site_containers;
 #[cfg(test)]
@@ -64,8 +63,8 @@ pub use callee_facts::KlibCalleeFacts;
 pub(crate) use callee_facts::{CallEdge, DeclaredInstancesInitialization};
 pub(crate) use class_headers::is_unpublished_member;
 pub(crate) use class_initialization::{
-    delegated_superclass_constructor, initializing_constructors, value_class_overrides,
-    InheritedDefault,
+    declaring_class_constructors, delegated_constructor_chain, delegated_superclass_constructor,
+    initializing_constructors, value_class_overrides, InheritedDefault,
 };
 pub(crate) use closure_forms::emitted_closure_function;
 pub(crate) use indices_bounds::bound_member as indices_bound_member;

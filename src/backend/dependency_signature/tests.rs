@@ -229,6 +229,7 @@ fn frozen(signature: GenericSig) -> BackendCallableFact {
         name: "sample".to_owned(),
         physical_name: None,
         reflection_name: None,
+        multifile_facade: None,
         physical_owner: crate::types::TypeName::ROOT,
         visibility: crate::types::Visibility::Public,
         declaration_owner: None,

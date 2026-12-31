@@ -715,6 +715,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
         type_parameters: Vec::new(),
         params,
         ret,
+        extension_receiver_position: None,
     };
     let descriptor = Ty::obj(PLUGIN_GENERATED_DESCRIPTOR);
     ir.plugin_facts.record(SerializationRuntime {
@@ -729,6 +730,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             type_parameters: Vec::new(),
             params: vec![Ty::String, Ty::Boolean],
             ret: Ty::Unit,
+            extension_receiver_position: None,
         },
         type_parameters_serializers: bound(
             super::generated_serializer_member_shapes(Ty::obj("kotlin/Any"))[2].result,

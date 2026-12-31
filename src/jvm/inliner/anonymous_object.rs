@@ -20,10 +20,11 @@ use field_names::FieldNames;
 mod lambda_inlining;
 use lambda_inlining::FieldLambda;
 mod nested_objects;
-use nested_objects::NestedObjects;
+use nested_objects::{AlreadyRegenerated, NestedObjects};
 mod sam_wrapper;
 mod suspend_methods;
 mod type_remapper;
+mod when_mapping;
 
 use super::lambda_expansion::CAPTURED_THIS;
 
@@ -43,6 +44,7 @@ use crate::jvm::source_map::{DependencyMap, SourceMap};
 
 use super::class_roles::ClassRoles;
 use super::name_generator::NameGenerator;
+use super::object_regeneration::RegeneratedObject;
 use super::{InlineError, ObjectLambda};
 
 pub(super) use lambda_inlining::keeps_passed_lambda_as_value;
@@ -50,6 +52,7 @@ pub use sam_wrapper::copy_sam_wrapper;
 pub use suspend_methods::CallSiteSource;
 use suspend_methods::ContinuationMachine;
 pub(crate) use type_remapper::{MalformedType, TypeRemapper};
+pub use when_mapping::copy_when_mapping;
 
 const GETSTATIC: u8 = 0xb2;
 const INVOKESPECIAL: u8 = 0xb7;
@@ -167,6 +170,8 @@ enum PreparedMethod {
     Copied(ClassMethod),
     Transformed(ClassMethod),
     SuspendLambda(ClassMethod, Box<ContinuationMachine>),
+    /// The `$$forInline` copy kept beside the machine rebuilt from it, which follows that machine.
+    KeptForInline(ClassMethod),
 }
 
 /// The regenerated class.
@@ -399,6 +404,7 @@ pub fn regenerate(
     // the copy's first ones, enclosed by the new constructor, and a lambda it invokes while the
     // object is initialized is inlined there.
     let mut nested = Vec::new();
+    let mut already_regenerated = Vec::new();
     let mut field_retypes: Vec<(String, String)> = Vec::new();
     let mut sam_wrappers = Vec::new();
     // The originals of the SAM wrappers and nested objects the copy's methods regenerated.
@@ -420,16 +426,22 @@ pub fn regenerate(
             classes: Vec::new(),
             sam_wrappers: Vec::new(),
             reified_parameters_remain: false,
+            already: &mut already_regenerated,
         };
         let body = transform_method(
             body,
             new,
-            false,
+            lambda_inlining::MethodRole {
+                for_inline: false,
+                keep_unmarked: false,
+                in_inline_function: regeneration.call_site.public_inline_scope,
+            },
             &lambdas,
             &mut remapper,
             &mut lines,
             &mut objects,
-        )?;
+        )?
+        .node;
         field_retypes.extend(objects.renamed.iter().cloned());
         nested.extend(objects.classes);
         sam_wrappers.extend(objects.sam_wrappers);
@@ -497,12 +509,25 @@ pub fn regenerate(
                     ))?
                     .to_string();
                 let copy = names.next_object().class().to_string();
+                // The method's construction of its continuation names the copy; the copy is its
+                // own regeneration (`isAlreadyRegenerated`), whatever else knows the class.
+                already_regenerated.push(AlreadyRegenerated {
+                    original: copy.clone(),
+                    constructor_desc: None,
+                    object: RegeneratedObject {
+                        name: copy.clone(),
+                        constructor_desc: String::new(),
+                        lambda_order: Vec::new(),
+                        reified_parameters_remain: false,
+                    },
+                });
                 remapper.add_mapping(&original, &copy);
                 Some(MachineRebuild::Named { original, copy })
             }
             _ => None,
         };
         remap_declaration(&mut method, &mut remapper)?;
+        let mut kept_for_inline = None;
         if let Some(code) = &method.code {
             // kotlinc's `MethodInliner` transforms every method of a copy: one that reads an inlined
             // lambda, or names an object the copy regenerates in turn (a reified lambda nested in
@@ -516,6 +541,8 @@ pub fn regenerate(
                         &continuations,
                     )
                 });
+            let keeps_for_inline = machine.is_some() && regeneration.call_site.public_inline_scope;
+            let mut unmarked = None;
             let mut code = if regenerates_objects {
                 let mut objects = NestedObjects {
                     regeneration,
@@ -529,11 +556,16 @@ pub fn regenerate(
                     classes: Vec::new(),
                     sam_wrappers: Vec::new(),
                     reified_parameters_remain: false,
+                    already: &mut already_regenerated,
                 };
-                let code = transform_method(
+                let inlined = transform_method(
                     code.clone(),
                     new,
-                    machine.is_some(),
+                    lambda_inlining::MethodRole {
+                        for_inline: machine.is_some(),
+                        keep_unmarked: keeps_for_inline,
+                        in_inline_function: regeneration.call_site.public_inline_scope,
+                    },
                     &lambdas,
                     &mut remapper,
                     &mut lines,
@@ -544,10 +576,24 @@ pub fn regenerate(
                 sam_wrappers.extend(objects.sam_wrappers);
                 regenerated_singletons.extend(objects.singletons);
                 reified_parameters_remain |= objects.reified_parameters_remain;
-                code
+                unmarked = inlined.unmarked;
+                inlined.node
             } else {
                 copy_body(code, &remapper, &mut lines)?
             };
+            // A call written in an inline function keeps the `$$forInline` copy beside the machine
+            // rebuilt from it: the function's own callers inline it again.
+            if keeps_for_inline {
+                let mut kept = unmarked.unwrap_or_else(|| code.clone());
+                if matches!(machine, Some(MachineRebuild::Named { .. })) {
+                    suspend_methods::finish_kept_copy(&mut kept)?;
+                }
+                kept_for_inline = Some(ClassMethod {
+                    code: Some(kept),
+                    signature: None,
+                    ..method.clone()
+                });
+            }
             // `surroundInvokesWithSuspendMarkersIfNeeded`: the machine a `$$forInline` copy is
             // rebuilt into suspends at each invoke of a function value the call does not inline.
             if machine.is_some() {
@@ -585,6 +631,7 @@ pub fn regenerate(
                 )?;
                 method.code = Some(body);
                 prepared_methods.push(PreparedMethod::SuspendLambda(method, Box::new(machine)));
+                prepared_methods.extend(kept_for_inline.map(PreparedMethod::KeptForInline));
                 continue;
             }
             MachineRebuild::Named { original, copy } => (original, copy),
@@ -593,10 +640,18 @@ pub fn regenerate(
         let (body, machine) =
             suspend_methods::transform(body, new, &continuation, &regeneration.call_site.source)?;
         method.code = Some(body);
-        let Some(machine) = machine else {
-            prepared_methods.push(PreparedMethod::Transformed(method));
-            dropped_continuations.push(original_continuation);
-            continue;
+        let (method_name, method_desc) = (method.name.clone(), method.desc.clone());
+        prepared_methods.push(PreparedMethod::Transformed(method));
+        let keeps_continuation = kept_for_inline.is_some();
+        prepared_methods.extend(kept_for_inline.map(PreparedMethod::KeptForInline));
+        let machine = match machine {
+            Some(machine) => Some(machine),
+            // The copy it keeps still constructs the continuation.
+            None if keeps_continuation => None,
+            None => {
+                dropped_continuations.push(original_continuation);
+                continue;
+            }
         };
         // The continuation is regenerated as a class of the copy's, enclosed by the method its
         // machine belongs to.
@@ -618,15 +673,15 @@ pub fn regenerate(
                 constructor_desc: &constructor_desc,
                 call_site: CallSite {
                     owner: new,
-                    method: &method.name,
-                    descriptor: &method.desc,
-                    public_inline_scope: false,
+                    method: &method_name,
+                    descriptor: &method_desc,
+                    public_inline_scope: regeneration.call_site.public_inline_scope,
                     source: regeneration.call_site.source,
                 },
                 prior_classes: &prior_classes,
                 lambdas: &[],
                 suspend_values: &[],
-                continuation: Some(&machine),
+                continuation: machine.as_ref(),
                 ..*regeneration
             },
             names
@@ -636,7 +691,6 @@ pub fn regenerate(
         nested.extend(regenerated.nested);
         sam_wrappers.extend(regenerated.sam_wrappers);
         nested.push((continuation, regenerated.bytes));
-        prepared_methods.push(PreparedMethod::Transformed(method));
     }
 
     let fields_follow_nested_copies = !regeneration
@@ -654,9 +708,34 @@ pub fn regenerate(
                 .map_err(RegenerationError::Copy)?;
         }
     }
-    for method in prepared_methods {
+    let mut prepared_methods = prepared_methods.into_iter().peekable();
+    while let Some(method) = prepared_methods.next() {
+        // The `$$forInline` copy a machine was rebuilt from is written first.
+        let kept = match prepared_methods.peek() {
+            Some(PreparedMethod::KeptForInline(_)) => match prepared_methods.next() {
+                Some(PreparedMethod::KeptForInline(kept)) => Some(kept),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(kept) = &kept {
+            let (PreparedMethod::Copied(declared)
+            | PreparedMethod::Transformed(declared)
+            | PreparedMethod::SuspendLambda(declared, _)
+            | PreparedMethod::KeptForInline(declared)) = &method;
+            cw.seed_utf8(&declared.name);
+            cw.seed_utf8(&declared.desc);
+            if let Some(signature) = &declared.signature {
+                cw.seed_utf8(signature);
+            }
+            cw.add_copied_kept_for_inlining_method(kept)
+                .map_err(RegenerationError::Copy)?;
+        }
         match method {
             PreparedMethod::Copied(method) => cw.add_copied_method(&method),
+            PreparedMethod::KeptForInline(method) => {
+                cw.add_copied_kept_for_inlining_method(&method)
+            }
             PreparedMethod::Transformed(method) => cw.add_copied_transformed_method(&method),
             PreparedMethod::SuspendLambda(method, machine) => {
                 // The transformer runs after the visitor declares the method, then adds spill
@@ -672,6 +751,9 @@ pub fn regenerate(
             }
         }
         .map_err(RegenerationError::Copy)?;
+        if kept.is_some() {
+            cw.declare_last_method_after_previous();
+        }
     }
     // Fixing the nested-type defect on an older compiler keeps that release's field visit order.
     if declared_fields_before_constructor && fields_follow_nested_copies {
@@ -1065,31 +1147,27 @@ fn references_other_regenerated_class(
 fn transform_method(
     mut code: MethodNode,
     new: &str,
-    for_inline: bool,
+    role: lambda_inlining::MethodRole,
     lambdas: &[FieldLambda<'_>],
     remapper: &mut TypeRemapper,
     lines: &mut CopiedLines,
     objects: &mut NestedObjects<'_, '_>,
-) -> Result<MethodNode, RegenerationError> {
+) -> Result<lambda_inlining::Inlined, RegenerationError> {
     remapper.remap_method(&mut code)?;
     let caller_lines = objects.regeneration.caller_lines;
-    let mut code = lambda_inlining::inline_into(
-        &code,
-        new,
-        for_inline,
-        lambdas,
-        lines,
-        caller_lines,
-        objects,
-    )?;
+    let mut inlined =
+        lambda_inlining::inline_into(&code, new, role, lambdas, lines, caller_lines, objects)?;
     for (original, copy) in &objects.renamed {
         remapper.add_mapping(original, copy);
     }
     // kotlinc writes a copy's methods through its remapping class builder once every one is
     // transformed, so a reference before an object's `new` (a suspend method's `instanceof` of its
     // continuation) names the copy too.
-    remapper.remap_method(&mut code)?;
-    Ok(code)
+    remapper.remap_method(&mut inlined.node)?;
+    if let Some(unmarked) = &mut inlined.unmarked {
+        remapper.remap_method(unmarked)?;
+    }
+    Ok(inlined)
 }
 
 /// The original's one constructor and its other methods, in order.

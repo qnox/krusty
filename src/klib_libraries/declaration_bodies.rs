@@ -31,6 +31,7 @@ mod direct_member_slots;
 mod inheritance;
 mod js_external_members;
 mod signature_links;
+mod stable_property_getter;
 mod stock_only;
 pub(crate) use inheritance::member_signature;
 pub use signature_links::KlibSignatureLink;
@@ -542,7 +543,7 @@ impl KlibDeclarationBodies {
                 input
                     .metadata_functions
                     .iter()
-                    .any(|signature| input.trees.function(signature).is_some())
+                    .any(|signature| input.trees.declares_function(signature))
             });
         if ambiguous {
             let mut owners = HashMap::<(&str, &KlibIrSignature), usize>::default();
@@ -621,7 +622,7 @@ impl KlibDeclarationBodies {
 
     /// Whether `library` serializes the function `signature` or declares it in its metadata.
     fn defines(&self, library: usize, signature: &KlibIrSignature) -> bool {
-        self.libraries[library].function(signature).is_some()
+        self.libraries[library].declares_function(signature)
             || self.metadata_functions[library].contains(signature)
     }
 
@@ -701,11 +702,7 @@ impl KlibDeclarationBodies {
 
     /// Whether `library` serializes `signature` as an inline function.
     fn is_inline_function(&self, library: usize, signature: &KlibIrSignature) -> bool {
-        self.libraries[library]
-            .function(signature)
-            .is_some_and(|(_, function)| {
-                function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
-            })
+        self.libraries[library].is_inline_function(signature) == Some(true)
     }
 
     fn is_bound_to_inline(&self, module: &str, signature: &KlibIrSignature) -> bool {
@@ -1004,7 +1001,9 @@ impl KlibDeclarationBodies {
         let key = KlibIrSignature::Public(signature.clone());
         let mut matches = self.input_order.iter().filter_map(|module| {
             let index = self.owner(module, &key)?;
-            self.libraries[index].function(&key)?;
+            self.libraries[index]
+                .declares_function(&key)
+                .then_some(())?;
             let identity = KlibDependencyCallable {
                 module: module.clone(),
                 declaration: KlibDeclarationSignature::Public(signature.clone()),
@@ -1486,36 +1485,6 @@ impl KlibDeclarationBodies {
             }
         }
         found
-    }
-
-    /// Whether `signature` is the getter of a property its class declares `val` with the default
-    /// accessor and no override, in `module` itself. kotlinc smart casts a read of such a property
-    /// after a `null` test, as it does a local `val`, because nothing can change what the getter
-    /// answers; a property another module declares, a `var`, a custom or delegated getter, and an
-    /// overridable property do not qualify.
-    pub(crate) fn module_stable_property_getter(
-        &self,
-        module: &str,
-        signature: &KlibIrSignature,
-    ) -> bool {
-        let Some((arena, class)) = self.module_class_declaring(module, signature) else {
-            return false;
-        };
-        class.members.iter().any(|member| {
-            let KlibIrMember::Property(property) = member else {
-                return false;
-            };
-            let Some(getter) = property.getter.map(|getter| arena.function(getter)) else {
-                return false;
-            };
-            getter.base.symbol.signature == *signature
-                && getter.base.origin == DEFAULT_PROPERTY_ACCESSOR
-                && getter.dispatch_receiver.is_some()
-                && crate::metadata::semantic::declaration_modality(getter.base.flags)
-                    == crate::metadata::semantic::KotlinModality::Final
-                && property.setter.is_none()
-                && property.backing_field.is_some()
-        })
     }
 
     /// Whether the one public class `signature` serialized for `module` declares an enum's
@@ -2297,12 +2266,10 @@ impl KlibDeclarationBodies {
                         }
                     }
                 }
-                let mut roots = class_arena.class_member_roots(class);
+                let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
-                    if let KlibIrExprKind::DelegatingConstructorCall(access) =
-                        &class_arena.expr(*delegation).kind
-                    {
+                    if let Some((_, access)) = class_arena.delegation(*delegation) {
                         superclass_delegations.push(&access.symbol);
                     }
                 });
@@ -2658,6 +2625,7 @@ mod tests {
     mod inherited_implementations;
     mod metadata_class_inheritance;
     mod parameter_default_errors;
+    mod stable_property_getter;
 
     use super::*;
     use crate::metadata::id_signature::{

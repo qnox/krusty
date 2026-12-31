@@ -495,6 +495,13 @@ impl FileClasses {
                 };
                 *slot = Some(identity.clone());
             }
+            let constructor_default_ordinals = (0..constructors.len())
+                .map(|ordinal| {
+                    let ordinal = u32::try_from(ordinal).ok()?;
+                    let target = ir.constructor_default_entries.get(&(id, ordinal))?;
+                    Some(target.ordinal as usize)
+                })
+                .collect();
             let activation: Vec<u32> = activation_of(id).into_iter().collect();
             let mut methods = self
                 .laid_out_superclass(id)
@@ -547,6 +554,7 @@ impl FileClasses {
                         }).transpose())
                         .collect::<Result<Vec<_>, Unsupported>>()?,
                     constructor_identities,
+                    constructor_default_ordinals,
                     methods,
                     activation,
                     table: LaidOutSuperclass {
@@ -1887,6 +1895,7 @@ mod tests {
             constructors: Vec::new(),
             constructor_entries: Vec::new(),
             constructor_identities: Vec::new(),
+            constructor_default_ordinals: Vec::new(),
             methods: HashMap::default(),
             activation: Vec::new(),
             table: producer_table,

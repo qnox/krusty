@@ -51,6 +51,8 @@ pub(super) struct DependencySupportState {
         HashMap<(String, crate::metadata::klib_ir::KlibIrSymbol), ExternalStaticField>,
     /// Files whose top-level initialization entry was already emitted by a support unit.
     initialized_files: HashSet<(String, u32)>,
+    /// The bodyless members a support unit built the entry of that fills their omitted defaults.
+    default_forwarders: HashSet<KlibDependencyCallable>,
     /// Exact class owner reservations for units whose layout is being prepared but is not emitted
     /// yet. These prevent a recursive dependency from materializing the same class twice.
     materializing_classes: HashMap<TypeName, KlibDependencyCallable>,
@@ -239,6 +241,9 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     }
     let target_represents_classifier =
         |classifier| backend.represents_dependency_classifier(classifier);
+    let target_leaves_member = |signature: crate::backend::DependencyCallableSignature<'_>| {
+        backend.leaves_represented_member_to_library(signature)
+    };
     let dispatched_classes = backend.dispatched_dependency_classes();
     // The compilation's checked graph answers for the classes every file reaches; a program of
     // several files, or with runtime exports no file selects, extends it with every selected
@@ -280,7 +285,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let callees = KlibCalleeFacts::new(selected.iter().copied())
         .with_checked_dependency_facts(checked_facts)
         .with_enum_entries_factory(entries_factory.clone())
-        .with_target_classifiers(&target_represents_classifier);
+        .with_target_classifiers(&target_represents_classifier)
+        .with_target_left_members(&target_leaves_member);
     let mut roots: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
     for callable in selected.iter().copied().filter(|callable| {
         emitted_dependency_callables.contains(callable.identity())
@@ -543,11 +549,29 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    // A bodyless member a source call leaves arguments out of is reached through the entry of a
+    // forwarder the unit builds from the defaults its KLIB declares.
+    let mut omitted_members: Vec<KlibDependencyCallable> = Vec::new();
+    for use_ in uses {
+        match emitted_roots::omitted_default_members(use_.file) {
+            Ok(members) => {
+                for member in members {
+                    if !omitted_members.contains(&member) {
+                        omitted_members.push(member);
+                    }
+                }
+            }
+            Err(error) => {
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                return Vec::new();
+            }
+        }
+    }
     // What the target reads for the classes a `typeOf` call is bound to.
     let target_bound_objects = backend
         .common_ir_preparation()
         .and_then(|preparation| preparation.target_calls)
-        .map(|calls| calls.bound_objects);
+        .and_then(|calls| calls.bound_objects);
     let bound_objects_of = |classes: &[crate::types::TypeName]| {
         target_bound_objects
             .map(|bound| bound(&getter_classifiers, classes))
@@ -599,7 +623,24 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         } else {
             &boxed_arrays
         };
-        if roots.is_empty() && root_objects.is_empty() && boxed_arrays.is_empty() {
+        let forwarded_members: Vec<KlibDependencyCallable> = if requires_intrinsic_link {
+            Vec::new()
+        } else {
+            omitted_members
+                .iter()
+                .filter(|identity| {
+                    bodies.function_has_body(identity) == Some(false)
+                        && !source_exports.contains(identity)
+                        && !support_state.default_forwarders.contains(identity)
+                })
+                .cloned()
+                .collect()
+        };
+        if roots.is_empty()
+            && root_objects.is_empty()
+            && boxed_arrays.is_empty()
+            && forwarded_members.is_empty()
+        {
             continue;
         }
         let Some(mut externals) = rebound_externals(
@@ -649,6 +690,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 objects: root_objects,
                 boxed_arrays,
                 dispatched_calls: &dispatched_calls,
+                forwarded: &forwarded_members,
             },
             &externals,
             &capabilities,
@@ -699,6 +741,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .with_object_defaults(object_defaults)
         .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier)
+        .with_target_left_members(&target_leaves_member)
         .with_expansion_copies(facts.inline_bodies());
         let callees = emitted_roots::with_realized_declarations(callees, &delegation_chains);
         let capabilities = DependencyLeafCapabilities {
@@ -719,10 +762,15 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             intrinsics,
             // A member that dispatch reaches is emitted with its class although no walked body
             // calls it, so its body's leaves are prepared as a root's are.
-            roots
-                .iter()
-                .map(|root| root.identity().clone())
-                .chain(dispatched),
+            BodylessReach {
+                walked_from: roots
+                    .iter()
+                    .map(|root| root.identity().clone())
+                    .chain(dispatched)
+                    .collect(),
+                // A forwarded member is an edge of the unit, called by the forwarder it builds.
+                edges: forwarded_members.clone(),
+            },
             &capabilities,
             &mut externals,
             diags,
@@ -746,6 +794,22 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 return Vec::new();
             }
         }
+        let mut forwarders = Vec::new();
+        for identity in &forwarded_members {
+            match unit.lower_default_forwarder(
+                identity, bodies, &callees, intrinsics, &externals, platform,
+            ) {
+                Ok(Some(function)) => forwarders.push((identity.clone(), function)),
+                Ok(None) => {}
+                Err(decline) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("cannot lower the default entry of a dependency member: {decline}"),
+                    );
+                    return Vec::new();
+                }
+            }
+        }
         for object in root_objects {
             let class = callees
                 .read_class(object.classifier)
@@ -762,6 +826,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         }
         if unit.callable_functions().next().is_none()
             && unit.initializing_constructors().next().is_none()
+            && forwarders.is_empty()
         {
             continue;
         }
@@ -941,6 +1006,22 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 );
             }
         }
+        for (identity, function) in &forwarders {
+            // The forwarder takes the member's receiver as its first parameter, so the export is
+            // that frame: a call enters it with the receiver ahead of the arguments.
+            let Some(&receiver) = unit.ir().functions[*function as usize].params.first() else {
+                diags.internal_error(
+                    Span::new(0, 0),
+                    "internal error: a default forwarder lost its receiver parameter",
+                );
+                return Vec::new();
+            };
+            exports.record_callable(*function, identity.clone());
+            exports.record_member_receiver(*function, receiver);
+        }
+        support_state
+            .default_forwarders
+            .extend(forwarders.iter().map(|(identity, _)| identity.clone()));
         let constructors = unit
             .allocating_constructors()
             .map(|(identity, constructor)| (identity.clone(), constructor))
@@ -1488,17 +1569,25 @@ impl DependencyLeafCapabilities<'_> {
     }
 }
 
+/// What a unit reaches: the members whose bodies are walked for leaves, and the declaration edges
+/// the unit calls without walking a body of its own.
+struct BodylessReach {
+    walked_from: Vec<KlibDependencyCallable>,
+    edges: Vec<KlibDependencyCallable>,
+}
+
 /// Prepare exact provider handles only for declaration edges actual lowering will retain.
 /// A missing provider realization is an inconsistency, never permission to search or fold.
 fn prepare_bodyless_externals(
     platform: &dyn crate::libraries::SemanticPlatform,
     bodies: &crate::klib_libraries::KlibDeclarationBodies,
     intrinsics: &crate::klib_libraries::KlibIntrinsicFacts,
-    walked_from: impl IntoIterator<Item = KlibDependencyCallable>,
+    reached: BodylessReach,
     capabilities: &DependencyLeafCapabilities<'_>,
     externals: &mut HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
     diags: &mut DiagSink,
 ) -> bool {
+    let BodylessReach { walked_from, edges } = reached;
     let mut prep = BodylessExternalPreparation {
         platform,
         bodies,
@@ -1520,6 +1609,11 @@ fn prepare_bodyless_externals(
         Err(error) => {
             prep.diags
                 .internal_error(Span::new(0, 0), format!("internal error: {error}"));
+            return false;
+        }
+    }
+    for edge in edges {
+        if !prep.prepare_edge(edge) {
             return false;
         }
     }
@@ -1675,7 +1769,14 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables.clone()
+            // A constructor of a class private to its library delegates through constructors no
+            // call of its body names; each is an edge, so it is authenticated and given its
+            // external like any other.
+            let mut callables = emitted.callables.clone();
+            callables.extend(crate::klib_lowering::delegated_constructor_chain(
+                bodies, &identity,
+            ));
+            callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1724,6 +1825,15 @@ fn prepare_bodyless_externals(
             }
         }
         for callee in edges {
+            // A member of a class private to its library is lowered with the constructors of that
+            // class, which no call names and no provider publishes.
+            let constructors = crate::klib_lowering::declaring_class_constructors(bodies, &callee);
+            prep.pending
+                .extend(constructors.into_iter().filter(|constructor| {
+                    platform
+                        .external_callable_by_dependency(constructor)
+                        .is_none()
+                }));
             if !prep.prepare_edge(callee) {
                 return false;
             }
@@ -1799,6 +1909,17 @@ impl BodylessExternalPreparation<'_, '_> {
                 self.diags.error(
                     Span::new(0, 0),
                     format!("invalid KLIB continuation intrinsic: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        match self.capabilities.callees.coroutine_context(&callee) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid KLIB coroutine context intrinsic: {reason:?}"),
                 );
                 return false;
             }

@@ -344,6 +344,7 @@ pub(in super::super) fn expand_calls_from(
     let mut expansion = Expansion {
         next_temporary: crate::inline_expansion::fresh_value_base(ir),
         stack: HashSet::default(),
+        definition_stacks: HashMap::default(),
         lambdas: HashMap::default(),
         blocks: HashSet::default(),
         prepared: HashSet::default(),
@@ -365,15 +366,59 @@ pub(in super::super) fn expand_calls_from(
     // Every lambda passed for an inlined parameter now runs only as the copies of its body. Its
     // expression stays in the arena, orphaned, with the implementation consumed, as checked FIR
     // lowering leaves a lambda it spliced into an inline caller: no target creates it.
+    //
+    // A lambda created by the body of an inline function is a template of that body: a later
+    // expansion of the function, for another call or another root of the unit, splices it again.
+    // Its body stays, and the function stays out of every target as an inline-only one.
+    let templates = lambdas_of_inline_bodies(ir);
     for function in expansion
         .lambdas
         .into_values()
         .map(|lambda| lambda.function)
         .chain(expansion.blocks)
     {
-        ir.functions[function as usize].body = None;
+        if templates.contains(&function) {
+            ir.inline_only_fns.insert(function);
+        } else {
+            ir.functions[function as usize].body = None;
+        }
     }
     Ok(())
+}
+
+/// The implementations of the lambdas the bodies of the unit's inline functions create.
+fn lambdas_of_inline_bodies(ir: &IrFile) -> HashSet<FunId> {
+    let mut created = HashSet::default();
+    let mut seen = HashSet::default();
+    // A default of an inline function's parameter is copied into each call that omits it, and the
+    // lambda it writes is the one implementation they all expand.
+    let mut pending: Vec<ExprId> = ir
+        .inline_only_fns
+        .iter()
+        .flat_map(|function| {
+            let body = ir
+                .functions
+                .get(*function as usize)
+                .and_then(|function| function.body);
+            let defaults = ir
+                .param_defaults(*function)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .copied();
+            body.into_iter().chain(defaults)
+        })
+        .collect();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+            created.insert(*impl_fn);
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    created
 }
 
 /// The inline function of the unit `site` calls, when it is such a call. A call that leaves
@@ -414,6 +459,10 @@ struct Expansion {
     next_temporary: u32,
     /// The inline functions and lambdas whose expansion is in progress.
     stack: HashSet<FunId>,
+    /// The expansions in progress where each inlined lambda was written. A lambda's body runs in
+    /// its callee's expansion, but it belongs to the caller: a call in it is recursive only through
+    /// what was being expanded where the lambda is written.
+    definition_stacks: HashMap<FunId, HashSet<FunId>>,
     /// The local each inlined parameter's lambda stands in, by the slot the copied bodies read.
     lambdas: HashMap<u32, InlinedLambda>,
     /// The unintercepted suspension blocks expanded into the bodies that suspend through them.
@@ -607,7 +656,22 @@ impl Expansion {
             } => {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
-                for (capture, ty) in captures.into_iter().zip(types) {
+                for (ordinal, (capture, ty)) in captures.into_iter().zip(types).enumerate() {
+                    // A captured `var` reaches the lambda as its shared cell. The expansion
+                    // reads that cell in place, as an inlined checked lambda does: copying the
+                    // holder into a temporary of the element's type would read it as a value.
+                    if ir.shared_capture_parameters.contains_key(&(
+                        impl_fn,
+                        u32::try_from(ordinal).expect("a lambda has few captures"),
+                    )) {
+                        let IrExpr::GetValue(slot) = *ir.expr(capture) else {
+                            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                                "an inlined lambda captures a shared cell it does not read in place",
+                            ));
+                        };
+                        slots.push(slot);
+                        continue;
+                    }
                     // A captured parameter that stands in for a lambda keeps standing in for it,
                     // so that the lambda's invocations of it are expanded too.
                     if let IrExpr::GetValue(captured) = *ir.expr(capture) {
@@ -629,6 +693,9 @@ impl Expansion {
                 }
                 // The lambda is expanded at each invocation, never created.
                 ir.inline_only_fns.insert(impl_fn);
+                self.definition_stacks
+                    .entry(impl_fn)
+                    .or_insert_with(|| self.stack.clone());
                 InlinedLambda {
                     function: impl_fn,
                     captures: slots,
@@ -730,14 +797,20 @@ impl Expansion {
             .map(|slot| InlineOperand::Slot(*slot))
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        self.splice_bound(
+        let written = self.definition_stacks.get(&lambda.function).cloned();
+        let running = written.map(|written| std::mem::replace(&mut self.stack, written));
+        let expanded = self.splice_bound(
             ir,
             site,
             lambda.function,
             operands,
             Vec::new(),
             &lambda.bindings,
-        )?;
+        );
+        if let Some(running) = running {
+            self.stack = running;
+        }
+        expanded?;
         Ok(())
     }
 
@@ -806,6 +879,8 @@ impl Expansion {
             value: Some(value),
         };
         ir.inline_regions.insert(site);
+        // The site is no longer a call: the suspensions of the expanded body are its own points.
+        ir.suspend_calls.remove(&site);
         let mut copies = spliced.copies.into_values().collect::<Vec<_>>();
         copies.sort_unstable();
         for copy in copies {

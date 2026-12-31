@@ -115,6 +115,7 @@ fn inline_plain(
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
 }
@@ -485,26 +486,6 @@ fn a_loop_or_a_handler_needs_an_empty_stack() {
 }
 
 #[test]
-fn only_another_modules_when_mappings_read_is_a_shape_to_regenerate() {
-    let mut node = MethodNode::new(ACC_STATIC, "w", "()I");
-    node.nodes = vec![
-        Node::Insn(Insn::Field {
-            op: 0xb2,
-            owner: "DeclarationKt$WhenMappings".into(),
-            name: "$EnumSwitchMapping$0".into(),
-            desc: "[I".into(),
-        }),
-        op(0xbe),
-        op(0xac),
-    ];
-    assert_eq!(
-        unsupported_shape(&node, false),
-        Some(UnsupportedShape::WhenMappings)
-    );
-    assert_eq!(unsupported_shape(&node, true), None);
-}
-
-#[test]
 fn intrinsic_rewrites_require_the_exact_jvm_method_shape() {
     let method = |name: &str, desc: &str, interface: bool| {
         Node::Insn(Insn::Method {
@@ -520,11 +501,11 @@ fn intrinsic_rewrites_require_the_exact_jvm_method_shape() {
     // The exact marker is not refused here: the anonymous class it guards is copied and the
     // marker is removed. A different descriptor or an interface call is not that marker.
     reified.nodes = vec![method("needClassReification", "()V", false)];
-    assert_eq!(unsupported_shape(&reified, false), None);
+    assert_eq!(unsupported_shape(&reified), None);
     reified.nodes = vec![method("needClassReification", "(I)V", false)];
-    assert_eq!(unsupported_shape(&reified, false), None);
+    assert_eq!(unsupported_shape(&reified), None);
     reified.nodes = vec![method("needClassReification", "()V", true)];
-    assert_eq!(unsupported_shape(&reified, false), None);
+    assert_eq!(unsupported_shape(&reified), None);
 
     let mut null_check = MethodNode::new(ACC_STATIC, "n", "(Ljava/lang/Object;)V");
     null_check.nodes = vec![
@@ -671,6 +652,7 @@ fn an_invoke_of_an_inline_lambda_becomes_the_lambdas_body() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines");
@@ -785,6 +767,7 @@ fn a_lambda_passed_to_another_call_is_not_inlined() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     );
     assert_eq!(inlined.err(), Some(InlineError::LambdaParameterAccess));
@@ -847,6 +830,7 @@ fn a_lambda_invoked_over_a_stacked_value_is_bracketed_for_fix_stack() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines");
@@ -1502,6 +1486,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines without finally markers");
@@ -1528,6 +1513,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: true,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines keeping finally markers");
@@ -1638,6 +1624,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("nullable value-class lambda inlines");
@@ -1722,6 +1709,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("non-null value-class lambda inlines");

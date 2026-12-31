@@ -61,6 +61,7 @@ impl BackendCallableFact {
             name: function.name.clone(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: TypeName::ROOT,
             visibility,
             declaration_owner: None,

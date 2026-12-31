@@ -205,7 +205,16 @@ fn compile(
     source: &str,
 ) -> (Vec<Vec<u8>>, String) {
     let (libraries, imports) = inputs.into_parts();
-    assert!(imports.is_empty(), "the stand-in links no C library");
+    // `krusty cinterop` carries the target C library's exports in every library it makes: it is
+    // offered to the link, and imported only for a name nothing else defines.
+    assert_eq!(
+        imports
+            .iter()
+            .map(|library| library.soname())
+            .collect::<Vec<_>>(),
+        ["libc.so.6"],
+        "the stand-in is offered the target C library only"
+    );
     let sources = [SourceInput::kotlin(source).with_file_stem(stem)];
     let stems = [stem.to_owned()];
     let mut diags = DiagSink::new();

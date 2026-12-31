@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod annotation_values;
+mod bootstrap_order;
 pub mod bytecode_analysis;
 mod checkpoint;
 mod class_pool_seed;
@@ -1328,6 +1329,7 @@ impl ClassWriter {
 
     fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
+        self.order_bootstrap_methods_by_first_use();
         self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();

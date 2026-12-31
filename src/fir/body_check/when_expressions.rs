@@ -11,6 +11,7 @@ use crate::fir::{
 use crate::types::{EqualityMode, Ty};
 
 use super::{BodyCheckFailure, BodyFirChecker, FirExprKind};
+use crate::ast::Expr;
 
 impl BodyFirChecker<'_> {
     /// An `if`: each branch converted to the expression's type, and a missing `else` published as
@@ -19,10 +20,16 @@ impl BodyFirChecker<'_> {
     pub(super) fn conditional(
         &mut self,
         expression: ExprId,
-        cond: ExprId,
-        then_branch: ExprId,
-        else_branch: Option<ExprId>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
+        let &Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } = self.file.expr(expression)
+        else {
+            unreachable!("conditional is dispatched on an `if`");
+        };
         let result_ty = self.expression_type(expression)?;
         let then_origin = self.expression_origin(then_branch)?;
         let checked_then = self.expression(then_branch)?;

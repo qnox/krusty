@@ -209,6 +209,8 @@ fn official_references_preserve_raw_prepared_identity_and_refusal_rollback() {
     assert_raw_and_prepared(&libraries, &declarations);
     assert_refusals_and_reuse(&libraries, &declarations);
     assert_adapted_reference_lowers(&libraries, &declarations);
+    let generic = reference_declarations(&libraries, &["specializedReference"]);
+    assert_generic_reference_lowers(&libraries, &generic);
     assert_ambiguous_identity(&libraries);
 }
 
@@ -278,7 +280,7 @@ fn assert_refusals_and_reuse(
     {
         let (name, reason) = (
             "specializedReference",
-            "a bound or reflective rich function reference",
+            "a callable reference has no unique provider declaration",
         );
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
@@ -302,7 +304,7 @@ fn assert_refusals_and_reuse(
             .unwrap_err();
         assert_eq!(
             decline.reason(),
-            &KlibBodyDeclineReason::UnsupportedOperation(reason)
+            &KlibBodyDeclineReason::SignatureMismatch(reason.to_owned())
         );
         super::demo_package::assert_unit_is_empty(&unit);
         assert!(unit.ir().callable_reference_adapter_results.is_empty());
@@ -327,6 +329,35 @@ fn assert_refusals_and_reuse(
         .unwrap();
         assert_reference(unit.ir(), step.0);
     }
+}
+
+/// A reference to a public generic function lowers to the declaration reference, whose forwarding
+/// call binds the function's type argument.
+fn assert_generic_reference_lowers(
+    libraries: &KlibLibraries,
+    declarations: &[(ExternalCallableId, ExternalCallableRealization)],
+) {
+    let externals = reference_externals(libraries, declarations);
+    let (_, declaration) = selected(libraries, "specializedReference");
+    let callable = declaration.klib_body_callable().unwrap();
+    let facts = KlibCalleeFacts::with_reference_declarations(
+        [callable],
+        declarations.iter().filter_map(|(target, declaration)| {
+            declaration
+                .klib_body_callable()
+                .map(|callable| (*target, callable))
+        }),
+    );
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function_with_intrinsics_and_externals(
+        callable,
+        libraries.declaration_bodies(),
+        &facts,
+        libraries.intrinsic_facts(),
+        &externals,
+    )
+    .unwrap();
+    validated(unit.ir());
 }
 
 /// A reference whose invocation drops the declaration's result for `Unit` lowers to the closure
@@ -403,11 +434,26 @@ fn private_generic_reference_requires_the_same_invocation_and_reflection_target(
 
     let producer = ProducerDirectory::new();
     let archive = producer.0.join("privateGenericReference.klib");
+    let release = crate::kotlin_version::KotlinVersion::parse("2.0.0").expect("a Kotlin release");
+    let stdlib = crate::toolchain::kotlin_stdlib_klib_for_release(
+        crate::compilation_target::CompilationTarget::WasmJs,
+        release,
+    )
+    .expect("the Kotlin/Wasm JS standard library of the producing release");
     std::fs::write(
         &archive,
-        include_bytes!(
-            "../../../tests/fixtures/klib_legacy_private_generic_reference/privateGenericReference.klib"
-        ),
+        krusty_test_support::fixture_klib::cached_wasm_js_library(
+            "2.0.0",
+            &stdlib,
+            "privateGenericReference",
+            &[(
+                "Producer.kt",
+                include_str!(
+                    "../../../tests/fixtures/klib_legacy_private_generic_reference/Producer.kt"
+                ),
+            )],
+        )
+        .expect("build the Kotlin/Wasm 2.0.0 archive"),
     )
     .unwrap();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(archive)]).unwrap();

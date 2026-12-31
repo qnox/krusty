@@ -39,14 +39,19 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         e: ExprId,
         branch_wanted: Wanted,
-        subject: Option<ExprId>,
-        arms: Vec<WhenArm>,
-        keyword_span: Span,
     ) -> Ty {
-        let Wanted {
-            expected,
-            value_required,
-        } = branch_wanted;
+        let Expr::When {
+            subject,
+            arms,
+            keyword_span,
+            ..
+        } = self.file.expr(e).clone()
+        else {
+            unreachable!("expr_inner_when is dispatched on a `when`");
+        };
+        let Wanted { expected, .. } = branch_wanted;
+        let value_required = branch_wanted.value_required;
+        let used_as_expression = self.file.used_as_expression(e);
         let t = {
             let subj_ty = subject.map(|s| self.expr(scope, s));
             let platform_subject = self.nullable_platform_when_subject(scope, subject.zip(subj_ty));
@@ -220,7 +225,21 @@ impl Checker<'_> {
                             this_narrow = guarded.this_narrow.or(this_narrow);
                         }
                         let body = c.with_this_narrow(this_narrow, |c| {
-                            c.joined_branch_result(scope, arm.body, branch_wanted, has_else)
+                            let actual =
+                                c.joined_branch_result(scope, arm.body, branch_wanted, has_else);
+                            // As an `if` branch does: a smart-cast stable value is read at its
+                            // declared type under a declared expectation that accepts it.
+                            let declared = branch_wanted.expected.and_then(|expected| {
+                                c.declared_branch_read(scope, arm.body, actual, expected)
+                            });
+                            match declared {
+                                Some(declared) if declared != actual => {
+                                    c.record_branch_flow_type(arm.body, actual);
+                                    c.set(arm.body, declared);
+                                    declared
+                                }
+                                _ => actual,
+                            }
                         });
                         (body, this_narrow)
                     })
@@ -309,6 +328,10 @@ impl Checker<'_> {
                 expected,
                 arm_results.iter().map(|record| (record.ty, record.body)),
             );
+            self.record_conditional_flow_type(
+                e,
+                arm_results.iter().map(|record| (record.body, record.ty)),
+            );
             self.complete_conditional_branches(
                 scope,
                 e,
@@ -349,12 +372,12 @@ impl Checker<'_> {
                     crate::diag::names::NO_ELSE_IN_WHEN,
                     "'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).",
                 );
-                if value_required {
+                if used_as_expression {
                     Ty::Error
                 } else {
                     Ty::Unit
                 }
-            } else if value_required {
+            } else if used_as_expression {
                 self.diags.report_error(
                     keyword_span,
                     crate::diagnostic_wording::no_else_in_when(missing),

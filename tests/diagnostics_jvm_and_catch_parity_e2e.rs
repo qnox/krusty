@@ -358,3 +358,92 @@ fun nested() {
     assert_eq!(kotlinc_errors, expected);
     assert_eq!(krusty_errors, expected);
 }
+
+#[test]
+fn restricted_suspension_scope_errors_match_kotlinc() {
+    // Inside a `@RestrictsSuspension` scope a suspend call has to go through that scope's own
+    // receiver, and a restricted value takes a suspend call only as the receiver of the body being
+    // suspended.
+    let source = r#"import kotlin.coroutines.RestrictsSuspension
+
+interface Plain
+
+@RestrictsSuspension
+open class Scope : Plain {
+    suspend fun member() {}
+    suspend fun inside() {
+        top()
+        member()
+        this.member()
+        with(this) { member() }
+    }
+}
+
+class Sub : Scope()
+
+suspend fun top() {}
+suspend fun Any?.onAny() {}
+suspend fun Plain.onPlain() {}
+suspend fun Scope.onScope() {}
+
+fun generate(block: suspend Scope.() -> Unit) {}
+fun generateSub(block: suspend Sub.() -> Unit) {}
+fun detached(block: suspend () -> Unit) {}
+
+suspend fun Scope.declared(other: Scope) {
+    member()
+    onScope()
+    onPlain()
+    val saved = this
+    saved.member()
+    this@declared.member()
+    other.onScope()
+    with(1) { this@declared.member() }
+    top()
+}
+
+suspend fun Scope.values(
+    own: suspend Scope.() -> Unit,
+    free: suspend () -> Unit,
+    text: suspend String.() -> Unit,
+) {
+    own()
+    this.own()
+    own(this)
+    free()
+    "".text()
+}
+
+suspend fun unrestricted(scope: Scope) {
+    top()
+    scope.member()
+}
+
+fun use(other: Scope) {
+    generate outer@{
+        member()
+        onScope()
+        onAny()
+        other.member()
+        generate {
+            member()
+            this@outer.member()
+        }
+        detached { member() }
+    }
+    generateSub {
+        member()
+        onScope()
+        onPlain()
+    }
+}
+"#;
+    let stdlib = common::stdlib_jar();
+    let result =
+        common::compiler_diagnostics(&[("Restricted.kt", source)], std::slice::from_ref(&stdlib));
+    let mut krusty_errors = errors(&result.krusty_stderr);
+    krusty_errors.extend(errors(&result.krusty_stdout));
+    let kotlinc_errors = errors(&result.reference_stderr);
+    assert_eq!(krusty_errors, kotlinc_errors);
+    assert_eq!(krusty_errors.len(), 13);
+}

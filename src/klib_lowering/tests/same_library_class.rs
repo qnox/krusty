@@ -46,6 +46,9 @@ fn file_local(kind: KlibIrSymbolKind, slot: u32) -> KlibIrSymbol {
     local_symbol(kind, slot)
 }
 
+/// The serialized flag of a primary constructor.
+const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
+
 fn private(
     mut declaration: crate::metadata::klib_ir::tree::KlibIrDeclarationBase,
 ) -> crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
@@ -179,11 +182,14 @@ fn hidden_class(supertype: T) -> KlibIrDeclarationTree {
     let init_value = const_int(&mut arena, 4);
     let mark_init = const_int(&mut arena, 7);
     let constructor_body = delegation(&mut arena, &symbol);
+    let mut primary = private(base(file_local(
+        KlibIrSymbolKind::Constructor,
+        CONSTRUCTOR_SLOT,
+    )));
+    // The producer flags a primary constructor, which the class declares as `Hidden(value)`.
+    primary.flags |= PRIMARY_CONSTRUCTOR;
     let constructor = arena.push_function(KlibIrFunction {
-        base: private(base(file_local(
-            KlibIrSymbolKind::Constructor,
-            CONSTRUCTOR_SLOT,
-        ))),
+        base: primary,
         name: "<init>".to_owned(),
         constructor: true,
         type_parameters: Vec::new(),
@@ -1004,6 +1010,45 @@ fn returned_interface_publishes_the_override_without_calling_it() {
             _ => true,
         }),
         "make constructs Hidden without calling Marker.mark"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+const SUSPEND_INTERFACE: &str = "\
+package fixture
+interface Awaiting {
+    suspend fun await(): String
+}
+private class Hidden(private val value: String) : Awaiting {
+    override suspend fun await(): String = value
+}
+fun make(value: String): Awaiting = Hidden(value)
+";
+
+#[test]
+fn an_override_of_a_suspend_member_is_a_suspend_edge() {
+    let Some((directory, libraries)) = produce_library("suspend-interface", SUSPEND_INTERFACE)
+    else {
+        return;
+    };
+    let await_member = declared_member(&libraries, "Awaiting", "await");
+    let mut unit = DependencyBodyUnit::default();
+    lower_fixture(
+        &mut unit,
+        &libraries,
+        "make",
+        &Default::default(),
+        &libraries,
+    );
+    validated(unit.ir());
+    let edge = override_edge(unit.ir(), await_member.id);
+    assert!(
+        edge.suspend,
+        "the override of a suspend member carries its continuation"
+    );
+    assert!(
+        edge.declared_parameters.is_empty(),
+        "the edge's own parameters leave the continuation out"
     );
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -2206,6 +2251,7 @@ fn official_klib_private_interface_extending_one_that_inherits_members_is_declin
 }
 
 mod hierarchy_publication;
+mod secondary_only_constructors;
 
 const PRIVATE_COMPANION: &str = "\
 package fixture

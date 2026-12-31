@@ -136,6 +136,7 @@ mod tests {
             signature: None,
             public: true,
             paired_common: false,
+            facade: None,
         }
     }
 

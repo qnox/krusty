@@ -510,7 +510,6 @@ impl Emitter<'_> {
             body: &callee.body,
             reified: &reified,
             defaults: defaults.as_ref(),
-            same_module: true,
         };
         let call_frame = self.frame.mark();
         let base = self.frame.size().max(code.max_locals);

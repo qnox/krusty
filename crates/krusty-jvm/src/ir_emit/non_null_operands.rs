@@ -15,6 +15,9 @@ use super::Emitter;
 #[derive(Default)]
 pub(super) struct ValueStores {
     stores: HashMap<u32, Vec<Store>>,
+    /// The locals a spliced lambda's value parameters were bound to. kotlinc compiles the lambda
+    /// as a function of its own, so a parameter is no `IrVariable` its cast could prove non-null.
+    lambda_parameters: HashSet<u32>,
 }
 
 /// One value stored into a semantic local.
@@ -39,6 +42,15 @@ impl ValueStores {
             }
             match ir.expr(expression) {
                 IrExpr::Variable { index, init, .. } => {
+                    if matches!(
+                        ir.debug_local_provenance(expression),
+                        Some(
+                            krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
+                                | krusty::ir::IrDebugLocalProvenance::InlineLambdaReceiver { .. }
+                        )
+                    ) {
+                        stores.lambda_parameters.insert(*index);
+                    }
                     stores
                         .stores
                         .entry(*index)
@@ -74,12 +86,20 @@ impl ValueStores {
 impl Emitter<'_> {
     /// Whether checked IR itself proves this operand non-null.
     pub(super) fn semantic_non_null(&self, expression: u32) -> bool {
-        self.semantic_non_null_within(expression, &mut HashSet::default(), &mut HashSet::default())
+        self.semantic_non_null_within(
+            expression,
+            false,
+            &mut HashSet::default(),
+            &mut HashSet::default(),
+        )
     }
 
+    /// `bare` is set beneath a lambda parameter: kotlinc's null check on the cast cannot rest on
+    /// a `!!` the lambda's caller wrote, which only its bytecode optimizer could see through.
     fn semantic_non_null_within(
         &self,
         expression: u32,
+        bare: bool,
         visiting_expressions: &mut HashSet<u32>,
         visiting_values: &mut HashSet<u32>,
     ) -> bool {
@@ -91,26 +111,31 @@ impl Emitter<'_> {
             IrExpr::New { .. }
             | IrExpr::ClassConst { .. }
             | IrExpr::KClassLiteral { .. }
-            | IrExpr::NotNullAssert { .. }
             | IrExpr::Throw { .. } => true,
+            IrExpr::NotNullAssert { .. } => !bare,
             IrExpr::TypeOp { op, arg, .. } => match op {
-                IrTypeOp::CastNonNull => true,
+                IrTypeOp::CastNonNull => !bare,
                 IrTypeOp::Cast | IrTypeOp::ImplicitCoercion => {
-                    self.semantic_non_null_within(*arg, visiting_expressions, visiting_values)
+                    self.semantic_non_null_within(*arg, bare, visiting_expressions, visiting_values)
                 }
                 _ => false,
             },
             IrExpr::Block {
                 value: Some(value), ..
-            } => self.semantic_non_null_within(*value, visiting_expressions, visiting_values),
+            } => self.semantic_non_null_within(*value, bare, visiting_expressions, visiting_values),
             IrExpr::When { branches, .. } => {
                 branches.iter().any(|(condition, _)| condition.is_none())
                     && branches.iter().all(|&(_, value)| {
-                        self.semantic_non_null_within(value, visiting_expressions, visiting_values)
+                        self.semantic_non_null_within(
+                            value,
+                            bare,
+                            visiting_expressions,
+                            visiting_values,
+                        )
                     })
             }
             IrExpr::GetValue(value) => {
-                self.semantic_value_non_null(*value, visiting_expressions, visiting_values)
+                self.semantic_value_non_null(*value, bare, visiting_expressions, visiting_values)
             }
             _ => false,
         };
@@ -121,6 +146,7 @@ impl Emitter<'_> {
     fn semantic_value_non_null(
         &self,
         value: u32,
+        bare: bool,
         visiting_expressions: &mut HashSet<u32>,
         visiting_values: &mut HashSet<u32>,
     ) -> bool {
@@ -130,11 +156,13 @@ impl Emitter<'_> {
         if !visiting_values.insert(value) {
             return false;
         }
+        let bare = bare || self.value_stores.lambda_parameters.contains(&value);
         let result = self.value_stores.stores.get(&value).is_some_and(|stores| {
             !stores.is_empty()
                 && stores.iter().all(|stored| {
                     self.semantic_non_null_within(
                         stored.value,
+                        bare,
                         visiting_expressions,
                         visiting_values,
                     )

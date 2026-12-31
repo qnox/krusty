@@ -54,6 +54,7 @@ mod inline_lambda_placement;
 mod inline_parameters;
 mod inner_classes;
 mod internal_names;
+mod intersection_carriers;
 pub mod ir_emit;
 mod jvm_checks;
 pub mod jvm_target;

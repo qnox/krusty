@@ -793,6 +793,21 @@ fn hoist_protected_region(
             demote_block_value_to_statement(ir, region);
         }
         hoist_suspensions(ir, region, suspend_set, typing, value_types);
+        if produces_value {
+            // The region's value is evaluated last, inside the protected region: a suspension
+            // nested in it (an inlined body's result) comes out as a statement before it.
+            if let IrExpr::Block {
+                mut stmts,
+                value: Some(value),
+            } = ir.exprs[region as usize].clone()
+            {
+                let value = hoist_expr(ir, value, suspend_set, typing, value_types, &mut stmts);
+                ir.exprs[region as usize] = IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                };
+            }
+        }
         return;
     }
     let original = ir.add_expr(ir.exprs[region as usize].clone());
@@ -902,6 +917,27 @@ fn hoist_expr(
                 }
                 prelude.push(declaration);
                 prelude.push(conditional);
+                return value;
+            }
+        }
+    }
+    // A suspending value `try` (under its result coercions) in an operand position, such as the
+    // receiver of `runCatching { suspend() }.isSuccess`, becomes a statement `try` assigning one
+    // fresh local, which the enclosing expression then reads. The ordered-operand planner has
+    // already snapshotted every earlier operand, so lifting it into `prelude` keeps Kotlin's
+    // evaluation order, exactly as for a value conditional above.
+    if suspending_value_try(ir, e, suspend_set).is_some() {
+        if let Some(ty) = spliced_value_try_type(ir, e) {
+            if let Some((declaration, value_try, value)) =
+                bind_value_try_to_fresh_local(ir, typing.representation, e, &ty, suspend_set)
+            {
+                if let IrExpr::Variable { index, .. } = ir.exprs[declaration as usize] {
+                    value_types.insert(index, ty);
+                }
+                prelude.push(declaration);
+                // The statement `try` owns the operand's suspensions now: hoist them inside its
+                // regions, where they stay conditional on the protected body.
+                hoist_stmt(ir, value_try, suspend_set, typing, value_types, prelude);
                 return value;
             }
         }
