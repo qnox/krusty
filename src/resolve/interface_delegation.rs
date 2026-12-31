@@ -26,6 +26,7 @@ use crate::libraries::{FnKind, FunctionInfo, PropKind, PropertyInfo};
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
 
+use super::override_plans;
 use super::override_plans::realizers::{
     can_realize_interface_property, can_realize_interface_property_setter,
 };
@@ -1100,10 +1101,15 @@ fn delegation_members(
 
         // One override slot per group, under the same shared rule that decides overrides
         // everywhere else; the first declaration seen represents its slot.
+        // Forwarding follows the override view, where a redeclaration hides `Any`'s member; a
+        // call reads it beside one only some supertypes inherit.
+        let declared =
+            crate::symbol_resolver::member_declarations_in_hierarchy(source, interface, &name);
         let mut slots: Vec<Vec<&FunctionInfo>> = Vec::new();
-        for function in delegated
+        for function in declared
             .functions()
             .iter()
+            .filter(|function| !function.flags.deprecated_hidden)
             .filter(|function| is_delegated_function(function, &interface_owners))
         {
             if let Some(candidates) = slots.iter_mut().find(|candidates| {
