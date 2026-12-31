@@ -1575,17 +1575,27 @@ impl BodyLowering<'_> {
             ty: lambda_ty,
         } = lambda;
         let function = *args.get(lambda_parameter)?;
+        // An argument the call staged in a temporary is not a caller local: only a local that
+        // outlives the expansion is read as a plain argument by kotlinc's inliner.
+        let caller_local = frame.inline_only
+            && matches!(
+                self.ir.expr(function),
+                IrExpr::GetValue(slot)
+                    if !statements.iter().any(|statement| matches!(
+                        self.ir.expr(*statement),
+                        IrExpr::Variable { index, .. } if index == slot
+                    ))
+            );
         let invoke_function = |lowering: &mut Self| {
             lowering
-                .invoke_external_function_value(function, lambda_ty, invocation_operands, call_line)
-                .map(|invocation| {
-                    if frame.inline_only
-                        && matches!(lowering.ir.expr(function), IrExpr::GetValue(_))
-                    {
-                        lowering.ir.mark_stray_argument_end(invocation);
-                    }
-                    (invocation, None)
-                })
+                .invoke_external_function_value(
+                    function,
+                    lambda_ty,
+                    invocation_operands,
+                    call_line,
+                    caller_local,
+                )
+                .map(|invocation| (invocation, None))
         };
         let lambda_slot = match self.ir.expr(function) {
             IrExpr::GetValue(slot) => *slot,
@@ -1955,6 +1965,7 @@ impl BodyLowering<'_> {
         lambda_ty: Ty,
         invocation_operands: &[(ExprId, Ty)],
         result_line: Option<u32>,
+        stray_argument_end: bool,
     ) -> Option<ExprId> {
         let TyKind::Fun(signature) = lambda_ty.kind() else {
             return None;
@@ -1971,6 +1982,7 @@ impl BodyLowering<'_> {
             params: signature.params.to_vec(),
             ret: signature.ret,
             owner: None,
+            stray_argument_end,
         });
         if let Some(line) = result_line {
             self.ir.mark_invocation_result_adaptation(invocation, line);

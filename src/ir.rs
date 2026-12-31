@@ -929,6 +929,10 @@ pub enum IrExpr {
         params: Vec<Ty>,
         ret: Ty,
         owner: Option<TypeName>,
+        /// The invocation is an `@InlineOnly` expansion's call of a function-typed caller local.
+        /// The reference compiler's call took that local as an argument it could not place in
+        /// place, which leaves a stray argument-end marker in the method.
+        stray_argument_end: bool,
     },
     /// A not-null assertion: yields `operand`, throwing if it is null. `check` says whether the
     /// source wrote it (`operand!!`) or it guards a Java value committed to a declared non-null

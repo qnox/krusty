@@ -94,6 +94,8 @@ mod tests {
             params: Vec::new(),
             ret: Ty::Unit,
             owner: None,
+
+            stray_argument_end: false,
         });
         let index = ResolvedModuleIndex::default();
         let body = FirBody::new(BodyOwnerId::from_raw(0));
