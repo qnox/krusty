@@ -430,27 +430,6 @@ impl super::ResolvedModuleIndex {
         }
     }
 
-    /// Select the concrete interface-delegation function forwarder on `receiver` or its module
-    /// superclasses that implements `target`, stopping if a closer override is present or the
-    /// forwarder uses a type-safe collection barrier / renamed Java builtin slot.
-    pub fn delegated_function_for_receiver(
-        &self,
-        receiver: TypeName,
-        target: ResolvedFunctionOverrideTarget,
-    ) -> Option<ResolvedDelegatedMemberId> {
-        let forwarder = self.function_forwarder(receiver, target)?;
-        let function = self.delegated_function(forwarder)?;
-        let special = function
-            .overridden
-            .iter()
-            .any(|edge| edge.collection_barrier.is_some())
-            || function
-                .overridden
-                .first()
-                .is_some_and(|edge| edge.platform.name.as_ref() != function.name.as_ref());
-        (!special).then_some(forwarder)
-    }
-
     /// The interface-delegation forwarder that answers `target` on `receiver`: one the receiver or
     /// a module superclass generates, unless a closer declaration overrides `target`.
     pub(crate) fn function_forwarder(

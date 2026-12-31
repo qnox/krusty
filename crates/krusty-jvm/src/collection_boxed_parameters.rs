@@ -7,10 +7,12 @@
 //! `@Nullable` with no null-check assertion at method entry, and forwards the box straight into
 //! `MutableCollection.remove`'s special bridge and reference slots while unboxing scalar uses.
 
+use crate::forwarder_calls::realized_declarations;
 use crate::read_only_collection_stubs::overridden_declaration_policy;
-use krusty::fir::{CallableId, ResolvedFunctionOverrideTarget};
+use krusty::backend::BackendModuleFacts;
+use krusty::fir::{CallableId, ResolvedDelegatedMemberId, ResolvedFunctionOverrideTarget};
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, FunId, IrExpr, IrFile, IrFunctionOverride};
+use krusty::ir::{Callee, FunId, IrExpr, IrFile, IrFunctionOverride, IrVirtualTarget};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::mapped_builtin_declarations::{
     boxes_int_carried_collection_parameter, MappedBuiltinMemberKind,
@@ -121,14 +123,50 @@ pub(crate) struct CollectionBoxedParameters {
     by_function: HashMap<FunId, Ty>,
     disabled_interface_holders: HashSet<FunId>,
     module_callables: HashMap<CallableId, Ty>,
+    /// Forwarders of other files' delegating classes that a call of this file enters.
+    forwarders: HashMap<ResolvedDelegatedMemberId, Ty>,
 }
 
 pub(super) fn select(
     ir: &IrFile,
     classpath: &Classpath,
+    module: &BackendModuleFacts,
     jvm_default: crate::ir_emit::JvmDefaultMode,
 ) -> CollectionBoxedParameters {
-    CollectionBoxedParameters::select(ir, classpath, jvm_default)
+    let mut selected = CollectionBoxedParameters::select(ir, classpath, jvm_default);
+    selected.forwarders = called_forwarders(ir, classpath, module);
+    selected
+}
+
+/// The `int`-carried parameter that the forwarder each call of another file's class enters takes
+/// as a box.
+fn called_forwarders(
+    ir: &IrFile,
+    classpath: &Classpath,
+    module: &BackendModuleFacts,
+) -> HashMap<ResolvedDelegatedMemberId, Ty> {
+    ir.exprs
+        .iter()
+        .filter_map(|expression| {
+            let IrExpr::Call { callee, .. } = expression else {
+                return None;
+            };
+            let Callee::Virtual {
+                owner,
+                params: Some((parameters, _)),
+                target: Some(IrVirtualTarget::DelegatedFunction { member, .. }),
+                ..
+            } = &**callee
+            else {
+                return None;
+            };
+            let mut physical = parameters.clone();
+            box_int_carried_forwarder_parameter(ir, classpath, &mut physical, || {
+                realized_declarations(ir, module, *owner, *member, None)
+            });
+            (physical != *parameters).then(|| (*member, parameters[0]))
+        })
+        .collect()
 }
 
 impl CollectionBoxedParameters {
@@ -288,14 +326,14 @@ impl CollectionBoxedParameters {
         self.module_callables.get(&callable).copied()
     }
 
-    pub(crate) fn virtual_target_semantic_parameter(
-        &self,
-        target: krusty::ir::IrVirtualTarget,
-    ) -> Option<Ty> {
+    pub(crate) fn virtual_target_semantic_parameter(&self, target: IrVirtualTarget) -> Option<Ty> {
         match target {
-            krusty::ir::IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(
-                callable,
-            )) => self.module_callables.get(&callable).copied(),
+            IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                self.module_callables.get(&callable).copied()
+            }
+            IrVirtualTarget::DelegatedFunction { member, .. } => {
+                self.forwarders.get(&member).copied()
+            }
             _ => None,
         }
     }

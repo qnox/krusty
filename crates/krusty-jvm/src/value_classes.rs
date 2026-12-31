@@ -1050,6 +1050,8 @@ pub(crate) fn lower_value_classes(
                 {
                     let id = id as ExprId;
                     let is_suspend = ir.suspend_calls.contains_key(&id);
+                    let mangled =
+                        vc_mangle_once(name, params, ret, &callable_under, false, is_suspend);
                     if let Some(boxed) = target
                         .clone()
                         .and_then(|t| {
@@ -1075,8 +1077,6 @@ pub(crate) fn lower_value_classes(
                             .entry(id)
                             .or_insert_with(|| params.clone().into_boxed_slice());
                     }
-                    let mangled =
-                        vc_mangle_once(name, params, ret, &callable_under, false, is_suspend);
                     if &mangled != name {
                         *name = mangled;
                     }

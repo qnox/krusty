@@ -263,7 +263,7 @@ impl BodyLowering<'_> {
         let enclosing_temporary = self.next_temporary;
         self.next_temporary = u32::try_from(captures.len() + reference.params.len())
             .expect("too many external callable-reference adapter parameters");
-        let call = self.external_call(super::source_calls::ExternalCallRequest {
+        let call = self.external_call_result(super::source_calls::ExternalCallRequest {
             target: declaration,
             singleton_dispatch,
             default_provider,

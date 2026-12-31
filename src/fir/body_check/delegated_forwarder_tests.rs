@@ -149,7 +149,7 @@ fun callInterface(ops: Ops<String>): String {
 }
 
 #[test]
-fn collection_barrier_and_renamed_builtin_skip_delegated_forwarder_selection() {
+fn a_collection_member_records_the_forwarder_whatever_the_platform_names_it() {
     let source = r#"
 class DelegatedList(private val inner: MutableList<String>) : MutableList<String> by inner
 
@@ -158,11 +158,22 @@ fun exercise(list: DelegatedList): Boolean {
     return list.contains(removed) && list.size > 0
 }
 "#;
-    let (body, _) = checked_function_body_with_platform(source, "exercise", jvm_stdlib_semantics());
-    let hits = calls_and_accesses(&body);
-    assert!(
-        hits.iter().all(|(forwarder, _)| forwarder.is_none()),
-        "type-safe collection barriers and renamed builtins must keep their normal policy: {hits:?}"
+    let (body, index) =
+        checked_function_body_with_platform(source, "exercise", jvm_stdlib_semantics());
+    let selected: Vec<_> = calls_and_accesses(&body)
+        .into_iter()
+        .map(|(forwarder, kind)| {
+            let member = forwarder.and_then(|id| index.delegated_function(id));
+            (member.map(|function| function.name.as_ref()), kind)
+        })
+        .collect();
+    assert_eq!(
+        selected,
+        vec![
+            (Some("removeAt"), "call"),
+            (Some("contains"), "call"),
+            (None, "read"),
+        ]
     );
 }
 

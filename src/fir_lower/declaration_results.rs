@@ -5,7 +5,7 @@
 //! checker selected for it, and leaves what it costs to the target.
 
 use super::BodyLowering;
-use crate::ir::{ExprId, IrExpr, IrTypeOp};
+use crate::ir::{Callee, ExprId, IrExpr, IrTypeOp, IrVirtualTarget};
 use crate::types::{Ty, TyKind};
 
 impl BodyLowering<'_> {
@@ -77,6 +77,41 @@ impl BodyLowering<'_> {
         );
         self.ir.declaration_result_coercions.insert(coercion);
         coercion
+    }
+
+    /// The call `request` selects, read at the type its declaration gives the call site. The member
+    /// a delegating class generates answers with the type the class declares, which may be one of
+    /// the class's own type parameters.
+    pub(super) fn external_call_result(
+        &mut self,
+        request: super::source_calls::ExternalCallRequest<'_>,
+    ) -> Option<ExprId> {
+        let result = request.result.get();
+        let call = self.external_call(request)?;
+        let declared = self.forwarder_result(call);
+        let read = self.declaration_result(call, declared, result, 0);
+        self.ir.set_logical_type(read, result);
+        Some(read)
+    }
+
+    /// The type a call of a delegating class's generated member leaves, `None` for another call.
+    fn forwarder_result(&self, mut call: ExprId) -> Option<Ty> {
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(call)
+        {
+            call = *value;
+        }
+        let IrExpr::Call { callee, .. } = self.ir.expr(call) else {
+            return None;
+        };
+        match &**callee {
+            Callee::Virtual {
+                target: Some(IrVirtualTarget::DelegatedFunction { results, .. }),
+                ..
+            } => Some(results.declared),
+            _ => None,
+        }
     }
 
     /// The value a written cast takes from `lowered`: a property read without the coercion its

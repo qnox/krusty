@@ -370,8 +370,6 @@ inlineClasses/genericUnderlyingValue/array.kt
 inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
-inlineClasses/interfaceDelegation/kt38337.kt
-inlineClasses/interfaceDelegation/kt38337Generic.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
 inlineClasses/jvmInline.kt
 inlineClasses/kt27096Generic.kt

@@ -810,7 +810,7 @@ impl BodyLowering<'_> {
                 inline_plan,
                 extension_receiver_parameter,
             } => self
-                .external_call(super::source_calls::ExternalCallRequest {
+                .external_call_result(super::source_calls::ExternalCallRequest {
                     target: *declaration,
                     singleton_dispatch: *singleton_dispatch,
                     default_provider: *default_provider,

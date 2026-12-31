@@ -174,7 +174,7 @@ fn call_delegated_forwarder(
     }
     let receiver = receiver_class(body, call.dispatch_receiver)?;
     let target = realized_call_target(index, &call.target)?;
-    index.delegated_function_for_receiver(receiver, target)
+    index.function_forwarder(receiver, target)
 }
 
 impl FirBody {

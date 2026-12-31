@@ -83,7 +83,7 @@ impl BodyLowering<'_> {
             (false, None) => (Some(delegate), None),
             (false, Some(_)) => return None,
         };
-        self.external_call(super::source_calls::ExternalCallRequest {
+        self.external_call_result(super::source_calls::ExternalCallRequest {
             target: *declaration,
             singleton_dispatch: *singleton_dispatch,
             default_provider: *default_provider,

@@ -333,6 +333,16 @@ impl ResolvedModuleIndex {
             .map(|(declaration, _)| *declaration)
     }
 
+    /// The position of `parameter` among the type parameters of the callable that owns it; `None`
+    /// for a classifier's.
+    pub(crate) fn callable_type_parameter_ordinal(
+        &self,
+        parameter: TypeParameterId,
+    ) -> Option<u32> {
+        let (owner, ordinal) = self.type_parameter_owners.get(parameter.raw() as usize)?;
+        self.classifier_header(*owner).is_none().then_some(*ordinal)
+    }
+
     /// A classifier's own type parameters, in order, each as the type its declarations refer to it
     /// by: its semantic identity over its first upper bound.
     pub fn own_type_parameter_types(&self, classifier: DeclarationId) -> Option<Box<[Ty]>> {
