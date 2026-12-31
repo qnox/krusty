@@ -293,11 +293,33 @@ impl GroundSubtypeMemo {
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
+    pub(crate) declaration_walks: ProviderMemoSlot,
+}
+
+/// A memo a later stage keeps for a provider's lifetime. The stage chooses its type; the provider
+/// only keeps it alive, and resets it with its other memos.
+#[derive(Default)]
+pub struct ProviderMemoSlot(std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>);
+
+impl ProviderMemoSlot {
+    /// The memo, `T::default()` before the first use.
+    pub(crate) fn get<T: Default + Send + Sync + 'static>(&self) -> &T {
+        self.0
+            .get_or_init(|| Box::new(T::default()))
+            .downcast_ref()
+            .expect("one stage keeps one type of memo in a slot")
+    }
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
 /// surface that federates across sources; arg-dependent selection/binding lives above (the resolver).
 pub trait SymbolSource {
+    /// Where the body walk keeps what each declaration contributes, for a provider whose
+    /// declarations are fixed for its lifetime. A source that combines others has none.
+    fn declaration_walk_memo(&self) -> Option<&ProviderMemoSlot> {
+        None
+    }
+
     /// The provider's memo of builtin implementation facts, for a provider whose declarations are
     /// fixed for its lifetime. A source that combines others, or whose declarations change, has none.
     fn builtin_implementation_memo(&self) -> Option<&BuiltinImplementationMemo> {
