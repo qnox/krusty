@@ -37,6 +37,14 @@ fn property_target(target: &mut crate::fir::FirPropertyTarget, names: &IdentityR
     }
 }
 
+pub(super) fn forwarder_results(
+    results: &mut crate::ir::IrForwarderResults,
+    names: &IdentityRemap<'_>,
+) {
+    results.declared = ty(results.declared, names);
+    tys(&mut results.overridden, names);
+}
+
 pub(super) fn property_reference_target(
     target: &mut crate::fir::FirPropertyReferenceTarget,
     names: &IdentityRemap<'_>,
@@ -230,9 +238,7 @@ pub(super) fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             name(dispatch_owner, names);
             if let Some(forwarder) = forwarder {
                 name(&mut forwarder.class, names);
-                let results = &mut forwarder.results;
-                results.declared = ty(results.declared, names);
-                tys(&mut results.overridden, names);
+                forwarder_results(&mut forwarder.results, names);
             }
             tys(params, names);
             *ret = ty(*ret, names);

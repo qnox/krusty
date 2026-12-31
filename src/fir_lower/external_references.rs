@@ -310,12 +310,17 @@ impl BodyLowering<'_> {
             .lambda_own_params_from
             .insert(function, captures.len() as u32);
         self.attach_generated_static_to_lexical_class(function);
+        let forwarder = match receiver.filter(|_| !target_is_extension) {
+            Some(receiver) => self.referenced_forwarder(receiver, declaration)?,
+            None => None,
+        };
         let bound_receiver = captured_receiver.map(|slot| captures.remove(slot as usize));
         Ok(self.ir.add_expr(IrExpr::CallableReference(Box::new(
             crate::ir::IrCallableReference {
                 target: crate::ir::IrCallableReferenceTarget::External {
                     declaration,
                     receiver: receiver.map(crate::fir::ResolvedTy::get),
+                    forwarder: forwarder.map(Box::new),
                 },
                 adapter: function,
                 captures,

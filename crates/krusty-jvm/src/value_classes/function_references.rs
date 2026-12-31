@@ -86,6 +86,16 @@ fn realize_reference(
         .reflection_target_param_tys
         .clone()
         .unwrap_or_else(|| fr.target_param_tys[first_call_arg..].to_vec());
+    // A forwarder is named after its Kotlin parameter, boxed or not.
+    if let (
+        krusty::ir::ReflectedCallable::Forwarder {
+            boxed_parameter: true,
+        },
+        Some(parameters),
+    ) = (&fr.reflected, &mut fr.reflection_target_param_tys)
+    {
+        parameters[0] = Ty::nullable(parameters[0]);
+    }
     // A value class's constructor is realized as its static `constructor-impl`, which returns
     // the constructed value's carrier; kotlinc reflects it so and boxes what `invoke` returns.
     let value_class_constructor =
@@ -109,33 +119,35 @@ fn realize_reference(
     // value-class parameter. A dependency declaration keeps the name and signature its provider
     // published.
     let mangled_reflection_name = match fr.reflected {
-        krusty::ir::ReflectedCallable::Source => match fr
-            .owner_class
-            .filter(|owner| callable_under.contains_key(owner))
-        {
-            Some(owner) => {
-                if let Some(parameters) = &mut fr.reflection_target_param_tys {
-                    parameters.insert(0, Ty::obj_name(owner));
+        krusty::ir::ReflectedCallable::Source | krusty::ir::ReflectedCallable::Forwarder { .. } => {
+            match fr
+                .owner_class
+                .filter(|owner| callable_under.contains_key(owner))
+            {
+                Some(owner) => {
+                    if let Some(parameters) = &mut fr.reflection_target_param_tys {
+                        parameters.insert(0, Ty::obj_name(owner));
+                    }
+                    vc_member_impl_name(
+                        reflection_base,
+                        &target_decl_params,
+                        &target_decl_ret,
+                        callable_under,
+                        fr.declaration_suspend,
+                    )
                 }
-                vc_member_impl_name(
+                None => vc_mangle(
                     reflection_base,
                     &target_decl_params,
                     &target_decl_ret,
                     callable_under,
+                    // A top-level declaration lives on its file facade, which the reference's
+                    // top-level flag records.
+                    fr.flags & 1 != 0,
                     fr.declaration_suspend,
-                )
+                ),
             }
-            None => vc_mangle(
-                reflection_base,
-                &target_decl_params,
-                &target_decl_ret,
-                callable_under,
-                // A top-level declaration lives on its file facade, which the reference's
-                // top-level flag records.
-                fr.flags & 1 != 0,
-                fr.declaration_suspend,
-            ),
-        },
+        }
         krusty::ir::ReflectedCallable::Constructor if value_class_constructor.is_some() => {
             "constructor-impl".to_string()
         }

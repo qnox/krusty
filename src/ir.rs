@@ -247,7 +247,8 @@ pub use property_layouts::IrLocalPropertyLayout;
 pub use references::{
     record_reflective_classifiers, BoundContextUnbox, FuncRef, IrCallableReference,
     IrCallableReferenceTarget, IrClassifierCallable, IrConstructorReferenceDeclaration,
-    IrPropertyFunctionReference, IrReferencedProperty, PropRef, ReflectedCallable,
+    IrPropertyFunctionReference, IrReferencedForwarder, IrReferencedProperty, PropRef,
+    ReflectedCallable,
 };
 pub use sam_target::{
     IrSamMethod, IrSamMethodFrame, IrSamPlacement, IrSamTarget, IrSamTypeParameter,

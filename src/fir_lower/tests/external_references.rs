@@ -65,6 +65,7 @@ fn external_unbound_reference_trusts_the_checked_receiver_widening() {
         crate::ir::IrCallableReferenceTarget::External {
             declaration: target,
             receiver: Some(receiver),
+            forwarder: None,
         } if target == declaration && receiver == Ty::nullable(Ty::String)
     ));
     assert!(reference.captures.is_empty() && reference.bound_receiver.is_none());

@@ -8,6 +8,7 @@ fn external_callable_reference_target_keeps_only_provider_identity() {
     let target = IrCallableReferenceTarget::External {
         declaration,
         receiver: None,
+        forwarder: None,
     };
 
     let IrCallableReferenceTarget::External { declaration, .. } = target else {
