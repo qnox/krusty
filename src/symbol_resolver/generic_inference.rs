@@ -756,13 +756,39 @@ pub(crate) fn lambda_result_formals_bounded_above(
     signature: &GenericSig,
     expected: Ty,
 ) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
+    lambda_result_formals_of(
+        source,
+        LambdaResultShape {
+            formals: &signature.formals,
+            receiver: signature.receiver,
+            params: &signature.params,
+            ret: signature.ret,
+        },
+        expected,
+    )
+}
+
+/// The parts of a callable or constructor that decide which of its variables only a lambda's
+/// result evidences.
+pub(crate) struct LambdaResultShape<'a> {
+    pub(crate) formals: &'a [crate::types::TyParamName],
+    pub(crate) receiver: Option<Ty>,
+    pub(crate) params: &'a [Ty],
+    pub(crate) ret: Ty,
+}
+
+pub(crate) fn lambda_result_formals_of(
+    source: &dyn SymbolSource,
+    shape: LambdaResultShape<'_>,
+    expected: Ty,
+) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
     // The expectation constrains the result at the expected owner: a constructed `Available<T>`
     // is invariant in `T`, but its supertype `Res<out T>` is what the context asks for.
-    let Some((declared, _)) = matched_result_shapes(source, signature.ret, expected.written_face())
+    let Some((declared, _)) = matched_result_shapes(source, shape.ret, expected.written_face())
     else {
         return crate::fx_hash::HashSet::default();
     };
-    signature
+    shape
         .formals
         .iter()
         .filter(|formal| {
@@ -770,10 +796,10 @@ pub(crate) fn lambda_result_formals_bounded_above(
             let names = [formal.to_string()];
             formal_variance_in_type(source, declared, formal)
                 == Some(crate::types::TypeVariance::Out)
-                && signature
+                && shape
                     .receiver
                     .is_none_or(|receiver| !crate::types::ty_mentions_param(receiver, &names))
-                && signature
+                && shape
                     .params
                     .iter()
                     .all(|parameter| match parameter.non_null().kind() {
@@ -782,7 +808,7 @@ pub(crate) fn lambda_result_formals_bounded_above(
                             .iter()
                             .any(|input| crate::types::ty_mentions_param(*input, &names)),
                         _ => !crate::types::ty_mentions_param(*parameter, &names),
-                    }) && signature.params.iter().any(|parameter| {
+                    }) && shape.params.iter().any(|parameter| {
                 matches!(
                     parameter.non_null().kind(),
                     TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &names)

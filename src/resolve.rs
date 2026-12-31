@@ -33504,7 +33504,16 @@ impl<'a> Checker<'a> {
         // `Step<Owner>` through `Success<I> : Terminal<I> : Step<I>`. Falling back to I's recursive
         // bound before applying that result constraint loses the concrete Owner permanently.
         let mut expected_bindings = crate::symbol_resolver::GSigBinds::default();
-        self.constrain_source_constructor_result(class, expected_result, &mut expected_bindings);
+        let shape_parameters = parameter_shapes
+            .iter()
+            .map(|(shape, _)| *shape)
+            .collect::<Vec<_>>();
+        self.constrain_source_constructor_result(
+            class,
+            &shape_parameters,
+            expected_result,
+            &mut expected_bindings,
+        );
         crate::trace_compiler!(
             "expected_call",
             "source constructor={} expected_result={expected_result:?} result_bindings={expected_bindings:?}",
@@ -34133,6 +34142,7 @@ impl<'a> Checker<'a> {
     fn constrain_source_constructor_result(
         &self,
         class: &ClassSig,
+        parameters: &[Ty],
         expected: Option<Ty>,
         bindings: &mut crate::symbol_resolver::GSigBinds,
     ) {
@@ -34142,6 +34152,7 @@ impl<'a> Checker<'a> {
         self.constrain_provider_constructor_result(
             class.internal_name(),
             &classifier,
+            parameters,
             expected,
             bindings,
         );
@@ -34154,6 +34165,7 @@ impl<'a> Checker<'a> {
         &self,
         owner: TypeName,
         classifier: &crate::libraries::LibraryType,
+        parameters: &[Ty],
         expected: Option<Ty>,
         bindings: &mut crate::symbol_resolver::GSigBinds,
     ) {
@@ -34248,8 +34260,27 @@ impl<'a> Checker<'a> {
             return;
         };
         collect_exact_expected_bindings(applied, expected, bindings);
+        // The expected result is only an upper bound for a variable the result's supertype
+        // declares covariant; a lambda argument's own result solves it.
+        let formals = classifier
+            .type_params()
+            .iter()
+            .map(|formal| crate::types::TyParamName::new(formal))
+            .collect::<Vec<_>>();
+        let bounded_above = crate::symbol_resolver::lambda_result_formals_of(
+            &source,
+            crate::symbol_resolver::LambdaResultShape {
+                formals: &formals,
+                receiver: None,
+                params: parameters,
+                ret: symbolic,
+            },
+            expected,
+        );
         bindings.retain(|name, ty| {
-            classifier.type_params().iter().any(|formal| formal == name) && *ty != Ty::Error
+            classifier.type_params().iter().any(|formal| formal == name)
+                && *ty != Ty::Error
+                && !bounded_above.contains(name)
         });
     }
 
