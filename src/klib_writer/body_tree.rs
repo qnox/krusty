@@ -391,6 +391,9 @@ pub(super) struct BodyLambda {
     /// callable reference.
     pub(super) name: String,
     pub(super) parameters: Vec<(String, Ty)>,
+    /// Whether the first of `parameters` is the lambda's extension receiver (`T.() -> R`), which
+    /// Kotlin IR declares as the local function's extension receiver, not a value parameter.
+    pub(super) extension_receiver: bool,
     /// The `@ParameterName` each parameter's type carries, for a callable reference whose
     /// function type names the referenced declaration's parameters; empty for a lambda.
     pub(super) parameter_names: Vec<Option<String>>,

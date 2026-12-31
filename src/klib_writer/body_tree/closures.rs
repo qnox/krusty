@@ -30,13 +30,14 @@ impl Translation<'_> {
         let suspend = ir.suspend_funs.contains(&implementation);
         let source_arity = usize::from(arity).checked_sub(usize::from(suspend))?;
         let ty = match ir.logical_type(expression) {
-            // A lambda with a receiver declares it as its local function's extension receiver,
-            // which the local function writer does not record.
-            Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.has_receiver) => {
-                return None;
-            }
             Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.suspend != suspend) => {
                 return None;
+            }
+            // A lambda with a receiver keeps its function type, which the type tables write as
+            // the function class marked `@ExtensionFunctionType`.
+            Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.has_receiver) => {
+                function_class(ty)?;
+                ty
             }
             Some(ty) => function_class(ty)?,
             None => {
@@ -70,6 +71,7 @@ impl Translation<'_> {
             captured,
             ty,
             name: "<anonymous>".to_owned(),
+            extension_receiver: matches!(ty.kind(), TyKind::Fun(shape) if shape.has_receiver),
             overridden_class: if suspend {
                 "kotlin/coroutines/SuspendFunction"
             } else {
@@ -139,6 +141,7 @@ impl Translation<'_> {
             captured: Vec::new(),
             ty,
             name: ir.facts(function).source_name.as_ref()?.clone(),
+            extension_receiver: false,
             overridden_class: "kotlin/reflect/KFunction",
             reflection_target: Some(signature.clone()),
             origin: None,
@@ -159,7 +162,7 @@ impl Translation<'_> {
         {
             return None;
         }
-        let TyKind::Obj(class, arguments) = found.ty.kind() else {
+        let TyKind::Obj(class, arguments) = function_class(found.ty)?.kind() else {
             return None;
         };
         let classifier = crate::libraries::function_classifiers::classifier(class)?;
@@ -219,6 +222,7 @@ impl Translation<'_> {
             BodyKind::Lambda(Box::new(BodyLambda {
                 id,
                 name: found.name,
+                extension_receiver: found.extension_receiver,
                 parameters,
                 result: function.ret,
                 statements: statements?,
@@ -345,6 +349,7 @@ impl Translation<'_> {
             BodyKind::Lambda(Box::new(BodyLambda {
                 id,
                 name: "<anonymous>".to_owned(),
+                extension_receiver: false,
                 parameters: vec![(cont_name, cont_ty)],
                 result: lambda_ret,
                 statements: statements?,
@@ -448,6 +453,8 @@ pub(super) struct LocalFunction {
     /// The function value's Kotlin class type.
     ty: Ty,
     name: String,
+    /// Whether the implementation's first non-captured parameter is the lambda's extension receiver.
+    extension_receiver: bool,
     /// The function class family whose `invoke` the local function implements, without arity.
     overridden_class: &'static str,
     reflection_target: Option<CallTarget>,
