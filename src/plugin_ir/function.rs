@@ -27,10 +27,10 @@ use super::encoder::{ModuleFunctionPosition, PropertyPosition};
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
-use super::types::{class_name, identity, package_name, TypeParameters};
 use super::when::CheckedWhen;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
+use crate::plugin_types::{class_name, identity, package_name, TypeParameters};
 
 /// What a function's declaration says, without its body.
 pub(super) struct FunctionDeclaration<'a> {
