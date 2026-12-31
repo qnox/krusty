@@ -716,12 +716,24 @@ impl Emitter<'_> {
             return;
         }
 
+        // Checked IR facts suppress a guard before its message/method constants are interned.
+        // Facts that arise only in emitted control flow remain the responsibility of the finished
+        // classfile CFG pass.
+        let check = self.non_null_cast_check(expression, arg, physical_arg);
         // A source scalar first crosses the reference boundary as its own box. A cast to another
         // scalar must then fail the target wrapper check instead of becoming a numeric conversion.
         if physical_arg.is_jvm_scalar() {
-            // An inlined operand leaves the line forgotten, so the cast's row opens at the box.
-            if let Some(line) = self.ir.source_line(expression).filter(|&line| line != 0) {
-                self.mark_expression_line(expression, line, code);
+            // An inlined operand leaves the line forgotten; kotlinc re-marks the operand's own line
+            // before boxing it for the cast's null-check temporary, keeping the cast's row at the
+            // `checkcast` that follows.
+            let operand = self.slot_operand(arg);
+            if check != NonNullCastCheck::Unchecked
+                && (crate::line_numbers::realizes_inlined_call(self.ir, operand)
+                    || crate::line_numbers::is_bytecode_inlined_call(self.ir, operand))
+            {
+                if let Some(line) = self.ir.source_line(operand).filter(|&line| line != 0) {
+                    self.mark_expression_line(operand, line, code);
+                }
             }
             box_prim_free(
                 self.cw,
@@ -736,10 +748,6 @@ impl Emitter<'_> {
         } else {
             Some(krusty::jvm::names::instanceof_internal_name(physical_arg))
         };
-        // Checked IR facts suppress a guard before its message/method constants are interned.
-        // Facts that arise only in emitted control flow remain the responsibility of the finished
-        // classfile CFG pass.
-        let check = self.non_null_cast_check(expression, arg, physical_arg);
         if check != NonNullCastCheck::Unchecked {
             let reread = check == NonNullCastCheck::Reread;
             // kotlinc binds the operand to a temporary that the check and the cast both read, and

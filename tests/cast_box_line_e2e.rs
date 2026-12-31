@@ -1,6 +1,6 @@
-//! kotlinc opens the row of an unchecked cast at the boxing of a primitive operand once an inlined
-//! operand has left the line forgotten, so the row sits before `Integer.valueOf`, not at the
-//! `checkcast` that follows it.
+//! When a checked non-null cast boxes a primitive inlined operand, kotlinc re-marks the
+//! operand's own line at the boxing call while keeping the cast's row at the following
+//! `checkcast`.
 
 use super::common;
 
@@ -20,6 +20,33 @@ class CastBoxLine<T : Any>(private val type: Class<T>) {
         val v = s.toInt() as T
         return v
     }
+}
+
+fun o(s: String): Comparable<*> = s
+    .length
+    as Comparable<*>
+
+fun n(s: String): Number = s
+    .toInt() as Number
+
+fun n3(s: String): Number = s
+    .toInt()
+    as Number
+
+fun nullable(s: String): Number? = s
+    .toInt()
+    as Number?
+
+fun counted(a: IntArray): Number = a
+    .count { it > 0 }
+    as Number
+
+inline fun <T> wrap(block: () -> T): T = block()
+
+fun inlinedOuter(s: String): Number = wrap {
+    s
+        .toInt()
+        as Number
 }
 "#;
     let classes = common::classes_against_kotlinc_module(&[("CastBoxLine.kt", SRC)]);
