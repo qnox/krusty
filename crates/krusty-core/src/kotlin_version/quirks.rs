@@ -899,9 +899,9 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list, and the
-    /// `toList()` of a one-element collection, is an `ArrayList`, so a cast to `MutableList`
-    /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
+    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list is an
+    /// `ArrayList`, so a cast to `MutableList` passes and `add` grows it, where `listOf(a, b)` on
+    /// the same platform is no `MutableList`.
     /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
     SingleElementListIsArrayList {
         since: None,
@@ -914,6 +914,17 @@ quirks! {
     /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
     /// Native runtime hands the box it read back instead of allocating a second one.
     NativeUnboxedScalarIsReboxed {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `Iterable<T>.toList()` runs the standard library's body: it asks a
+    /// collection its `size`, answers an `ArrayList` copy for two elements or more, and copies a
+    /// list that is already read-only. krusty's Native runtime answers its read-only list: the
+    /// receiver itself when the runtime made it read-only, and otherwise one exact copy, so a cast
+    /// of the result to `MutableList` fails and `toList()` of a `listOf` answers the same object.
+    IterableToListRunsTheStandardLibraryBody {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
@@ -1306,7 +1317,8 @@ quirks! {
     /// kotlinc on the JVM keeps no null check on a cast of a nullable boxed value class to a
     /// non-null supertype (`ic as Any` with `ic: ICInt?`): a `null` passes as the `Any` result,
     /// where Kotlin/Native throws `NullPointerException`, as the language rule for a cast to a
-    /// non-null type says. Fixed, the cast keeps its null check.
+    /// non-null type says. The same goes for a cast back from a nullable supertype
+    /// (`ic as Any? as ICInt`). Fixed, the cast keeps its null check.
     NullableBoxedValueClassCastToSupertypeKeepsNull {
         since: None,
         fixed_in: None,
