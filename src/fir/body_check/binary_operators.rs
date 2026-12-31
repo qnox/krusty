@@ -145,6 +145,18 @@ impl BodyFirChecker<'_> {
                 .flatten()
         });
         let [lhs_ty, rhs_ty] = [enhanced[0].unwrap_or(lhs_ty), enhanced[1].unwrap_or(rhs_ty)];
+        // A nullable equality over floating-bounded type parameters is IEEE 754 equality of the
+        // bounds, as it is over the floating types themselves.
+        let nullable = lhs_ty.is_nullable() || rhs_ty.is_nullable();
+        let bounds = [(lhs, lhs_ty), (rhs, rhs_ty)].map(|(operand, ty)| {
+            let read = ty.through_nullable_scalar_bound();
+            let declared = self.info.semantic_ty(operand).non_null();
+            (nullable
+                && matches!(read.non_null(), Ty::Float | Ty::Double)
+                && declared.ty_param_bound().is_some())
+            .then_some(read)
+        });
+        let [lhs_ty, rhs_ty] = [bounds[0].unwrap_or(lhs_ty), bounds[1].unwrap_or(rhs_ty)];
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"
@@ -180,8 +192,8 @@ impl BodyFirChecker<'_> {
             };
             return Ok(FirExprKind::NullableNumericComparison {
                 operation,
-                lhs: self.equality_operand(lhs, enhanced[0])?,
-                rhs: self.equality_operand(rhs, enhanced[1])?,
+                lhs: self.equality_operand(lhs, enhanced[0], bounds[0])?,
+                rhs: self.equality_operand(rhs, enhanced[1], bounds[1])?,
                 lhs_primitive: resolved(self, lhs, lhs_primitive)?,
                 rhs_primitive: resolved(self, rhs, rhs_primitive)?,
                 comparison: resolved(self, expression, comparison)?,
@@ -234,10 +246,11 @@ impl BodyFirChecker<'_> {
             .expr_span(primitive)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let comparison_resolved = self.resolved_type(comparison_span, comparison)?;
+        let [nullable_side, primitive_side] = [!nullable_first, nullable_first].map(usize::from);
         let nullable_expr =
-            self.equality_operand(nullable, enhanced[usize::from(!nullable_first)])?;
+            self.equality_operand(nullable, enhanced[nullable_side], bounds[nullable_side])?;
         let mut primitive_expr =
-            self.equality_operand(primitive, enhanced[usize::from(nullable_first)])?;
+            self.equality_operand(primitive, enhanced[primitive_side], bounds[primitive_side])?;
         if primitive_source_ty != comparison {
             let origin = self
                 .body
@@ -265,13 +278,27 @@ impl BodyFirChecker<'_> {
     }
 
     /// An equality operand read at `wrapper` when the checker selected that view of it (an
-    /// enhanced primitive-typed call result compared as its nullable wrapper), else as checked.
+    /// enhanced primitive-typed call result compared as its nullable wrapper), at `bound` when it
+    /// is a value of a floating-bounded type parameter, else as checked.
     fn equality_operand(
         &mut self,
         operand: ExprId,
         wrapper: Option<Ty>,
+        bound: Option<Ty>,
     ) -> Result<FirExprId, BodyCheckFailure> {
         let value = self.expression(operand)?;
+        if let Some(bound) = bound {
+            let span = self
+                .file
+                .expr_span(operand)
+                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+            let target = self.resolved_type(span, bound)?;
+            let actual = self.expression_type(operand)?;
+            let cause = self.expression_origin(operand)?;
+            let conversion =
+                self.selected_value_conversion_from(operand, value, actual, target, cause)?;
+            return Ok(self.convert_fir_value(value, target, conversion));
+        }
         let Some(wrapper) = wrapper else {
             return Ok(value);
         };
@@ -360,21 +387,39 @@ impl BodyFirChecker<'_> {
                 )
             })
             .transpose()?;
+        // kotlinc compares by the left operand. A value of an unsigned-bounded type parameter is a
+        // reference there; an unsigned left operand takes the other as `equals(Any?)` does. So the
+        // right operand of such an equality is consumed as `Any?`, and the left one when it is
+        // itself of such a parameter.
+        let equality = matches!(
+            operation,
+            FirBinaryOperation::Equal | FirBinaryOperation::NotEqual
+        );
+        let [left_reference, right_reference] = [lhs_type, rhs_type]
+            .map(|ty| equality && ty.get().is_unsigned_bounded_type_parameter());
         // Without a common numeric type, an operand of a scalar-bounded type parameter is still
         // consumed as that scalar. Unsigned values keep the reference they are compared as.
-        let target = |ty: ResolvedTy| -> Result<Option<ResolvedTy>, BodyCheckFailure> {
-            let scalar = ty.get().through_scalar_bound();
-            if promoted.is_some() || scalar == ty.get() || scalar.is_unsigned() {
-                return Ok(promoted);
-            }
-            let span = self.file.expr_span(expression);
-            self.resolved_type(
-                span.expect("a checked binary expression has a source span"),
-                scalar,
-            )
-            .map(Some)
-        };
-        let (lhs_target, rhs_target) = (target(lhs_type)?, target(rhs_type)?);
+        let target =
+            |ty: ResolvedTy, reference: bool| -> Result<Option<ResolvedTy>, BodyCheckFailure> {
+                if reference {
+                    let any = ResolvedTy::new(Ty::nullable(Ty::obj("kotlin/Any")));
+                    return Ok(Some(any.expect("Any? is a publishable FIR type")));
+                }
+                let scalar = ty.get().through_scalar_bound();
+                if promoted.is_some() || scalar == ty.get() || scalar.is_unsigned() {
+                    return Ok(promoted);
+                }
+                let span = self.file.expr_span(expression);
+                self.resolved_type(
+                    span.expect("a checked binary expression has a source span"),
+                    scalar,
+                )
+                .map(Some)
+            };
+        let (lhs_target, rhs_target) = (
+            target(lhs_type, left_reference)?,
+            target(rhs_type, left_reference || right_reference)?,
+        );
         self.checked_binary_expression_at_targets(
             operation,
             BinaryOperand {
