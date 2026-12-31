@@ -11,10 +11,9 @@ use super::{
     default_mask_count, emit_constructor_default_arguments, instance_field_jvm_name, ir_ty_to_jvm,
     jvm_declared_ty, jvm_function_interface, jvm_function_invoke_descriptor, jvm_function_params,
     jvm_static_members, jvm_tys, jvm_value_ty, lambda_class, lambda_class_names, load,
-    method_defaults, native_unsigned_impl_target, parse_descriptor_params,
-    physical_call_result_words, prim_newarray_atype, push_zero, singleton_instance_load,
-    slot_words, try_emission, ty_from_descriptor_ret, vararg, JvmDefaultMode, LambdaClassPlan,
-    LambdaMode, PropertyOperation, TempRole, LMF_METAFACTORY_DESC,
+    method_defaults, parse_descriptor_params, physical_call_result_words, prim_newarray_atype,
+    push_zero, singleton_instance_load, slot_words, try_emission, ty_from_descriptor_ret, vararg,
+    JvmDefaultMode, LambdaClassPlan, LambdaMode, PropertyOperation, TempRole, LMF_METAFACTORY_DESC,
 };
 
 mod virtual_call;
@@ -1009,14 +1008,7 @@ impl super::Emitter<'_> {
                     // selects.
                     krusty::ir::IrIntrinsic::UnsignedToString { source } => {
                         let receiver = dispatch_receiver.expect("unsigned toString has a receiver");
-                        let (owner, carrier) = native_unsigned_impl_target(*source)
-                            .expect("checked unsigned conversion carries unsigned type");
-                        self.emit_value(receiver, code);
-                        let descriptor = method_descriptor(&[carrier], Ty::String);
-                        let method =
-                            self.cw
-                                .methodref(&owner.render(), "toString-impl", &descriptor);
-                        code.invokestatic(method, slot_words(carrier) as i32, 1);
+                        self.emit_unsigned_to_string(*source, receiver, e, code);
                     }
                     krusty::ir::IrIntrinsic::PrimitiveArrayNew { element } => {
                         self.emit_value(args[0], code);

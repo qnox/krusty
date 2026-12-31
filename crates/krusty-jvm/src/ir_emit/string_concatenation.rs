@@ -43,6 +43,10 @@ impl Emitter<'_> {
                 return;
             }
 
+            if self.emit_unsigned_text(concat, part, code) {
+                return;
+            }
+
             // A single interpolation `"$x"` → `String.valueOf(x)` (kotlinc's form). A `Unit`
             // value instead materializes `Unit.INSTANCE` and calls its `toString`.
             let ty = self.value_ty(part);
@@ -71,7 +75,7 @@ impl Emitter<'_> {
             return;
         }
 
-        if self.try_emit_indy_concat(parts, code) {
+        if self.try_emit_indy_concat(concat, parts, code) {
             return;
         }
 
@@ -84,7 +88,7 @@ impl Emitter<'_> {
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             let temps = parts
                 .iter()
-                .map(|&part| self.spill_string_part(part, code))
+                .map(|&part| self.spill_string_part(concat, part, code))
                 .collect::<Vec<_>>();
             // Spilling the parts leaves the last part's line in effect. The builder is the
             // concatenation, so it opens on the concatenation's line.
@@ -140,6 +144,7 @@ impl Emitter<'_> {
     /// slot holds `kotlin/Unit.INSTANCE`, the value kotlinc appends.
     fn spill_string_part(
         &mut self,
+        concat: u32,
         part: u32,
         code: &mut CodeBuilder,
     ) -> (u16, Ty, backend_temporaries::TemporaryLease) {
@@ -147,6 +152,8 @@ impl Emitter<'_> {
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(part, unit, code);
             unit
+        } else if self.emit_unsigned_text(concat, part, code) {
+            Ty::String
         } else if let Some(part_ty) = self.emit_sub_int_template_unbox(part, code) {
             part_ty
         } else {
@@ -166,16 +173,61 @@ impl Emitter<'_> {
             .ir
             .physical_type(part)
             .is_some_and(|physical| self.is_value_class_ty(&physical));
-        !boxed
-            && !semantic.is_nullable()
-            && (self.is_value_class_ty(&semantic)
-                || matches!(
-                    self.ir.expr(part),
-                    IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Intrinsic {
-                        operation: krusty::ir::IrIntrinsic::UnsignedToString { .. },
-                        ..
-                    })
-                ))
+        !boxed && !semantic.is_nullable() && self.is_value_class_ty(&semantic)
+    }
+
+    /// The unsigned value template `part` renders, with its type: the operand of the conversion the
+    /// checker wrote around it, or the part itself.
+    fn unsigned_part(&self, part: u32) -> Option<(Ty, u32)> {
+        if let IrExpr::Call {
+            callee,
+            dispatch_receiver: Some(value),
+            ..
+        } = self.ir.expr(part)
+        {
+            if let Callee::Intrinsic {
+                operation: krusty::ir::IrIntrinsic::UnsignedToString { source },
+                ..
+            } = &**callee
+            {
+                return Some((*source, *value));
+            }
+        }
+        self.ir
+            .logical_type(part)
+            .filter(|ty| !ty.is_nullable() && ty.is_unsigned())
+            .map(|ty| (ty, part))
+    }
+
+    /// Leave the text of an unsigned template `part` on the stack and answer whether it was one.
+    /// Its `toString-impl` call is built at the offsets of the concatenation `concat`, like that
+    /// of any other value class.
+    fn emit_unsigned_text(&mut self, concat: u32, part: u32, code: &mut CodeBuilder) -> bool {
+        let Some((source, value)) = self.unsigned_part(part) else {
+            return false;
+        };
+        self.emit_unsigned_to_string(source, value, concat, code);
+        true
+    }
+
+    /// `toString-impl` of the unsigned class `source` over `value`, called at the line of
+    /// `position`.
+    pub(super) fn emit_unsigned_to_string(
+        &mut self,
+        source: Ty,
+        value: u32,
+        position: u32,
+        code: &mut CodeBuilder,
+    ) {
+        let (owner, carrier) = native_unsigned_impl_target(source)
+            .expect("checked unsigned conversion carries unsigned type");
+        self.emit_value(value, code);
+        let descriptor = method_descriptor(&[carrier], Ty::String);
+        let method = self
+            .cw
+            .methodref(&owner.render(), "toString-impl", &descriptor);
+        self.mark_expression_start(position, code);
+        code.invokestatic(method, slot_words(carrier) as i32, 1);
     }
 
     fn append(&mut self, concat: u32, expression: u32, code: &mut CodeBuilder) {
@@ -202,42 +254,18 @@ impl Emitter<'_> {
             self.append_top(unit, code);
             return;
         }
-        let source = self.emit_template_part(expression, code);
-        // An unsigned operand already rendered by its `toString-impl` is appended at the value
-        // class's static type, like any other value class.
-        if matches!(
-            self.ir.expr(expression),
-            IrExpr::Call {
-                callee: call_callee,
-                ..
-            } if matches!(&**call_callee, Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::UnsignedToString { .. },
-                    ..
-                })
-        ) {
+        // Either text is appended at the value class's static type, which selects `append(Object)`
+        // as kotlinc does.
+        if self.emit_unsigned_text(concat, expression, code) {
             self.mark_expression_start(concat, code);
             self.append_top(Ty::obj("java/lang/Object"), code);
             return;
         }
-        if !semantic.is_nullable() {
-            if let Some((owner, carrier)) = native_unsigned_impl_target(semantic) {
-                let descriptor = method_descriptor(&[carrier], Ty::String);
-                let method = self
-                    .cw
-                    .methodref(&owner.render(), "toString-impl", &descriptor);
-                code.invokestatic(method, slot_words(carrier) as i32, 1);
-                self.mark_expression_start(concat, code);
-                // Appended at the unsigned type's static type, as kotlinc does.
-                self.append_top(Ty::obj("java/lang/Object"), code);
-                return;
-            }
-            // A value class rendered through its `toString-impl` is appended at its own static type,
-            // which selects `append(Object)` as kotlinc does, although the rendered text is a String.
-            if self.is_value_class_ty(&semantic) {
-                self.mark_expression_start(concat, code);
-                self.append_top(Ty::obj("java/lang/Object"), code);
-                return;
-            }
+        let source = self.emit_template_part(expression, code);
+        if !semantic.is_nullable() && self.is_value_class_ty(&semantic) {
+            self.mark_expression_start(concat, code);
+            self.append_top(Ty::obj("java/lang/Object"), code);
+            return;
         }
         // A smart cast is materialized at the `append` overload its type selects: `String`, or
         // `Object`, which takes it uncast.
@@ -341,7 +369,10 @@ impl Emitter<'_> {
     /// takes a reference argument in the slot that produced it: a suspension point's result stays
     /// the erased `Object` the call returns, and a captured `var` its `ObjectRef.element`. The
     /// `StringBuilder` form instead narrows both to the `append` overload of the declared type.
-    fn emit_indy_concat_operand(&mut self, part: u32, code: &mut CodeBuilder) -> Ty {
+    fn emit_indy_concat_operand(&mut self, concat: u32, part: u32, code: &mut CodeBuilder) -> Ty {
+        if self.emit_unsigned_text(concat, part, code) {
+            return Ty::String;
+        }
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
         if !ty.is_reference() {
@@ -371,7 +402,7 @@ impl Emitter<'_> {
     /// inline — or, under `-Xstring-concat=indy`, to `makeConcat` with every part an argument.
     /// Below JVM 9 (and for a part that spills the operand stack, or a recipe that would overflow a
     /// constant) returns `false` so the caller keeps the `StringBuilder` form.
-    fn try_emit_indy_concat(&mut self, parts: &[u32], code: &mut CodeBuilder) -> bool {
+    fn try_emit_indy_concat(&mut self, concat: u32, parts: &[u32], code: &mut CodeBuilder) -> bool {
         const TAG_ARG: char = '\u{1}';
         const TAG_CONST: char = '\u{2}';
         // The reference generator closes a chunk after it reaches 199 slots. Its last operand
@@ -393,13 +424,6 @@ impl Emitter<'_> {
         // A `Unit` part is `Unit.INSTANCE` appended as an object. kotlinc builds that with
         // `StringBuilder`, not an `invokedynamic` whose argument descriptor would be `V`.
         if parts.iter().any(|&part| self.value_ty(part) == Ty::Unit) {
-            return false;
-        }
-        if parts.iter().any(|part| {
-            self.ir
-                .logical_type(*part)
-                .is_some_and(|ty| !ty.is_nullable() && ty.is_unsigned())
-        }) {
             return false;
         }
         // The recipe is itself a string CONSTANT, so it carries whatever code units the literal
@@ -445,7 +469,7 @@ impl Emitter<'_> {
                 krusty::jvm::string_constant::push_string(string, code, self.cw);
                 Ty::String
             } else {
-                self.emit_indy_concat_operand(part, code)
+                self.emit_indy_concat_operand(concat, part, code)
             };
             recipe.push(TAG_ARG);
             arg_descs.push_str(&type_descriptor(ty));
