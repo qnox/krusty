@@ -127,7 +127,8 @@ impl BodyFirChecker<'_> {
         // The checker records an operand's type before a smart cast where the equality uses it.
         let [lhs_ty, rhs_ty] = self
             .info
-            .equality_operand_types
+            .equality_plans
+            .operand_types
             .get(&expression)
             .copied()
             .unwrap_or_else(|| [lhs, rhs].map(|operand| self.info.semantic_ty(operand)))
@@ -153,6 +154,14 @@ impl BodyFirChecker<'_> {
         } else {
             FirBinaryOperation::NotEqual
         };
+        if self.info.compares_boxes(expression) {
+            return Ok(FirExprKind::Equality {
+                operation,
+                mode: crate::types::EqualityMode::Structural,
+                lhs: self.equality_operand(lhs, enhanced[0])?,
+                rhs: self.equality_operand(rhs, enhanced[1])?,
+            });
+        }
         let nullable_numeric = lhs_ty
             .nullable_primitive()
             .zip(rhs_ty.nullable_primitive())

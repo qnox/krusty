@@ -1433,7 +1433,7 @@ pub struct TypeInfo {
     /// with the unnarrowed type FIR reads them at. See `unnarrowed_member_receiver`.
     pub(crate) unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     /// The operand types an equality is classified by, where one differs from its checked type.
-    pub(crate) equality_operand_types: HashMap<ExprId, [Ty; 2]>,
+    pub(crate) equality_plans: equality_bounds::EqualityPlans,
     /// Context-selected conversion of a folded integer constant expression to its declaration or
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
     /// carries this boundary explicitly so lowering never repeats constant-expression inference.
@@ -22813,7 +22813,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_reads: Default::default(),
-        equality_operand_types: Default::default(),
+        equality_plans: Default::default(),
         selected_numeric_conversions: HashMap::default(),
         selected_numeric_class_conversions: HashMap::default(),
         deferred_constructor_failures: HashMap::default(),
@@ -23755,7 +23755,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_value_smartcasts,
         selected_bound_receivers,
         unnarrowed_reads,
-        equality_operand_types,
+        equality_plans,
         selected_numeric_conversions,
         selected_numeric_class_conversions,
         selected_function_value_conversions,
@@ -23934,7 +23934,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_value_smartcasts,
         selected_bound_receivers,
         unnarrowed_dispatch_calls: unnarrowed_reads.dispatch_calls,
-        equality_operand_types,
+        equality_plans,
         selected_numeric_conversions,
         selected_numeric_class_conversions,
         selected_function_value_conversions,
@@ -24715,7 +24715,7 @@ struct Checker<'a> {
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_reads: unnarrowed_member_receiver::UnnarrowedReads,
-    equality_operand_types: HashMap<ExprId, [Ty; 2]>,
+    equality_plans: equality_bounds::EqualityPlans,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
     selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// A qualified call's inapplicable nested-constructor rung, kept while its later rungs select.

@@ -63,12 +63,17 @@ impl Checker<'_> {
     /// it. A root proof rebinds the lexical value (`declare_narrowing_shadow`); a later name read
     /// sees that binding, with a straight-line flow fact winning when one is also recorded.
     fn when_subject_numeric_type(&self, scope: &CheckerScope<'_>, subject: ExprId) -> Option<Ty> {
+        self.when_subject_view(scope, subject)
+            .filter(|narrowed| narrowed.is_numeric())
+    }
+
+    /// The type a name subject is read at in `scope`, after earlier conditions' smart casts.
+    fn when_subject_view(&self, scope: &CheckerScope<'_>, subject: ExprId) -> Option<Ty> {
         let Expr::Name(name) = self.file.expr(subject) else {
             return None;
         };
         let binding = self.lookup(scope, name)?;
-        let narrowed = self.local_narrowing(scope, name).unwrap_or(binding.ty);
-        narrowed.is_numeric().then_some(narrowed)
+        Some(self.local_narrowing(scope, name).unwrap_or(binding.ty))
     }
 
     /// Record what one condition of a subject `when` was checked against, while the condition's
@@ -147,6 +152,13 @@ impl Checker<'_> {
     ) {
         let declared_subject = declared_subject.canonical_semantic();
         let candidate = candidate.canonical_semantic();
+        let view = self.when_subject_view(scope, subject);
+        if self.compares_as_box(declared_subject, view.unwrap_or(declared_subject))
+            || self.compares_as_box(candidate, candidate)
+        {
+            self.equality_plans.boxed.insert(condition_expression);
+            return;
+        }
         // A nullable candidate keeps its own type; only a non-null one is converted.
         let nullable_candidate = candidate.nullable_primitive();
         let candidate_value = nullable_candidate.unwrap_or(candidate);

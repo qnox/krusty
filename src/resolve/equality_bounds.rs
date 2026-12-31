@@ -1,7 +1,9 @@
 //! The compiler-known equality bound a receiver's `equals` declaration carries.
 
+mod boxed_operands;
 mod operand_compatibility;
 mod use_site;
+pub(crate) use boxed_operands::EqualityPlans;
 
 pub(super) use operand_compatibility::equality_types_compatible;
 

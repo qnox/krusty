@@ -125,7 +125,8 @@ impl Checker<'_> {
         operator: crate::ast::BinOp,
         operands: [(ExprId, Ty); 2],
     ) -> Ty {
-        self.equality_operand_types.remove(&equality);
+        self.equality_plans.operand_types.remove(&equality);
+        self.equality_plans.boxed.remove(&equality);
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let declared = operands.map(|(operand, actual)| {
             self.unnarrowed_read_type(scope, operand, (actual, any), true)
@@ -168,8 +169,11 @@ impl Checker<'_> {
                 self.record_unnarrowed_read(operand, unnarrowed);
             }
         }
+        if [0, 1].iter().any(|&side| self.compares_as_box(original[side], actual[side])) {
+            self.equality_plans.boxed.insert(equality);
+        }
         if classified != actual {
-            self.equality_operand_types.insert(equality, classified);
+            self.equality_plans.operand_types.insert(equality, classified);
         }
         self.check_equality_operands(scope, equality, operator, actual, original, narrowed)
     }
