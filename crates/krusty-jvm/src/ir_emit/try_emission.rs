@@ -354,7 +354,7 @@ impl Emitter<'_> {
     }
 
     /// The expression under any implicit coercions wrapped around it.
-    fn without_implicit_coercions(&self, mut expression: u32) -> u32 {
+    pub(super) fn without_implicit_coercions(&self, mut expression: u32) -> u32 {
         while let IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
