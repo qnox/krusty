@@ -5612,6 +5612,7 @@ fn nested_local_parent_uses_outer_function_capture_not_nearer_class_formal() {
            interface CombinedObserver<in T> : Observer<T>, Combined<T>
            fun <Outer> test(emitter: Combined<Outer>) {
                class Local<Near> : CombinedObserver<Outer>, Callback by emitter {
+                   override fun accept(value: Outer) {}
                    fun enter(value: Outer) {
                        class Nested : CombinedObserver<Outer>, Observer<Outer> by this,
                            Combined<Outer> by emitter
