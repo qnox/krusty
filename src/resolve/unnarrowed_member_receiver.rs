@@ -21,7 +21,7 @@ use super::{Checker, CheckerScope, ExprId, MemberCallTowerRung, Ty};
 use crate::fir::ResolvedDelegatedMember;
 use crate::fx_hash::HashMap;
 use crate::symbol_source::SymbolSource;
-use crate::types::TypeName;
+use crate::types::{TyKind, TypeName};
 
 /// What the checker recorded about reads kept at their declared type instead of the smart-cast one.
 #[derive(Default)]
@@ -33,6 +33,16 @@ pub(super) struct UnnarrowedReads {
     conditional_flow_types: HashMap<ExprId, Ty>,
     /// The narrowed type of a branch read at its declared type.
     branch_flow_types: HashMap<ExprId, Ty>,
+}
+
+/// The members one view of a smart-cast receiver adds beside those a call selects through.
+pub(super) struct BesideSmartCast {
+    /// The type the members are called on.
+    pub(super) view: Ty,
+    /// Whether `view` is the receiver's declared type, which the value already has; a type only a
+    /// cast proved is a smart cast the selected call applies.
+    pub(super) declared: bool,
+    pub(super) members: Vec<crate::libraries::FunctionInfo>,
 }
 
 impl Checker<'_> {
@@ -49,6 +59,20 @@ impl Checker<'_> {
             (Some(receiver), _) => receiver.declared_ty,
             (None, Some(receiver)) => self.smart_cast_declared_receiver(scope, receiver)?,
             (None, None) => return None,
+        };
+        // A declared type unrelated to the proof stays a constituent of the smart cast, non-null
+        // when the proof is: a `K?` cast to `A` is a `K & A`, and `K`'s member is called on the
+        // value itself. A proof below the declaration replaces it.
+        let declared = match narrowed.kind() {
+            TyKind::Intersection(parts)
+                if parts
+                    .parts()
+                    .iter()
+                    .any(|&part| part == declared.non_null()) =>
+            {
+                declared.non_null()
+            }
+            _ => declared,
         };
         // A nullable declared type has no member scope of its own: the call needs the narrowing.
         if declared == narrowed
@@ -86,6 +110,118 @@ impl Checker<'_> {
             selected.callable.owner,
         );
         (exposes_selected && accessible && !delegated).then_some(declared)
+    }
+
+    /// The members a smart-cast receiver exposes beside those of `narrowed`, the type the call
+    /// selects through, each group with the type it is called on. kotlinc collects a stable
+    /// smart-cast receiver's members from the scope of the expression before the cast and from
+    /// every type a cast proved: `set: Set<Any?>` cast to `Set<Long>` still offers
+    /// `Set<Any?>.contains(Any?)`, and an `ArrayList<String>` cast to `MutableList<Any>` offers
+    /// `add(Any)`. A member an earlier view exposes as the same declaration with the same
+    /// parameters is that one candidate, read there.
+    pub(super) fn members_beside_smart_cast(
+        &self,
+        scope: &CheckerScope<'_>,
+        tower_rung: &MemberCallTowerRung,
+        narrowed: Ty,
+        name: &str,
+        narrowed_members: &[crate::libraries::FunctionInfo],
+    ) -> Vec<BesideSmartCast> {
+        let Some((path, declared)) = self.smart_cast_receiver_views(scope, tower_rung) else {
+            return Vec::new();
+        };
+        let mut views = vec![declared];
+        for proven in self.lookup_intersection_narrowing(scope, &path) {
+            if !views.contains(&proven) {
+                views.push(proven);
+            }
+        }
+        // Ranks count supertype distance from each view's own root. Behind every member of an
+        // earlier view, a member that view overrides is the farther member of its slot and the
+        // override wins, as it does in the earlier scope alone.
+        let mut exposed = narrowed_members.to_vec();
+        let mut groups = Vec::new();
+        for (index, view) in views.into_iter().enumerate() {
+            if view == narrowed || view.is_nullable() || view.mentions_error() {
+                continue;
+            }
+            // The view's members read the receiver as an ordinary call on it would: its projected
+            // arguments captured, so a member that takes an `out` element accepts nothing.
+            let view = match (tower_rung.receiver, tower_rung.explicit_receiver) {
+                (Some(receiver), _) => self.capture_implicit_receiver(receiver.identity, view),
+                (None, Some(receiver)) => self.capture_receiver(receiver, view),
+                (None, None) => continue,
+            };
+            let behind = exposed
+                .iter()
+                .map(|member| member.receiver_rank)
+                .max()
+                .map_or(0, |rank| rank.saturating_add(1));
+            let members = self
+                .stable_receiver_callables(view, name)
+                .functions()
+                .iter()
+                .filter(|candidate| {
+                    candidate.kind == crate::libraries::FnKind::Member
+                        && !exposed.iter().any(|earlier| {
+                            crate::symbol_resolver::same_callable_declaration(earlier, candidate)
+                                && earlier.semantic_params() == candidate.semantic_params()
+                        })
+                })
+                .cloned()
+                .map(|mut member| {
+                    member.receiver_rank = member.receiver_rank.saturating_add(behind);
+                    member
+                })
+                .collect::<Vec<_>>();
+            if !members.is_empty() {
+                exposed.extend(members.iter().cloned());
+                groups.push(BesideSmartCast {
+                    view,
+                    declared: index == 0,
+                    members,
+                });
+            }
+        }
+        groups
+    }
+
+    /// The access path and declared type of the smart-cast receiver `tower_rung` calls on.
+    fn smart_cast_receiver_views(
+        &self,
+        scope: &CheckerScope<'_>,
+        tower_rung: &MemberCallTowerRung,
+    ) -> Option<(NarrowPath, Ty)> {
+        match (tower_rung.receiver, tower_rung.explicit_receiver) {
+            (Some(receiver), _) => {
+                let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
+                self.path_has_narrowing_fact(scope, &path).then_some(())?;
+                Some((path, receiver.declared_ty))
+            }
+            (None, Some(receiver)) => {
+                // Only a value a flow fact narrowed has an expression before the cast: a read
+                // whose type merely differs from its declaration (a lambda parameter typed by a
+                // captured intersection) is not a smart cast.
+                let path = self.flow_read_path(receiver)?;
+                self.path_has_narrowing_fact(scope, &path).then_some(())?;
+                let declared = self.smart_cast_declared_receiver(scope, receiver)?;
+                Some((path, declared))
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// Whether a flow fact, not just the read's own type, narrowed the value on `path`.
+    fn path_has_narrowing_fact(&self, scope: &CheckerScope<'_>, path: &NarrowPath) -> bool {
+        if !self.lookup_intersection_narrowing(scope, path).is_empty() {
+            return true;
+        }
+        match (&path.root, path.segments.is_empty()) {
+            (PathRoot::Value(identity), true) => self
+                .visible_flow_value(scope, *identity)
+                .is_some_and(|(name, _)| self.local_narrowing(scope, &name).is_some()),
+            _ => self.lookup_path_narrowing(scope, path).is_some(),
+        }
     }
 
     /// The type an explicit receiver read had before the smart cast that narrowed it.

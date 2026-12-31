@@ -38653,13 +38653,7 @@ impl<'a> Checker<'a> {
         trailing: Option<ExprId>,
     ) -> Ty {
         let t = {
-            if let Some(access) = self.file.incdec_accesses.get(&e) {
-                let runtime_operands = incdec_runtime_operands(self.file, access, |operand| {
-                    self.qualifier(scope, QualifierInput::Expression(operand))
-                });
-                self.expr_lowers
-                    .insert(e, ExprLowering::IncDecAccessOperands(runtime_operands));
-            }
+            self.record_incdec_access_operands(scope, e);
             // True once a statement always transfers control (`throw`/`return`/break/continue/a
             // `Nothing` call): everything after it — including the trailing value — is unreachable,
             // so the block's type is `Nothing` (it never falls through). Without this, a `try` whose
@@ -38853,6 +38847,7 @@ impl<'a> Checker<'a> {
             t
         };
         self.promote_block_flow(scope);
+        let t = self.finish_incdec_access(e, t);
         self.set(e, t)
     }
 

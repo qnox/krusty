@@ -1281,6 +1281,7 @@ impl super::Emitter<'_> {
                         leading_non_argument_operands,
                     );
                     self.mark_call_start(e, code);
+                    self.mark_boxed_operand(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
                 }

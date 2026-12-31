@@ -50,6 +50,7 @@ mod reference_returns;
 mod representation;
 mod result_tail_boxing;
 mod return_unboxing;
+mod round_trip_casts;
 mod sam_names;
 mod sole_property_concat;
 mod source_call_parameters;
@@ -1283,6 +1284,8 @@ pub(crate) fn lower_value_classes(
         };
     }
 
+    round_trip_casts::fold(ir, &under);
+
     // A `checkcast X` that is the receiver of an `X.unbox-impl()` must KEEP its value-class type even for
     // an external value class (`((Result)boxed).unbox-impl()`) — `unbox-impl` is invoked on the boxed `X`,
     // so erasing the cast to the underlying would leave an `Object` on the stack (`VerifyError`). The cast
@@ -1822,7 +1825,7 @@ pub(crate) fn lower_value_classes(
                 && !ir
                     .physical_type(*arg)
                     .is_some_and(|physical| physical.is_erased_top())
-                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize])
+                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize], &under)
                 && !matches!(repr_ctx.repr(*arg), Repr::Boxed(_)) =>
             {
                 let fq_name = type_operand.non_null().obj_internal().unwrap();
