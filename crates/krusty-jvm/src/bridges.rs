@@ -861,7 +861,13 @@ fn superclass_method_bridges(
                 .non_null()
                 .obj_internal()
                 .is_some_and(|n| crate::value_classes::is_boxed_value_class(ir, n));
-            if base_params == own_params && !vc_ret && !internal_name_bridge {
+            // `vc_ret` misses a `Nothing?` override of a member returning a value class: only the
+            // overridden member is named for that result.
+            if base_params == own_params
+                && !vc_ret
+                && !value_class_return_difference
+                && !internal_name_bridge
+            {
                 continue;
             }
         }

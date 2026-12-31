@@ -234,7 +234,10 @@ pub(super) fn realize(
                 {
                     *p = erase(p, callable_under);
                 }
+                // A suspend bridge hands the override's `Object` result on as it is: it is `null`,
+                // and kotlinc returns it without converting.
                 if let Some(plan) = bridge_returns::plan_unboxing(b, erased_ret_vc, callable_under)
+                    .filter(|_| !b.suspends)
                 {
                     adapter.result = Some(BridgeResultAdapter::Unbox(plan));
                     b.erased_ret = erase(&b.erased_ret, callable_under);
