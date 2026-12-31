@@ -215,19 +215,23 @@ impl<'a> Checker<'a> {
         expression: ExprId,
         function_type: Option<Ty>,
     ) -> bool {
-        matches!(
-            self.expr_lowers.get(&expression),
-            Some(
-                ExprLowering::CallableReference {
-                    target: CallableReferenceTarget::Classifier(_)
-                        | CallableReferenceTarget::Extension { .. }
-                        | CallableReferenceTarget::Member { .. },
-                    ..
-                } | ExprLowering::TopLevelFunctionRef(_)
-            )
-        ) && function_type.is_some_and(
-            |function| matches!(function.non_null().kind(), TyKind::Fun(shape) if !shape.suspend),
-        )
+        let unadapted = match self.expr_lowers.get(&expression) {
+            Some(ExprLowering::CallableReference { target, .. }) => match target {
+                CallableReferenceTarget::Classifier(_)
+                | CallableReferenceTarget::Extension { .. }
+                | CallableReferenceTarget::Member { .. }
+                | CallableReferenceTarget::TopLevelProperty(_) => true,
+                // An extension property's accessor may be inline and reified, which only a
+                // function-typed reference can splice where it is used.
+                CallableReferenceTarget::Property(property) => property.extension_facade.is_none(),
+                CallableReferenceTarget::ClassifierProperty { .. } => false,
+            },
+            Some(ExprLowering::TopLevelFunctionRef(_)) => true,
+            _ => false,
+        };
+        unadapted
+            && function_type
+                .is_some_and(|function| matches!(function.non_null().kind(), TyKind::Fun(_)))
     }
 
     /// The type a reflective reference has where its reflection classifier is expected. Inference
