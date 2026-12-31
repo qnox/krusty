@@ -5,7 +5,7 @@
 use super::function::{plugin_span, BodyEncoder, ValueSlot};
 use super::Refusal;
 use crate::diag::Span;
-use crate::fir::{FirExprId, FirExprKind, FirStatementId, FirStatementKind, LocalValueId};
+use crate::fir::{FirExpr, FirExprId, FirExprKind, FirStatementId, FirStatementKind, LocalValueId};
 use crate::types::Ty;
 use krusty_plugin_api::ir::{
     BlockIr, BlockOrigin, CallOrigin, ExpressionIr, ExpressionKind, StatementIr, UpdateOrigin,
@@ -317,6 +317,43 @@ impl BodyEncoder<'_, '_> {
         }
     }
 
+    /// The type of the property read an update starts from: the old value a postfix form saves,
+    /// and otherwise the read the operator is called on.
+    fn updated_read_type(
+        &self,
+        updated: &FirExpr,
+        saved: &[(LocalValueId, FirExprId)],
+    ) -> Option<Ty> {
+        let body = self.observed.body;
+        let read_type = |id: FirExprId| {
+            let read = body.expr(id)?;
+            matches!(read.kind, FirExprKind::PropertyRead { .. }).then(|| read.ty.get())
+        };
+        let mut operand = match &updated.kind {
+            FirExprKind::Call(call) => {
+                call.extension_receiver
+                    .as_ref()
+                    .or(call.dispatch_receiver.as_ref())?
+                    .value
+            }
+            FirExprKind::Unary { operand, .. } => *operand,
+            FirExprKind::Binary { lhs, .. } => *lhs,
+            _ => return None,
+        };
+        while let Some(FirExprKind::ImplicitConversion { value, .. }) =
+            body.expr(operand).map(|operand| &operand.kind)
+        {
+            operand = *value;
+        }
+        match body.expr(operand).map(|operand| &operand.kind)? {
+            FirExprKind::ValueRead(local) => saved
+                .iter()
+                .find(|(saved, _)| saved == local)
+                .and_then(|&(_, initializer)| read_type(initializer)),
+            _ => read_type(operand),
+        }
+    }
+
     fn encode_property_update(
         &mut self,
         property: PropertyUpdate,
@@ -346,7 +383,10 @@ impl BodyEncoder<'_, '_> {
         let Some(updated) = body.expr(*value) else {
             return Err(self.refuse(whole, "an update without a value"));
         };
-        let ty = updated.ty.get();
+        // The type the property is read as. The operator's result may be a subtype of it.
+        let Some(ty) = self.updated_read_type(updated, &property.saved) else {
+            return Err(self.refuse(whole, "an update without a read of its property"));
+        };
 
         // A receiver checked FIR saved is read back through that variable; the value it saved is
         // the receiver written.

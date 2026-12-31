@@ -33,3 +33,12 @@ fun global() {
     Board.score += 2
     Board.score++
 }
+
+class Note {
+    var text: String? = null
+}
+
+fun append(note: Note) {
+    note.text += "a"
+    note.text += 1
+}
