@@ -267,6 +267,15 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A JVM lambda converted to a Java functional interface whose method slot is a flexible value
+    /// class with a primitive or nullable carrier (`Optional<V>.map { .. }`) is a class from 2.5;
+    /// through 2.4 the metafactory adapts it.
+    SamLambdaOverFlexibleValueClassIsAClass {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A bound script property reference stores the script in a typed outer-instance field.
     ScriptPropertyReferenceUsesTypedReceiver {
         since: Some(KotlinVersion::V2_5_0),

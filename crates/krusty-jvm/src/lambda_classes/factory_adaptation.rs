@@ -113,6 +113,13 @@ pub(super) fn sam_conflict(
     target: &krusty::ir::IrSamTarget,
 ) -> bool {
     target.class_realization
+        || (ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::SamLambdaOverFlexibleValueClassIsAClass)
+            && target.parameters.iter().any(|&parameter| {
+                parameter.is_platform_nullable()
+                    && value_class_boxable(ir, classifiers, parameter) == Some(true)
+            }))
         || target.parameters.len() != target.declared_parameters.len()
         || target
             .parameters

@@ -569,6 +569,12 @@ pub(crate) fn lower_value_classes(
     // before either pass rewrites expressions.
     let force_boxed_suspend_returns = record_suspend_results(ir, &under, &orig_rets, &suspend_fids);
     let suspend_lambda_classes = lambda_slots::suspend_lambda_classes(ir, &suspend_fids);
+    // The lambda classes' `invoke` functions: they take a flexible value class as its box.
+    let lambda_invokes = ir
+        .classes
+        .iter()
+        .filter_map(|class| class.lambda.as_ref().map(|lambda| lambda.invoke))
+        .collect::<HashSet<_>>();
     let slot_types: Vec<HashMap<u32, Ty>> = ir
         .functions
         .iter()
@@ -604,7 +610,15 @@ pub(crate) fn lower_value_classes(
                                 fq,
                             )
                     });
-                let slot_ty = if boxed_own { Ty::nullable(*p) } else { *p };
+                let flexible_boxed = lambda_invokes.contains(&(fid as u32))
+                    && lambda_slots::flexible_boxed_parameter(p, &under);
+                let slot_ty = if boxed_own {
+                    Ty::nullable(*p)
+                } else if flexible_boxed {
+                    Ty::nullable(p.non_null())
+                } else {
+                    *p
+                };
                 m.insert(base + i as u32, slot_ty);
             }
             if let Some(root) = f.body {
@@ -823,6 +837,12 @@ pub(crate) fn lower_value_classes(
                     }
                 }
                 *p = Ty::nullable(*p);
+                continue;
+            }
+            if lambda_invokes.contains(&(fid as u32))
+                && lambda_slots::flexible_boxed_parameter(p, &under)
+            {
+                *p = Ty::nullable(p.non_null());
                 continue;
             }
             if !vc_member || f.is_static || !is_vc_ty(p) {
@@ -3485,6 +3505,40 @@ pub(crate) fn lower_value_classes(
             }
             if let Some(body) = ir.functions.get(*impl_fn as usize).and_then(|f| f.body) {
                 lambda_impls.push((*impl_fn, body));
+            }
+        }
+    }
+    // From 2.5 a lambda class over a flexible value class returns a value-class result of a
+    // generic Java interface method as the box, where its bridge would otherwise box the carrier.
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::SamLambdaOverFlexibleValueClassIsAClass)
+    {
+        let class_results = ir
+            .classes
+            .iter()
+            .filter_map(|class| class.lambda.as_ref())
+            .filter(|lambda| {
+                lambda.bridge.param_tys.iter().any(|parameter| {
+                    lambda_slots::flexible_boxed_parameter(parameter, &callable_under)
+                }) && ir.lambda_sam_signature.contains_key(&lambda.invoke)
+                    && !sam_declares_vc_return(ir, &orig_rets, lambda.invoke, &callable_under)
+            })
+            .map(|lambda| lambda.invoke)
+            .collect::<Vec<_>>();
+        for invoke in class_results {
+            if let Some(body) = ir.functions[invoke as usize].body {
+                if !lambda_impls.iter().any(|(function, _)| *function == invoke) {
+                    lambda_impls.push((invoke, body));
+                }
+            }
+            if let Some(lambda) = ir
+                .classes
+                .iter_mut()
+                .filter_map(|class| class.lambda.as_mut())
+                .find(|lambda| lambda.invoke == invoke)
+            {
+                lambda.bridge.box_ret = None;
             }
         }
     }

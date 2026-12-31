@@ -283,7 +283,17 @@ fn complete_lambda_bridge(
     bridge.unbox_params = bridge
         .param_tys
         .iter()
-        .map(|parameter| super::bridge_parameters::carried_value_class(parameter, callable_under))
+        .enumerate()
+        .map(|(index, parameter)| {
+            // A flexible `V!` over a carrier the JVM cannot hold null in stays the box `invoke`
+            // takes, like `V?`: the bridge only casts it.
+            if invoke_params.get(index).is_some_and(|declared| {
+                super::lambda_slots::flexible_boxed_parameter(declared, callable_under)
+            }) {
+                return None;
+            }
+            super::bridge_parameters::carried_value_class(parameter, callable_under)
+        })
         .collect();
     // A Java value's flexible `V!` reaches `invoke` as it does `V?`: kotlinc unboxes it null-guarded.
     // An explicitly typed lambda parameter (`x: Id`) carries its non-null declaration type on
