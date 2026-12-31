@@ -185,7 +185,11 @@ impl ProductionSignatureSemantics<'_> {
                 Box::new([]),
             ))
         });
-        if let Some((declaration, owner)) = selected.result_declaration() {
+        // A fake override's narrower type is not the called declaration's own result.
+        let declaration = selected
+            .result_declaration()
+            .filter(|_| selected.inherited_ty.is_none());
+        if let Some((declaration, owner)) = declaration {
             if let Some(signature) = self.demanded_member_signature(Some(declaration), demand)? {
                 let result = self
                     .apply_dispatch_owner(captured_receiver, owner, None, signature.result.get())

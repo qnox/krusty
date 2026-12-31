@@ -30,7 +30,7 @@ impl Checker<'_> {
             &mut crate::fx_hash::HashSet::default(),
             &mut properties,
         );
-        effective_properties(properties)
+        self.effective_properties(applied, properties)
     }
 }
 
@@ -175,16 +175,56 @@ fn collect_scoped_properties(
     }
 }
 
-/// One entry per name. The walk visits supertypes before the classifier that declares or
-/// overrides, so the last entry is the effective one; a consumer that binds names in order
-/// and keeps the first binding must not see the declarations it overrides.
-fn effective_properties(properties: Vec<ScopedProperty>) -> Vec<ScopedProperty> {
-    let mut names = crate::fx_hash::HashSet::default();
-    let mut effective = properties
-        .into_iter()
-        .rev()
-        .filter(|property| names.insert(property.name.clone()))
-        .collect::<Vec<_>>();
-    effective.reverse();
-    effective
+impl Checker<'_> {
+    /// One entry per name. The walk visits supertypes before the classifier that declares or
+    /// overrides, so the last entry is the effective one. A name declared more than once may be a
+    /// fake override of supertypes that do not override one another, which member selection
+    /// decides: its called declaration, type and mutability.
+    fn effective_properties(
+        &self,
+        receiver: Ty,
+        properties: Vec<ScopedProperty>,
+    ) -> Vec<ScopedProperty> {
+        let mut declarations = crate::fx_hash::HashMap::<String, Vec<ScopedProperty>>::default();
+        let mut names = Vec::new();
+        for property in properties.into_iter().rev() {
+            let entry = declarations.entry(property.name.clone()).or_default();
+            if entry.is_empty() {
+                names.push(property.name.clone());
+            }
+            entry.push(property);
+        }
+        names
+            .into_iter()
+            .rev()
+            .filter_map(|name| {
+                let mut declared = declarations.remove(&name)?;
+                let selected = (declared.len() > 1)
+                    .then(|| self.resolver().select_member_property(receiver, &name))
+                    .flatten();
+                let Some((selected_ty, property)) =
+                    selected.and_then(|selected| Some((selected.ty, selected.property?)))
+                else {
+                    return Some(declared.swap_remove(0));
+                };
+                // A write through this binding targets the declaration that has the setter.
+                let target = declared
+                    .iter()
+                    .position(|candidate| {
+                        property.setter_declaration.is_some()
+                            && candidate.stable_declaration == property.setter_declaration
+                    })
+                    .or_else(|| {
+                        declared
+                            .iter()
+                            .position(|candidate| candidate.owner == property.owner)
+                    })
+                    .unwrap_or(0);
+                let mut effective = declared.swap_remove(target);
+                effective.ty = selected_ty;
+                effective.is_var = property.setter.is_some();
+                Some(effective)
+            })
+            .collect()
+    }
 }

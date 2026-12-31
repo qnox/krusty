@@ -395,8 +395,17 @@ impl Checker<'_> {
                 let shadowing_kotlin_property = selected.shadowing_kotlin_property;
                 let publication = selected.read(receiver);
                 let mut selected_property = selected.property;
+                let inherited_ty = selected.inherited_ty;
                 let checked_ty = selected_property.as_mut().and_then(|property| {
-                    self.apply_checked_source_property_result(receiver, property)
+                    let checked = self.apply_checked_source_property_result(receiver, property);
+                    // The checked result is the called declaration's; the value read is the
+                    // fake override's, which the accessor's result is cast to.
+                    if let Some(ty) = inherited_ty {
+                        property.ty = ty;
+                        property.getter.declared_ret = checked.or(property.getter.declared_ret);
+                        property.getter.ret = ty;
+                    }
+                    inherited_ty.or(checked)
                 });
                 // A captured invariant argument is an out-projection (`Inv<out (X & Y)>`). The
                 // projection is the argument, not the value a read produces: the read is the upper

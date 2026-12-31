@@ -3,6 +3,7 @@
 use super::{
     direct_supertypes, hierarchy_projection,
     hierarchy_projection::{override_ordered_hierarchy, AnyRung},
+    inherited_property::InheritedProperties,
     member_hierarchy::declared_callables,
     member_is_inheritable, Callables, PropKind, PropertyAccess, PropertyInfo, SymbolResolver, Ty,
 };
@@ -117,6 +118,7 @@ impl SymbolResolver<'_> {
         let mut synthetic_fallback: Option<(SelectedMemberProperty, bool)> = None;
         let mut inaccessible_declaration: Option<SelectedMemberProperty> = None;
         let mut hiding_kotlin_property: Option<ShadowingKotlinProperty> = None;
+        let mut inherited = InheritedProperties::new(&self.src);
         let hierarchy = override_ordered_hierarchy(recv, AnyRung::Nearest, |ty| {
             let shape = ty
                 .kotlin_class_internal()
@@ -127,6 +129,9 @@ impl SymbolResolver<'_> {
             let (Some(internal), Some(shape)) = (current.kotlin_class_internal(), shape) else {
                 continue;
             };
+            if inherited.overrides(current) {
+                continue;
+            }
             let (_, mut local_properties) =
                 declared_callables(&self.src, &shape, current, name).into_parts();
             local_properties.overloads.extend(
@@ -294,12 +299,17 @@ impl SymbolResolver<'_> {
                     ),
                     property: Some(property),
                     competing_accessors,
+                    inherited_ty: None,
                     overriding_getter,
                 };
                 if accessor_derived {
                     synthetic_fallback.get_or_insert((selected, accessible));
                 } else if accessible {
-                    return Some(selected);
+                    if depth == 0 {
+                        return Some(selected);
+                    }
+                    // Another supertype may declare the property with a narrower type.
+                    inherited.add(current, selected);
                 } else if synthetic_fallback
                     .as_ref()
                     .is_some_and(|(_, accessible)| *accessible)
@@ -311,7 +321,7 @@ impl SymbolResolver<'_> {
                     inaccessible_declaration.get_or_insert(selected);
                 }
             }
-            if shape.hidden_member_properties.contains(name) {
+            if inherited.is_empty() && shape.hidden_member_properties.contains(name) {
                 return synthetic_fallback
                     .filter(|(_, accessible)| *accessible)
                     .map(|(property, _)| property)
@@ -319,9 +329,13 @@ impl SymbolResolver<'_> {
             }
             nearer.push((shape, current));
         }
-        synthetic_fallback
-            .filter(|(_, accessible)| *accessible)
-            .map(|(property, _)| property)
+        inherited
+            .into_selected(recv)
+            .or_else(|| {
+                synthetic_fallback
+                    .filter(|(_, accessible)| *accessible)
+                    .map(|(property, _)| property)
+            })
             .or(inaccessible_declaration)
     }
 
@@ -370,7 +384,10 @@ impl SymbolResolver<'_> {
             return Some(resolved);
         }
         let family = self.receiver_callable_inventory(recv, name).accessible;
-        let selected = referenced_visible_member_property(&family, visible)?;
+        let mut selected = referenced_visible_member_property(&family, &visible)?;
+        if let Some(narrowed) = self.narrowed_fake_override(recv, name, &visible) {
+            selected = narrowed;
+        }
         super::build_property_reference_from_declaration(recv, name, &selected, family.properties())
     }
 
@@ -399,7 +416,23 @@ impl SymbolResolver<'_> {
         if hierarchy_projection::intersection_components(receiver.non_null()).is_some() {
             return self.declared_member_property(receiver, name, callables);
         }
-        referenced_member_property_from_callables(callables)
+        self.narrowed_fake_override(receiver, name, &|_| true)
+            .or_else(|| referenced_member_property_from_callables(callables))
+    }
+
+    /// The fake override of `recv.name` when it reads a narrower type than the declaration it
+    /// calls, which no single listed declaration states.
+    fn narrowed_fake_override(
+        &self,
+        recv: Ty,
+        name: &str,
+        visible: &dyn Fn(&crate::libraries::PropertyInfo) -> bool,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.select_member_property_applicable_where(recv, name, |property| {
+            (property.context_count == 0).then(|| (visible(property), 0))
+        })
+        .filter(|selected| selected.inherited_ty.is_some())?
+        .property
     }
 
     pub(super) fn declared_member_property_for_write(
@@ -490,6 +523,8 @@ pub struct SelectedMemberProperty {
     /// The source function overriding the selected synthetic property's getter nearer to the
     /// receiver, and the classifier declaring it.
     pub(super) overriding_getter: Option<(crate::fir::DeclarationId, TypeName)>,
+    /// The type a fake override reads when it is narrower than the called declaration's own.
+    pub inherited_ty: Option<Ty>,
 }
 
 impl SelectedMemberProperty {
