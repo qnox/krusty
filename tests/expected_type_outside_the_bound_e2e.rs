@@ -37,3 +37,21 @@ fun local() {
 ";
     common::assert_errors_match_kotlinc(&[("Main.kt", source)], &[]);
 }
+
+/// The intersection the expected type makes of a reified parameter is not a type an inline body
+/// can reify.
+#[test]
+fn a_reified_parameter_inferred_to_an_intersection_is_an_error() {
+    let source = "\
+open class Foo
+interface Bar
+inline fun <reified T : Foo> g(): T? = null
+inline fun <R> f(block: () -> R?): R? = block()
+val property: Bar? = g()
+fun local() {
+    val value: Bar? = g()
+    f<Int> { g() }
+}
+";
+    common::assert_errors_match_kotlinc(&[("Main.kt", source)], &[]);
+}
