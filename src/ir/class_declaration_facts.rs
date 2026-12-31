@@ -385,6 +385,18 @@ impl IrFile {
         self.class_signatures.insert(internal, sig);
     }
 
+    /// The class type parameter declared under the identity `semantic_name`, whichever class
+    /// declares it: an inner class names its enclosing classes' parameters by these identities.
+    pub fn class_type_parameter_by_identity(
+        &self,
+        semantic_name: &str,
+    ) -> Option<&IrTypeParameter> {
+        self.class_signatures
+            .values()
+            .flat_map(|signature| signature.type_params.iter())
+            .find(|parameter| parameter.semantic_name == semantic_name)
+    }
+
     pub fn class_signature(&self, internal: &str) -> Option<&IrGenericSig> {
         self.class_signatures
             .get(&crate::types::type_name(internal))

@@ -540,6 +540,7 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
         if let Some(signature) = ir.class_signature_name(owner) {
             declared.extend(signature.type_params.iter());
         }
+        declared.extend(enclosing_class_type_parameters(ir, owner));
     }
     if let Some(signature) = ir.signatures.get(&function) {
         declared.extend(signature.type_params.iter());
@@ -565,6 +566,24 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
         declared.extend(ir.enclosing_callable_type_parameters(owner));
     }
     declared
+}
+
+/// The type parameters an inner class names from the classes enclosing it: its own signature
+/// declares only its own, while its members read the enclosing instance's. The class records the
+/// identities it captures, and the enclosing class's signature declares each.
+fn enclosing_class_type_parameters(ir: &IrFile, class: TypeName) -> Vec<&IrTypeParameter> {
+    let Some(class) = ir
+        .classes
+        .iter()
+        .find(|candidate| candidate.fq_name_id() == class)
+    else {
+        return Vec::new();
+    };
+    class
+        .captured_type_params
+        .iter()
+        .filter_map(|captured| ir.class_type_parameter_by_identity(captured))
+        .collect()
 }
 
 /// Type parameters a generated machine must carry to keep its spilled fields exact. A local
