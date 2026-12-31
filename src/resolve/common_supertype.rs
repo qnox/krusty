@@ -168,7 +168,7 @@ pub(crate) fn semantic_common_supertype_inner(
             if let Some(result) =
                 semantic_common_supertype_inner(source, oracle, left.ret, right.ret, visiting)
             {
-                let function = left.with_components(params.into(), result);
+                let function = left.with_components(params, result);
                 return Some(common_result_nullability(a, b, function));
             }
         }
