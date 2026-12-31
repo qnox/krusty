@@ -425,7 +425,6 @@ properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/const/intermoduleInlineConst.kt
 properties/lateinit/accessorExceptionPublic.kt
-properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/kt37370.kt
