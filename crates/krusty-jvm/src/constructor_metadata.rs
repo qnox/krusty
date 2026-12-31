@@ -43,9 +43,11 @@ fn declared_constructor_signature(
         ""
     };
     // A value-class-parametered constructor is named by its marker accessor, unless callers never
-    // reach it that way: a private one, and a sealed class's, record the erased `<init>` itself.
+    // reach it that way: a private one, a sealed class's, and an enum's record the erased
+    // `<init>` itself.
     let named_by_accessor = constructor.vc_params
         && !class.is_sealed
+        && !class.is_enum
         && constructor.metadata_visibility != Some(Visibility::Private);
     JvmConstructorSignature::init(format!(
         "({owner_prefix}{}{}{})V",
@@ -134,6 +136,16 @@ mod tests {
         class.is_enum = true;
         let signature =
             declared_constructor_signature(&IrFile::default(), &class, &constructor(vec![Ty::Int]));
+        assert_eq!(signature.desc, "(Ljava/lang/String;IZI)V");
+    }
+
+    #[test]
+    fn an_enum_value_class_constructor_names_the_erased_init_even_when_vc_params_is_set() {
+        let mut class = synthetic_class("sample/Owner");
+        class.is_enum = true;
+        let mut ctor = constructor(vec![Ty::Int]);
+        ctor.vc_params = true;
+        let signature = declared_constructor_signature(&IrFile::default(), &class, &ctor);
         assert_eq!(signature.desc, "(Ljava/lang/String;IZI)V");
     }
 

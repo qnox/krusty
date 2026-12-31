@@ -482,10 +482,11 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             }
             // A delegation target whose primary ctor takes a value-class param has a PRIVATE primary —
             // reach it through the `(…args, DefaultConstructorMarker)` accessor, from a subclass's
-            // `super(…)` and from the class's own `this(…)` alike. So are a sealed class's
-            // constructors, and a private one that a nested subclass delegates to.
+            // `super(…)` and from the class's own `this(…)` alike (except enums, whose constructors
+            // are already private and reached directly by the enum's own `this(…)`). So are a
+            // sealed class's constructors, and a private one that a nested subclass delegates to.
             let targets_hidden_primary =
-                target.primary() && e.ir.has_value_param_ctor(&target_class);
+                target.primary() && !c.is_enum && e.ir.has_value_param_ctor(&target_class);
             if emitted_default_masks.is_empty()
                 && (targets_hidden_primary
                     || super::constructor_accessors::reached_through_accessor(
@@ -760,31 +761,13 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     real_params: &sc_source_tys,
                     defaults,
                     secondary_lines: Some((sc.lines.decl_line, sc.lines.decl_end_line)),
-                    target_uses_marker_accessor: sc.vc_params
+                    target_uses_marker_accessor: (!c.is_enum && sc.vc_params)
                         || super::constructor_accessors::hides_secondary(ir, c, secondary_ordinal),
                     deprecated: sc.annotations.deprecated(),
                     access: stub_access,
                 },
                 cw,
                 env,
-            );
-        }
-        // A class's marker accessors follow its members, the primary's first (see
-        // `accessor_emission_order`); an enum's stays beside its constructor.
-        if sc.vc_params && !c.is_sealed && c.is_enum {
-            let parameter_identities = crate::method_parameters::secondary_constructor_identities(
-                ir,
-                c,
-                sc,
-                self.owner_prefix,
-                &sc_param_tys,
-            );
-            super::constructor_defaults::emit_ctor_marker_accessor(
-                fq_name,
-                &sc_param_tys,
-                &parameter_identities,
-                None,
-                cw,
             );
         }
     }
