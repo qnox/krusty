@@ -8,7 +8,7 @@ use crate::ir::{
     IrSecondaryConstructorRole, IrSecondaryCtor, IrStatic,
 };
 use crate::kt_string::KtString;
-use crate::types::{type_name, Ty, TypeName, Visibility};
+use crate::types::{type_name, Ty, TyKind, TypeName, Visibility};
 
 /// Required-element masks in the serialization constructor's ABI shape. kotlinc keeps an extra
 /// zero mask at every exact 32-field boundary, so the word count is `len / 32 + 1`.
@@ -756,11 +756,43 @@ fn store_field_default(
 /// The deserialization constructor's parameter type for an element of type `ty`; a provider
 /// authenticating a dependency's constructor expects exactly these.
 pub(crate) fn deserialization_parameter_ty(ty: Ty) -> Ty {
+    let ty = without_type_annotations(ty);
     // An unsigned type is a value class, so it is taken nullable (boxed) like any other.
     if ty.is_jvm_scalar() && !ty.is_unsigned() {
         ty
     } else {
         Ty::nullable(ty.non_null())
+    }
+}
+
+/// kotlinc declares the deserialization constructor's parameters without type annotations, at any
+/// depth. A function type's extension receiver and context parameters are recorded as two of them,
+/// so there it is the plain function type of the same parameters.
+fn without_type_annotations(ty: Ty) -> Ty {
+    match ty.kind() {
+        TyKind::Fun(signature) => Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .map(|parameter| without_type_annotations(*parameter))
+                .collect(),
+            without_type_annotations(signature.ret),
+            0,
+            false,
+            signature.suspend,
+        ),
+        TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
+            classifier,
+            &arguments
+                .iter()
+                .map(|argument| without_type_annotations(*argument))
+                .collect::<Vec<_>>(),
+        ),
+        TyKind::Nullable(inner) => Ty::nullable(without_type_annotations(inner)),
+        TyKind::PlatformNullable(inner) => Ty::platform_nullable(without_type_annotations(inner)),
+        TyKind::InProjection(inner) => Ty::in_projection(without_type_annotations(inner)),
+        TyKind::OutProjection(inner) => Ty::out_projection(without_type_annotations(inner)),
+        _ => ty,
     }
 }
 

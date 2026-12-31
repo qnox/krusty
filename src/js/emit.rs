@@ -376,6 +376,9 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
                 first = false;
             }
         }
+        // `Unit` is `undefined` here: as a statement it computes nothing, as the arm of a statement
+        // `when` whose value is converted to the join type but never read.
+        IrExpr::UnitInstance => {}
         other => {
             indent(depth, out);
             out.push_str(&emit_expr_node(ir, other, inst));
@@ -1366,6 +1369,7 @@ mod tests {
             is_fun_interface: false,
             is_annotation: false,
             annotation_impl_of: None,
+            annotation_impl_is_member: false,
             is_sealed: false,
             sealed_subclasses: Default::default(),
             is_abstract: false,

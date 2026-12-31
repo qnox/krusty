@@ -3,6 +3,7 @@
 
 use crate::declared_type_nullability::declared_nullability_kind;
 pub(super) use crate::declared_type_nullability::nullability_annotation;
+use krusty::ir::IrFile;
 use krusty::types::Ty;
 
 /// kotlinc's nullability classification for a declared position typed `t`: `0` = no annotation (a
@@ -18,13 +19,13 @@ use krusty::types::Ty;
 /// One predicate for the pool seeder, the field/accessor/parameter annotations, the `var` setter
 /// guard, and the constructor's `LineNumberTable` start pc, because those must agree: classify a
 /// field as guarded in one and unguarded in another and the line entry lands at the wrong offset.
-pub(super) fn field_nullability_kind(t: Ty) -> u8 {
-    declared_nullability_kind(t, t)
+pub(super) fn field_nullability_kind(ir: &IrFile, t: Ty) -> u8 {
+    declared_nullability_kind(ir, t, t)
 }
 
 /// Whether a field/constructor parameter is a NON-NULL reference — [`field_nullability_kind`] `== 1`.
-pub(super) fn is_nonnull_reference_field(t: Ty) -> bool {
-    field_nullability_kind(t) == 1
+pub(super) fn is_nonnull_reference_field(ir: &IrFile, t: Ty) -> bool {
+    field_nullability_kind(ir, t) == 1
 }
 
 /// The declared Kotlin type of backing field `index` of `class`, falling back to its stored type
@@ -43,28 +44,33 @@ pub(super) fn declared_field_type(class: &krusty::ir::IrClass, index: usize) -> 
 /// field's descriptor still decides whether the position is a reference at all, and the guard and
 /// line-table classification stays [`field_nullability_kind`].
 pub(super) fn declared_field_annotation(
+    ir: &IrFile,
     class: &krusty::ir::IrClass,
     index: usize,
 ) -> Option<&'static str> {
     let field = &class.fields[index];
-    declared_storage_annotation(declared_field_type(class, index), field.ty)
+    declared_storage_annotation(ir, declared_field_type(class, index), field.ty)
 }
 
 /// The nullability annotation on the accessors and data-class members field `index` of `class`
 /// backs: the property's declared type answers, whatever the field stores.
 pub(super) fn declared_property_annotation(
+    ir: &IrFile,
     class: &krusty::ir::IrClass,
     index: usize,
 ) -> Option<&'static str> {
     let field = &class.fields[index];
     let declared = backing_property(class, index).map_or(field.ty, |property| property.ty);
-    declared_storage_annotation(declared, field.ty)
+    declared_storage_annotation(ir, declared, field.ty)
 }
 
 /// The nullability annotation on a static's field, typed by the declaration a value-class erasure
 /// replaced, as [`declared_field_annotation`] is for an instance field.
-pub(super) fn declared_static_annotation(stat: &krusty::ir::IrStatic) -> Option<&'static str> {
-    declared_storage_annotation(stat.erased_declared_ty.unwrap_or(stat.ty), stat.ty)
+pub(super) fn declared_static_annotation(
+    ir: &IrFile,
+    stat: &krusty::ir::IrStatic,
+) -> Option<&'static str> {
+    declared_storage_annotation(ir, stat.erased_declared_ty.unwrap_or(stat.ty), stat.ty)
 }
 
 fn backing_property(class: &krusty::ir::IrClass, index: usize) -> Option<&krusty::ir::IrProperty> {
@@ -74,7 +80,7 @@ fn backing_property(class: &krusty::ir::IrClass, index: usize) -> Option<&krusty
         .find(|property| property.backing_field == Some(index as u32))
 }
 
-fn declared_storage_annotation(declared: Ty, stored: Ty) -> Option<&'static str> {
-    nullability_annotation(field_nullability_kind(stored))
-        .and_then(|_| crate::declared_type_nullability::declared_annotation(declared, stored))
+fn declared_storage_annotation(ir: &IrFile, declared: Ty, stored: Ty) -> Option<&'static str> {
+    nullability_annotation(field_nullability_kind(ir, stored))
+        .and_then(|_| crate::declared_type_nullability::declared_annotation(ir, declared, stored))
 }

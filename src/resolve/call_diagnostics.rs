@@ -202,6 +202,16 @@ impl Checker<'_> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
+        // No value is typed by a bare projection: an expected type that is one stands for the
+        // capture of the projected argument it was solved from.
+        let expected = match expected.kind() {
+            TyKind::InProjection(_) | TyKind::OutProjection(_) => Ty::captured(
+                crate::types::CaptureId(u32::MAX),
+                expected,
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            ),
+            _ => expected,
+        };
         // The written value comes first in the message, so its captures are numbered first.
         let context = [actual, expected];
         let actual_name = match actual.kind() {
@@ -359,7 +369,11 @@ impl Checker<'_> {
             ..
         } = mapped_candidate;
         if let Some(missing) = missing_context {
-            self.report_missing_context_parameter(call, *missing, &candidate.call_sig.param_names);
+            self.report_missing_context_parameter(
+                call,
+                missing.clone(),
+                &candidate.call_sig.param_names,
+            );
         }
         if self.report_dnn_null_inference(
             call,

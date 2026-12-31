@@ -300,11 +300,53 @@ unsigned sleep(unsigned seconds) {
 
 /* ---- ending the process -------------------------------------------------------------------------
 
-   Writes are unbuffered, so `exit` has nothing to flush and no `atexit` handlers to run. */
+   Writes are unbuffered, so `exit` has nothing to flush. The handlers `atexit` registered run, last
+   first. `exit` and `__cxa_atexit` are weak: in a dynamic image the C library's own take their
+   place, so its streams are flushed and its handlers run, and `atexit` registers with it. */
 
 __attribute__((noreturn)) void _exit(int status) { kt_sys_exit(status); }
 
-__attribute__((noreturn)) void exit(int status) { kt_sys_exit(status); }
+#define KT_ATEXIT_SLOTS 64
+
+static struct {
+    void (*function)(void *);
+    void *argument;
+} kt_exit_handlers[KT_ATEXIT_SLOTS];
+static unsigned kt_exit_handler_count;
+
+/* A direct C call runs outside the mutator lock, so threads can register at once: each reserves its
+   slot with an atomic add and fills it afterwards. `exit` skips a slot not yet filled. */
+__attribute__((weak)) int __cxa_atexit(void (*function)(void *), void *argument, void *dso) {
+    (void)dso;
+    unsigned slot = __atomic_fetch_add(&kt_exit_handler_count, 1, __ATOMIC_ACQ_REL);
+    if (slot >= KT_ATEXIT_SLOTS) {
+        __atomic_fetch_sub(&kt_exit_handler_count, 1, __ATOMIC_ACQ_REL);
+        return -1;
+    }
+    kt_exit_handlers[slot].argument = argument;
+    __atomic_store_n(&kt_exit_handlers[slot].function, function, __ATOMIC_RELEASE);
+    return 0;
+}
+
+int atexit(void (*function)(void)) {
+    return __cxa_atexit((void (*)(void *))function, NULL, NULL);
+}
+
+__attribute__((weak, noreturn)) void exit(int status) {
+    for (;;) {
+        unsigned count = __atomic_load_n(&kt_exit_handler_count, __ATOMIC_ACQUIRE);
+        if (count == 0) {
+            break;
+        }
+        __atomic_store_n(&kt_exit_handler_count, count - 1, __ATOMIC_RELEASE);
+        void (*function)(void *) =
+            __atomic_exchange_n(&kt_exit_handlers[count - 1].function, NULL, __ATOMIC_ACQ_REL);
+        if (function != NULL) {
+            function(kt_exit_handlers[count - 1].argument);
+        }
+    }
+    kt_sys_exit(status);
+}
 
 /* SIGABRT, unblocked, so that a handler the program installed runs first; if that handler returns,
    SIGABRT again with its default action, which ends the process on the signal. A blocked SIGABRT

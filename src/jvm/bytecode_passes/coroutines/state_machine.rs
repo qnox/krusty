@@ -48,9 +48,9 @@ impl Machine<'_> {
     fn label_field(&self, op: u8) -> Node {
         Node::Insn(Insn::Field {
             op,
-            owner: self.state_class.to_string(),
-            name: "label".to_string(),
-            desc: "I".to_string(),
+            owner: self.state_class.to_string().into(),
+            name: "label".to_string().into(),
+            desc: "I".to_string().into(),
         })
     }
 
@@ -60,9 +60,9 @@ impl Machine<'_> {
             var(ALOAD, self.data_index),
             Node::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: "kotlin/ResultKt".to_string(),
-                name: "throwOnFailure".to_string(),
-                desc: "(Ljava/lang/Object;)V".to_string(),
+                owner: "kotlin/ResultKt".to_string().into(),
+                name: "throwOnFailure".to_string().into(),
+                desc: "(Ljava/lang/Object;)V".to_string().into(),
                 interface: false,
             }),
         ]
@@ -92,13 +92,13 @@ pub(crate) fn prepare_prelude(
         var(ALOAD, completion),
         Node::Insn(Insn::Type {
             op: INSTANCEOF,
-            class: class.to_string(),
+            class: class.to_string().into(),
         }),
         jump(IFEQ, create),
         var(ALOAD, completion),
         Node::Insn(Insn::Type {
             op: CHECKCAST,
-            class: class.to_string(),
+            class: class.to_string().into(),
         }),
         var(ASTORE, machine.continuation_index),
         var(ALOAD, machine.continuation_index),
@@ -116,7 +116,7 @@ pub(crate) fn prepare_prelude(
         Node::Label(create),
         Node::Insn(Insn::Type {
             op: NEW,
-            class: class.to_string(),
+            class: class.to_string().into(),
         }),
         op(DUP),
     ];
@@ -132,9 +132,9 @@ pub(crate) fn prepare_prelude(
     nodes.extend([
         Node::Insn(Insn::Method {
             op: INVOKESPECIAL,
-            owner: class.to_string(),
-            name: "<init>".to_string(),
-            desc: constructor,
+            owner: class.to_string().into(),
+            name: "<init>".to_string().into(),
+            desc: constructor.into(),
             interface: false,
         }),
         var(ASTORE, machine.continuation_index),
@@ -142,9 +142,9 @@ pub(crate) fn prepare_prelude(
         var(ALOAD, machine.continuation_index),
         Node::Insn(Insn::Field {
             op: GETFIELD,
-            owner: class.to_string(),
-            name: "result".to_string(),
-            desc: OBJECT.to_string(),
+            owner: class.to_string().into(),
+            name: "result".to_string().into(),
+            desc: OBJECT.to_string().into(),
         }),
         var(ASTORE, machine.data_index),
         Node::Label(result_start),
@@ -395,7 +395,7 @@ pub(crate) fn generate_tableswitch(
             },
             Node::Insn(Insn::Type {
                 op: NEW,
-                class: "java/lang/IllegalStateException".to_string(),
+                class: "java/lang/IllegalStateException".to_string().into(),
             }),
             op(DUP),
             Node::Insn(Insn::Ldc(Constant::String(
@@ -403,9 +403,9 @@ pub(crate) fn generate_tableswitch(
             ))),
             Node::Insn(Insn::Method {
                 op: INVOKESPECIAL,
-                owner: "java/lang/IllegalStateException".to_string(),
-                name: "<init>".to_string(),
-                desc: "(Ljava/lang/String;)V".to_string(),
+                owner: "java/lang/IllegalStateException".to_string().into(),
+                name: "<init>".to_string().into(),
+                desc: "(Ljava/lang/String;)V".to_string().into(),
                 interface: false,
             }),
             op(ATHROW),
