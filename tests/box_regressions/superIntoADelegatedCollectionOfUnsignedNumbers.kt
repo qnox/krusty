@@ -12,7 +12,7 @@ class Shifted(numbers: MutableList<UInt>) : Unsigned(numbers) {
 }
 
 fun answers(): String {
-    val shifted: Unsigned = Shifted(mutableListOf(1u, 2u, 3u))
+    val shifted: MutableCollection<UInt> = Shifted(mutableListOf(1u, 2u, 3u))
     return "${shifted.size} ${shifted.remove(1u)} ${shifted.contains(1u)} ${shifted.size}"
 }
 
