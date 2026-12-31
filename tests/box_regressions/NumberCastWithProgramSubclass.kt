@@ -29,8 +29,8 @@ fun box(): String {
     if (values.map { (it as Number).toFloat() } != listOf(1f, 2f, 3f, 4f, 5.5f, 6.5f, 7f)) return "toFloat"
     if (values.any { it !is Number }) return "is Number"
     if (values.map { (it as? Number)?.toInt() } != expectedInt) return "as? Number"
-    val text: Any? = "x"
-    if ((text as? Number) != null || text is Number) return "String is no Number"
+    val texts: List<Any?> = listOf("x")
+    if (texts.any { (it as? Number) != null || it is Number }) return "String is no Number"
     if (failure { cast("x") } != "CCE") return "cast String"
     return "OK"
 }
