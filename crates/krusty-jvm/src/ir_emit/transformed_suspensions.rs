@@ -59,9 +59,18 @@ pub(super) struct TransformedSuspensions {
     /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
     /// kotlinc writes the function's own closing line before it.
     owed_closing_nop: Option<usize>,
-    /// A conditional's closing line, owed inside its last branch to that branch's suspension call:
-    /// kotlinc writes it before the resumed value's cast, which the transformer inserts after.
-    pub(super) closing_line_before_cast: Option<(ExprId, ExprId, u32)>,
+    /// Conditional closing lines owed inside their last branches to those branches' suspension calls:
+    /// kotlinc writes each reference closing line before the resumed value's cast, and closes
+    /// branch-block locals before the cast or unboxing the transformer inserts after.
+    pub(super) closing_line_before_cast: HashMap<ExprId, ClosingLineBeforeCast>,
+}
+
+/// A conditional's closing line owed inside its last branch to that branch's suspension call.
+#[derive(Clone, Copy)]
+pub(super) struct ClosingLineBeforeCast {
+    pub(super) owner: ExprId,
+    pub(super) line: u32,
+    pub(super) owner_depth: usize,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -284,12 +293,17 @@ impl Emitter<'_> {
         self.transformed_suspensions.initializer = previous;
     }
 
-    /// Whether `e` is a `suspendCoroutineUninterceptedOrReturn` block the transformer takes, whose
-    /// probe reads the fake continuation.
-    /// The suspension call a conditional's last branch ends in, through the blocks and coercions
-    /// around its value.
+    /// The suspension call a conditional's last branch ends in, through a `when` subject block,
+    /// branch blocks, and implicit coercions around its value.
     pub(super) fn last_branch_suspension(&self, conditional: ExprId) -> Option<ExprId> {
-        let IrExpr::When { branches, .. } = self.ir.expr(conditional) else {
+        let when_expr = match self.ir.expr(conditional) {
+            IrExpr::When { .. } => conditional,
+            IrExpr::Block {
+                value: Some(inner), ..
+            } if matches!(self.ir.expr(*inner), IrExpr::When { .. }) => *inner,
+            _ => return None,
+        };
+        let IrExpr::When { branches, .. } = self.ir.expr(when_expr) else {
             return None;
         };
         let mut value = branches.last()?.1;
@@ -309,6 +323,8 @@ impl Emitter<'_> {
         self.transformed_result(value).map(|_| value)
     }
 
+    /// Whether `e` is a `suspendCoroutineUninterceptedOrReturn` block the transformer takes, whose
+    /// probe reads the fake continuation.
     pub(super) fn is_transformed_block(&self, e: ExprId) -> bool {
         self.transformed_result(e).is_some() && self.ir.is_unintercepted_suspension(e)
     }
@@ -642,13 +658,24 @@ impl Emitter<'_> {
             // The block was an inlined body: the line is written afresh after it.
             code.forget_line();
         }
-        if let Some((call, owner, line)) = self.transformed_suspensions.closing_line_before_cast {
-            if call == e && !code.is_dead() {
-                self.transformed_suspensions.closing_line_before_cast = None;
-                self.mark_expression_line(owner, line, code);
-                // The branch's locals end before the cast the transformer inserts after it.
-                self.close_scope_locals(code, false);
-                self.operand_lines.omitted_evaluated_result_end = Some(owner);
+        if let Some(closing) = self
+            .transformed_suspensions
+            .closing_line_before_cast
+            .remove(&e)
+        {
+            if !code.is_dead() {
+                // Locals declared in the branch's own block end before the cast or unboxing the
+                // transformer inserts after the call; outer locals stay open past it.
+                if self.block_depth > closing.owner_depth {
+                    self.close_scope_locals(code, false);
+                }
+                // A primitive result unboxes through `Number.xxxValue()` on the call's line, so
+                // kotlinc writes the conditional's closing line on a `nop` after the unboxing
+                // rather than ahead of the `checkcast`.
+                if !jvm_declared_ty(&result).is_jvm_scalar() {
+                    self.mark_expression_line(closing.owner, closing.line, code);
+                    self.operand_lines.omitted_evaluated_result_end = Some(closing.owner);
+                }
             }
         }
         if leave == SuspensionResult::Erased {
@@ -752,7 +779,7 @@ impl Emitter<'_> {
             inlined: HashSet::default(),
             spliced: HashSet::default(),
             initializer: DeclaredInitializer::default(),
-            closing_line_before_cast: None,
+            closing_line_before_cast: HashMap::default(),
             placed_lambda: false,
             inline_lambda_frames: None,
             kept_for_inlining: false,

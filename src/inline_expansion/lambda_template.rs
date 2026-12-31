@@ -179,16 +179,25 @@ pub(crate) fn prepare_inline_template(
 fn record_evaluated_result_end(ir: &mut IrFile, root: ExprId, framed: bool) {
     let template_end = ir.end_line(root);
     let mut result = root;
+    let mut subject_when_lines = None;
     while let IrExpr::Block {
         value: Some(inner), ..
     } = ir.expr(result)
     {
+        // Lowering wraps a subject-bearing `when` in a block holding its subject temporary;
+        // that block carries the `when`'s source and end lines, which its inner `When` node
+        // alone does not record.
+        if ir.whens.temporary_subjects.contains(inner) {
+            subject_when_lines = Some((ir.source_line(result), ir.end_line(result)));
+        }
         result = *inner;
     }
-    if let Some(line) = ir.end_line(result).filter(|line| {
+    let (fallback_source, fallback_end) = subject_when_lines.unwrap_or((None, None));
+    let source = ir.source_line(result).or(fallback_source);
+    if let Some(line) = ir.end_line(result).or(fallback_end).filter(|line| {
         *line != 0
             && (framed || Some(*line) != template_end)
-            && ir.source_line(result).is_some_and(|start| start != *line)
+            && source.is_some_and(|start| start != *line)
     }) {
         ir.mark_evaluated_result_end_line(result, line);
     }
