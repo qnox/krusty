@@ -1298,8 +1298,13 @@ impl Emitter<'_> {
             else {
                 break;
             };
+            // A nullable unsigned cast stays with the carrier adapter: it unboxes through the
+            // cast's own class (`checkcast UInt; unbox-impl`), which the erased operand beneath
+            // does not name.
             let carried_target = self.is_carried_value(type_operand)
-                && !(op == IrTypeOp::Cast && self.is_boxed_reference_target(type_operand));
+                && !(op == IrTypeOp::Cast
+                    && self.is_boxed_reference_target(type_operand)
+                    && !type_operand.non_null().is_unsigned());
             if carried_target {
                 break;
             }
