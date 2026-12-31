@@ -201,9 +201,14 @@ impl Checker<'_> {
                     callable: *callable,
                     visibility: property.setter_visibility,
                     source_member: property.source_member,
-                    stable_declaration: property.stable_declaration,
+                    // A fake override takes its setter from the declaration that has one.
+                    stable_declaration: property.setter_declaration.or(property.stable_declaration),
                 }
             });
+            let stable_declaration = setter
+                .as_ref()
+                .and_then(|setter| setter.stable_declaration)
+                .or(property.stable_declaration);
             return Ok(Some(ImplicitPropertyWriteResolution {
                 receiver,
                 property_ty: selected_ty,
@@ -212,7 +217,7 @@ impl Checker<'_> {
                 getter: Some(getter),
                 setter,
                 extension: None,
-                stable_declaration: property.stable_declaration,
+                stable_declaration,
                 shadowing_kotlin_property,
             }));
         }

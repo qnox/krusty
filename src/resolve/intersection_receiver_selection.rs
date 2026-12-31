@@ -380,50 +380,31 @@ impl Checker<'_> {
         self.expr_access_path(receiver)
     }
 
-    /// Select a property fake override inherited through several direct semantic supertypes. The
-    /// nominal receiver remains the runtime value; checked FIR carries the chosen supertype view.
-    pub(super) fn nominal_intersection_property_receiver(
+    /// The supertype view a write selects its setter through when the nominal receiver declares no
+    /// writable property of its own: a fake override may inherit its setter from one direct
+    /// supertype only (`A.val x` beside `B.var x`). The value keeps its nominal type. A read needs no
+    /// view: member selection builds the fake override itself.
+    pub(super) fn nominal_intersection_property_write_receiver(
         &self,
         receiver: Ty,
         name: &str,
-        write: bool,
     ) -> Option<Ty> {
         let source = self.fed_source();
-        // A nominal declaration is already Kotlin's selected override. Projecting it onto one of
-        // its direct supertypes discards a covariant result (`B.result: String` would become
-        // `A.result: Any`). Only a classifier with no usable declaration of its own needs the
-        // synthetic intersection/fake-override selection below.
-        let has_declared_facet =
+        // A nominal declaration is already Kotlin's selected override.
+        let has_declared_setter =
             crate::symbol_resolver::declared_member_callables(&source, receiver, name)
                 .properties()
                 .iter()
                 .any(|property| {
                     property.kind == crate::libraries::PropKind::Member
                         && property.receiver_rank == 0
-                        && (!write || property.setter.is_some())
+                        && property.setter.is_some()
                 });
-        if has_declared_facet {
+        if has_declared_setter {
             return None;
         }
         let bounds = crate::symbol_resolver::direct_supertypes(&source, receiver);
-        // A fake override may combine a getter inherited from one direct supertype with the sole
-        // compatible setter inherited from another (`A.val x` plus `B.var x`). For a write, the
-        // setter-owning constituent is the semantic receiver view even though it is the only
-        // writable contributor.
-        if write {
-            return self.intersection_property_receiver(&bounds, name, true);
-        }
-        // A single property-bearing parent is ordinary inheritance, not an intersection. Keep the
-        // nominal receiver so nearer accessor overrides can refine a provider-derived property.
-        let resolver = self.resolver();
-        let contributors = bounds
-            .iter()
-            .filter(|&&bound| resolver.select_member_property(bound, name).is_some())
-            .count();
-        if contributors < 2 {
-            return None;
-        }
-        self.intersection_property_receiver(&bounds, name, write)
+        self.intersection_property_receiver(&bounds, name, true)
     }
 
     /// Project a type-parameter receiver onto the constituent of its declared intersection that

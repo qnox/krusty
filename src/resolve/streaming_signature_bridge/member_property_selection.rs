@@ -185,7 +185,12 @@ impl ProductionSignatureSemantics<'_> {
                 Box::new([]),
             ))
         });
-        if let Some(property) = selected.property.as_ref() {
+        // A fake override's narrower type is not the called declaration's own result.
+        if let Some(property) = selected
+            .property
+            .as_ref()
+            .filter(|_| selected.inherited_ty.is_none())
+        {
             if let Some(signature) =
                 self.demanded_member_signature(property.stable_declaration, demand)?
             {

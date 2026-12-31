@@ -2417,6 +2417,8 @@ pub struct SelectedMemberProperty {
     /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
     pub competing_accessors: Vec<PropertyInfo>,
     pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
+    /// The type a fake override reads when it is narrower than the called declaration's own.
+    pub inherited_ty: Option<Ty>,
 }
 
 impl SelectedMemberProperty {

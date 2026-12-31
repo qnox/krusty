@@ -13868,7 +13868,7 @@ impl<'a> Checker<'a> {
         {
             receiver_ty = view;
         } else if let Some(projected) =
-            self.nominal_intersection_property_receiver(receiver_ty, &name, true)
+            self.nominal_intersection_property_write_receiver(receiver_ty, &name)
         {
             // This is only the inherited declaration view used for property selection. The value
             // remains its nominal subtype (`UIntArray`, a diamond-derived class, ...); overwriting
@@ -38543,13 +38543,6 @@ impl<'a> Checker<'a> {
                 self.property_receiver_view(scope, receiver, rt, &name, false)
             {
                 rt = view;
-            } else if let Some(projected) =
-                self.nominal_intersection_property_receiver(rt, &name, false)
-            {
-                // Select the inherited property through this semantic supertype without changing
-                // the receiver expression's own nominal type. FIR retains the actual value and the
-                // selected property target separately.
-                rt = projected;
             }
             // Entry-body properties are source members of the anonymous enum-entry subclass, while
             // the labeled receiver itself has the enum type. A qualified `this@X.x` must therefore

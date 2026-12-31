@@ -1,9 +1,11 @@
 //! The member property a classifier inherits when it does not declare the property itself.
 //!
 //! Several supertypes that do not override one another can each declare it. kotlinc's fake
-//! override takes the narrowest of their types, and is a `var` when one of those is.
+//! override takes the narrowest of their types and is a `var` when one of those is, while a call
+//! keeps the accessor of the declaration it overrides first: the superclass's, else the first
+//! written supertype's.
 
-use super::{resolution_subtype, SelectedMemberProperty, Ty};
+use super::{direct_supertypes, resolution_subtype, SelectedMemberProperty, Ty};
 use crate::symbol_source::SymbolSource;
 
 pub(super) struct InheritedProperties<'a> {
@@ -35,10 +37,10 @@ impl<'a> InheritedProperties<'a> {
         self.declarations.is_empty()
     }
 
-    /// The declaration the fake override stands for: one with the narrowest type, and of those
-    /// a `var`. Types that do not narrow one another are an inheritance conflict, which the
-    /// declaration check reports; hierarchy order stands then.
-    pub(super) fn into_selected(mut self) -> Option<SelectedMemberProperty> {
+    /// The fake override of `receiver`: the accessor a call invokes, read at the narrowest type.
+    /// Types that do not narrow one another are an inheritance conflict, which the declaration
+    /// check reports; the called declaration's type stands then.
+    pub(super) fn into_selected(mut self, receiver: Ty) -> Option<SelectedMemberProperty> {
         if self.declarations.len() < 2 {
             return self.declarations.pop().map(|(_, property)| property);
         }
@@ -50,15 +52,73 @@ impl<'a> InheritedProperties<'a> {
                 self.declarations[other].1.ty,
             )
         });
-        let selected = narrowest
-            .iter()
-            .copied()
-            .find(|&index| {
-                let property = self.declarations[index].1.property.as_ref();
-                property.is_some_and(|property| property.setter.is_some())
-            })
-            .or_else(|| narrowest.first().copied())
-            .unwrap_or(0);
-        Some(self.declarations.swap_remove(selected).1)
+        let mutable = narrowest.iter().copied().find(|&index| {
+            let property = self.declarations[index].1.property.as_ref();
+            property.is_some_and(|property| property.setter.is_some())
+        });
+        let typed = mutable.or_else(|| narrowest.first().copied());
+        let ty = typed.map(|index| self.declarations[index].1.ty);
+        let setter = mutable.and_then(|index| {
+            let property = self.declarations[index].1.property.as_ref()?;
+            Some((
+                property.setter.clone()?,
+                property.setter_visibility,
+                property.setter_declaration.or(property.stable_declaration),
+            ))
+        });
+        let called = self.called_declaration(receiver).unwrap_or(0);
+        let mut selected = self.declarations.swap_remove(called).1;
+        if let Some(ty) = ty.filter(|&ty| ty != selected.ty) {
+            selected.ty = ty;
+            selected.inherited_ty = Some(ty);
+            if let Some(property) = selected.property.as_mut() {
+                property.ty = ty;
+                // The accessor keeps the called declaration's result; the read casts it.
+                property
+                    .getter
+                    .declared_ret
+                    .get_or_insert(property.getter.ret);
+                property.getter.ret = ty;
+            }
+        }
+        if let Some(property) = selected.property.as_mut() {
+            if let Some((setter, visibility, declaration)) =
+                setter.filter(|_| property.setter.is_none())
+            {
+                property.setter = Some(setter);
+                property.setter_declaration = declaration;
+                property.setter_visibility = visibility;
+            }
+        }
+        Some(selected)
+    }
+
+    /// The declaration a depth-first walk of the written supertypes reaches first, the
+    /// superclass before the interfaces.
+    fn called_declaration(&self, receiver: Ty) -> Option<usize> {
+        let mut pending = vec![receiver];
+        let mut seen = crate::fx_hash::HashSet::default();
+        while let Some(current) = pending.pop() {
+            let classifier = current.kotlin_class_internal();
+            if !seen.insert(current) {
+                continue;
+            }
+            let declared = self
+                .declarations
+                .iter()
+                .position(|(declarer, _)| declarer.kotlin_class_internal() == classifier);
+            if declared.is_some() {
+                return declared;
+            }
+            let mut supertypes = direct_supertypes(self.source, current);
+            supertypes.sort_by_key(|supertype| {
+                supertype
+                    .kotlin_class_internal()
+                    .and_then(|owner| self.source.classifier_for_hierarchy(owner))
+                    .is_some_and(|owner| owner.is_interface())
+            });
+            pending.extend(supertypes.into_iter().rev());
+        }
+        None
     }
 }

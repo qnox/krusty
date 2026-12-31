@@ -290,6 +290,7 @@ impl SymbolResolver<'_> {
                     ),
                     property: Some(property),
                     competing_accessors,
+                    inherited_ty: None,
                 };
                 if accessor_derived {
                     synthetic_fallback.get_or_insert((selected, accessible));
@@ -319,7 +320,7 @@ impl SymbolResolver<'_> {
             nearer.push((shape, current));
         }
         inherited
-            .into_selected()
+            .into_selected(recv)
             .or_else(|| {
                 synthetic_fallback
                     .filter(|(_, accessible)| *accessible)
@@ -373,7 +374,10 @@ impl SymbolResolver<'_> {
             return Some(resolved);
         }
         let family = self.receiver_callable_inventory(recv, name).accessible;
-        let selected = referenced_visible_member_property(&family, visible)?;
+        let mut selected = referenced_visible_member_property(&family, &visible)?;
+        if let Some(narrowed) = self.narrowed_fake_override(recv, name, &visible) {
+            selected = narrowed;
+        }
         super::build_property_reference_from_declaration(recv, name, &selected, family.properties())
     }
 
@@ -402,7 +406,23 @@ impl SymbolResolver<'_> {
         if hierarchy_projection::intersection_components(receiver.non_null()).is_some() {
             return self.declared_member_property(receiver, name, callables);
         }
-        referenced_member_property_from_callables(callables)
+        self.narrowed_fake_override(receiver, name, &|_| true)
+            .or_else(|| referenced_member_property_from_callables(callables))
+    }
+
+    /// The fake override of `recv.name` when it reads a narrower type than the declaration it
+    /// calls, which no single listed declaration states.
+    fn narrowed_fake_override(
+        &self,
+        recv: Ty,
+        name: &str,
+        visible: &dyn Fn(&crate::libraries::PropertyInfo) -> bool,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.select_member_property_applicable_where(recv, name, |property| {
+            (property.context_count == 0).then(|| (visible(property), 0))
+        })
+        .filter(|selected| selected.inherited_ty.is_some())?
+        .property
     }
 
     pub(super) fn declared_member_property_for_write(
