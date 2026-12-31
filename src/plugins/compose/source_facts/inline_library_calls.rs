@@ -215,27 +215,42 @@ impl BodyScope<'_> {
         value_parameters(&shape, [value_parameter]).contains(&value_parameter)
     }
 
-    /// The lambdas the `direct` calls pass to parameters their inline library callees inline, other
-    /// than the composable ones `passed` already answers: they run in place and are never emitted.
+    /// Find lambdas passed in inline positions throughout the body. An ordinary library
+    /// call may itself supply an argument of a composable call. A lambda body belongs to a
+    /// separate function, so only its captures are evaluated in this scope.
     pub(super) fn inlined_lambdas(
         &self,
         ir: &IrFile,
-        direct: &[ExprId],
+        body: ExprId,
         passed: &[LambdaArgument],
     ) -> crate::fx_hash::HashSet<ExprId> {
         let mut lambdas = crate::fx_hash::HashSet::default();
-        for &call in direct {
+        let mut pending = vec![body];
+        while let Some(call) = pending.pop() {
+            if let IrExpr::Lambda { captures, .. } = &ir.exprs[call as usize] {
+                pending.extend(captures.iter().copied());
+                continue;
+            }
+            crate::ir::for_each_child(&ir.exprs, call, &mut |child| pending.push(child));
             let IrExpr::Call { args, .. } = &ir.exprs[call as usize] else {
                 continue;
             };
-            lambdas.extend(args.iter().copied().filter(|&argument| {
-                matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. })
-                    && !passed.iter().any(|passed| passed.lambda == argument)
-                    && (self.places_lambda(ir, call, argument)
-                        || (has_result(ir, call)
-                            && self.lambda_placement(ir, call, argument)
-                                == Some(LambdaPlacement::Crossinline)))
-            }));
+            for &argument in args {
+                if !matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. })
+                    || passed.iter().any(|passed| passed.lambda == argument)
+                {
+                    continue;
+                }
+                match self.lambda_placement(ir, call, argument) {
+                    Some(LambdaPlacement::Placed) => {
+                        lambdas.insert(argument);
+                    }
+                    Some(LambdaPlacement::Crossinline) if has_result(ir, call) => {
+                        lambdas.insert(argument);
+                    }
+                    _ => {}
+                }
+            }
         }
         lambdas
     }
