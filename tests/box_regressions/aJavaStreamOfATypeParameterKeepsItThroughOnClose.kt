@@ -1,3 +1,5 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: java.util.Spliterator and java.util.stream exist on the JVM only.
 import java.util.Spliterator
 import java.util.function.Consumer
 import java.util.stream.Stream
