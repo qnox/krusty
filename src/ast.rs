@@ -1313,6 +1313,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 
@@ -1808,6 +1810,10 @@ pub struct File {
     /// ordinary `Member { receiver: a, name: "foo" }`, but resolver/lowering need the source form for
     /// primitive builtin names where Kotlin treats `a rem b` differently from `a.rem(b)`.
     pub infix_calls: crate::fx_hash::HashSet<u32>,
+    /// `ExprId`s of `Expr::Call`s written with a lambda literal and no value-argument list: `f { … }`
+    /// and `a f { … }`, as opposed to `f() { … }`, `f({ … })` or `a f ({ … })`. A type-argument list
+    /// is not a value-argument list, so `f<T> { … }` is one of them.
+    pub lambda_only_calls: crate::fx_hash::HashSet<u32>,
     /// Explicit type arguments on a call or classifier segment (`Foo<Int>()`, `E<Int>.entries`),
     /// keyed by the expression that owns the written list. Keeping its type references and exact
     /// `<…>` span in one retained value prevents compaction from remapping semantic input while
@@ -1942,6 +1948,9 @@ pub struct File {
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
     pub base_class_callee_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The parenthesized arguments of each supertype written as a constructor call, by the
+    /// supertype's span start.
+    pub supertype_call_spans: crate::fx_hash::HashMap<u32, Span>,
     /// Declared return type of an anonymous function (`fun (…): T = …`), keyed by the desugared
     /// lambda's `ExprId.0`. A block body that ends in `return` has body type `Nothing`, so the checker
     /// must take the function's type from this annotation, not from the (diverging) body value.
@@ -2075,6 +2084,7 @@ impl File {
         self.call_has_trailing_lambda = Default::default();
         self.trailing_call_close_paren_ends = Default::default();
         self.infix_calls = Default::default();
+        self.lambda_only_calls = Default::default();
         self.call_type_args = Default::default();
         self.parenthesized_expression_spans = Default::default();
         self.annotation_type_references = Default::default();
