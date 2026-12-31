@@ -187,7 +187,14 @@ impl Emitter<'_> {
         {
             use IrBinOp::*;
             if matches!(op, Lt | Le | Gt | Ge | Eq | Ne | RefEq | RefNe) {
-                self.emit_comparison_branch(cond, target, jump_when_true, code);
+                let short_circuit_operand = operand_line.is_some();
+                self.emit_comparison_branch(
+                    cond,
+                    target,
+                    jump_when_true,
+                    short_circuit_operand,
+                    code,
+                );
                 return false;
             }
         }

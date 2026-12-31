@@ -12,7 +12,7 @@
 //! Env vars:
 //!   KRUSTY_REF_JAVA_HOME / JAVA_HOME
 //!   KRUSTY_BOX_LIMIT        cap on files scanned (default: all)
-//!   KRUSTY_BOX_CASE_TIMEOUT_MS  per-case box() deadline (default: 2000)
+//!   KRUSTY_BOX_CASE_TIMEOUT_MS  per-case box() deadline (default: 300000, at most half the pass budget)
 //!   KRUSTY_BLESS_BOX_EXPECTATIONS=1  rewrite the JVM applicability inventory (full local only)
 //!
 //! Every applicable case must pass. Every run is also held to that version's exact JVM
@@ -20,7 +20,7 @@
 //! The kotlin-stdlib jar is located from local caches (`common::stdlib_jar`) and supplied via
 //! `-classpath` only to `// WITH_STDLIB` tests, plus the JVM runner's runtime classpath.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -38,12 +38,14 @@ use super::box_jvm_compile::{
     compile_blocks, compile_module_test, compile_multifile, find_box_class, unit_options,
     COROUTINE_HELPERS, T_EMIT,
 };
-use super::box_ratchet::{self, Outcome, Platform};
+use super::box_ratchet::{self, Platform};
 use super::box_reference_classes;
 use super::common;
 
 #[path = "kotlin_box_ir_jvm_conformance/entry.rs"]
 mod entry;
+#[path = "kotlin_box_ir_jvm_conformance/outcomes.rs"]
+mod outcomes;
 pub(super) use super::box_jvm_compile::{compile_box_case, CompileFailure, CompiledClasses};
 
 // BoxRunner.java source embedded at compile time; compiled once at test start.
@@ -374,17 +376,9 @@ impl BoxRunner {
         }
     }
 
-    /// Send class bytes and box class name; return the result string.
-    /// Returns `None` if the BoxRunner subprocess died (caller should restart it).
-    fn run(&mut self, classes: &[(String, Vec<u8>)], box_class: &str) -> Option<String> {
-        self.try_run(classes, box_class).ok()
-    }
-
-    fn try_run(
-        &mut self,
-        classes: &[(String, Vec<u8>)],
-        box_class: &str,
-    ) -> std::io::Result<String> {
+    /// Send class bytes and box class name; return the result string. An error means the
+    /// BoxRunner subprocess died or stopped answering, and the caller should restart it.
+    fn run(&mut self, classes: &[(String, Vec<u8>)], box_class: &str) -> std::io::Result<String> {
         // Write: [u32 n][for each: u16 name_len, name, u32 data_len, data][u16 box_len, box_name]
         let n = classes.len() as u32;
         self.stdin.write_all(&n.to_be_bytes())?;
@@ -416,14 +410,28 @@ impl BoxRunner {
     }
 }
 
-/// Milliseconds `BoxRunner` waits for one `box()` call: unset or blank keeps the hosted-runner
-/// deadline of 2s. The value is compiled into that run's runner.
-fn box_case_timeout_ms_from(raw: Option<&str>) -> u64 {
-    common::timeout_ms_from("KRUSTY_BOX_CASE_TIMEOUT_MS", raw, 2_000)
+/// Milliseconds `BoxRunner` waits for one `box()` call: `KRUSTY_BOX_CASE_TIMEOUT_MS`, or the shared
+/// hang limit, but never more than half of the pass's own `KRUSTY_CONFORMANCE_TIMEOUT_SECONDS`, so a
+/// hung case is reported before the pass is killed. The value is compiled into that run's runner.
+fn box_case_timeout_ms_from(raw: Option<&str>, pass_budget_seconds: Option<&str>) -> u64 {
+    let pass_budget = common::timeout_ms_from(
+        "KRUSTY_CONFORMANCE_TIMEOUT_SECONDS",
+        pass_budget_seconds,
+        600,
+    );
+    let default = pass_budget
+        .saturating_mul(500)
+        .min(common::BOX_HANG_LIMIT_MS);
+    common::timeout_ms_from("KRUSTY_BOX_CASE_TIMEOUT_MS", raw, default)
 }
 
 fn box_case_timeout_ms() -> u64 {
-    box_case_timeout_ms_from(std::env::var("KRUSTY_BOX_CASE_TIMEOUT_MS").ok().as_deref())
+    box_case_timeout_ms_from(
+        std::env::var("KRUSTY_BOX_CASE_TIMEOUT_MS").ok().as_deref(),
+        std::env::var("KRUSTY_CONFORMANCE_TIMEOUT_SECONDS")
+            .ok()
+            .as_deref(),
+    )
 }
 
 fn box_runner_source(timeout_ms: u64) -> String {
@@ -431,14 +439,14 @@ fn box_runner_source(timeout_ms: u64) -> String {
 }
 
 #[test]
-fn box_case_timeout_uses_two_seconds_unless_overridden() {
-    assert_eq!(box_case_timeout_ms_from(None), 2_000);
-    assert_eq!(box_case_timeout_ms_from(Some("")), 2_000);
-    assert_eq!(box_case_timeout_ms_from(Some("  ")), 2_000);
-    assert_eq!(box_case_timeout_ms_from(Some("8000")), 8_000);
-    assert_eq!(box_case_timeout_ms_from(Some("1")), 1);
+fn box_case_timeout_is_the_hang_limit_within_the_pass_budget_unless_overridden() {
+    assert_eq!(box_case_timeout_ms_from(None, None), 300_000);
+    assert_eq!(box_case_timeout_ms_from(Some(""), Some("2400")), 300_000);
+    assert_eq!(box_case_timeout_ms_from(Some("  "), Some("120")), 60_000);
+    assert_eq!(box_case_timeout_ms_from(Some("8000"), None), 8_000);
+    assert_eq!(box_case_timeout_ms_from(Some("1"), Some("120")), 1);
     assert_eq!(
-        box_case_timeout_ms_from(Some("4294967295")),
+        box_case_timeout_ms_from(Some("4294967295"), None),
         u64::from(u32::MAX)
     );
 }
@@ -454,7 +462,8 @@ fn box_case_timeout_rejects_values_that_are_not_positive_integers() {
         "9223372036854775807",
         "18446744073709551615",
     ] {
-        let panicked = std::panic::catch_unwind(|| box_case_timeout_ms_from(Some(raw))).is_err();
+        let panicked =
+            std::panic::catch_unwind(|| box_case_timeout_ms_from(Some(raw), None)).is_err();
         assert!(panicked, "{raw}");
     }
 }
@@ -1283,6 +1292,11 @@ fn compose_library_lambda_parameters_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_unmemoized_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("unmemoizedLambdas");
+}
+
+#[test]
 fn compose_overloaded_recomposition_lambdas_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("overloadedRecompositionLambdas");
 }
@@ -2060,11 +2074,11 @@ fn kotlin_codegen_box_conformance() {
                         let t1 = std::time::Instant::now();
                         mark_box_case_phase(&active, tid, file, "jvm");
                         let result = match slot.as_mut().unwrap().run(&compiled.flat, &box_class) {
-                            Some(r) => r,
-                            None => {
+                            Ok(r) => r,
+                            Err(error) => {
                                 // BoxRunner died (JVM crash/OOM); restart it for the next test.
                                 slot = None;
-                                "ERROR:BoxRunnerCrash".to_string()
+                                format!("ERROR:BoxRunnerCrash: {error}")
                             }
                         };
                         if let Some(runner) = slot {
@@ -2389,6 +2403,9 @@ fn kotlin_codegen_box_conformance() {
     for f in failures.iter().take(fail_cap) {
         eprintln!("  FAIL {f}");
     }
+    if !no_run && super::box_junit::requested() {
+        outcomes::report(&box_dir, &results, &corpus);
+    }
     if score_on {
         // A reference compile/infrastructure failure fails the run with the identifiable case(s) and
         // cause — never counted as a normal zero-credit box failure, never silently dropped.
@@ -2508,22 +2525,7 @@ fn check_jvm_outcomes(
         failures.len(),
         failures.join("\n  ")
     );
-    let outcomes: BTreeMap<String, Outcome> = results
-        .iter()
-        .map(|(file, result, _)| {
-            let outcome = match result {
-                TestResult::Pass => Outcome::Pass,
-                TestResult::Fail(_) => Outcome::Fail,
-                TestResult::NotApplicable {
-                    excluded_by_target: true,
-                } => box_ratchet::source_exclusion(version, box_dir, file),
-                TestResult::NotApplicable {
-                    excluded_by_target: false,
-                } => Outcome::NotApplicable,
-            };
-            (box_ratchet::corpus_key(box_dir, file), outcome)
-        })
-        .collect();
+    let outcomes = outcomes::by_key(box_dir, results);
     let bless = box_ratchet::bless_requested(env("KRUSTY_BLESS_BOX_EXPECTATIONS").as_deref())
         .unwrap_or_else(|error| panic!("{error}"));
     if bless {

@@ -31,6 +31,7 @@ mod native_memory_access;
 pub(crate) use native_memory_access::is_native_memory_access_ir;
 mod package_facts;
 mod runtime_bindings;
+mod string_runtime;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
 };
@@ -991,65 +992,6 @@ fn radix_to_string(
     })
 }
 
-/// `String.unsafeRangeEquals(thisOffset: Int, other: String, otherOffset: Int, length: Int):
-/// Boolean` in `kotlin.text`.
-fn string_range_equals(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-) -> Option<KlibIntrinsicShape> {
-    let string = Ty::obj("kotlin/String");
-    let [this_offset, other, other_offset, length] = declaration.params.as_slice() else {
-        return None;
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
-        && declaration
-            .receiver
-            .as_ref()
-            .is_some_and(|receiver| exact_type(receiver, "kotlin/String"))
-        && semantic_type(this_offset) == Some(Ty::Int)
-        && exact_type(other, "kotlin/String")
-        && semantic_type(other_offset) == Some(Ty::Int)
-        && semantic_type(length) == Some(Ty::Int)
-        && exact_type(&declaration.ret, "kotlin/Boolean"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::StringRangeEquals,
-        kind: ExternalCallableKind::Extension,
-        receiver: Some(string),
-        params: vec![string, Ty::Int, string, Ty::Int, Ty::Int],
-        ret: Ty::Boolean,
-    })
-}
-
-/// `String.nativeIndexOf(sought, fromIndex: Int): Int` and `String.nativeLastIndexOf(sought,
-/// fromIndex: Int): Int` in `kotlin.text`, where `sought` is a `String` or a `Char`.
-fn string_index_of(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-    sought: Ty,
-    sought_name: &str,
-    last: bool,
-) -> Option<KlibIntrinsicShape> {
-    let string = Ty::obj("kotlin/String");
-    let [value, from] = declaration.params.as_slice() else {
-        return None;
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
-        && declaration
-            .receiver
-            .as_ref()
-            .is_some_and(|receiver| exact_type(receiver, "kotlin/String"))
-        && exact_type(value, sought_name)
-        && semantic_type(from) == Some(Ty::Int)
-        && exact_type(&declaration.ret, "kotlin/Int"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::StringIndexOf { sought, last },
-        kind: ExternalCallableKind::Extension,
-        receiver: Some(string),
-        params: vec![string, sought, Ty::Int],
-        ret: Ty::Int,
-    })
-}
-
 /// `arrayCopy(array, fromIndex: Int, destination, toIndex: Int, count: Int)` in
 /// `kotlin.collections`, where both arrays are `declared`, the array of `element`: a specialized
 /// primitive array, or `Array<Any?>`.
@@ -1309,10 +1251,13 @@ fn native(
                 return radix_to_string(placement, declaration, Ty::Long)
             }
             "Kotlin_String_unsafeRangeEquals" => {
-                return string_range_equals(placement, declaration)
+                return string_runtime::string_range_equals(placement, declaration)
+            }
+            "Kotlin_String_replace" => {
+                return string_runtime::string_replace_char(placement, declaration)
             }
             "Kotlin_String_indexOfString" => {
-                return string_index_of(
+                return string_runtime::string_index_of(
                     placement,
                     declaration,
                     Ty::obj("kotlin/String"),
@@ -1321,10 +1266,22 @@ fn native(
                 )
             }
             "Kotlin_String_indexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", false)
+                return string_runtime::string_index_of(
+                    placement,
+                    declaration,
+                    Ty::Char,
+                    "kotlin/Char",
+                    false,
+                )
             }
             "Kotlin_String_lastIndexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", true)
+                return string_runtime::string_index_of(
+                    placement,
+                    declaration,
+                    Ty::Char,
+                    "kotlin/Char",
+                    true,
+                )
             }
             _ => return None,
         };

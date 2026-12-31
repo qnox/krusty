@@ -16,6 +16,10 @@ const GETSTATIC: u8 = 0xb2;
 const IRETURN: u8 = 0xac;
 const ARETURN: u8 = 0xb0;
 const RETURN: u8 = 0xb1;
+const ALOAD: u8 = 0x19;
+const ASTORE: u8 = 0x3a;
+const GOTO: u8 = 0xa7;
+const NOP: u8 = 0x00;
 
 /// One caller value captured by an inlined lambda or callable reference.
 #[derive(Clone, Copy)]
@@ -350,11 +354,10 @@ impl Emitter<'_> {
         &mut self,
         argument: u32,
     ) -> Result<Option<SpliceReason>, &'static str> {
-        let (lambda, arity) = self.literal_lambda(argument)?;
-        // A suspension in the lambda needs the splice's state-machine markers until the coroutine
-        // transformer runs on inlined bytecode; a suspend lambda's `Continuation` parameter is the
-        // one its arity does not count.
-        if self.suspends_within(lambda.inline_body) || lambda.parameter_types.len() != arity {
+        let (lambda, _) = self.literal_lambda(argument)?;
+        // The emit-time machine, which takes a function the coroutine transformer declines, needs
+        // the splice's state-machine markers around a suspension in the lambda.
+        if self.suspends_within(lambda.inline_body) {
             return Ok(Some(SpliceReason::SuspendingLambda));
         }
         self.ir
@@ -720,6 +723,46 @@ impl Emitter<'_> {
             }))
     }
 
+    /// The name of the frame kotlinc 2.5 opens for the adapter of the callable reference
+    /// `argument` when its target is an inline function: the adapter's inline body opens that
+    /// function's own frame, which common lowering recorded as a frame marker.
+    fn inline_reference_frame_name(&self, argument: u32, inline_body: u32) -> Option<String> {
+        if !self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::InlineReferenceTargetOpensItsOwnFrame)
+        {
+            return None;
+        }
+        callable_reference_template(self.ir, argument)?;
+        let enclosing = self.function?;
+        let (callee, name) = self.inline_reference_target(inline_body)?;
+        Some(crate::debug_local_names::inline_reference_frame_name(
+            self.ir, enclosing, callee, &name,
+        ))
+    }
+
+    /// The inline function the adapter body calls: its declaration when it is a source function,
+    /// and the name it is called by. Looks through the lifted local functions an expansion calls.
+    fn inline_reference_target(&self, expression: u32) -> Option<(Option<u32>, String)> {
+        let mut pending = vec![expression];
+        while let Some(id) = pending.pop() {
+            if let IrExpr::Call { callee, .. } = self.ir.expr(id) {
+                match &**callee {
+                    Callee::Local { function, .. } if self.ir.inline_fns.contains(function) => {
+                        return Some((Some(*function), String::new()));
+                    }
+                    Callee::Static { name, inline, .. } if inline.can_inline() => {
+                        return Some((None, name.to_string()));
+                    }
+                    _ => {}
+                }
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, id, &mut |child| pending.push(child));
+        }
+        None
+    }
+
     /// Whether the callee declares the function-typed parameter `parameter` of `call` with a
     /// result that is one of its own type parameters. kotlinc compiles the inlined lambda against
     /// the callee's declared function type, so such a lambda returns the erased `Object` and the
@@ -757,6 +800,7 @@ impl Emitter<'_> {
         callee: &str,
         crossinline: bool,
         result_erased_by_callee: bool,
+        call_expression: u32,
     ) -> Result<LambdaArgument, &'static str> {
         let is_callable_reference = matches!(self.ir.expr(argument), IrExpr::CallableReference(_));
         let bound_receiver_index = match self.ir.expr(argument) {
@@ -841,6 +885,21 @@ impl Emitter<'_> {
             std::mem::replace(&mut self.next_inline_frame_identity, 0);
         // It numbers its own inline scopes, as kotlinc's lambda method has a codegen of its own.
         let caller_inline_scopes = self.inline_scopes;
+        // A lambda written inside an expansion's copy is inlined once more with it, and kotlinc
+        // suffixes its own locals with one more `$iv` per such level. One written in the caller's
+        // own code, handed through the copy, is not part of it and keeps the names it was written
+        // with. The locals its body declares carry that depth already, from the copy; the marker
+        // and the parameters are the ones the node itself names.
+        let copy_suffix = if caller_inline_scopes.is_some() {
+            String::new()
+        } else {
+            let copies = |expression| {
+                self.ir
+                    .inline_copy_provenance(expression)
+                    .map_or(0, <[_]>::len)
+            };
+            "$iv".repeat(copies(call_expression).min(copies(argument)))
+        };
         self.inline_scopes =
             caller_inline_scopes.map(|caller| krusty::jvm::inliner::InlineScopes {
                 reference: caller.reference,
@@ -852,14 +911,28 @@ impl Emitter<'_> {
             Some(slot) => self.continuation_slot.replace(slot),
             None => self.continuation_slot,
         };
-        self.frame.reserve_through(args_size + 1);
+        // kotlinc 2.5 opens a frame of its own for the adapter of a reference to an inline
+        // function, ahead of the lambda's marker.
+        let reference_frame = self.inline_reference_frame_name(argument, inline_body);
+        self.frame
+            .reserve_through(args_size + 1 + u16::from(reference_frame.is_some()));
         let mut scratch = CodeBuilder::new(args_size);
+        let mut reference_frame_entry = None;
+        if let Some(name) = reference_frame {
+            scratch.push_int(0, self.cw);
+            store(Ty::Int, args_size, &mut scratch);
+            let start = u16::try_from(scratch.bytes.len())
+                .map_err(|_| "an inline lambda's code is too long")?;
+            reference_frame_entry = Some((start, args_size, name));
+            args_size += 1;
+        }
         scratch.push_int(0, self.cw);
         store(Ty::Int, args_size, &mut scratch);
         let marker_start = u16::try_from(scratch.bytes.len())
             .map_err(|_| "an inline lambda's code is too long")?;
         let caller_machine = placed_machine
             .map(|(machine, completion)| self.arm_placed_suspend_lambda(machine, completion));
+        let unmarked_invokes = self.leave_captured_invokes_unmarked(inline_body, &captures);
         let caller_type_parameters = self.type_parameter_function.replace(impl_fn);
         let caller_body_scope = std::mem::replace(
             &mut self.lambda_body_scope,
@@ -918,6 +991,7 @@ impl Emitter<'_> {
         let body_scope_locals =
             std::mem::replace(&mut self.lambda_body_scope, caller_body_scope).into_closed();
         self.type_parameter_function = caller_type_parameters;
+        self.restore_inlined_invokes(unmarked_invokes);
         if let Some(caller_machine) = caller_machine {
             self.disarm_placed_suspend_lambda(caller_machine);
         }
@@ -995,27 +1069,47 @@ impl Emitter<'_> {
             let mut tail = inline_body;
             let mut expression_end = None;
             while let IrExpr::Block {
-                value: Some(value), ..
+                stmts,
+                value: Some(value),
             } = self.ir.expr(tail)
             {
-                tail = *value;
+                // A body with a labeled return stores its result in a frame and reads it back:
+                // the returned expression is the stored one, which carries the line it ends on.
+                // A body that ends in a labeled return of its own has no tail value to end on.
+                tail = self
+                    .stored_frame_result(stmts)
+                    .map(|(_, stored)| stored)
+                    .filter(|stored| {
+                        !matches!(self.ir.expr(*stored), IrExpr::Block { value: None, .. })
+                    })
+                    .unwrap_or(*value);
                 expression_end = self.ir.end_line(tail).or(expression_end);
             }
-            if let Some(line) = self
+            let end_mark = self
                 .ir
                 .end_line(tail)
                 .or(expression_end)
-                .filter(|_| !is_callable_reference)
-            {
-                self.mark_expression_line(tail, line, &mut scratch);
-            }
-            // A body that ends in an inlined call leaves the callee's erased result to the cast
-            // after that call's frame closes (its `nop`s come first); any other body is cast to
-            // its declared result inside the lambda, ahead of its own closing `nop`.
-            if result_erased_by_callee && scratch.line_forgotten() {
-                result
+                .filter(|_| !is_callable_reference);
+            if result_erased_by_callee {
+                if let Some(line) = end_mark {
+                    self.mark_expression_line(tail, line, &mut scratch);
+                }
+                // A body that ends in an inlined call leaves the callee's erased result to the
+                // cast after that call's frame closes (its `nop`s come first).
+                if scratch.line_forgotten() {
+                    result
+                } else {
+                    self.cast_lambda_result(declared_result, result, &mut scratch)
+                }
             } else {
-                self.cast_lambda_result(declared_result, result, &mut scratch)
+                // Any other body is cast to its declared result inside the lambda, ahead of its
+                // own closing `nop`: kotlinc's `visitReturn` marks the return's line once the
+                // value is coerced, so the cast stays on the line the body's last instruction had.
+                let result = self.cast_lambda_result(declared_result, result, &mut scratch);
+                if let Some(line) = end_mark {
+                    self.mark_expression_line(tail, line, &mut scratch);
+                }
+                result
             }
         };
         // A `Unit` body may or may not leave `Unit.INSTANCE`; any other body leaves its value. A
@@ -1075,11 +1169,18 @@ impl Emitter<'_> {
                     })
                     .ok_or("a spliced lambda frame has no realized class provenance")?;
             let mut locals = body_scope_locals;
+            for local in &mut locals {
+                local.explicit_end = None;
+            }
             locals.extend(body_locals.into_iter().map(|mut local| {
                 local.explicit_end = None;
                 local
             }));
+            let marker = format!("{marker}{copy_suffix}");
             let add_marker = |scratch: &mut CodeBuilder| {
+                if let Some((start, slot, name)) = &reference_frame_entry {
+                    scratch.add_local_entry(*start, Some(end - *start), *slot, name, "I");
+                }
                 scratch.add_local_entry(
                     marker_start,
                     Some(end - marker_start),
@@ -1167,6 +1268,7 @@ impl Emitter<'_> {
                         })
                 };
                 if let Some(name) = name {
+                    let name = format!("{name}{copy_suffix}");
                     let (slot, _) = parameter_slots[own_captures + index];
                     scratch.add_local_entry(0, Some(end), slot, &name, &type_descriptor(ty));
                 }
@@ -1201,11 +1303,24 @@ impl Emitter<'_> {
             .ok_or("an inline lambda's code cannot be read back as a method node")?;
         mark_non_local_returns(&mut node, &scratch.bytes, own_return, &jumps)?;
         let return_type = return_unit_as_void(&mut node, return_type);
+        // A `Unit` body that suspends ends on a `nop` of its own, ahead of the one the inliner
+        // leaves for the return. Only an unoptimized copy shows both.
+        if return_type == "V" && self.calls_suspend_function(inline_body) {
+            nop_before_final_return(&mut node);
+        }
+        let early_returns_land_after_return =
+            !unit_return_landing && land_early_returns_after_own_return(&mut node);
+        // A suspend lambda returns its `Unit` as the `Object` its continuation signature declares,
+        // so a join that early returns branch to is that return, not the `void` one a `Unit`
+        // lambda's adapter writes.
+        if unit_return_landing && suspend && return_type == "Ljava/lang/Object;" {
+            load_unit_landing(&mut node);
+        }
         // A branch to the join is a real instruction, and the method must not fall off it.
         // The return this writes is the generated landing: the lambda inliner removes that
         // instruction and leaves the join on its own end label.
-        let generated_return_landing =
-            unit_return_landing && return_type == "V" && close_unit_return_landing(&mut node);
+        let generated_return_landing = early_returns_land_after_return
+            || (unit_return_landing && return_type == "V" && close_unit_return_landing(&mut node));
         Ok(LambdaArgument {
             lambda: inliner::Lambda {
                 node,
@@ -1388,6 +1503,20 @@ impl Emitter<'_> {
         false
     }
 
+    /// Whether `root`'s subtree calls a suspend function.
+    fn calls_suspend_function(&self, root: u32) -> bool {
+        let mut pending = vec![root];
+        while let Some(expression) = pending.pop() {
+            if self.ir.suspend_calls.contains_key(&expression) {
+                return true;
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        false
+    }
+
     fn read_scratch(&self, scratch: &CodeBuilder, descriptor: &str) -> Option<MethodNode> {
         let code_len = scratch.bytes.len();
         let handlers: Vec<ExcEntry> = scratch
@@ -1470,6 +1599,149 @@ fn mark_non_local_returns(
     Ok(())
 }
 
+/// kotlinc's lambda method returns where a labeled `return@` stands, and the inliner turns each
+/// of those returns into a jump to the end of the inlined body, past the `nop` its own return
+/// became. A labeled return of this body instead stores its value in the frame's result slot,
+/// reads it back and jumps to the single `areturn` that closes the method, so the jump lands on
+/// that `nop`.
+///
+/// When the result slot only carries the value across such a jump, keep the value on the stack
+/// and let the early jumps land after the return, on a generated return the inliner removes.
+/// Returns whether it did.
+fn land_early_returns_after_own_return(node: &mut MethodNode) -> bool {
+    let debug_only = |entry: &Node| matches!(entry, Node::Line { .. } | Node::Label(_));
+    let skipped = |entry: &Node| debug_only(entry) || matches!(entry, Node::Insn(Insn::Op(NOP)));
+    let Some(ret) = node
+        .nodes
+        .iter()
+        .rposition(|entry| matches!(entry, Node::Insn(_)))
+    else {
+        return false;
+    };
+    if !matches!(node.nodes[ret], Node::Insn(Insn::Op(ARETURN)))
+        || ret
+            .checked_sub(1)
+            .is_some_and(|before| inliner::is_non_local_return_marker(&node.nodes[before]))
+    {
+        return false;
+    }
+    // The labels the closing return follows, which every labeled return jumps to.
+    let mut landing = Vec::new();
+    let mut first = ret;
+    while let Some(before) = first.checked_sub(1) {
+        match node.nodes[before] {
+            Node::Label(label) => landing.push(label),
+            Node::Line { .. } => {}
+            _ => break,
+        }
+        first = before;
+    }
+    let next_instruction = |from: usize| {
+        node.nodes[from..]
+            .iter()
+            .position(|entry| !skipped(entry))
+            .map(|offset| from + offset)
+    };
+    let mut pairs = Vec::new();
+    let mut slot = None;
+    for (index, entry) in node.nodes.iter().enumerate() {
+        let Node::Insn(Insn::Var {
+            op: ASTORE,
+            slot: stored,
+        }) = entry
+        else {
+            continue;
+        };
+        let (Some(load), true) = (
+            next_instruction(index + 1),
+            slot.is_none_or(|slot| slot == *stored),
+        ) else {
+            continue;
+        };
+        if !matches!(node.nodes[load], Node::Insn(Insn::Var { op: ALOAD, slot: read }) if read == *stored)
+        {
+            continue;
+        }
+        let Some(jump) = next_instruction(load + 1) else {
+            continue;
+        };
+        let Node::Insn(Insn::Jump { op: GOTO, target }) = node.nodes[jump] else {
+            continue;
+        };
+        if !landing.contains(&target) {
+            continue;
+        }
+        slot = Some(*stored);
+        pairs.push((index, load));
+    }
+    // The jump into the closing return that the tail value falls through is not early.
+    let early_jumps: Vec<usize> = node
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, entry)| {
+            matches!(entry, Node::Insn(Insn::Jump { op: GOTO, target }) if landing.contains(target))
+                && next_instruction(index + 1) != Some(ret)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    // Without a stored result the body has no frame: a branch to the join is no early return.
+    let Some(slot) = slot else {
+        return false;
+    };
+    if early_jumps.is_empty()
+        || node
+            .local_variables
+            .iter()
+            .any(|variable| variable.slot == slot)
+    {
+        return false;
+    }
+    let after = node.new_label();
+    for jump in early_jumps {
+        if let Node::Insn(Insn::Jump { target, .. }) = &mut node.nodes[jump] {
+            *target = after;
+        }
+    }
+    let mut removed = pairs
+        .into_iter()
+        .flat_map(|(store, load)| [store, load])
+        .collect::<Vec<_>>();
+    removed.sort_unstable();
+    for index in removed.into_iter().rev() {
+        node.nodes.remove(index);
+    }
+    node.nodes.push(Node::Label(after));
+    node.nodes.push(Node::Insn(Insn::Op(ARETURN)));
+    true
+}
+
+/// Turn the after-return join's landing `nop` of a suspend lambda into a return of `Unit`: the
+/// join is that `nop`, which falls off the end of the method.
+fn load_unit_landing(node: &mut MethodNode) {
+    let Some(at) = node
+        .nodes
+        .iter()
+        .rposition(|entry| matches!(entry, Node::Insn(_)))
+    else {
+        return;
+    };
+    if matches!(node.nodes[at], Node::Insn(Insn::Op(0x00))) {
+        node.nodes.splice(
+            at..=at,
+            [
+                Node::Insn(Insn::Field {
+                    op: GETSTATIC,
+                    owner: "kotlin/Unit".into(),
+                    name: "INSTANCE".into(),
+                    desc: "Lkotlin/Unit;".into(),
+                }),
+                Node::Insn(Insn::Op(ARETURN)),
+            ],
+        );
+    }
+}
+
 /// Turn the after-return join's landing `nop` into a `void` return.
 ///
 /// The join is that `nop`, so the branch is inside the method. A `nop` falls off the end, which
@@ -1488,6 +1760,17 @@ fn close_unit_return_landing(node: &mut MethodNode) -> bool {
     }
     node.nodes[at] = Node::Insn(Insn::Op(RETURN));
     true
+}
+
+/// Write a `nop` ahead of the return `node`'s code ends on.
+fn nop_before_final_return(node: &mut MethodNode) {
+    let last = node
+        .nodes
+        .iter()
+        .rposition(|entry| matches!(entry, Node::Insn(_)));
+    if let Some(at) = last.filter(|&at| matches!(node.nodes[at], Node::Insn(Insn::Op(RETURN)))) {
+        node.nodes.insert(at, Node::Insn(Insn::Op(NOP)));
+    }
 }
 
 /// A `Unit` lambda: krusty's body yields `Unit.INSTANCE` for the `Object` `invoke` returns, where

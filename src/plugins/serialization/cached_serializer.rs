@@ -9,6 +9,7 @@
 //! a generated `$serializer` class.
 
 use super::class_ty;
+use super::runtime_bindings::{SerializationRuntime, POLYMORPHIC_SERIALIZER};
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::libraries::InlineKind;
 use crate::types::{type_name, Ty, TypeName};
@@ -327,11 +328,17 @@ pub(super) fn frontend_is_polymorphic_base(
 /// The `KClass` literal (`<classifier>::class`) a runtime serializer is constructed with. The
 /// target chooses the class-token representation.
 pub(super) fn kclass_literal(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    ir.add_expr(IrExpr::KClassLiteral {
+    let literal = ir.add_expr(IrExpr::KClassLiteral {
         classifier: Some(Ty::obj_name(classifier)),
         value: None,
         type_argument: false,
-    })
+    });
+    // A synthesized literal has no source node whose finalization records its `KClass<T>`.
+    ir.set_logical_type(
+        literal,
+        Ty::obj_args("kotlin/reflect/KClass", &[Ty::obj_name(classifier)]),
+    );
+    literal
 }
 
 /// `new PolymorphicSerializer(<classifier>::class, <annotations>)`.
@@ -341,9 +348,12 @@ pub(super) fn polymorphic_serializer(
     annotations: ExprId,
 ) -> ExprId {
     let kclass = kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/PolymorphicSerializer",
-        "(Lkotlin/reflect/KClass;[Ljava/lang/annotation/Annotation;)V",
+    let serializer = crate::types::type_name(POLYMORPHIC_SERIALIZER);
+    let runtime = SerializationRuntime::of(ir);
+    SerializationRuntime::construct(
+        ir,
+        serializer,
+        runtime.standard_constructor(serializer, 2),
         vec![kclass, annotations],
     )
 }

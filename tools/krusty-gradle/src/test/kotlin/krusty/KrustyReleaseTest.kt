@@ -37,11 +37,13 @@ class KrustyReleaseTest {
         val tag = File(root, "v$release").apply { mkdirs() }
         val bin = createTempDirectory("krusty-bin").toFile()
         File(bin, executableName).writeText("#!/bin/sh\necho krusty\n")
+        File(bin, "platform-libraries/2.4.21/linux_x64").mkdirs()
+        File(bin, "platform-libraries/2.4.21/linux_x64/posix.klib").writeText("posix")
         val archive = File(tag, archiveName)
         val command = if (archiveName.endsWith(".zip")) {
-            listOf("jar", "cfM", archive.path, "-C", bin.path, executableName)
+            listOf("jar", "cfM", archive.path, "-C", bin.path, executableName, "-C", bin.path, "platform-libraries")
         } else {
-            listOf("tar", "-C", bin.path, "-czf", archive.path, executableName)
+            listOf("tar", "-C", bin.path, "-czf", archive.path, executableName, "platform-libraries")
         }
         assertEquals(0, ProcessBuilder(command).inheritIO().start().waitFor())
         val sha = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
@@ -59,6 +61,11 @@ class KrustyReleaseTest {
 
         assertEquals(File(home, "caches/krusty/$release/$triple/$executableName"), compiler)
         assertEquals("#!/bin/sh\necho krusty\n", compiler.readText())
+        // The platform libraries the compiler reads beside itself come out of the same archive.
+        assertEquals(
+            "posix",
+            File(compiler.parentFile, "platform-libraries/2.4.21/linux_x64/posix.klib").readText(),
+        )
         assertTrue(Files.isExecutable(compiler.toPath()))
         // A second build finds the cached copy and neither downloads nor needs the network.
         releases.deleteRecursively()

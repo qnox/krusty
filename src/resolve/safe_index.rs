@@ -69,7 +69,7 @@ impl Checker<'_> {
         body: impl FnOnce(&mut Self, Option<Ty>) -> Ty,
     ) -> Ty {
         let expected = self.expected.take();
-        let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
+        let provenance = std::mem::take(&mut self.expected_provenance).when(expected.is_some());
         self.expr_depth += 1;
         if self.expr_depth > crate::wide_stack::MAX_SEMANTIC_EXPR_DEPTH {
             self.expr_depth -= 1;
@@ -79,7 +79,7 @@ impl Checker<'_> {
         self.resolved_source_calls.remove(&expression);
         self.expectation_frames
             .push(conditional_branch::ExpectationFrame::new(
-                expression, declared,
+                expression, provenance,
             ));
         let ty = crate::wide_stack::on_wide_stack(|| body(self, expected));
         self.expectation_frames.pop();
@@ -122,7 +122,7 @@ impl Checker<'_> {
             unreachable!("a compound assignment value is a binary expression");
         };
         if let Some(expected) = expected {
-            self.expected_declared |= self.block_forwards_declared_expectation();
+            self.forward_expectation_provenance();
             self.expected = Some(expected);
         }
         self.check_expr_frame(value, |checker, expected| {
@@ -284,6 +284,7 @@ impl Checker<'_> {
             scope: &selector_scope,
             site: access,
             receiver: member_ty,
+            operand: Some(access),
             name: "set",
             arg_tys: &argument_tys,
             arg_exprs: &arguments,
@@ -469,6 +470,7 @@ impl Checker<'_> {
                 scope,
                 site: array,
                 receiver: at,
+                operand: Some(array),
                 name: "set",
                 arg_tys: &set_args,
                 arg_exprs: &set_exprs,
@@ -486,6 +488,7 @@ impl Checker<'_> {
                         scope,
                         site: array,
                         receiver: at,
+                        operand: Some(array),
                         name: "put",
                         arg_tys: &set_args,
                         arg_exprs: &set_exprs,

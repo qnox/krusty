@@ -133,6 +133,11 @@ impl Parser<'_> {
                 (String::new(), self.tok().span)
             };
             if !name.is_empty() {
+                self.file
+                    .type_parameter_name_spans
+                    .entry(declaration_start)
+                    .or_default()
+                    .push(name_span);
                 names.push(name.clone());
                 variances.push(variance);
                 if is_reified {

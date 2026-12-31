@@ -42,6 +42,7 @@ pub(super) const STRING_HEAP: HeapType = HeapType::Concrete(1);
 mod annotation_members;
 mod override_bridges;
 mod root_any;
+mod super_access;
 mod unrealized_members;
 
 pub(super) use unrealized_members::UnprintedValues;
@@ -1104,7 +1105,10 @@ impl Body<'_> {
                 ret,
                 ..
             } => match self.ir.checked_callable_functions.get(callable) {
-                Some(&function) => self.direct_member_call(function, receiver, args),
+                Some(&function) => {
+                    let function = self.super_target(callee, function)?;
+                    self.direct_member_call(function, receiver, args)
+                }
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
             Callee::Super {
@@ -1190,61 +1194,6 @@ impl Body<'_> {
         };
         self.code.call(function);
         self.coerce_emitted_value(result, ret)
-    }
-
-    /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
-    /// dispatches, since the override that asks is what the slot reaches: a source accessor of the
-    /// qualifier runs directly, and a default one is the field the qualifier contributes.
-    fn super_property(
-        &mut self,
-        owner: TypeName,
-        target: PropertyId,
-        setter: bool,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<(), Unsupported> {
-        let (class, index) = self.member_property(None, target)?;
-        if self.ir.class_id_by_name(owner) != Some(class) {
-            return Err("a `super` property target owned by another class".to_string());
-        }
-        let property = self.ir.classes[class as usize].properties[index].clone();
-        let missing = || {
-            format!(
-                "a `super` access to `{}` with neither an accessor nor storage",
-                property.name
-            )
-        };
-        match (setter, args) {
-            (false, []) => match (property.getter, property.backing_field) {
-                (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
-                (None, Some(field)) => {
-                    self.guarded_field_read(receiver, class, field)?;
-                    let raw = property
-                        .storage_ty
-                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
-                    let stored = if raw == Ty::Unit {
-                        Ty::nullable(Ty::Unit)
-                    } else {
-                        raw
-                    };
-                    if stored != property.ty {
-                        self.coerce_emitted_value(stored, property.ty)?;
-                    }
-                    Ok(())
-                }
-                (None, None) => Err(missing()),
-            },
-            (true, [value]) => match (property.setter, property.backing_field) {
-                (Some(setter), _) => self.direct_member_call(setter, receiver, &[*value]),
-                (None, Some(field)) => self.field_write(receiver, class, field, *value),
-                (None, None) => Err(missing()),
-            },
-            _ => Err(format!(
-                "a `super` access to `{}` with {} operands",
-                property.name,
-                args.len()
-            )),
-        }
     }
 
     /// A getter or setter of a class member property that declares context parameters: `args` are
@@ -1803,8 +1752,8 @@ impl Body<'_> {
     /// interface or an array type of the program or of a library, `String` and `Any` included.
     /// The checker decided the cast is checked and against which type; the test itself is this
     /// generator's, and a classifier it cannot test declines the cast rather than reading the
-    /// value unchecked. A number, a value class and `Unit` are carried as scalars or unboxed
-    /// values, which their own casts read.
+    /// value unchecked. A number, a value class carried as its number and `Unit` are read by their
+    /// own casts; any other value class travels as an object of its class and is tested as one.
     pub(super) fn is_classifier_cast(&self, target: Ty) -> bool {
         let tested = target.non_null();
         if tested.is_array() {
@@ -1816,11 +1765,22 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none()
-                    && fact.value_underlying.is_none()
-                    // The host owns an external interface's values: `as` leaves them unchecked.
-                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
+                // The host owns an external interface's values: `as` leaves them unchecked.
+                fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
+    }
+
+    /// The structure of `ty`, a value class of this program, whose instances are objects of its
+    /// own class.
+    pub(super) fn boxed_value_class_structure(&self, ty: Ty) -> Option<u32> {
+        let TyKind::Obj(name, _) = ty.non_null().kind() else {
+            return None;
+        };
+        self.classifiers
+            .classifier(name)
+            .is_some_and(|fact| fact.source && fact.value_underlying.is_some())
+            .then(|| self.class_structure(ty.non_null()).ok().flatten())
+            .flatten()
     }
 
     /// The library classifier `ty` names, which no file of the program declares and which has no
@@ -1832,9 +1792,7 @@ impl Body<'_> {
         };
         self.classifiers
             .classifier(name)
-            .is_some_and(|fact| {
-                !fact.source && !fact.is_annotation() && fact.value_declaration.is_none()
-            })
+            .is_some_and(|fact| !fact.source && fact.value_declaration.is_none())
             .then_some(name)
     }
 
@@ -1951,6 +1909,11 @@ impl Body<'_> {
             return Ok(());
         }
         match tested.kind() {
+            // `Nothing` has no instance: `is Nothing` never holds, and `is Nothing?` holds only
+            // for null, which is what a test against the bottom heap type answers.
+            TyKind::Nothing => {
+                self.code.ref_test(nullable, HeapType::None);
+            }
             TyKind::STRING => {
                 self.code.ref_test(nullable, STRING_HEAP);
             }
@@ -2614,9 +2577,11 @@ impl Body<'_> {
         &mut self,
         class: ClassId,
         ordinal: u32,
-        external: Option<krusty::fir::ExternalCallableId>,
+        external: Option<&krusty::ir::IrExternalConstructorTarget>,
+        selected_frame: &[Ty],
     ) -> Result<(u32, Vec<Ty>), Unsupported> {
-        if let Some(external) = external {
+        if let Some(target) = external {
+            let (external, default_entry) = (target.declaration, target.default_entry);
             let parent = self.ir.classes[class as usize].superclass;
             let fact = self
                 .callables
@@ -2636,7 +2601,7 @@ impl Body<'_> {
                 .ok_or("a selected superclass initializer without its canonical identity")?;
             let (owner, function, signature) = self
                 .laid_out_classes
-                .published_initializer(identity, self.module)?
+                .published_initializer(identity, default_entry, self.module)?
                 .ok_or("a selected superclass initializer without its published constructor")?;
             if self
                 .classifiers
@@ -2649,11 +2614,23 @@ impl Body<'_> {
                     "a selected superclass initializer with a different producer class".into(),
                 );
             }
-            let parameters = fact
+            let mut parameters = fact
                 .declared_params
                 .as_deref()
                 .unwrap_or(&fact.params)
                 .to_vec();
+            // A default-argument entry takes the constructor's whole frame, then one `Int` mask
+            // word per 32 of its parameters.
+            if default_entry {
+                let masks = krusty::backend::default_arguments::mask_words(parameters.len());
+                parameters.extend(std::iter::repeat_n(Ty::Int, masks));
+            }
+            // The enclosing instance of an inner superclass leads the frame, ahead of the declared
+            // parameters; the delegation selects it with them.
+            let enclosing = selected_frame
+                .get(..target.prefix as usize)
+                .ok_or("a selected superclass initializer without its enclosing instance")?;
+            parameters.splice(0..0, enclosing.iter().copied());
             if !super::super::laid_out_classes::constructor_frame_matches(
                 self.module,
                 &parameters,
@@ -2761,8 +2738,8 @@ impl Body<'_> {
                     declaration.super_ctor.ordinal,
                     self.ir
                         .external_super_constructors
-                        .get(&declaration.fq_name_id())
-                        .map(|edge| edge.declaration),
+                        .get(&declaration.fq_name_id()),
+                    &declaration.super_ctor_params,
                 )?;
                 self.delegate(constructor, &params, 0, &declaration.super_args)?;
             }
@@ -2871,13 +2848,14 @@ impl Body<'_> {
                         let (constructor, params) = self.laid_out_constructor(
                             class,
                             target.ordinal,
-                            self.ir
-                                .external_secondary_super_constructors
-                                .get(&(
-                                    declaration.fq_name_id(),
-                                    u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
-                                ))
-                                .map(|edge| edge.declaration),
+                            self.ir.external_secondary_super_constructors.get(&(
+                                declaration.fq_name_id(),
+                                u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
+                            )),
+                            match &secondary.delegate {
+                                CtorDelegateTarget::Super { target_params, .. } => target_params,
+                                _ => &[],
+                            },
                         )?;
                         self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
                     }
@@ -2932,7 +2910,12 @@ impl Body<'_> {
     fn initialize_own_companion(&mut self, class: ClassId) -> Result<(), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let step = krusty::ir::IrClassActivationStep::Companion(declaration.fq_name);
-        if declaration.activation.steps.contains(&step) {
+        let wasm = &declaration.activation.wasm;
+        // A class whose construction initializes nothing (a value class of a release that never
+        // initializes its companion by construction) has no companion to reach here.
+        if declaration.activation.steps.contains(&step)
+            && (wasm.before_arguments.contains(&step) || wasm.on_constructor_entry.contains(&step))
+        {
             self.initialize_companion(class)?;
         }
         Ok(())

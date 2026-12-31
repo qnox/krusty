@@ -7,11 +7,4 @@ The archive guard compares both compilers on the complete consumer and this same
 dependency, checking direct and nonlocal early returns, a lambda-local return, and
 ordinary fallthrough.
 
-Write the prepared library module's `Lib.kt` to a scratch directory. Set `stdlib`
-to the Kotlin/Wasm JS standard-library KLIB for Kotlin 2.0.0 and run from there:
-
-```sh
-kotlinc-js -Xwasm -Xwasm-target=wasm-js -Xir-produce-klib-file \
-  -Xklib-relative-path-base="$PWD" -ir-output-name earlyReturn \
-  -ir-output-dir "$PWD" -libraries "$stdlib" "$PWD/Lib.kt"
-```
+The test builds the archive at run time from the shared program's library module with Kotlin 2.0.0, `kotlinc-js -Xwasm` and that release's Wasm JS standard library (`tests/common/reference_targets/fixture_klib.rs`). No archive is committed.

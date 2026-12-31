@@ -1026,7 +1026,7 @@ import java.util.concurrent.*;
 // threads keeps N calls in flight). Responses are written back tagged with their id — possibly out of
 // order — under a lock on the output stream. The Rust client demuxes replies by id.
 public class BoxRunner {
-    static final long TIMEOUT_MS = Long.getLong("krusty.box.timeout.ms", 10000L);
+    static final long TIMEOUT_MS = Long.getLong("krusty.box.timeout.ms", 300000L);
     static final ExecutorService EXEC = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r);
         t.setDaemon(true);
@@ -1119,24 +1119,23 @@ class TestClassLoader extends ClassLoader {
 /// Unset or blank keeps `default_ms`. An explicit value must be an integer from 1 through
 /// `u32::MAX`, so the Java long and the client's added margin stay representable.
 pub fn timeout_ms_from(name: &str, raw: Option<&str>, default_ms: u64) -> u64 {
-    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
-        return default_ms;
-    };
-    match raw.parse::<u32>() {
-        Ok(value) if value > 0 => u64::from(value),
-        _ => panic!("{name} must be an integer from 1 through 4294967295, got {raw}"),
-    }
+    krusty_test_support::live_reference::timeout_ms_from(name, raw, default_ms)
 }
 
-/// Milliseconds the shared `BoxRunner` waits for one `box()` call: `KRUSTY_BOX_TIMEOUT_MS`, 10s by
-/// default. Slower or busier hosts raise it; the runner JVM reads it at startup.
+/// How long one box program or `box()` call may run before it counts as hung. A CI machine can stop
+/// making progress for two minutes, and charges part of that to the processes it was running as CPU
+/// time, so neither clock separates a hung program from a stalled one below this.
+pub const BOX_HANG_LIMIT_MS: u64 = 300_000;
+
+/// Milliseconds the shared `BoxRunner` waits for one `box()` call: `KRUSTY_BOX_TIMEOUT_MS`,
+/// [`BOX_HANG_LIMIT_MS`] by default. The runner JVM reads it at startup.
 pub fn box_timeout_ms() -> u64 {
     static TIMEOUT: OnceLock<u64> = OnceLock::new();
     *TIMEOUT.get_or_init(|| {
         timeout_ms_from(
             "KRUSTY_BOX_TIMEOUT_MS",
             std::env::var("KRUSTY_BOX_TIMEOUT_MS").ok().as_deref(),
-            10_000,
+            BOX_HANG_LIMIT_MS,
         )
     })
 }

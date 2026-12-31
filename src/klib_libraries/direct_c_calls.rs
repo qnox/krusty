@@ -14,6 +14,11 @@ use super::declaration_signatures::{unsignable, KlibLibraryError};
 use super::target_intrinsics::TargetIntrinsicPlatform;
 
 const CCALL_DIRECT: &str = "kotlinx/cinterop/internal/CCall$Direct";
+const C_GLOBAL_ACCESS: &str = "kotlinx/cinterop/internal/CGlobalAccess";
+const C_GLOBAL_ADDRESS: &str = "kotlinx/cinterop/internal/CGlobalAccess$Pointer";
+/// Stub mode: the function's C body is a helper in the library's own bitcode, named by the `id` of
+/// the global that holds a pointer to it. Calling it is calling the symbol that id names.
+const CCALL_STUB: &str = "kotlinx/cinterop/internal/CCall";
 const GC_UNSAFE_CALL: &str = "kotlin/native/internal/GCUnsafeCall";
 
 pub(super) fn authenticate(
@@ -22,18 +27,27 @@ pub(super) fn authenticate(
     placement: CallablePlacement,
     declaration: &KotlinFunction,
 ) -> Result<Option<DirectCFunction>, KlibLibraryError> {
-    let identity = type_name(CCALL_DIRECT);
-    let mut matches = declaration
-        .annotation_applications
-        .iter()
-        .filter(|annotation| annotation.identity == identity);
-    let Some(annotation) = matches.next() else {
-        return Ok(None);
+    let direct = type_name(CCALL_DIRECT);
+    let stub = type_name(CCALL_STUB);
+    // A declaration of a C function the headers declare carries both: the direct one names the
+    // symbol itself, so it decides, and the stub id is only the fallback for a function whose body
+    // exists solely as bitcode in the library.
+    let applied = |identity: &crate::types::TypeName| {
+        declaration
+            .annotation_applications
+            .iter()
+            .filter(|annotation| annotation.identity == *identity)
+            .collect::<Vec<_>>()
     };
+    let mut direct_matches = applied(&direct);
+    let mut stub_matches = applied(&stub);
     let fail = |detail: &str| unsignable(package, &declaration.name, detail);
-    if matches.next().is_some() {
-        return Err(fail("duplicate `@CCall.Direct` applications"));
-    }
+    let annotation = match (direct_matches.len(), stub_matches.len()) {
+        (0, 0) => return Ok(None),
+        (1, _) => direct_matches.remove(0),
+        (0, 1) => stub_matches.remove(0),
+        _ => return Err(fail("duplicate `@CCall` applications")),
+    };
     if !native_interop_library {
         return Err(fail(
             "`@CCall.Direct` is present outside a Native interop KLIB",
@@ -61,8 +75,14 @@ pub(super) fn authenticate(
         // One C symbol has one ABI; a type parameter would let each call site substitute another.
         return Err(fail("`@CCall.Direct` annotates a generic function"));
     }
-    let symbol = exact_name(annotation)
-        .ok_or_else(|| fail("`@CCall.Direct` has no single string `name` argument"))?;
+    let is_stub = annotation.identity == stub;
+    let symbol = exact_symbol(annotation, is_stub).ok_or_else(|| {
+        fail(if is_stub {
+            "`@CCall` has no single string `id` argument"
+        } else {
+            "`@CCall.Direct` has no single string `name` argument"
+        })
+    })?;
     let function = DirectCFunction::new(symbol);
     Ok(Some(if declaration.vararg.is_some() {
         function.variadic()
@@ -95,7 +115,7 @@ pub(super) fn authenticate_dereference(
         return Ok(None);
     };
     if matches.next().is_some() {
-        return Err(fail("duplicate `@CCall.Direct` applications"));
+        return Err(fail("duplicate `@CCall` applications"));
     }
     if !native_interop_library {
         return Err(fail(
@@ -117,6 +137,102 @@ pub(super) fn authenticate_dereference(
         ));
     }
     Ok(Some(DirectCFunction::dereferenced(function)))
+}
+
+/// The constant address a top-level interop property's getter is, from the `@CCall.Direct` whose
+/// name is `#address`: the form cinterop writes for a macro that casts an integer to a pointer
+/// type (`SIG_IGN`). A property without that application has none.
+pub(super) fn authenticate_address(
+    package: &[String],
+    native_interop_library: bool,
+    declaration: &KotlinProperty,
+) -> Result<Option<DirectCFunction>, KlibLibraryError> {
+    let identity = type_name(CCALL_DIRECT);
+    let mut matches = declaration
+        .getter_modifiers
+        .annotation_applications
+        .iter()
+        .filter(|annotation| annotation.identity == identity);
+    let Some(annotation) = matches.next() else {
+        return Ok(None);
+    };
+    let Some(text) = exact_name(annotation).and_then(|name| name.strip_prefix('#')) else {
+        return Ok(None);
+    };
+    let fail = |detail: &str| unsignable(package, &declaration.name, detail);
+    let Ok(address) = text.parse::<i64>() else {
+        return Err(fail("`@CCall.Direct` names an address that is no integer"));
+    };
+    if matches.next().is_some() {
+        return Err(fail("duplicate `@CCall.Direct` applications"));
+    }
+    if !native_interop_library {
+        return Err(fail(
+            "`@CCall.Direct` is present outside a Native interop KLIB",
+        ));
+    }
+    if !declaration.getter_modifiers.is_external
+        || declaration.is_var
+        || declaration.receiver.is_some()
+        || declaration.context_count != 0
+        || declaration.is_static
+    {
+        return Err(fail(
+            "`@CCall.Direct` names an address for something other than a read-only top-level property",
+        ));
+    }
+    Ok(Some(DirectCFunction::address(address)))
+}
+
+/// The C variable a top-level interop property's getter reads, from the `@CGlobalAccess` cinterop
+/// writes for `extern T name`. A getter that returns the variable's address (`@CGlobalAccess.Pointer`,
+/// an aggregate or array global) is not a value read and has none.
+pub(super) fn authenticate_global(
+    package: &[String],
+    native_interop_library: bool,
+    declaration: &KotlinProperty,
+) -> Result<Option<DirectCFunction>, KlibLibraryError> {
+    let identity = type_name(C_GLOBAL_ACCESS);
+    let annotations = &declaration.getter_modifiers.annotation_applications;
+    let mut matches = annotations
+        .iter()
+        .filter(|annotation| annotation.identity == identity);
+    let Some(annotation) = matches.next() else {
+        return Ok(None);
+    };
+    let fail = |detail: &str| unsignable(package, &declaration.name, detail);
+    if matches.next().is_some() {
+        return Err(fail("duplicate `@CGlobalAccess` applications"));
+    }
+    if !native_interop_library {
+        return Err(fail(
+            "`@CGlobalAccess` is present outside a Native interop KLIB",
+        ));
+    }
+    if annotations
+        .iter()
+        .any(|annotation| annotation.identity == type_name(C_GLOBAL_ADDRESS))
+    {
+        return Ok(None);
+    }
+    let symbol = exact_name(annotation)
+        .filter(|symbol| {
+            !symbol.is_empty()
+                && symbol
+                    .chars()
+                    .all(|c| c == '_' || c.is_ascii_alphanumeric())
+        })
+        .ok_or_else(|| fail("`@CGlobalAccess` has no single C identifier `name` argument"))?;
+    if !declaration.getter_modifiers.is_external
+        || declaration.receiver.is_some()
+        || declaration.context_count != 0
+        || declaration.is_static
+    {
+        return Err(fail(
+            "`@CGlobalAccess` annotates something other than a top-level external property getter",
+        ));
+    }
+    Ok(Some(DirectCFunction::global(symbol)))
 }
 
 /// The declaration facts that decide whether a Kotlin/Native standard library function is bound
@@ -211,10 +327,15 @@ pub(super) fn runtime_entry_unless_realized(
 }
 
 fn exact_name(annotation: &AnnotationApplication) -> Option<&str> {
+    exact_symbol(annotation, false)
+}
+
+/// The one string argument of a `@CCall.Direct` (`name`) or a stub-mode `@CCall` (`id`).
+fn exact_symbol(annotation: &AnnotationApplication, stub: bool) -> Option<&str> {
     let [(parameter, AnnotationArgument::String(symbol))] = annotation.arguments.as_slice() else {
         return None;
     };
-    (parameter == "name").then_some(symbol)
+    (parameter == if stub { "id" } else { "name" }).then_some(symbol)
 }
 
 #[cfg(test)]
@@ -304,6 +425,50 @@ mod tests {
                 .expect("an unrelated annotation is valid"),
             None
         );
+    }
+
+    #[test]
+    fn a_stub_mode_id_names_the_symbol_and_a_direct_name_takes_precedence() {
+        let stub = declaration(
+            type_name(CCALL_STUB),
+            vec![(
+                "id".to_owned(),
+                AnnotationArgument::String("knifunptr_fixture_sum_0".to_owned()),
+            )],
+        );
+        assert_eq!(
+            authenticate(&["fixture".to_owned()], true, placement(), &stub)
+                .expect("the stub application is valid")
+                .expect("it publishes a target")
+                .symbol(),
+            "knifunptr_fixture_sum_0"
+        );
+
+        let mut both = declaration(
+            type_name(CCALL_DIRECT),
+            vec![(
+                "name".to_owned(),
+                AnnotationArgument::String("fixture_sum".to_owned()),
+            )],
+        );
+        both.annotation_applications
+            .extend(stub.annotation_applications);
+        assert_eq!(
+            authenticate(&["fixture".to_owned()], true, placement(), &both)
+                .expect("a declaration with both is valid")
+                .expect("it publishes a target")
+                .symbol(),
+            "fixture_sum"
+        );
+
+        let named_wrong = declaration(
+            type_name(CCALL_STUB),
+            vec![(
+                "name".to_owned(),
+                AnnotationArgument::String("knifunptr_fixture_sum_0".to_owned()),
+            )],
+        );
+        assert!(authenticate(&["fixture".to_owned()], true, placement(), &named_wrong).is_err());
     }
 
     #[test]

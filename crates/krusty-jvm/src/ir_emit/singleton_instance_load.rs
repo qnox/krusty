@@ -5,7 +5,7 @@
 //! the classes it declares load `$$INSTANCE`, which that `<clinit>` stores first.
 
 use crate::private_static_access::StaticOwner;
-use krusty::ir::{IrEnclosure, IrFile};
+use krusty::ir::{ClassId, FunId, IrClass, IrEnclosure, IrFile};
 use krusty::types::TypeName;
 
 /// The field a resolved singleton publishes for callers outside its own class.
@@ -58,29 +58,101 @@ pub(super) fn published_singleton(
 
 /// The interface companion whose `$$INSTANCE` code of `owner` loads for a self-read.
 ///
-/// A class declared in a companion-owned initializer can run before publication. A class declared
-/// in an interface-owned initializer can already read the published field.
+/// Any class enclosed in an interface companion's own initialization or bodies (constructors,
+/// companion-owned initializers, methods, nested classes, and nested objects/lambdas) can run
+/// before the interface publishes its `Companion` field, so it loads `$$INSTANCE`. A class in a
+/// fieldless companion initializer hoisted onto the interface runs after publication and reads the
+/// published field instead.
 pub(super) fn self_companion(ir: &IrFile, owner: Option<StaticOwner>) -> Option<TypeName> {
     let StaticOwner::Class(name) = owner? else {
         return None;
     };
-    let class_id = ir.class_id_by_name(name)?;
-    let class = ir.classes.get(class_id as usize)?;
-    if super::companion_of_interface(ir, class) {
-        return Some(class.fq_name);
+    let mut current = ir.class_id_by_name(name)?;
+    for _ in 0..=ir.classes.len() {
+        let class = ir.classes.get(current as usize)?;
+        if super::companion_of_interface(ir, class) {
+            return Some(class.fq_name);
+        }
+        current = enclosing_class_id(ir, class)?;
     }
-    let IrEnclosure::ClassInitializer(enclosing) = class.enclosure? else {
-        return None;
+    None
+}
+
+fn enclosing_class_id(ir: &IrFile, class: &IrClass) -> Option<ClassId> {
+    let Some(mut enclosure) = class.enclosure else {
+        return class
+            .fq_name
+            .nested_owner()
+            .and_then(|parent| ir.class_id_by_name(parent));
     };
-    let companion = ir.classes.get(enclosing as usize)?;
-    if !companion.is_companion {
-        return None;
+    for _ in 0..=ir.functions.len() {
+        match enclosure {
+            IrEnclosure::Lambda(function) => {
+                enclosure = ir.lambda_written_in(function)?;
+            }
+            IrEnclosure::ClassInitializer(enclosing) => {
+                let companion = ir.classes.get(enclosing as usize)?;
+                if companion.is_companion {
+                    if let Some(outer_id) = crate::companion_storage::holder(ir, companion.fq_name)
+                        .and_then(|outer| ir.class_id_by_name(outer))
+                    {
+                        let outer = ir.classes.get(outer_id as usize)?;
+                        if super::is_jvm_interface(outer)
+                            && crate::companion::outer_runs_companion_initializer(
+                                ir,
+                                outer,
+                                enclosing,
+                                |_| false,
+                            )
+                        {
+                            return Some(outer_id);
+                        }
+                    }
+                }
+                return Some(enclosing);
+            }
+            IrEnclosure::Constructor {
+                class: enclosing, ..
+            }
+            | IrEnclosure::DefaultConstructor {
+                class: enclosing, ..
+            }
+            | IrEnclosure::Classifier(enclosing) => return Some(enclosing),
+            IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
+            | IrEnclosure::VersionWrapper { function, .. } => {
+                if let Some(owner) = function_owner_class(ir, function) {
+                    return Some(owner);
+                }
+                enclosure = ir.lambda_written_in(function)?;
+            }
+            IrEnclosure::PropertyAccessor { property, setter } => {
+                let function = super::enclosure::realized_property_accessor(ir, property, setter)?;
+                return function_owner_class(ir, function);
+            }
+            IrEnclosure::File => return None,
+        }
     }
-    let outer = crate::companion_storage::holder(ir, companion.fq_name)?;
-    let outer = &ir.classes[ir.class_id_by_name(outer)? as usize];
-    (super::is_jvm_interface(outer)
-        && !crate::companion::outer_runs_companion_initializer(ir, outer, enclosing, |_| false))
-    .then_some(companion.fq_name)
+    None
+}
+
+fn function_owner_class(ir: &IrFile, function: FunId) -> Option<ClassId> {
+    let owner = ir
+        .functions
+        .get(function as usize)?
+        .dispatch_receiver
+        .or_else(|| {
+            ir.jvm_suspend_impl_bodies
+                .get(&function)
+                .map(|&(owner, _)| owner)
+        })
+        .or_else(|| {
+            ir.classes
+                .iter()
+                .find(|class| class.methods.contains(&function))
+                .map(|class| class.fq_name)
+        })?;
+    ir.class_id_by_name(owner)
 }
 
 pub(super) fn loaded_instance(
@@ -182,5 +254,78 @@ mod tests {
         );
         assert_eq!(owner, other);
         assert_eq!(field, "INSTANCE");
+    }
+
+    #[test]
+    fn interface_companion_enclosed_classes_load_the_companion_instance() {
+        use krusty::ir::{IrClass, IrFunction};
+        use krusty::types::Ty;
+
+        let mut ir = IrFile::default();
+        let interface_name = type_name("Test");
+        let companion_name = type_name("Test$Companion");
+        let mut interface = IrClass::synthetic(interface_name);
+        interface.is_interface = true;
+        interface.companion_class = Some(companion_name);
+        ir.add_class(interface);
+
+        let mut companion = IrClass::synthetic(companion_name);
+        companion.is_companion = true;
+        let companion_method = ir.add_fun(IrFunction {
+            name: "make".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(companion_name),
+            param_checks: Vec::new(),
+        });
+        companion.methods.push(companion_method);
+        let companion_id = ir.add_class(companion);
+
+        let ctor_anon_name = type_name("Test$Companion$1");
+        let mut ctor_anon = IrClass::synthetic(ctor_anon_name);
+        ctor_anon.enclosure = Some(IrEnclosure::Constructor {
+            class: companion_id,
+            ordinal: 0,
+        });
+        let invoke_fn = ir.add_fun(IrFunction {
+            name: "invoke".to_string(),
+            params: Vec::new(),
+            ret: Ty::String,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(ctor_anon_name),
+            param_checks: Vec::new(),
+        });
+        ctor_anon.methods.push(invoke_fn);
+        ir.add_class(ctor_anon);
+
+        let nested_ctor_anon_name = type_name("Test$Companion$1$invoke$1");
+        let mut nested_ctor_anon = IrClass::synthetic(nested_ctor_anon_name);
+        nested_ctor_anon.enclosure = Some(IrEnclosure::Function(invoke_fn));
+        ir.add_class(nested_ctor_anon);
+
+        let method_anon_name = type_name("Test$Companion$make$1");
+        let mut method_anon = IrClass::synthetic(method_anon_name);
+        method_anon.enclosure = Some(IrEnclosure::Function(companion_method));
+        ir.add_class(method_anon);
+
+        let nested_class_name = type_name("Test$Companion$Nested");
+        let nested_class = IrClass::synthetic(nested_class_name);
+        ir.add_class(nested_class);
+
+        for enclosed in [
+            ctor_anon_name,
+            nested_ctor_anon_name,
+            method_anon_name,
+            nested_class_name,
+        ] {
+            assert_eq!(
+                self_companion(&ir, Some(StaticOwner::Class(enclosed))),
+                Some(companion_name),
+                "expected {enclosed} to load {companion_name}.$$INSTANCE"
+            );
+        }
     }
 }

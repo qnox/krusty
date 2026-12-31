@@ -181,13 +181,16 @@ impl SuperAccessors {
         for (parent, functions) in by_parent {
             let Some(class) = ir
                 .classes
-                .iter_mut()
-                .find(|class| class.fq_name_id() == parent)
+                .iter()
+                .position(|class| class.fq_name_id() == parent)
             else {
                 continue;
             };
-            class.methods.retain(|method| !functions.contains(method));
-            class.methods.extend(functions);
+            let class = u32::try_from(class).expect("class arena exceeds u32");
+            ir.rearrange_class_methods(class, |methods| {
+                methods.retain(|method| !functions.contains(method));
+                methods.extend(functions);
+            });
         }
         Ok(())
     }

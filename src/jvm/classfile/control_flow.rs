@@ -159,6 +159,14 @@ impl CodeBuilder {
         self.dead_jump_targets.push(l);
     }
 
+    /// Record the `goto over` kotlinc writes behind a diverging branch, in front of the branch
+    /// bound at `next`. It is unreachable, so it is not written, but until dead code is removed it
+    /// keeps the instruction before it from falling into `next`.
+    pub fn record_dead_goto(&mut self, over: Label, next: Label) {
+        self.record_dead_jump_target(over);
+        self.flow_ended_labels.push(next);
+    }
+
     pub(super) fn branch(&mut self, opcode: u8, l: Label, delta: i32) {
         if self.dead {
             if self.keeps_dead_lines() {
