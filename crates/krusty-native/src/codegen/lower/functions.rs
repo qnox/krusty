@@ -24,6 +24,7 @@ use super::super::super::captures::carried_parameters;
 use super::super::ReferenceDeclaration;
 use super::interface_records::SamDependencyMember;
 use super::*;
+use crate::intrinsics::reflection_types;
 use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
 use krusty::backend::class_tables::module_slots::PlanKey;
 
@@ -39,7 +40,7 @@ pub(super) enum ReferenceIdentity {
 /// of values to carry, and `obj::method`'s bound receiver is simply the first of those. Common
 /// lowering has already synthesized the adapter that calls the referenced function, so a reference
 /// is a lambda whose body someone else wrote.
-struct Site {
+pub(super) struct Site {
     impl_fn: u32,
     captures: Vec<u32>,
     /// The `fun interface` this lambda was converted to, when it was. A SAM conversion is still a
@@ -59,8 +60,21 @@ struct Site {
     context_captures: usize,
 }
 
+impl Site {
+    pub(super) fn captures(&self) -> &[u32] {
+        &self.captures
+    }
+
+    pub(super) fn implementation(&self) -> u32 {
+        self.impl_fn
+    }
+}
+
 /// The site an expression creates, or `None` when it creates none.
-fn closure_site(file: &FileLowering<'_>, expr: &IrExpr) -> Option<Result<Site, Unsupported>> {
+pub(super) fn closure_site(
+    file: &FileLowering<'_>,
+    expr: &IrExpr,
+) -> Option<Result<Site, Unsupported>> {
     match expr {
         // The declared arity is deliberately not read here: the implementation function's own
         // parameters are the source of truth, and a suspend lambda's body carries a continuation
@@ -385,8 +399,11 @@ impl<'a> FileLowering<'a> {
             // A lambda the checked lowering spliced into an `inline` caller leaves its expression
             // node behind in the arena, orphaned, with the implementation it named already
             // cleared. Declaring a thunk for it would emit a call to a function nobody defines.
-            // Nothing reaches the node, so nothing needs it.
-            if body.body.is_none() {
+            // Nothing reaches the node, so nothing needs it. The same holds for a lambda an inline
+            // function's body creates: the body is kept as the template every expansion splices,
+            // and the implementation is inline-only, so no target creates the value. A node that
+            // is evaluated anyway reaches `wrap_closure`, which says why it has no thunk.
+            if body.body.is_none() || self.ir.inline_only_fns.contains(&impl_fn) {
                 continue;
             }
             // What the body takes beyond the captures is the physical invoke frame. A suspend
@@ -664,7 +681,9 @@ impl<'a> FileLowering<'a> {
                         _ => None,
                     };
                     if let Some(reflective_classifiers) = reflective_classifiers {
-                        markers.push(self.import_data("kt_type_kcallable")?);
+                        for marker in reflection_types::CALLABLE_REFERENCE_MARKERS {
+                            markers.push(self.import_data(marker)?);
+                        }
                         markers.push(self.import_data("kt_type_kfunction")?);
                         for identity in reflective_classifiers.iter().copied() {
                             if let Some(marker) = self.type_descriptor(Ty::obj_name(identity))? {
@@ -1060,7 +1079,7 @@ impl<'a> FileLowering<'a> {
     /// have reached, while a body kept out because it returns NON-LOCALLY is live and deliberately
     /// unreachable by name. Naming which one it is turns a single unfollowable decline into a
     /// report that says what to look at.
-    fn missing_body_reason(&self, impl_fn: u32) -> String {
+    pub(super) fn missing_body_reason(&self, impl_fn: u32) -> String {
         if self.ir.functions[impl_fn as usize].body.is_none() {
             return "a lambda whose body was cleared after splicing".to_string();
         }
@@ -1304,13 +1323,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// Build the object a closure site makes: its captures, then the allocation that holds them.
     fn wrap_closure(&mut self, site: u32) -> Result<Option<Value>, Unsupported> {
-        let Site { captures, .. } = closure_site(self.file, self.file.ir.expr(site))
+        let Site {
+            captures, impl_fn, ..
+        } = closure_site(self.file, self.file.ir.expr(site))
             .expect("only a closure site reaches here")?;
-        let items = self
-            .file
-            .lambdas
-            .get(&site)
-            .ok_or_else(|| "an undeclared lambda".to_string())?;
+        let Some(items) = self.file.lambdas.get(&site) else {
+            return Err(self.file.missing_body_reason(impl_fn).into());
+        };
         if let Some(instance) = items.singleton {
             return Ok(Some(self.data_address(instance)));
         }

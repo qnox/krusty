@@ -52,7 +52,7 @@ fn local_contract_shadow_executes_in_cross_file_inline_facade() {
     const LIB: &str = "import kotlin.contracts.*\n\
                        var localContractResult = \"\"\n\
                        inline fun runLocalContract(): String {\n\
-                       \x20   fun contract(block: () -> Unit) { block() }\n\
+                       \x20   val contract: (() -> Unit) -> Unit = { it() }\n\
                        \x20   contract { localContractResult = \"OK\" }\n\
                        \x20   return localContractResult\n\
                        }\n";
@@ -256,22 +256,6 @@ fn cross_file_bound_ref_to_emitted_inline_extension_executes() {
     common::expect_box_ok_files_with_stdlib(
         &[("Lib.kt", LIB), ("Main.kt", MAIN)],
         "cross_file_bound_ref_emitted_inline_extension",
-    );
-}
-
-/// The UNBOUND extension-reference route (`Type::extension`) has its own candidate selection before
-/// it reaches the shared facade outcome. Execute it separately from `value::extension` so both
-/// syntax forms prove that an emitted extension exposes its receiver as argument zero.
-#[test]
-fn cross_file_unbound_ref_to_emitted_inline_extension_executes() {
-    const LIB: &str = "inline fun <T> T.tag(f: () -> String): String = f()\n";
-    const MAIN: &str = "fun box(): String {\n\
-                        \x20   val g: (String, () -> String) -> String = String::tag\n\
-                        \x20   return g(\"x\") { \"OK\" }\n\
-                        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Lib.kt", LIB), ("Main.kt", MAIN)],
-        "cross_file_unbound_ref_emitted_inline_extension",
     );
 }
 

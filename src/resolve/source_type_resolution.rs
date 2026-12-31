@@ -7,7 +7,7 @@
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
 use crate::diagnostic_wording::unresolved_type_reference;
-use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
+use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TypeName};
 
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
@@ -460,7 +460,10 @@ pub(super) fn ty_of_ref_with(
             // The signature pass reports an ambiguous classifier with its candidates.
             Some(ClassifierBindingError::Ambiguous(_)) => {}
             Some(ClassifierBindingError::Unresolved(segment)) => {
-                diags.report_error(reference.span, unresolved_type_reference(&segment.name));
+                diags.report_error(
+                    classes.type_segment_span(reference.span, segment.index),
+                    unresolved_type_reference(&segment.name),
+                );
             }
             None => {
                 diags.report_error(reference.span, unresolved_type_reference(&reference.name));
@@ -469,12 +472,7 @@ pub(super) fn ty_of_ref_with(
         Ty::Error
     };
     let base = if reference.definitely_non_null() {
-        match base.kind() {
-            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
-                base.with_symbol_bound(bound.non_null())
-            }
-            _ => base,
-        }
+        base.marked_definitely_not_null()
     } else {
         base
     };

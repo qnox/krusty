@@ -43,7 +43,7 @@ pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_VARARGS: u16 = 0x0080;
 pub const ACC_ENUM: u16 = 0x4000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct MethodSig {
     pub access: u16,
     pub name: String,
@@ -62,6 +62,12 @@ pub struct MethodSig {
     pub parameter_annotations: Vec<Vec<crate::types::TypeName>>,
     /// Return nullability annotation. An absent annotation on a Java reference denotes `T!`.
     pub return_nullability: Option<JavaNullability>,
+    /// Per descriptor parameter: a non-null qualifier read at kotlinc's `warn` level, which leaves
+    /// the type flexible and only reports a nullable argument. Written by the qualifier pass.
+    pub parameter_warns_on_null: Vec<bool>,
+    /// A nullable qualifier on the result read at kotlinc's `warn` level: the type stays flexible
+    /// and only a use that rejects `null` is reported. Written by the qualifier pass.
+    pub return_warns_nullable: bool,
     /// The qualifiers on the types written inside the return and parameter types
     /// (`Pair<@Nullable T, String>`), in the same frames as the two fields above.
     pub type_argument_nullability: TypeArgumentQualifiers,
@@ -110,6 +116,11 @@ impl MethodSig {
     pub fn parameter_nullability_after(&self, count: usize) -> &[Option<JavaNullability>] {
         self.parameter_nullability.get(count..).unwrap_or_default()
     }
+    pub fn parameter_warns_on_null_after(&self, count: usize) -> &[bool] {
+        self.parameter_warns_on_null
+            .get(count..)
+            .unwrap_or_default()
+    }
     pub fn type_argument_nullability_after(&self, count: usize) -> TypeArgumentQualifiers {
         self.type_argument_nullability.skipping_parameters(count)
     }
@@ -151,7 +162,7 @@ impl MethodSig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct FieldSig {
     pub access: u16,
     pub name: String,
@@ -168,6 +179,9 @@ pub struct FieldSig {
     /// The deprecation the declaration states: Kotlin's `@Deprecated`, or a Java field's
     /// `Deprecated` attribute.
     pub deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
+    /// A nullable qualifier on the field read at kotlinc's `warn` level. Written by the
+    /// qualifier pass.
+    pub warns_nullable: bool,
     /// The classes of the field's declaration annotations other than the nullability qualifiers.
     pub annotations: Box<[crate::types::TypeName]>,
 }
@@ -183,7 +197,7 @@ impl FieldSig {
 
 /// A field's compile-time constant value (from the `ConstantValue` attribute). Its `Debug` form
 /// distinguishes every floating value, NaN payloads included.
-#[derive(Clone, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, PartialEq)]
 pub enum ConstVal {
     Int(i32),
     Long(i64),
@@ -340,7 +354,7 @@ impl DeprecationAttributes {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct ClassInfo {
     pub major: u16,
     /// class access flags (`ACC_PUBLIC`, …)
@@ -394,7 +408,7 @@ pub struct ClassInfo {
     pub inner_metadata: Option<std::sync::Arc<crate::jvm::metadata::RawMetadata>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct InnerClassRef {
     pub inner: String,
     pub outer: Option<String>,
@@ -1183,7 +1197,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
 
     let read_members = |r: &mut Reader| -> Result<Vec<RawMember>, ReadError> {
         let n = r.u2()?;
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity(usize::from(n));
         for _ in 0..n {
             let access = r.u2()?;
             let name = utf8(r.u2()?);
@@ -1229,6 +1243,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             signature: member.attributes.signature,
             nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
+            warns_nullable: false,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             annotations: member.attributes.annotations.identities.into_boxed_slice(),
         })
@@ -1299,6 +1314,8 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             parameter_nullability: member.attributes.parameter_nullability,
             parameter_names: member.attributes.parameter_names,
             parameter_annotations: member.attributes.parameter_annotations,
+            parameter_warns_on_null: Vec::new(),
+            return_warns_nullable: false,
             return_nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
@@ -1321,8 +1338,13 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         package_name: attrs.pn,
     };
     let this_class_name = intern_classfile_name(&this_class, &attrs.inner_classes);
-    let meta = crate::jvm::metadata::decode_metadata_within(&raw_metadata, this_class_name, &[])
-        .map_err(ReadError::BadKotlinMetadata)?;
+    let mut meta =
+        crate::jvm::metadata::decode_metadata_within(&raw_metadata, this_class_name, &[])
+            .map_err(ReadError::BadKotlinMetadata)?;
+    // A multifile part (`k = 5`) names the public facade its functions are reached through.
+    if attrs.k == Some(5) {
+        meta.multifile_facade = attrs.xs.filter(|facade| !facade.is_empty());
+    }
     let inner_metadata = meta.is_inner.then(|| std::sync::Arc::new(raw_metadata));
     Ok(ClassInfo {
         major,
@@ -1399,6 +1421,8 @@ struct ClassAttrs {
     /// facade emitted to `kotlin/test/junit5/annotations/AnnotationsKt`). Absent on every
     /// unrelocated class, where the JVM parent package IS the declared one.
     pn: Option<String>,
+    /// `@Metadata`'s `xs`: the public multifile facade a part class (`k = 5`) belongs to.
+    xs: Option<String>,
     signature: Option<String>,
     class_type_nullability: Option<Box<ClassTypeNullability>>,
     retention: Option<String>,
@@ -1591,6 +1615,18 @@ fn read_class_attrs(r: &mut Reader, cp: &[C]) -> ClassAttrs {
                         }
                     } else {
                         // Unexpected shape — stop parsing this class's attributes rather than desync.
+                        return out;
+                    }
+                    continue;
+                }
+                // `@Metadata`'s `xs` (extra string): a multifile part names its public facade here.
+                if is_kotlin_meta && ename == "xs" {
+                    let Ok(tag) = attr.u1() else { break };
+                    if tag == b's' {
+                        if let Ok(vi) = attr.u2() {
+                            out.xs = Some(utf8(vi).to_string());
+                        }
+                    } else {
                         return out;
                     }
                     continue;

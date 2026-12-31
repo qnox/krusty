@@ -561,7 +561,7 @@ impl BodyLowering<'_> {
             Some(crate::ir::IrEnclosure::Lambda(function)),
             form,
         )?;
-        if super::inline_returns::reachable_checked_returns(self.ir, lowered.callable)
+        if crate::inline_expansion::reachable_checked_returns(self.ir, lowered.callable)
             .iter()
             .any(|(_, depth)| *depth > 0)
         {
@@ -1185,7 +1185,7 @@ impl BodyLowering<'_> {
             })?
             .get();
         let params = local_function_parameters(body);
-        let param_checks = vec![None; params.len()];
+        let param_checks = local_function_parameter_checks(body, params.len());
         let receiver_parameter = body.receiver_type().map(|_| {
             u32::try_from(super::lifted_physical_parameter(
                 body.capture_parameter_start() as usize,
@@ -1329,6 +1329,7 @@ impl BodyLowering<'_> {
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
                     restricted_receiver: source_lambda.restricted_receiver(),
+                    result_spelling: source_lambda.result_spelling().clone(),
                 },
             );
         }
@@ -1767,6 +1768,33 @@ fn declaration_parameter_slot_offset(
     )
 }
 
+/// The entry guards a local function's parameters carry from the checked body: a value that is a
+/// non-null Java value held as a box (`EnhancedNullability`) is guarded although its type is the
+/// flexible `T!` of the Java declaration. `physical` is the lifted parameter count.
+fn local_function_parameter_checks(
+    body: &FirBody,
+    physical: usize,
+) -> Vec<Option<crate::ir::IrParameterCheck>> {
+    let mut checks = vec![None; physical];
+    let values = body
+        .parameters()
+        .iter()
+        .skip(body.context_value_count() as usize);
+    let before = body.context_receiver_types().len() + usize::from(body.receiver_type().is_some());
+    let captures = physical.saturating_sub(before + values.len());
+    let start = body.capture_parameter_start() as usize;
+    for (ordinal, parameter) in values.enumerate() {
+        let own = before + ordinal;
+        let index = if own >= start { own + captures } else { own };
+        if parameter.enhanced {
+            if let Some(check) = checks.get_mut(index) {
+                *check = Some(crate::ir::IrParameterCheck::NonNull);
+            }
+        }
+    }
+    checks
+}
+
 fn local_function_parameters(body: &FirBody) -> Vec<Ty> {
     let captures = body
         .captures()
@@ -2115,6 +2143,7 @@ pub(super) fn record_lifting_sites(
                 scope,
                 container,
                 order: step.position,
+                added_member: None,
             },
         );
     }
@@ -2148,6 +2177,7 @@ pub(crate) struct LambdaOriginSpec {
     pub form: crate::ir::IrLambdaForm,
     pub explicit_suspend: bool,
     pub restricted_receiver: bool,
+    pub result_spelling: crate::ir::Spelled,
 }
 
 /// Shared inputs for finalizing one lambda's callable implementation body and inline template.
@@ -2187,6 +2217,7 @@ pub(crate) fn record_lambda_origin(
         form,
         explicit_suspend,
         restricted_receiver,
+        result_spelling,
     } = spec;
     let lambda_prefix = |enclosing: &str, binding: Option<&str>| {
         [Some(enclosing), binding]
@@ -2229,33 +2260,12 @@ pub(crate) fn record_lambda_origin(
             form,
             explicit_suspend,
             restricted_receiver,
+            result_spelling,
             class_provenance: None,
+            deep_copy: false,
         },
     );
     assert!(previous.is_none(), "one FIR lambda has one semantic origin");
-}
-
-/// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
-/// `source`, `lexical_owner`, and `segments`.
-pub(crate) fn next_local_class_name_ordinal(
-    ir: &crate::ir::IrFile,
-    source: crate::ir::IrLocalClassNameRoot,
-    lexical_owner: Option<crate::ir::IrLocalClassOwner>,
-    segments: &[String],
-) -> u32 {
-    ir.lambda_origins
-        .values()
-        .filter_map(|origin| origin.class_provenance.as_ref())
-        .chain(ir.local_class_name_provenance.values())
-        .chain(ir.callable_reference_provenance.values())
-        .filter(|provenance| {
-            provenance.source == source
-                && provenance.lexical_owner == lexical_owner
-                && provenance.segments.as_ref() == segments
-        })
-        .filter_map(|provenance| provenance.ordinal)
-        .max()
-        .map_or(1, |max| max.saturating_add(1))
 }
 
 /// Builds the [`IrParameterIdentity`] for one lambda value capture.
@@ -2293,7 +2303,7 @@ pub(crate) fn build_inline_lambda_template(
     if implicit_return && result == Ty::Unit {
         reshape_cloned_unit_inline_block(ir, inline);
     }
-    super::inline_returns::prepare_inline_template(ir, inline, result, true, next_temporary)
+    crate::inline_expansion::prepare_inline_template(ir, inline, result, true, next_temporary)
         .ok_or(FirLoweringFailure::MissingBodyResult { origin })
 }
 
@@ -2331,7 +2341,7 @@ pub(crate) fn finalize_lambda_bodies(
         None,
         origin,
     )?;
-    if super::inline_returns::reachable_checked_returns(ir, callable_body)
+    if crate::inline_expansion::reachable_checked_returns(ir, callable_body)
         .iter()
         .any(|(_, depth)| *depth > 0)
     {

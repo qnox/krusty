@@ -22,6 +22,7 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
+pub mod module_functions;
 pub mod parcelize;
 pub mod plugin_order;
 pub mod powerassert;
@@ -1049,6 +1050,12 @@ pub trait CheckedSourceFacts {
         &self,
         operation: &crate::ir::IrCheckedOperation,
     ) -> Option<DependencyGetter>;
+    /// The module function the call at `expression` selected, when it selected one.
+    fn module_callee(
+        &self,
+        ir: &IrFile,
+        expression: crate::ir::ExprId,
+    ) -> Option<module_functions::ModuleCallee<'_>>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,
@@ -1203,6 +1210,22 @@ fn complete_in(
     ctx: PluginContext,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
+    generate_in(ir, plugins, module_name, ctx, classifiers);
+    // The plugins have now added every consumer they synthesize, so the capture storage their
+    // files still leave unread can go. A plugin-less file retired it at the handoff.
+    if !plugins.is_empty() {
+        let captures = std::mem::take(&mut ir.deferred_capture_storage);
+        ir.retire_unread_capture_storage(&captures);
+    }
+}
+
+fn generate_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }
@@ -1244,6 +1267,9 @@ fn triggered(ir: &IrFile, plugins: &registry::NativePlugins, ctx: &PluginContext
         || !ctx
             .classes_with(crate::types::type_name(serialization::SERIALIZABLE_FQ))
             .is_empty()
+        || serialization::serial_info_markers()
+            .into_iter()
+            .any(|marker| !ctx.classes_with(marker).is_empty())
 }
 
 /// The provider-confirmed kind of every serializer class a property's `@Serializable(with = …)`

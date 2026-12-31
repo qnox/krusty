@@ -812,6 +812,9 @@ impl Checker<'_> {
         let written = collect_loop_entry_writes(self.file, parts, &entry);
         for (name, binding) in entry {
             let definite = written.definite.contains(&binding.flow_identity);
+            // Only a plain assignment ends the variable's own smart cast at the loop's entry and
+            // exit; an operator write (`i++`, `s += x`) leaves it, as in kotlinc. Proofs about
+            // members of the value it may replace are dropped either way.
             if definite || written.compound.contains(&binding.flow_identity) {
                 scope.forget_paths_rooted_at(&PathRoot::Value(binding.flow_identity));
                 if definite {
@@ -831,10 +834,27 @@ impl Checker<'_> {
                         )
                     });
                     self.record_local_read_fact(scope, &name, proved);
-                } else {
-                    // Only a plain assignment ends the variable's smart cast at the loop entry; an
-                    // operator write (`i++`, `i += 1`) leaves the proof in place, as in kotlinc.
-                    scope.narrow_local(&name, None);
+                } else if let Some(exit) = &exit {
+                    // The write checked inside the body ended the entry's proof. A pre-tested
+                    // loop reads past itself as it did at the entry, as kotlinc does. A
+                    // `do`/`while` body has always run, so there the writes count too.
+                    let entry_read = exit.entry_reads.get(&binding.flow_identity).copied();
+                    let local = self.lookup(scope, &name);
+                    let written_after_entry = binding.capture_identity.filter(|&identity| {
+                        matches!(parts, LoopParts::DoWhile { .. }) && exit.writes.writes(identity)
+                    });
+                    let proved = match (written_after_entry, &local, entry_read) {
+                        (Some(identity), Some(local), Some(entry_read)) => self.loop_exit_read(
+                            local.declared_ty,
+                            entry_read,
+                            exit.writes,
+                            identity,
+                        ),
+                        _ => entry_read,
+                    };
+                    let declared = local.map(|local| local.declared_ty);
+                    let narrower = proved.filter(|&proved| Some(proved) != declared);
+                    self.record_local_read_fact(scope, &name, narrower);
                 }
             }
         }

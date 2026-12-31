@@ -167,9 +167,9 @@ fn string(value: &str) -> Node {
 fn invoke_static(owner: &str, name: &str, desc: &str) -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: owner.to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     })
 }
@@ -197,7 +197,7 @@ fn wrap_continuation(
         int(i32::try_from(visible.len() * 2).expect("a local count fits i32")),
         Node::Insn(Insn::Type {
             op: ANEWARRAY,
-            class: "java/lang/Object".to_string(),
+            class: "java/lang/Object".to_string().into(),
         }),
     ];
     for (index, local) in visible.into_iter().enumerate() {

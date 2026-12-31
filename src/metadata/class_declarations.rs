@@ -143,6 +143,12 @@ impl ClassDeclarationRecord {
         &self.type_param_bounds
     }
 
+    /// The order the record lists its members in, for tests that observe it from another module.
+    #[cfg(test)]
+    pub(crate) fn member_order(&self) -> &[ClassMemberOrder] {
+        &self.member_order
+    }
+
     /// The primary constructor's `Constructor.flags`.
     pub(crate) fn primary_constructor_flags(&self) -> u64 {
         self.primary_ctor_flags
@@ -1777,6 +1783,8 @@ fn declared_supertypes(
     // `kotlin/Any` when none was declared. The record lists only the supertypes source DECLARED,
     // so drop that implicit `Any`; leaving it in shows every consumer a supertype the declaration
     // never wrote. Both shapes then agree: a superclass slot exists exactly when one was declared.
+    let superclass_position = ir.class_superclass_positions.get(&c.fq_name_id());
+    let has_declared_superclass = superclass != any || superclass_position.is_some();
     if superclass == any
         && supertypes
             .first()
@@ -1790,9 +1798,12 @@ fn declared_supertypes(
         }
         supertypes.extend(c.interfaces.iter_ids().map(Ty::obj_name));
     }
+    // A written `kotlin/Any` is listed like any other declared superclass.
+    if superclass == any && superclass_position.is_some() {
+        supertypes.insert(0, Ty::obj_name(any));
+    }
     // The header's spellings have to follow the same shape, or every abbreviation lands on the
     // neighbouring supertype.
-    let has_declared_superclass = superclass != any;
     let class_spellings = ir
         .class_declared_spellings
         .get(&c.fq_name_id())
@@ -1800,8 +1811,7 @@ fn declared_supertypes(
         .unwrap_or_default();
     let mut supertype_spellings = class_spellings.supertype_spellings(has_declared_superclass);
     // Both lists lead with the superclass; the record lists it where the source wrote it.
-    let superclass_position = ir.class_superclass_positions.get(&c.fq_name_id());
-    if let Some(position) = superclass_position.filter(|_| has_declared_superclass) {
+    if let Some(position) = superclass_position {
         let position = *position as usize;
         // An interface without a spelling has no entry yet; it must not shift the superclass's.
         if supertype_spellings.len() <= position {
@@ -1922,10 +1932,7 @@ fn secondary_constructor_flags(visibility: Visibility, status: ReturnValueStatus
 mod annotation_defaults_tests;
 
 #[cfg(test)]
-mod copy_self_type_tests;
-
-#[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::secondary_constructors;
     use super::{generated_function_flags, generated_functions, SecondaryConstructorRecord};
     use super::{primary_constructor_flags, secondary_constructor, secondary_constructor_flags};
@@ -2143,7 +2150,7 @@ mod tests {
         );
     }
 
-    fn generated_function(ir: &mut IrFile, body: bool) -> u32 {
+    pub(crate) fn generated_function(ir: &mut IrFile, body: bool) -> u32 {
         let body = body.then(|| {
             ir.add_expr(crate::ir::IrExpr::Block {
                 stmts: Vec::new(),
@@ -2211,87 +2218,5 @@ mod tests {
         assert_eq!(record.ret, Ty::Unit);
         assert_eq!(record.flags, 32);
         assert!(!record.annotations.declares_annotations());
-    }
-    fn late_publication_member_order(data: bool) -> Vec<String> {
-        let source = format!(
-            "interface Greeter {{ fun answer(): Int; val size: Int }}\n\
-             {}class Owner(val greeter: Greeter) : Greeter by greeter {{ fun own(): Int = 1 }}\n",
-            if data { "data " } else { "" }
-        );
-        let mut ir = crate::fir_lower::tests::lower_single_source(&source, "LatePublication");
-        let owner = type_name("Owner");
-        super::record_all(&mut ir);
-        let function = generated_function(&mut ir, true);
-        ir.functions[function as usize].name = "late".to_string();
-        ir.functions[function as usize].params[0] = Ty::obj_name(owner);
-        let class = ir.class_id_by_name(owner).unwrap();
-        ir.classes[class as usize].methods.push(function);
-        ir.publish_generated_members(
-            owner,
-            IrGeneratedMemberPublication {
-                metadata_scope: IrGeneratedFunctionMetadataScope::Additive,
-                functions: vec![IrGeneratedFunctionPublication {
-                    function,
-                    parameter_identities: ["self", "output", "serialDesc"]
-                        .map(crate::ir::IrParameterIdentity::producer_value)
-                        .to_vec(),
-                    metadata: Some(IrGeneratedFunctionMetadata {
-                        source_name: "late".to_string(),
-                        visibility: Visibility::Internal,
-                    }),
-                    debug: IrGeneratedDeclarationDebug::declaration_line(2),
-                }],
-            },
-        );
-        super::add_target_generated_functions(&mut ir);
-        // Refreshing an already published function must not insert it twice or shift indices again.
-        super::add_target_generated_functions(&mut ir);
-        let record = ir.class_declarations[&owner].as_ref().unwrap();
-        record
-            .member_order
-            .iter()
-            .map(|member| match member {
-                super::ClassMemberOrder::Function(index) => {
-                    format!("function:{}", record.methods[*index].name)
-                }
-                super::ClassMemberOrder::Property(index) => {
-                    format!("property:{}", record.props[*index].name)
-                }
-                _ => panic!("unexpected non-function/property member in the complete record"),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn late_publication_follows_the_complete_mixed_structural_run() {
-        assert_eq!(
-            late_publication_member_order(true),
-            [
-                "property:greeter",
-                "function:own",
-                "function:component1",
-                "function:copy",
-                "function:answer",
-                "function:equals",
-                "function:hashCode",
-                "function:toString",
-                "function:late",
-                "property:size",
-            ]
-        );
-    }
-
-    #[test]
-    fn late_publication_precedes_the_remaining_ordinary_delegation_tail() {
-        assert_eq!(
-            late_publication_member_order(false),
-            [
-                "property:greeter",
-                "function:own",
-                "function:late",
-                "function:answer",
-                "property:size"
-            ]
-        );
     }
 }

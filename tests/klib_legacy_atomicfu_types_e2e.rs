@@ -106,6 +106,30 @@ fun main() {
 }
 "#;
 
+const SEMAPHORE: &str = r#"import kotlinx.coroutines.sync.Semaphore
+
+fun box(): String {
+    val semaphore = Semaphore(1)
+    return if (semaphore.tryAcquire() && !semaphore.tryAcquire()) "OK" else "fail: tryAcquire"
+}
+
+fun main() {
+    print(box())
+}
+"#;
+
+/// `SemaphoreAndMutexImpl.<init>` fills its head and tail with a `SemaphoreSegment` whose field is
+/// the legacy `AtomicArray<T>`: a class of the library itself, not a body, names the foreign
+/// formal. A callable reference in a member's body names that private class in its wrapper's
+/// parameters, which the body's header names as the body does. The program builds and runs.
+#[test]
+fn a_callable_reference_wrapper_of_a_library_body_names_a_class_private_to_the_library() {
+    let Some(compilation) = Compilation::against_coroutines(SEMAPHORE) else {
+        return;
+    };
+    compilation.with_platform_posix().expect_ok("Semaphore");
+}
+
 #[test]
 fn a_legacy_atomic_array_constructor_reads_its_type_parameters_as_their_erasure() {
     let Some(compilation) = Compilation::against_coroutines(QUEUE) else {
@@ -159,6 +183,7 @@ struct Compilation {
     coroutines: std::path::PathBuf,
     atomicfu: std::path::PathBuf,
     main: &'static str,
+    platform_posix: bool,
 }
 
 impl Compilation {
@@ -199,20 +224,54 @@ impl Compilation {
             coroutines,
             atomicfu,
             main,
+            platform_posix: false,
         })
     }
 
+    /// Link the platform's posix library as the library's mutex nodes call it, the way the
+    /// command line does.
+    fn with_platform_posix(mut self) -> Self {
+        self.platform_posix = true;
+        self
+    }
+
     /// Emit the program through `backend`, requiring no diagnostic.
-    fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
-        let libraries = KlibLibraries::open(&[
+    fn emit_with_diagnostics<B: krusty::backend::Backend>(
+        &self,
+        backend: &B,
+    ) -> (Vec<krusty::backend::Artifact>, Vec<String>) {
+        let mut inputs = vec![
             KlibLibraryInput::platform_stdlib(
                 self.root.join("klib/common/stdlib"),
                 KlibStdlibSemantics::Native,
             ),
             KlibLibraryInput::friend(self.coroutines.clone()),
             KlibLibraryInput::dependency(self.atomicfu.clone()),
-        ])
-        .expect("read the coroutines library's declarations");
+        ];
+        let libraries = if self.platform_posix {
+            inputs.push(KlibLibraryInput::dependency(
+                self.root
+                    .join("klib/platform")
+                    .join(self.target.konan_name().expect("a Kotlin/Native target"))
+                    .join("org.jetbrains.kotlin.native.platform.posix"),
+            ));
+            let platform = krusty_native::PlatformLibraries::prebuilt(
+                krusty::kotlin_version::environment_release(),
+                self.target,
+            )
+            .expect("the carried platform libraries");
+            krusty_native::NativeKlibInputs::open_with_platform(
+                &inputs,
+                self.target,
+                krusty::klib_libraries::KlibSignatureLink::default(),
+                &platform,
+            )
+            .map(krusty_native::NativeKlibInputs::into_parts)
+            .map(|(libraries, _)| libraries)
+            .expect("read the coroutines library's declarations")
+        } else {
+            KlibLibraries::open(&inputs).expect("read the coroutines library's declarations")
+        };
         let mut diags = DiagSink::new();
         let analysis = krusty::frontend::analyze_source_set_streaming(
             &[krusty::source::SourceInput::kotlin(self.main).with_file_stem("Main")],
@@ -225,14 +284,15 @@ impl Compilation {
         );
         let artifacts =
             krusty::compiler::emit_analyzed(analysis, &["Main".to_owned()], backend, &mut diags);
-        assert_eq!(
-            diags
-                .diags
-                .iter()
-                .map(|diag| diag.msg.as_str())
-                .collect::<Vec<_>>(),
-            Vec::<&str>::new()
-        );
+        (
+            artifacts,
+            diags.diags.iter().map(|diag| diag.msg.clone()).collect(),
+        )
+    }
+
+    fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
+        let (artifacts, diagnostics) = self.emit_with_diagnostics(backend);
+        assert_eq!(diagnostics, Vec::<String>::new());
         artifacts
     }
 

@@ -13,6 +13,7 @@ use crate::ir::{ClassId, ExprId, IrExpr, IrFile, IrTypeOp};
 use crate::plugins::PluginContext;
 
 use super::{ExternalSerializer, PolymorphicBase};
+use crate::libraries::function_classifiers::function_classifier_identity;
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
 #[derive(Clone)]
@@ -91,6 +92,12 @@ pub(super) fn child_cache_element_plan(
     // kotlinc builds such an element in `childSerializers` itself.
     if ty.mentions_ty_param() {
         return Ok(None);
+    }
+    // A function type's serializer is a constructed instance, cached like any interface's.
+    if matches!(ty.non_null().kind(), TyKind::Fun(_)) {
+        return element_serializer_plan_in(ir, ctx, ty, TypeParameterSerializers::NONE, annotated)
+            .map(Some)
+            .ok_or(UnderivableChildCacheElement);
     }
     let Some(classifier) = ty.kotlin_class_internal() else {
         return Ok(None);
@@ -468,6 +475,21 @@ fn serializer_plan(
         return scope
             .serializer(identity)
             .map(ElementSerializerPlan::TypeParameter);
+    }
+    // A type written `@Contextual T` is served by the run-time `SerializersModule`, whatever kind
+    // of type `T` is. The fallback `ContextualSerializer` keeps is the type's own serializer, which
+    // is planned without this marker.
+    if file_contextual == FileContextual::Applies
+        && super::type_argument_serializers::is_contextual_spelling(annotated)
+    {
+        return contextual_property_plan_in(ir, ctx, ty, scope, annotated);
+    }
+    // A function type is the interface of its arity, so it dispatches openly like any other
+    // interface.
+    if let TyKind::Fun(shape) = nn.kind() {
+        return Some(ElementSerializerPlan::Polymorphic(
+            function_classifier_identity(shape.params.len(), shape.suspend),
+        ));
     }
     // Include de-erased primitives/`String` (`List<Int>` element `Ty::Int`): they own no `Obj` internal
     // name but DO have a builtin element serializer (resolved at the tail via `builtin_element_serializer`).
@@ -886,7 +908,7 @@ fn emit_constructed_standard_serializer(
     serializer: TypeName,
     arguments: Vec<ElementSerializerPlan>,
 ) -> ExprId {
-    let arguments = arguments
+    let arguments: Vec<ExprId> = arguments
         .into_iter()
         .map(|argument| {
             let argument = emit_element_serializer(ir, argument);
@@ -899,7 +921,7 @@ fn emit_constructed_standard_serializer(
     super::runtime_bindings::SerializationRuntime::construct(
         ir,
         serializer,
-        runtime.standard_constructor(serializer),
+        runtime.standard_constructor(serializer, arguments.len()),
         arguments,
     )
 }
@@ -954,7 +976,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
             super::runtime_bindings::SerializationRuntime::construct(
                 ir,
                 class_name,
-                runtime.standard_constructor(class_name),
+                runtime.standard_constructor(class_name, 2),
                 vec![class, serializer],
             )
         }

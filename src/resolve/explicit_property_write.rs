@@ -9,6 +9,7 @@
 //! constraint on a postponed builder call belongs to the extension's selection: a shadowed
 //! `B<String>.p` must not fix `T` when the member `B<T>.p` wins the write.
 
+use super::constructor_property_writes::InitializedProperty;
 use super::*;
 use crate::types::TyKind;
 
@@ -299,8 +300,10 @@ impl Checker<'_> {
         // binding. Explicit `this.p = …` must consume the same binding as bare `p = …`; looking
         // only at the class declaration here incorrectly turns the initialization into a
         // reassignment.
-        let deferred_constructor_write = !is_var
-            && self.is_deferred_constructor_property_write(scope, site.receiver, site.name, owner);
+        let initialized_through = (!is_var)
+            .then(|| self.deferred_constructor_receiver(scope, site.receiver, site.name, owner))
+            .flatten();
+        let deferred_constructor_write = initialized_through.is_some();
         if !is_var && !deferred_constructor_write {
             self.report_val_reassignment(target_span);
         } else if let Some(visibility) = setter_visibility {
@@ -314,6 +317,15 @@ impl Checker<'_> {
             self.value_diagnostic_span(site.value, site.value_ty),
             "assignment",
         );
+        if let Some(receiver_identity) = initialized_through {
+            let initialized = InitializedProperty {
+                receiver_identity,
+                owner,
+                name: site.name,
+                ty,
+            };
+            self.record_initialized_property(scope, initialized, site.value, site.value_ty);
+        }
         if is_var || deferred_constructor_write {
             // A body-local property with context parameters takes the values this site selects
             // for them, exactly as its read does.
@@ -491,8 +503,12 @@ impl Checker<'_> {
             interface,
         } = site;
         let target_span = self.assignment_target_span(stmt);
-        let deferred_constructor_write = property.setter.is_none()
-            && self.is_deferred_constructor_property_write(scope, receiver, &name, owner);
+        let initialized_through = property
+            .setter
+            .is_none()
+            .then(|| self.deferred_constructor_receiver(scope, receiver, &name, owner))
+            .flatten();
+        let deferred_constructor_write = initialized_through.is_some();
         if property.setter.is_none() && !deferred_constructor_write {
             if !self.try_overloaded_assignment(scope, stmt, property.ty, value) {
                 self.report_val_reassignment(target_span);
@@ -564,6 +580,15 @@ impl Checker<'_> {
             self.value_diagnostic_span(value, value_ty),
             "assignment",
         );
+        if let Some(receiver_identity) = initialized_through {
+            let initialized = InitializedProperty {
+                receiver_identity,
+                owner,
+                name: &name,
+                ty: property.ty,
+            };
+            self.record_initialized_property(scope, initialized, value, value_ty);
+        }
         self.stmt_lowers.insert(
             stmt,
             StmtLowering::MemberPropertyWrite {

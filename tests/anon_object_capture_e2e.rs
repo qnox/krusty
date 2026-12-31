@@ -584,3 +584,28 @@ fn a_forwarded_nested_object_uses_its_anonymous_storage_owners_final_prefix() {
     assert_eq!(common::kotlinc_box_result(SOURCE), "OK");
     run_ok("ForwardedAnonymousStorageOwner", SOURCE);
 }
+
+/// A captured `var` that changes is read from its cell, so the check on its platform value holds
+/// it in a temporary. That temporary must not take the slot of the operand evaluated at the
+/// construction site.
+#[test]
+fn a_super_argument_temporary_keeps_the_forwarded_parameters() {
+    run_ok(
+        "SuperArgumentTemporaryKeepsForwardedParameters",
+        "import java.lang.reflect.Method\n\
+         import java.lang.reflect.Type\n\
+         abstract class Base(val type: Type, val count: Int) { abstract fun get(): String }\n\
+         fun make(method: Method): Base {\n\
+             var result = method.genericReturnType\n\
+             val params = method.genericParameterTypes\n\
+             result = method.genericReturnType\n\
+             return object : Base(type = result, count = params.size) {\n\
+                 override fun get(): String = \"\" + result + count\n\
+             }\n\
+         }\n\
+         fun box(): String {\n\
+             val made = make(java.lang.Object::class.java.getMethod(\"toString\")).get()\n\
+             return if (made.endsWith(\"String0\")) \"OK\" else made\n\
+         }\n",
+    );
+}

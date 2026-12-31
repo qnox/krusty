@@ -22,6 +22,8 @@ on:
       - "docs/COMPATIBILITY.md"
       - "crates/krusty-core/src/kotlin_version/quirks.rs"
       - "kotlin-versions"
+      # The plugin table links each plugin's box suite from its corpus descriptor.
+      - "src/plugins/*/boxes/corpus.txt"
       # The badge endpoints are packaged by these scripts.
       - "scripts/package-release-badges.sh"
       - "scripts/conformance-badge.sh"
@@ -91,7 +93,8 @@ jobs:
           if [ -n "$run" ]; then
             printf '%s\n' "$run" > "$in/ci-run.json"
             gh run download -R "$GITHUB_REPOSITORY" "$(jq -r .databaseId <<<"$run")" -D "$in/box" \
-              -p 'pct-*' -p 'jvm-byte-equality-*' -p 'native-pct-*'
+              -p 'pct-*' -p 'jvm-byte-equality-*' -p 'native-pct-*' \
+              -p 'plugin-pct-*'
           fi
           echo "KRUSTY_METRICS_INPUT=$in" >> "$GITHUB_ENV"
       - name: build
@@ -121,7 +124,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/bazel-registry.mjs dist/bazel-registry
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site/dist
   # A job of its own: deploy-pages looks the artifact up through the run's artifact list, which can

@@ -3,6 +3,59 @@
 use super::*;
 
 impl Parser<'_> {
+    /// Annotations written before a component of a classic destructuring declaration
+    /// (`for ((@A key, value) in map)`, `val (@A a, b) = pair`). They annotate the local the
+    /// component declares; they stay with the parser until the entry's name is known.
+    pub(super) fn parse_destructuring_entry_annotations(&mut self) -> Vec<UseSiteAnnotation> {
+        let mut annotations = Vec::new();
+        while self.at(TokenKind::At) {
+            let (annotation, arguments) = self.parse_annotation();
+            if let Some(annotation) = annotation {
+                annotations.push(UseSiteAnnotation {
+                    annotation,
+                    arguments,
+                });
+            }
+        }
+        annotations
+    }
+
+    /// Keep an entry's annotations until its declaration statement exists, keyed by the start of
+    /// the entry's name.
+    pub(super) fn hold_destructuring_entry_annotations(
+        &mut self,
+        name_span: Span,
+        annotations: Vec<UseSiteAnnotation>,
+    ) {
+        if !annotations.is_empty() {
+            self.held_destructure_annotations
+                .insert(name_span.lo, annotations);
+        }
+    }
+
+    /// Move the annotations held for the entries of destructuring statement `statement` onto the
+    /// statement, where the checker resolves and validates them as annotations of a local variable.
+    pub(super) fn attach_destructuring_entry_annotations(&mut self, statement: StmtId) {
+        let Stmt::Destructure { entries, .. } = self.file.stmt(statement) else {
+            return;
+        };
+        let held: Vec<UseSiteAnnotation> = entries
+            .iter()
+            .filter_map(|entry| {
+                self.held_destructure_annotations
+                    .remove(&entry.name_span.lo)
+            })
+            .flatten()
+            .collect();
+        if !held.is_empty() {
+            self.file
+                .statement_annotations
+                .entry(statement)
+                .or_default()
+                .extend(held);
+        }
+    }
+
     /// A full-form destructuring statement starts with `(` or `[` immediately followed by a
     /// `val`/`var` keyword. The syntax is recognized without `NameBasedDestructuring` so a disabled
     /// feature is a language-version diagnostic, not a parse error that drops the file's signatures.
@@ -119,10 +172,12 @@ impl Parser<'_> {
             let mut source_properties = Vec::new();
             let mut entry_types = Vec::new();
             loop {
+                let annotations = self.parse_destructuring_entry_annotations();
                 let ignored =
                     self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
                 let name = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
+                self.hold_destructuring_entry_annotations(name_span, annotations);
                 let mut property_span = name_span;
                 let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                 let implicit = self.syntax.short_form_destructuring && close == TokenKind::RParen;
@@ -166,6 +221,7 @@ impl Parser<'_> {
             let init = self.parse_expr();
             let statement = self.finish_stmt(Stmt::Destructure { entries, init }, start);
             self.record_destructure_syntax(statement, source_properties, entry_types);
+            self.attach_destructuring_entry_annotations(statement);
             return statement;
         }
 

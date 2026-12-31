@@ -584,15 +584,15 @@ pub(crate) fn string_sub_sequence_intrinsic(
     .then_some(CompilerIntrinsic::StringSubSequence)
 }
 
-/// The binary bit combinations shared by constant evaluation and runtime realization.
+/// Binary unsigned bit combinations.
 #[derive(Clone, Copy)]
-pub(crate) enum UnsignedBitwiseCombination {
+enum UnsignedBitwiseCombination {
     And,
     Or,
     Xor,
 }
 
-pub(crate) fn unsigned_bitwise_combination(
+fn unsigned_bitwise_combination(
     facts: &BuiltinMemberDeclaration<'_>,
 ) -> Option<UnsignedBitwiseCombination> {
     let element = unsigned_bitwise_element(facts)?;
@@ -687,7 +687,10 @@ pub fn primitive_binary_operands(
 /// `Boolean` as itself, numeric operands at their promoted type (`Int.compareTo(Long)` compares
 /// `Long`s).
 pub fn primitive_compare_operand(receiver: Ty, parameter: Ty) -> Option<Ty> {
-    let receiver = receiver.canonical_semantic().non_null();
+    let receiver = receiver
+        .canonical_semantic()
+        .range_operand_bound()
+        .non_null();
     let parameter = parameter.canonical_semantic().non_null();
     if receiver == Ty::Boolean && parameter == Ty::Boolean {
         Some(Ty::Boolean)

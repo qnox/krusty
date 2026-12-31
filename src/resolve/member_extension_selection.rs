@@ -606,14 +606,12 @@ impl Checker<'_> {
         }
         if name == "set" {
             let vararg = candidate.call_sig.vararg_index;
-            if !self.expect_indexed_operator_params(
-                scope,
-                &validation_params,
+            let parameters = IndexedOperatorParameters {
+                params: &validation_params,
                 vararg,
-                true,
-                args,
-                arg_tys,
-            ) {
+                signature: candidate.generic_sig.as_deref(),
+            };
+            if !self.expect_indexed_operator_params(scope, parameters, true, args, arg_tys) {
                 return Err(());
             }
             if !self.commit_indexed_write_arguments(
@@ -699,6 +697,7 @@ pub(super) fn member_extension_lambda_shape_with(
         };
         let mut lambda_shape = crate::symbol_resolver::LambdaCallShape {
             generic_formals: instantiated.open_formals,
+            expected_only_formals: instantiated.expected_only_formals,
             argument_parameters: vec![Ty::Error; arguments],
             ..Default::default()
         };
@@ -883,6 +882,8 @@ mod tests {
                         current: receiver_depth == 0,
                         receiver_depth,
                         dsl_shadowed: false,
+                        unavailable: false,
+                        proven_present: false,
                     }
                 },
             )

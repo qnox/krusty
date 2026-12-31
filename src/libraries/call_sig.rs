@@ -73,11 +73,21 @@ impl CallSig {
                 .get(start..)
                 .unwrap_or_default()
                 .into(),
+            java_warning_nonnull_params: self
+                .java_warning_nonnull_params
+                .get(start..)
+                .unwrap_or_default()
+                .into(),
             result_enhancement: self.result_enhancement,
             required: self.required.saturating_sub(start),
             vararg: self.vararg,
             vararg_index: self.vararg_index.and_then(|index| index.checked_sub(start)),
             result_is_own_type_parameter: self.result_is_own_type_parameter,
+            flexible_formal_params: self
+                .flexible_formal_params
+                .get(start..)
+                .unwrap_or_default()
+                .into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
@@ -115,12 +125,15 @@ impl CallSig {
             enhanced_params: selected(&self.enhanced_params, parameters).into(),
             java_declared_nonnull_params: selected(&self.java_declared_nonnull_params, parameters)
                 .into(),
+            java_warning_nonnull_params: selected(&self.java_warning_nonnull_params, parameters)
+                .into(),
             result_enhancement: self.result_enhancement,
             required: crate::libraries::required_arity(parameters.len(), &param_defaults),
             param_defaults: param_defaults.into(),
             vararg: vararg_index.is_some(),
             vararg_index,
             result_is_own_type_parameter: self.result_is_own_type_parameter,
+            flexible_formal_params: selected(&self.flexible_formal_params, parameters).into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
