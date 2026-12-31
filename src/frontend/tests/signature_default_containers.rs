@@ -85,7 +85,7 @@ fn signature_defaults_finalize_local_default_containers_inside_members() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
