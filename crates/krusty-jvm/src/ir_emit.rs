@@ -4733,6 +4733,8 @@ impl<'a> Emitter<'a> {
                 ..
             }
         );
+        let target = property_access::property_store_slot(&access, *operation.ty);
+        let value = self.stored_operand(value, target);
         let plan =
             self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
         let spilled = plan.spilled;
@@ -4769,8 +4771,6 @@ impl<'a> Emitter<'a> {
             ));
             return;
         }
-        // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
-        let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
             if let Some(scalar) = plan.erased_scalar {
                 self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);

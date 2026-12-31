@@ -1665,6 +1665,7 @@ impl Emitter<'_> {
             .then_some(statement_line)
             .flatten();
         let jt = jvm_declared_ty(&s.ty);
+        let value = self.stored_operand(value, jt);
         let name = s.name.clone();
         let directly_writable_lateinit = matches!(
             hoisted_lateinit_field_visibility(self.ir, index),
