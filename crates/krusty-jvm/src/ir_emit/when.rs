@@ -869,19 +869,26 @@ impl Emitter<'_> {
             // consumer's, whose cast would only name a supertype of both.
             // A consumer at the erased top (a suspend body's result) is written no conversion: the
             // arm still converts to the join.
-            let arm_ty = if branch_cast.is_some_and(|target| {
+            let own_type = branch_cast.is_some_and(|target| {
                 !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&target))
             }) && source.is_reference()
-                && result_ty.is_reference()
-            {
-                source
-            } else {
-                result_ty
-            };
+                && result_ty.is_reference();
+            let arm_ty = if own_type { source } else { result_ty };
             self.adapt_physical_operand_for(body, source, arm_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
-            if let (Some(target), false) = (branch_cast, diverges) {
+            // From its own type a branch already is the consumer's where that type names it, as a
+            // value class's box does for an interface it implements.
+            if let (Some(target), false) = (
+                branch_cast.filter(|&target| {
+                    !own_type
+                        || matches!(
+                            self.reference_coercion(arm_ty, target),
+                            operand_representation::ReferenceCoercion::Cast(_)
+                        )
+                }),
+                diverges,
+            ) {
                 implicit_reference_coercion::emit(
                     self.ir.expr(body),
                     self.distributed_branch_source(body, arm_ty),

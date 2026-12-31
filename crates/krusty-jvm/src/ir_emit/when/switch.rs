@@ -513,18 +513,24 @@ impl Emitter<'_> {
             // A branch converted to its consumer here converts from its own type, with no step to
             // the join's between them.
             let source = self.value_ty(body);
-            let arm_ty = if emission.branch_cast.is_some_and(|target| {
+            let own_type = emission.branch_cast.is_some_and(|target| {
                 !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&target))
             }) && source.is_reference()
-                && emission.result_ty.is_reference()
-            {
-                source
-            } else {
-                emission.result_ty
-            };
+                && emission.result_ty.is_reference();
+            let arm_ty = if own_type { source } else { emission.result_ty };
             self.adapt_physical_operand_for(body, source, arm_ty, code);
             let diverges = self.diverges(body);
-            if let (Some(target), false) = (emission.branch_cast, diverges) {
+            // From its own type a branch already is the consumer's where that type names it.
+            if let (Some(target), false) = (
+                emission.branch_cast.filter(|&target| {
+                    !own_type
+                        || matches!(
+                            self.reference_coercion(arm_ty, target),
+                            super::super::operand_representation::ReferenceCoercion::Cast(_)
+                        )
+                }),
+                diverges,
+            ) {
                 super::super::implicit_reference_coercion::emit(
                     self.ir.expr(body),
                     self.distributed_branch_source(body, arm_ty),
