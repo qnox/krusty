@@ -303,6 +303,9 @@ impl Checker<'_> {
         let Some(mut root) = declared_root else {
             return false;
         };
+        if self.lambda_returns.inferred_expression_body_expr() == Some(root) {
+            return false;
+        }
         if let Some((_, body, super::lambda_returns::LambdaResultConstraint::Bounded(_))) =
             self.lambda_returns.active_result()
         {
