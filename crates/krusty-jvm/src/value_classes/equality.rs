@@ -13,10 +13,10 @@
 //! bytecode optimizer folds back onto the stack as kotlinc's does. `!=` negates the same
 //! expression. Two boxed operands, or a value class only on the right, keep the boxed `areEqual`.
 
-use super::{desc, erase, Repr, ReprCtx, Under};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile};
+use super::{call_results::CallTypes, desc, erase, Repr, ReprCtx, Under};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrTypeOp};
 use krusty::libraries::InlineKind;
-use krusty::types::{Ty, TypeName};
+use krusty::types::{wk, Ty, TypeName};
 
 /// The specialized comparison chosen for one `==`/`!=`.
 #[derive(Clone, Copy)]
@@ -191,6 +191,91 @@ pub(super) fn realize(
     });
     ir.exprs[id as usize] = negated_if(ir, block, matches!(op, IrBinOp::Ne));
     ir.settle_positions(built..ir.exprs.len(), position);
+}
+
+/// kotlinc's specialization of each call `a.equals(b)` on a value class, which arrives as
+/// `equals-impl(a, b)` over `a`'s carrier, by `b`'s static type:
+/// - a non-null value of the same class: `a == b`, which [`specialize`] turns into
+///   `equals-impl0(a, b)` over both carriers;
+/// - the `null` literal: the box's own `equals(null)`;
+/// - anything else stays `equals-impl`, with `b` as a reference.
+///
+/// The boundary pass then boxes and unboxes the operands of the rewritten node.
+pub(super) fn specialize_calls(ir: &mut IrFile, under: &Under) {
+    for id in 0..ir.exprs.len() as ExprId {
+        let IrExpr::Call {
+            callee,
+            dispatch_receiver: None,
+            args,
+        } = &ir.exprs[id as usize]
+        else {
+            continue;
+        };
+        let Callee::Static { owner, name, .. } = &**callee else {
+            continue;
+        };
+        let (&[receiver, argument], "equals-impl") = (args.as_slice(), name.as_str()) else {
+            continue;
+        };
+        let owner = *owner;
+        if !under.contains_key(&owner) {
+            continue;
+        }
+        // The argument as written, without its coercion to the parameter's `Any?`.
+        let value = match &ir.exprs[argument as usize] {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if type_operand.non_null().obj_internal() == Some(wk::any()) => *arg,
+            _ => argument,
+        };
+        let built = ir.exprs.len();
+        let position = ir.position(id);
+        if matches!(ir.exprs[value as usize], IrExpr::Const(IrConst::Null)) {
+            let boxed = ir.add_expr(super::per_branch_boxing::box_call(receiver, owner));
+            ir.set_physical_type(boxed, Ty::obj_name(owner));
+            let any = Ty::nullable(Ty::obj("kotlin/Any"));
+            ir.call_declared_params
+                .insert(id, vec![any].into_boxed_slice());
+            ir.exprs[id as usize] = IrExpr::Call {
+                callee: Box::new(Callee::Virtual {
+                    owner,
+                    name: "equals".to_string(),
+                    descriptor: "(Ljava/lang/Object;)Z".to_string(),
+                    params: None,
+                    interface: false,
+                    module_target: None,
+                    target: None,
+                }),
+                dispatch_receiver: Some(boxed),
+                args: vec![argument],
+            };
+        } else if !is_flow_proven_cast(&ir.exprs[value as usize])
+            && CallTypes::of(ir)
+                .get(&value)
+                .is_some_and(|ty| !ty.is_nullable() && ty.obj_internal() == Some(owner))
+        {
+            ir.call_declared_params.remove(&id);
+            ir.exprs[id as usize] = IrExpr::primitive_bin_op(IrBinOp::Eq, receiver, value);
+        } else {
+            continue;
+        }
+        ir.settle_positions(built..ir.exprs.len(), position);
+    }
+}
+
+/// A cast the checker added from what flow proved, which the source never wrote. kotlinc leaves
+/// an `equals` argument as declared where only the variable's initializer narrows it.
+fn is_flow_proven_cast(expression: &IrExpr) -> bool {
+    matches!(
+        expression,
+        IrExpr::TypeOp {
+            flow_proven: true,
+            ..
+        }
+    )
 }
 
 /// `value`, or `value == false` for `!=`, which kotlinc emits as the negated branch over it.
