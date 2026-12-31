@@ -115,6 +115,7 @@ impl Parser<'_> {
         let expression_body = self.at(TokenKind::Eq);
         let body = if self.eat(TokenKind::Eq) {
             let e = self.parse_expr();
+            self.eat(TokenKind::Semicolon);
             let sp = self.file.expr_spans[e.0 as usize];
             self.file.add_expr(
                 Expr::Block {
