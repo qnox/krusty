@@ -524,6 +524,9 @@ impl Realizer<'_> {
     /// `asReversed`: first and last swap and the step is negated, from the inclusive form.
     fn reversed_header(&mut self, header: ProgressionHeader) -> ProgressionHeader {
         let header = header.revert_to_last_inclusive();
+        if self.type_parameter_steps.contains(&header.step.value) {
+            self.ir.kotlinc_crashes.negated_type_parameter_step = true;
+        }
         let step = if header.step_is_negated_call {
             Operand {
                 value: self.add(IrExpr::PrimitiveNeg {
@@ -560,6 +563,10 @@ impl Realizer<'_> {
     ) -> ProgressionHeader {
         let nested = nested.revert_to_last_inclusive();
         let step_ty = nested.step_ty;
+        let type_parameter_step = self
+            .ir
+            .checked_type(step)
+            .is_some_and(|ty| ty.non_null().ty_param_name().is_some());
         let step_argument = self.step_operand(step, step_ty);
         let step_argument_constant = constant_value(self.ir, step_argument.value);
         // A constant step is folded to the step type, so stepping by it is an `iinc`.
@@ -597,6 +604,13 @@ impl Realizer<'_> {
                 step_statements.push(failure);
             }
             Some(_) => {}
+        }
+        if type_parameter_step {
+            self.type_parameter_steps.push(step_argument);
+            // Following a decreasing or unknown direction negates the step.
+            if !matches!(nested.direction, Direction::Increasing) {
+                self.ir.kotlinc_crashes.negated_type_parameter_step = true;
+            }
         }
         let mut nested_step_statements = Vec::new();
         // A step negated in place lives in a variable the header reassigns, so the loop copies it

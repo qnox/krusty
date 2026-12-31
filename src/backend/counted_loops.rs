@@ -125,6 +125,7 @@ pub fn realize(
             inlined_call_start_line,
             represented: Vec::new(),
             derived_constants: Vec::new(),
+            type_parameter_steps: Vec::new(),
         };
         let replacement = realizer.progression_loop(CountedLoop {
             variable,
@@ -285,6 +286,7 @@ fn realize_memberships(
                 inlined_call_start_line,
                 represented: Vec::new(),
                 derived_constants: Vec::new(),
+                type_parameter_steps: Vec::new(),
             };
             let contains = match &call.test {
                 membership_calls::MembershipTest::Scalar(membership) => {
@@ -392,6 +394,8 @@ struct Realizer<'a> {
     represented: Vec<ExprId>,
     /// Constants built from a written constant, which keep its source offsets.
     derived_constants: Vec<DerivedConstant>,
+    /// Step values of built headers whose written argument has a type parameter's type.
+    type_parameter_steps: Vec<ExprId>,
 }
 
 /// A constant a lowering built from a written one: an inclusive bound moved to its exclusive
@@ -537,7 +541,7 @@ impl Realizer<'_> {
     pub(super) fn step_operand(&mut self, step: ExprId, step_ty: Ty) -> Operand {
         let stable = constant_bound(self.ir, step).is_some()
             || (self.ir.binding_read_stability.get(&step) == Some(&IrBindingStability::Stable)
-                && self.ir.logical_type(step) == Some(step_ty)
+                && self.ir.logical_type(step).map(Ty::through_scalar_bound) == Some(step_ty)
                 && matches!(self.ir.expr(step), IrExpr::GetValue(_)));
         Operand {
             value: self.range_bound(step, step_ty),
@@ -597,8 +601,9 @@ impl Realizer<'_> {
                 return coerced;
             }
         }
+        let actual = self.ir.checked_type(expression);
         self.add_checked(
-            IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, target),
+            IrExpr::implicit_coercion(expression, actual, target),
             target,
         )
     }

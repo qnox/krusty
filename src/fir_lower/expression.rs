@@ -1845,16 +1845,20 @@ impl BodyLowering<'_> {
             | FirConversionKind::NumericClassConversion { to } => {
                 // Unbox a platform receiver or scalar-bounded parameter to its scalar first.
                 let receiver = source_type.platform_lower_bound();
+                let scalar = source_type.through_scalar_bound();
                 let operand = if source_type.is_platform_nullable()
                     && receiver.is_jvm_scalar()
                     && receiver != to.get()
                 {
                     self.lower_numeric_conversion(expression, receiver)
                 } else {
-                    let scalar = source_type.through_scalar_bound();
                     self.coerce_to_declared(expression, source_type, scalar)
                 };
-                self.lower_numeric_conversion(operand, to.get())
+                if scalar != source_type && scalar == to.get() {
+                    operand
+                } else {
+                    self.lower_numeric_conversion(operand, to.get())
+                }
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit

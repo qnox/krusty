@@ -345,15 +345,29 @@ impl BodyFirChecker<'_> {
             ([], []) => None,
             (
                 [FirCallArgument::Expression {
-                    value,
-                    conversion: None,
-                    ..
+                    value, conversion, ..
                 }],
                 [_],
-            ) => Some(*value),
+            ) if conversion.is_none_or(|conversion| self.reads_at_bound(*value, conversion)) => {
+                Some(*value)
+            }
             _ => return None,
         };
         Some((intrinsic, *receiver_source, receiver.value, argument))
+    }
+
+    /// Whether `conversion` only reads `value`, of a scalar-bounded type parameter, at the
+    /// scalar its bound leads to. That is the same value, which the loop takes as written.
+    fn reads_at_bound(&self, value: FirExprId, conversion: FirConversion) -> bool {
+        // A value smart cast to `T & Any` is read at its bound as a proven view instead.
+        let (FirConversionKind::NumericWidening { to } | FirConversionKind::SmartCast { to, .. }) =
+            conversion.kind
+        else {
+            return false;
+        };
+        self.body
+            .expr(value)
+            .is_some_and(|value| value.ty.get().through_scalar_bound() == to.get())
     }
 
     /// `IndicesHandler`: an `indices` read is the range from 0 until the size member resolution
