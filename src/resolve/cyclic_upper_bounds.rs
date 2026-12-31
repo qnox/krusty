@@ -142,13 +142,29 @@ fn analyze(
 pub(super) enum UpperBoundDiagnostic {
     Cyclic,
     Array,
+    ExtensionFunction,
 }
 
 impl UpperBoundDiagnostic {
-    /// The factory a report of this kind carries when it is not named by its identity alone: only
-    /// an array bound has one.
-    pub(super) fn array_name(self) -> Option<crate::diag::DiagnosticName> {
-        matches!(self, Self::Array).then_some(crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY)
+    /// The factory a report of this kind carries when it is not named by its identity alone, as
+    /// a cycle is.
+    pub(super) fn factory_name(self) -> Option<crate::diag::DiagnosticName> {
+        match self {
+            Self::Cyclic => None,
+            Self::Array => Some(crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY),
+            Self::ExtensionFunction => {
+                Some(crate::diag::names::UPPER_BOUND_IS_EXTENSION_OR_CONTEXT_FUNCTION_TYPE)
+            }
+        }
+    }
+
+    /// Where kotlinc reports this: a function type bound at its whole `written` text,
+    /// parentheses included, and the others at the span they are raised with.
+    pub(super) fn anchor(self, span: Span, written: impl FnOnce(Span) -> Span) -> Span {
+        match self {
+            Self::ExtensionFunction => written(span),
+            Self::Cyclic | Self::Array => span,
+        }
     }
 
     /// The identity under which a signature records this report at `span`.
@@ -156,6 +172,9 @@ impl UpperBoundDiagnostic {
         match self {
             Self::Cyclic => crate::diag::DiagnosticIdentity::CyclicUpperBound { reference: span },
             Self::Array => crate::diag::DiagnosticIdentity::ArrayUpperBound { parameter: span },
+            Self::ExtensionFunction => {
+                crate::diag::DiagnosticIdentity::ExtensionFunctionUpperBound { reference: span }
+            }
         }
     }
 }
@@ -167,7 +186,7 @@ pub(super) fn forbids_array_upper_bounds(
     target == crate::compilation_target::CompilationTarget::Jvm
 }
 
-/// Report cyclic and (on JVM targets) array upper bounds among a declaration's type `parameters`,
+/// Report cyclic, extension or contextual function, and (on JVM targets) array upper bounds among a declaration's type `parameters`,
 /// from its written bounds (`owner` name, written span and the declaring parameter's span) beside
 /// the resolved type of each bound. `identities` are the declaration's own type-parameter
 /// identities in declaration order. `record` receives each report; the result says, per bound,
@@ -204,7 +223,25 @@ pub(super) fn report<'a>(
             &mut |span, message| record(UpperBoundDiagnostic::Array, span, message),
         );
     }
+    for bound in &bounds {
+        if is_extension_or_context_function(bound.resolved) {
+            record(
+                UpperBoundDiagnostic::ExtensionFunction,
+                bound.span,
+                "extension or contextual function type cannot be used as an upper bound."
+                    .to_string(),
+            );
+        }
+    }
     analysis.cyclic
+}
+
+/// Whether `ty`, nullable or not, is a function type with a receiver or context parameters.
+fn is_extension_or_context_function(ty: Ty) -> bool {
+    matches!(
+        ty.non_null().kind(),
+        TyKind::Fun(signature) if signature.has_receiver || signature.context_count > 0
+    )
 }
 
 /// Report `UPPER_BOUND_CANNOT_BE_ARRAY` at each type parameter whose written upper bound resolved

@@ -79,6 +79,7 @@ impl Checker<'_> {
         callable_bounds: bool,
     ) -> Vec<bool> {
         let diags = &mut *self.diags;
+        let file = self.file;
         super::cyclic_upper_bounds::report(
             source_names,
             source_bounds.iter().map(|(owner, reference)| {
@@ -95,14 +96,10 @@ impl Checker<'_> {
             !callable_bounds,
             super::cyclic_upper_bounds::forbids_array_upper_bounds(self.compilation_target),
             &mut |kind, span, message| {
-                let name = match kind {
-                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => {
-                        crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND
-                    }
-                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Array => {
-                        crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY
-                    }
-                };
+                let name = kind
+                    .factory_name()
+                    .unwrap_or(crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND);
+                let span = kind.anchor(span, |bound| file.written_type_span(bound));
                 diags.error_named(span, name, message)
             },
         )

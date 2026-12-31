@@ -142,13 +142,16 @@ pub(super) fn symbolic(
                 semantics.table.compilation_target,
             ),
             &mut |kind, span, message| {
+                let span = kind.anchor(span, |bound| {
+                    semantics.headers.syntax.written_type_span(source, bound)
+                });
                 semantics.record_unconditional_diagnostic_at(
                     declaration,
                     source,
                     span,
                     kind.identity(span),
                     crate::diag::Finding {
-                        name: kind.array_name(),
+                        name: kind.factory_name(),
                         message,
                     },
                 );

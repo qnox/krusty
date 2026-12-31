@@ -59,6 +59,8 @@ pub enum DiagnosticIdentity {
     CyclicUpperBound { reference: Span },
     /// A type parameter whose written upper bound is a disallowed array type.
     ArrayUpperBound { parameter: Span },
+    /// A written upper bound that is an extension or contextual function type.
+    ExtensionFunctionUpperBound { reference: Span },
     /// A classifier or typealias applied with the wrong number of type arguments. The source
     /// occurrence identifies the report however many times its declaration's types are resolved.
     TypeArgumentCount { reference: Span },
