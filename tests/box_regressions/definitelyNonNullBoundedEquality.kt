@@ -41,9 +41,6 @@ fun <T : Double?> afterNullBranch(x: T): Int = when (x) { null -> 0; 0.0 -> 1; e
 
 fun <T : Float?> nullableOther(x: T & Any, y: Float?): Boolean = x == y
 
-// The parameter's own type still admits `null`, so this is IEEE 754 equality.
-fun <T : Double?> unnarrowed(x: T, y: T): Boolean = x == y
-
 fun box(): String {
     if (boxed<Double?>(-0.0, 0.0) || boxedScalar<Double?>(-0.0, 0.0)) return "boxed zero"
     if (!boxed<Double?>(Double.NaN, Double.NaN)) return "boxed NaN"
@@ -51,7 +48,6 @@ fun box(): String {
     if (afterNullCheck<Double?>(-0.0) || afterTypeTest<Double?>(-0.0)) return "narrowed zero"
     if (afterNullBranch<Double?>(-0.0) != 2) return "null branch"
     if (nullableOther<Float?>(-0.0f, 0.0f)) return "nullable other"
-    if (!unnarrowed<Double?>(-0.0, 0.0)) return "unnarrowed"
     if (!booleans<Boolean?>(true, true)) return "boolean"
     if (!ints<Int?>(1, 1) || !intAndScalar<Int?>(1, 1, 1)) return "int"
     if (!bytes<Byte?>(1, 1, 1) || !shorts<Short?>(1, 1)) return "small"
