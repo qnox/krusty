@@ -29,7 +29,6 @@ compiler/testData/diagnostics/tests/annotations/AnnotatedStatement.kt
 compiler/testData/diagnostics/tests/annotations/AnnotatedTryCatch.kt
 compiler/testData/diagnostics/tests/annotations/DanglingMixed.kt
 compiler/testData/diagnostics/tests/annotations/DanglingNoBrackets.kt
-compiler/testData/diagnostics/tests/annotations/InheritingAnnotationClass.kt
 compiler/testData/diagnostics/tests/annotations/LoadAnnotationsOnAnnotationProperties_after.kt
 compiler/testData/diagnostics/tests/annotations/RetentionsOfAnnotationWithExpressionTarget.kt
 compiler/testData/diagnostics/tests/annotations/annotationInheritance.kt
@@ -446,8 +445,6 @@ compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_S
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Useful1.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesForNonAbstractPropertyAccessors.kt
 compiler/testData/diagnostics/tests/j+k/brokenCode/classDuplicates.kt
-compiler/testData/diagnostics/tests/j+k/collectionOverrides/irrelevantImplCharSequenceKotlin.kt
-compiler/testData/diagnostics/tests/j+k/collectionOverrides/irrelevantImplMutableList.kt
 compiler/testData/diagnostics/tests/j+k/finalCollectionSize.kt
 compiler/testData/diagnostics/tests/j+k/internalClash.kt
 compiler/testData/diagnostics/tests/j+k/invisibleFake.kt

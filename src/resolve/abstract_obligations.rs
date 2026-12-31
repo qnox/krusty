@@ -868,7 +868,8 @@ fn implemented_under_another_spelling(
         })
 }
 
-/// Whether `class`, seen on its own, has a concrete member that implements `declaration`.
+/// Whether `class`, seen on its own, has a concrete member that implements `declaration` with a
+/// result that fits it. A result that does not fit is left for the class below to report.
 fn implements_in_own_hierarchy(
     source: &dyn SymbolSource,
     platform: &dyn crate::libraries::SemanticPlatform,
@@ -885,6 +886,7 @@ fn implements_in_own_hierarchy(
     .iter()
     .any(|implementation| {
         !implementation.flags.is_abstract
+            && crate::symbol_resolver::function_result_refines(source, implementation, declaration)
             && implements_abstract_function(
                 source,
                 platform,

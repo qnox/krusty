@@ -3194,6 +3194,7 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithFinalGet.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/inheritFromJavaCollectionSubclassWithContainsOverload.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/overridesBuiltinNoMagic.kt
+compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/supertypeDifferentParameterNullability.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmName/conflictsWIthJvmNameInClass.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmOverloads/jvmOverloads.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmStatic/jjk.kt
