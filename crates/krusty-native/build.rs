@@ -44,6 +44,8 @@ const COMMON_FLAGS: &[&str] = &[
     // frames keep them.
     "-fno-omit-frame-pointer",
     "-fno-optimize-sibling-calls",
+    // Without it `__builtin_sqrt` also calls the libm `sqrt`, to set `errno`; there is no libm.
+    "-fno-math-errno",
     "-O2",
     "-c",
 ];
@@ -72,6 +74,14 @@ const SOURCES: &[&str] = &[
     "krusty_math_powf.c",
     "krusty_math_atan.c",
     "krusty_math_round.c",
+    "krusty_math_log10.c",
+    "krusty_math_log2.c",
+    "krusty_math_log1p.c",
+    "krusty_math_expm1.c",
+    "krusty_math_hyperbolic.c",
+    "krusty_math_inverse_hyperbolic.c",
+    "krusty_math_cbrt.c",
+    "krusty_math_hypot.c",
     "krusty_gc.c",
     "krusty_threads.c",
     "krusty_workers.c",
