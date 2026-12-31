@@ -989,12 +989,15 @@ pub(super) fn realize_super_calls(
         };
         let (name, descriptor, source) = match specialized {
             // An interface-delegation forwarder has a signature of its own, by which it is named,
-            // and is no realization of the selected declaration either.
-            _ if delegated_results.is_some() => {
-                let (name, descriptor) = crate::value_classes::delegated_forwarder_entry(
+            // and is no realization of the selected declaration either. A property's accessor is
+            // named by its declared signature: no callable of its own identifies it.
+            _ if delegated_results.is_some()
+                || (descriptor.is_empty() && kind != krusty::ir::IrSuperCallKind::Function) =>
+            {
+                let (name, descriptor) = crate::value_classes::member_entry(
                     ir,
                     &name,
-                    &params,
+                    &ir.call_declared_params[&(raw as ExprId)],
                     &ret,
                     ir.suspend_calls.contains_key(&(raw as ExprId)),
                 );
@@ -1020,6 +1023,19 @@ pub(super) fn realize_super_calls(
             ),
             None => (name, descriptor, source),
         };
+        let accessed_property = match kind {
+            krusty::ir::IrSuperCallKind::PropertyGetter(target) => Some((target, false)),
+            krusty::ir::IrSuperCallKind::PropertySetter(target) => Some((target, true)),
+            krusty::ir::IrSuperCallKind::Function => None,
+        }
+        .filter(|_| delegated_results.is_none())
+        .map(
+            |(target, write)| krusty::ir::IrModuleMemberAccess::Property {
+                target,
+                write,
+                selected_parameters: params.clone().into_boxed_slice(),
+            },
+        );
         if enclosing_dispatch {
             let selected = SuperAccessors::select(
                 ir,
@@ -1109,6 +1125,9 @@ pub(super) fn realize_super_calls(
                 if let Some(result) = boxed_result {
                     property_realizations.record_boxed_super_call(invocation, result);
                 }
+                if let Some(access) = accessed_property {
+                    ir.module_member_accesses.insert(invocation, access);
+                }
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
@@ -1168,6 +1187,9 @@ pub(super) fn realize_super_calls(
         } else {
             if let Some(result) = boxed_result {
                 property_realizations.record_boxed_super_call(raw as ExprId, result);
+            }
+            if let Some(access) = accessed_property {
+                ir.module_member_accesses.insert(raw as ExprId, access);
             }
             // The `invokespecial` leaves what its descriptor returns, the reference slot that a
             // checked result is asserted at before it is unboxed.

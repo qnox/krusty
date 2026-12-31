@@ -541,6 +541,8 @@ extern const KType kt_type_sub_list;
 extern const KType kt_type_mutable_sub_list;
 
 KRef kt_list_of(KRef elements);
+/* The same list over an array the program can still write, whose writes the list shows. */
+KRef kt_list_viewing(KRef elements);
 KRef kt_list_empty(void);
 /* `E.entries`: the read-only list over a fresh array of the constants, as a
    `kotlin.enums.EnumEntriesList`. Each enum's initializer builds one and keeps it. An `is` against
@@ -614,6 +616,7 @@ KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
 KRef kt_mutable_list_single(KRef value);
+KRef kt_iterable_read_only_list(KRef iterable);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);

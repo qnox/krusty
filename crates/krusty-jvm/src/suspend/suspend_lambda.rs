@@ -137,6 +137,11 @@ pub(super) fn route(
 
     // The body moves into `invokeSuspend`: `this` takes value 0 and `$result` value 1.
     let expressions = krusty::ir::value_namespace_expressions(ir, body);
+    // The body belongs to the new class: what it reaches of the enclosing class's private members
+    // it reaches from outside.
+    for &expression in &expressions {
+        ir.expression_owners.insert(expression, internal);
+    }
     krusty::ir::shift_value_indices(ir, body, 0, 2);
     let first_parameter = captures.len() as u32 + 2;
     for &expression in &expressions {
