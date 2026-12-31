@@ -2428,7 +2428,7 @@ where
 /// Binds each declared type parameter, named by its semantic name, to its single checked
 /// substitution. A slot stays `None` when the call has no substitution for it; the error is the
 /// semantic name of a parameter substituted twice.
-pub(super) fn bind_declared_type_arguments<B>(
+fn bind_declared_type_arguments<B>(
     index: &crate::fir::ResolvedModuleIndex,
     declared: &[&str],
     substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
@@ -2450,17 +2450,24 @@ where
         if arguments[slot].is_some() {
             return Err(semantic.to_owned());
         }
-        let mut additional = additional_bounds.into_iter().peekable();
-        let value = if additional.peek().is_none() {
-            primary
-        } else {
-            let mut parts = vec![primary];
-            parts.extend(additional);
-            Ty::intersection(&parts)
-        };
-        arguments[slot] = Some(value);
+        arguments[slot] = Some(substituted_type_argument(primary, additional_bounds));
     }
     Ok(arguments)
+}
+
+/// The type a checked substitution passes: its primary type, intersected with the constituents a
+/// flow intersection adds to it.
+pub(super) fn substituted_type_argument(
+    primary: Ty,
+    additional_bounds: impl IntoIterator<Item = Ty>,
+) -> Ty {
+    let mut additional = additional_bounds.into_iter().peekable();
+    if additional.peek().is_none() {
+        return primary;
+    }
+    let mut parts = vec![primary];
+    parts.extend(additional);
+    Ty::intersection(&parts)
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument

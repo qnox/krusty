@@ -421,38 +421,39 @@ impl BodyLowering<'_> {
         Ok(call_expr)
     }
 
-    /// The checked type arguments the call's substitutions bind to a forwarder's own declared type
-    /// parameters, in declaration order; `None` when one is unbound.
+    /// The checked type arguments a call passes a forwarder, in declaration order; `None` when one
+    /// is unbound. The call names the type parameters of the declaration it selected, which may be
+    /// any the forwarder overrides: the forwarder redeclares them in the same order.
     fn delegated_type_arguments(
         &self,
         type_parameters: &[crate::fir::ResolvedDelegatedTypeParameter],
         substitutions: &[crate::fir::FirTypeSubstitution],
     ) -> Option<Box<[Ty]>> {
-        let declared = type_parameters
-            .iter()
-            .map(|parameter| parameter.semantic_name.as_ref())
-            .collect::<Vec<&str>>();
-        let bound = super::source_calls::bind_declared_type_arguments(
-            self.index,
-            &declared,
-            substitutions.iter().map(|substitution| {
-                (
-                    substitution.parameter,
-                    substitution.value.get(),
-                    substitution
-                        .additional_bounds
-                        .iter()
-                        .map(|bound| bound.get()),
-                )
-            }),
-        )
-        .ok()?;
-        Some(
-            bound
-                .into_iter()
-                .collect::<Option<Vec<_>>>()?
-                .into_boxed_slice(),
-        )
+        let mut arguments = vec![None; type_parameters.len()];
+        for substitution in substitutions {
+            let ordinal = match substitution.parameter {
+                crate::fir::FirTypeParameterRef::Module(parameter) => {
+                    self.index.callable_type_parameter_ordinal(parameter)
+                }
+                crate::fir::FirTypeParameterRef::External { ordinal, .. } => Some(ordinal),
+            };
+            // An argument of the class that declares the member is the class's own.
+            let Some(ordinal) = ordinal else {
+                continue;
+            };
+            let argument = arguments.get_mut(ordinal as usize)?;
+            if argument.is_some() {
+                return None;
+            }
+            *argument = Some(super::source_calls::substituted_type_argument(
+                substitution.value.get(),
+                substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get()),
+            ));
+        }
+        arguments.into_iter().collect()
     }
 
     pub(super) fn checked_delegated_property_access(
