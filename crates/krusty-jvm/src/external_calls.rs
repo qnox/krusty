@@ -6,11 +6,11 @@ use krusty::types::{InlineParameterModifier, Ty};
 use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands};
 
 mod arguments;
-pub(super) use arguments::ExternalRealizationError;
 use arguments::{
     copy_call_facts, materialize_constructor_defaults, materialize_omitted_arguments,
     zero_placeholders_for_descriptor, ExternalDependencyTarget,
 };
+pub(super) use arguments::{ExternalRealizationError, KOTLINC_COMPANION_EXTENSION_FAILURE};
 
 pub(super) fn realize(
     ir: &mut IrFile,
@@ -543,6 +543,14 @@ fn realize_expressions(
             );
             target
         })?;
+        // kotlinc 2.4's JVM backend fails lowering any use of a dependency's companion extension.
+        if callable.companion_extension
+            && ir.reference.has(
+                krusty::kotlin_version::Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower,
+            )
+        {
+            return Err(ExternalRealizationError::KotlincCannotLower);
+        }
         let physical_name = callable.physical_name().to_string();
         let kind = callable.kind;
         publish_inline_substitutions(ir, expression, target, &callable, &substitutions);
@@ -1287,6 +1295,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
+                | krusty::libraries::CompilerIntrinsic::StringReplaceChar
                 | krusty::libraries::CompilerIntrinsic::ArrayCopy { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArrayGet { .. }
                 | krusty::libraries::CompilerIntrinsic::UncheckedArraySet { .. }
@@ -1295,6 +1304,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArrayFactory(_)
                 | krusty::libraries::CompilerIntrinsic::ListStorageConstruction(_)
                 | krusty::libraries::CompilerIntrinsic::CompareValues
+                | krusty::libraries::CompilerIntrinsic::IterableToList
                 | krusty::libraries::CompilerIntrinsic::CharCode
                 | krusty::libraries::CompilerIntrinsic::StringLength
                 | krusty::libraries::CompilerIntrinsic::Assert { .. }
@@ -1581,6 +1591,9 @@ fn realize_expressions(
                     | krusty::libraries::CompilerIntrinsic::ArraySize),
                 ) => {
                     physical_result = semantic_ret;
+                    // The array operation leaves its element at the semantic type: no erased
+                    // reference remains for a declaration-result coercion to read.
+                    ir.call_declared_ret.remove(&expression);
                     **callee = Callee::Intrinsic {
                         operation: match intrinsic {
                             krusty::libraries::CompilerIntrinsic::ArrayGet => {
@@ -1907,14 +1920,20 @@ fn appended_physical_parameters(
     Ok(source.iter().chain(appended).copied().collect())
 }
 
-/// The reference `Object.hashCode` is called on. An enhanced result (`ArrayList<Int>.get`) is the
-/// erased slot the call left, which kotlinc casts to the wrapper first; a platform value already
-/// is the wrapper.
+/// The reference `Object.hashCode` is called on. An enhanced or platform result
+/// (`ArrayList<Int>.get`, `Vector<Int>.get`) can be the erased slot the call left, which kotlinc
+/// casts to the wrapper first; emitting the cast writes nothing for a value that is the wrapper.
 fn as_wrapper_reference(ir: &mut IrFile, produced: krusty::ir::ExprId) -> krusty::ir::ExprId {
-    if !ir.is_enhanced_value(produced) {
+    let platform = ir
+        .logical_type(produced)
+        .is_some_and(|ty| ty.is_platform_nullable());
+    if !platform && !ir.is_enhanced_value(produced) {
         return produced;
     }
-    let Some(scalar) = ir.logical_type(produced).map(|ty| ty.non_null()) else {
+    let Some(scalar) = ir
+        .logical_type(produced)
+        .map(|ty| ty.platform_lower_bound().non_null())
+    else {
         return produced;
     };
     let Some(wrapper) = krusty::jvm::jvm_class_map::wrapper_type_name(scalar) else {
@@ -2667,6 +2686,7 @@ mod tests {
                 annotations: Box::new([]),
                 own_type_parameter_count: 0,
                 type_param_variances: Box::new([]),
+                own_type_parameter_names: Box::default(),
                 value_underlying: Some(Ty::obj("kotlin/IntArray")),
                 value_declaration: None,
                 role: None,
@@ -2684,6 +2704,7 @@ mod tests {
             name: "clone".into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner,
             visibility: krusty::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Classifier(krusty::types::type_name(
@@ -2731,11 +2752,13 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
             klib_compiled_function_parameters: None,
+            collection_barrier: None,
         };
 
         assert!(super::is_array_clone(

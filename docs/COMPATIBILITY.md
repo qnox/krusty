@@ -1,12 +1,23 @@
 # Compatibility policy
 
-krusty compiles Kotlin as the reference kotlinc release compiles it, for each platform: the JVM,
-Kotlin/Native, Kotlin/Wasm (`wasm-js` and `wasm-wasi`). That platform's own kotlinc is the oracle. A
-program that kotlinc compiles behaves the same under krusty, including where kotlinc is wrong or
-where one platform's kotlinc behaves differently from the JVM's.
+krusty compiles Kotlin for each platform: the JVM, Kotlin/Native, Kotlin/Wasm (`wasm-js` and
+`wasm-wasi`). That platform's own kotlinc is the oracle for what a program does, and krusty
+models each supported release of it exactly, including where kotlinc is wrong or where one
+platform's kotlinc behaves differently from the JVM's.
 
-Two kinds of difference are reproduced by default and can each be switched off. One kind, on
-Kotlin/Native only, is left out by default and can be switched on.
+What a compilation does by default depends on the platform:
+
+- **The JVM is kotlinc-compatible by default.** A program behaves as kotlinc compiles it, including
+  its defects. `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` correct them.
+- **Kotlin/Native and Kotlin/Wasm follow the language and the declared library contracts by
+  default.** Every defect and platform behavior of their kotlinc is fixed, so a program does what
+  the language and the documentation say. `-Xkotlinc-compatible` reproduces kotlinc's defects and
+  platform behaviors, and the quirk keys then fix only the quirks they name. Kotlin/Wasm has no
+  compiler entry point of its own yet; the in-process lanes keep reproducing kotlinc, and a future
+  entry point applies the default (`QuirkFixes::contract`).
+
+Native also leaves out some runtime details by default (below); `-Xkotlinc-native-runtime` reproduces
+those, so a program that depends on kotlinc-native's exact runtime asks for both keys.
 
 ## Quirks
 
@@ -41,10 +52,24 @@ element and not for two.
 
 - **Native runtime details** are these differences. Each is a named quirk of kind `NativeRuntime`,
   left out by default. `-Xkotlinc-native-runtime` reproduces all of them, and
-  `-Xkotlinc-native-runtime=SingleElementListIsArrayList` only the ones named. A program that
+  `-Xkotlinc-native-runtime=SingleElementListIsArrayList` only the ones named. A boxed scalar has
+  no identity in Kotlin, so a scalar read out of a box and stored again reuses that box
+  (`NativeUnboxedScalarIsReboxed`) where kotlinc-native allocates a second one. A program that
   depends on such a detail compiles unchanged with the key.
+- `NativeListKeepsBoxedInts`: a runtime `ArrayList<Int>` keeps its numbers in a primitive array, so a
+  box added to it is not the box a read answers (`===`). Kotlin promises nothing about the identity
+  of a boxed number; the key restores kotlinc-native's, with the list keeping the boxes.
+- `NativeLibraryLoopHandsOnTheBoxItRead`: an expanded library loop such as `filter` reads an element
+  as its number and boxes it for the destination, so the destination's box is not the receiver's
+  (`===`); the key restores kotlinc-native's, with the loop handing on the box it read.
 - Only a difference a program can observe is a quirk. A change that affects speed or memory alone
   needs no entry and no key.
+- A boxed primitive and a boxed value class have no identity a program can rely on. Whether two
+  boxes of equal values are the same object under `===`, and whether a value keeps one box as it
+  moves through `Any`, a generic or a nullable type, is not promised, so krusty may box, unbox and
+  share such values wherever that is faster. Every other object keeps its identity, a `data` class
+  instance included: `===` on it, and a write through one reference being seen through another,
+  are the same in both modes.
 - What Kotlin documents stays the same in both modes: the values a program computes, the exceptions
   the language and the library document, and the order of evaluation.
 
@@ -54,9 +79,9 @@ The JVM and Kotlin/Wasm are not affected. JVM class files stay byte for byte kot
 
 Some platform behaviors are checks that a platform's kotlinc does not make. An example is a call on
 a `null` that an unchecked cast let through: the JVM throws `NullPointerException`, and
-kotlinc-native's program crashes. krusty reproduces the platform by default, as for any other
-platform behavior, and gives the JVM's behaviour under the same key. krusty does not leave out a
-check to gain speed unless some kotlinc leaves it out too.
+kotlinc-native's program crashes. On Native and Wasm krusty gives the JVM's behaviour by default, as
+for any other platform behavior, and `-Xkotlinc-compatible` reproduces the platform. krusty does not
+leave out a check to gain speed unless some kotlinc leaves it out too.
 
 The JVM's behaviour may be realized in two ways, chosen by who owns the process; the result never
 differs. An explicit compare and a branch works everywhere and is what krusty emits now. The
@@ -74,8 +99,9 @@ fault-based form is the design for executables:
 ## How this is tested
 
 - Every defect and every platform behavior has a program in `tests/kotlinc_defects_e2e.rs`. The test
-  checks that each platform's kotlinc still behaves as the table says, that krusty reproduces it by
-  default, and that the key gives the JVM's or the fixed behaviour. A kotlinc release that changes
+  checks that each platform's kotlinc still behaves as the table says, that krusty reproduces it
+  where it is kotlinc-compatible (the JVM by default, Native with `-Xkotlinc-compatible`), that the
+  key gives the JVM's or the fixed behaviour, and that Native gives the fixed behaviour by default. A kotlinc release that changes
   the behaviour fails this test, and the table's release range is updated with it.
   `tests/wasm_kotlinc_defects.rs` does the same for Kotlin/Wasm in process.
 - Every Native runtime detail has a program in `tests/kotlinc_native_runtime/`, run by the same
@@ -84,7 +110,7 @@ fault-based form is the design for executables:
 - The shared programs in `tests/box_regressions/` assert the JVM's behaviour. A program that meets a
   platform behavior names the keys it needs on a `// JVM_PLATFORM_BEHAVIOR:` line, and each lane
   compiles it with them. Each Native and Wasm lane also builds every owned program with its own
-  kotlinc and requires the same answer. A program that names a key is the exception: kotlinc has no
+  kotlinc and requires the same answer, reproducing kotlinc as `-Xkotlinc-compatible` does. A program that names a key is the exception: kotlinc has no
   such key, so the e2e table answers for kotlinc's side of it instead.
 - A program that is about one platform's own behaviour, and not about a difference from the JVM, is
   `PLATFORM-SPECIFIC` and says why.

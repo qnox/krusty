@@ -8,7 +8,6 @@ annotations/internalPropertyOrTypealias.kt
 annotations/kt62788.kt
 annotations/kt9320.kt
 annotations/literals.kt
-annotations/localClassWithCapturedParams.kt
 annotations/onProperties.kt
 annotations/onReceiver.kt
 annotations/repeatable/javaAnnotation.kt
@@ -26,7 +25,6 @@ collectionStubs/abstractStubSignatures/specializedGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMutableMap.kt
 collectionStubs/extendingAbstractCollection.kt
-collectionStubs/inheritingFromAbstractMutableList.kt
 collectionStubs/intArrayList.kt
 collectionStubs/stubForAbstractFunInAbstractClassWithCovariantOverride.kt
 collectionStubs/stubLikeMethodSignatures.kt
@@ -54,7 +52,6 @@ deserializeLambdaMethod.kt
 fileClassWithPrivateDeclarationsOnly_after.kt
 inline/InlineOnlyMultifile.kt
 inline/InlineOnlyPropertyMultifile.kt
-inline/enclosingInfo/crossinlineLambdaChain.kt
 inline/inlineOnly.kt
 inline/inlineOnlyProperty.kt
 inline/simpleNamed.kt
@@ -62,7 +59,6 @@ inlineClasses/annotatedPropertyWithInlineClassTypeInSignature.kt
 inlineClasses/annotationsOnHiddenConstructor.kt
 inlineClasses/constructor.kt
 inlineClasses/inlineClassMembersVisibility.kt
-inlineClasses/inlineClassTypeParametersInConstructor.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
 inlineClasses/jvmExposeBoxed/directive/sealedConstructor.kt
 inlineClasses/jvmExposeBoxed/directive/valueClassSecondaryConstructor.kt

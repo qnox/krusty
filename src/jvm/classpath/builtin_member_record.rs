@@ -10,6 +10,9 @@ use crate::libraries::GenericSig;
 pub(super) struct BuiltinMember {
     pub(super) name: String,
     pub(super) generic_sig: GenericSig,
+    /// The descriptor `generic_sig` erases to, formed once at decode: every supertype walk that
+    /// pairs a member with a realization compares against it.
+    pub(super) descriptor: String,
     pub(super) is_property: bool,
     pub(super) is_var: bool,
     pub(super) is_operator: bool,

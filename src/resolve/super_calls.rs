@@ -32,6 +32,9 @@ pub struct ResolvedSuperCall {
     /// provider that publishes none leaves this unset.
     pub declared_params: Option<Box<[Ty]>>,
     pub ret: Ty,
+    /// The result carries kotlinc's `EnhancedNullability`: a Java result that the selected
+    /// declaration's overrides fix not-null, which a not-null boundary checks.
+    pub enhanced_result: bool,
     pub physical_ret: Ty,
     /// Empty for a source signature whose descriptor is derived from the semantic parameter types.
     pub descriptor: String,
@@ -81,6 +84,13 @@ impl ResolvedSuperCall {
         let source_member = member.source_member;
         let external_property = member.external_property_identity;
         let suspend = member.suspend();
+        let enhanced_result = member
+            .enhanced_result
+            .marks
+            .with_head(
+                member.call_sig.result_enhancement == crate::libraries::ResultEnhancement::NotNull,
+            )
+            .head();
         let overridden_declarations = member.overridden_declarations.clone();
         let vararg_index = member.call_sig.vararg_index;
         let physical_owner = member.owner?;
@@ -116,6 +126,7 @@ impl ResolvedSuperCall {
             physical_params: member.physical_params,
             declared_params: member.declared_params,
             ret: member.ret,
+            enhanced_result,
             physical_ret: member.physical_ret,
             descriptor: member.descriptor,
             interface,
@@ -164,6 +175,7 @@ impl ResolvedSuperCall {
             physical_params: callable.physical_params,
             declared_params: callable.declared_params,
             ret: callable.ret,
+            enhanced_result: callable.enhanced_result.marks.head(),
             physical_ret: callable.physical_ret,
             descriptor: callable.descriptor,
             interface,
@@ -197,16 +209,28 @@ impl Checker<'_> {
             // member extension, `scope.this_ty()` is the extension receiver (`fun D.foo()` sees
             // `D` as plain `this`), but `super<B>.m()` still dispatches through the containing
             // class. Use the same receiver-stack coordinate as an explicit `super@Class` spelling.
-            self.this_labels
+            // In the constructor arguments of an anonymous object that object does not exist
+            // yet: `super` there is the enclosing class's, as `this` is.
+            let mut classes = self
+                .this_labels
                 .iter()
-                .rposition(|(_, _, is_class, _)| *is_class)
-                .or_else(|| {
-                    scope.this_ty().and_then(|ty| {
-                        self.this_labels
-                            .iter()
-                            .rposition(|(_, candidate, _, _)| *candidate == ty)
-                    })
-                })?
+                .enumerate()
+                .rev()
+                .filter_map(|(index, (_, _, is_class, _))| is_class.then_some(index));
+            let nearest = classes.next();
+            // Each anonymous object under construction has its label pushed already: skip all of
+            // them, so nested constructor arguments reach the same enclosing class.
+            let constructing = self
+                .this_unavailable
+                .then(|| classes.nth(self.constructor_receiver_frames.len().max(1) - 1))
+                .flatten();
+            constructing.or(nearest).or_else(|| {
+                scope.this_ty().and_then(|ty| {
+                    self.this_labels
+                        .iter()
+                        .rposition(|(_, candidate, _, _)| *candidate == ty)
+                })
+            })?
         };
         Some(index)
     }
@@ -316,8 +340,10 @@ impl Checker<'_> {
         let access_receiver = receiver.ty;
         let matches_qualifier =
             |owner: TypeName| qualifier.is_none_or(|qualifier| owner.qualifier_matches(qualifier));
-        let select = |applied_owner: Ty, interface: bool| {
-            let owner = applied_owner.obj_internal()?;
+        // `forwarder` names the delegating superclass whose forwarder of the property selected on
+        // `applied_owner` the access names.
+        let select = |applied_owner: Ty, interface: bool, forwarder: Option<TypeName>| {
+            let owner = forwarder.or_else(|| applied_owner.obj_internal())?;
             let select_property = |property: &crate::libraries::PropertyInfo| {
                 let visibility = if setter {
                     property.setter_visibility
@@ -388,7 +414,8 @@ impl Checker<'_> {
             let property_producer = selected.property.as_ref().map(|property| property.producer);
             let shadowing_kotlin_property = selected.shadowing_kotlin_property;
             if setter {
-                let setter = selected.setter()?;
+                let mut setter = selected.setter()?;
+                setter.callable.is_abstract &= forwarder.is_none();
                 let mut target = ResolvedSuperCall::selected_setter(
                     receiver.clone(),
                     owner,
@@ -401,7 +428,7 @@ impl Checker<'_> {
                 Some(target)
             } else {
                 let member = selected.read(applied_owner)?;
-                if member.member.is_abstract() {
+                if member.member.is_abstract() && forwarder.is_none() {
                     return None;
                 }
                 let mut target =
@@ -418,7 +445,7 @@ impl Checker<'_> {
             .and_then(Ty::obj_internal)
             .filter(|owner| matches_qualifier(*owner))
         {
-            if let Some(target) = select(Ty::obj_name(owner), false) {
+            if let Some(target) = select(Ty::obj_name(owner), false, None) {
                 return Some(target);
             }
         }
@@ -433,8 +460,18 @@ impl Checker<'_> {
                         .is_none_or(|classifier| !classifier.is_interface())
             })
         }) {
-            if let Some(target) = select(superclass, false) {
-                return Some(target);
+            let declares = |class: Ty| {
+                self.resolver()
+                    .select_member_property_applicable_where(class, name, |_| Some((true, 0)))
+                    .is_some_and(|selected| Some(selected.owner) == class.obj_internal())
+            };
+            let target = select(superclass, false, None).or_else(|| {
+                self.delegated_super_member(superclass, declares, |interface| {
+                    select(interface, false, superclass.obj_internal())
+                })
+            });
+            if target.is_some() {
+                return target;
             }
         }
         let matches = direct
@@ -447,11 +484,61 @@ impl Checker<'_> {
                             .is_some_and(|classifier| classifier.is_interface())
                 })
             })
-            .filter_map(|supertype| select(supertype, true))
+            .filter_map(|supertype| select(supertype, true, None))
             .collect::<Vec<_>>();
         match matches.as_slice() {
             [target] => Some(target.clone()),
             _ => None,
+        }
+    }
+
+    /// The getter a `super.name` read names, reporting why when it selects none.
+    pub(super) fn read_super_property(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiverSelection,
+        qualifier: Option<&str>,
+        name: &str,
+    ) -> Option<ResolvedSuperCall> {
+        let target = self.select_super_property_accessor(receiver.clone(), qualifier, name, false);
+        if target.is_none() {
+            self.report_unresolved_super_property_read(expression, receiver, qualifier, name);
+        }
+        target
+    }
+
+    /// A `super.name` read that selected no property: the abstract declaration it names is the
+    /// error (`ABSTRACT_SUPER_CALL`, at the name), otherwise the property is not found.
+    fn report_unresolved_super_property_read(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiverSelection,
+        qualifier: Option<&str>,
+        name: &str,
+    ) {
+        let source = self.fed_source();
+        let declared_abstract = crate::symbol_resolver::direct_supertypes(&source, receiver.ty)
+            .into_iter()
+            .filter(|supertype| {
+                supertype
+                    .obj_internal()
+                    .is_some_and(|owner| qualifier.is_none_or(|q| owner.qualifier_matches(q)))
+            })
+            .any(|supertype| {
+                self.resolver()
+                    .select_member_property_applicable_where(supertype, name, |_| Some((true, 0)))
+                    .and_then(|selected| selected.read(supertype))
+                    .is_some_and(|member| member.member.is_abstract())
+            });
+        if declared_abstract {
+            let span = self.member_name_span(expression, name);
+            self.diags
+                .report_error(span, crate::diagnostic_wording::abstract_super_call());
+        } else {
+            self.diags.error(
+                self.span(expression),
+                format!("unresolved super property '{name}'"),
+            );
         }
     }
 
@@ -555,41 +642,76 @@ impl Checker<'_> {
         if let Some(selected) = self.resolver().select_super_instance(recv, name, args) {
             return self.super_member_reachable(&selected).then_some(selected);
         }
-        let class = recv
-            .non_null()
-            .obj_internal()
-            .and_then(|owner| self.resolver().classifier(owner))?;
-        let delegated_interfaces = class
-            .stable_declaration
-            .and_then(|declaration| {
-                self.resolved_index
-                    .and_then(|index| index.classifier_header(declaration))
-            })
-            .map(|header| {
-                header
-                    .interface_delegations
-                    .iter()
-                    .map(|delegation| delegation.interface.get())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut delegated = delegated_interfaces.iter().filter_map(|interface| {
+        let declares = |class: Ty| {
             self.resolver()
                 .select_symbol(
-                    crate::symbol_resolver::SymRecv::Value(*interface),
+                    crate::symbol_resolver::SymRecv::Value(class),
+                    name,
+                    args,
+                    &[],
+                )
+                .and_then(crate::symbol_resolver::Symbol::call)
+                .is_some_and(|selected| selected.member.owner == class.obj_internal())
+        };
+        self.delegated_super_member(recv, declares, |interface| {
+            self.resolver()
+                .select_symbol(
+                    crate::symbol_resolver::SymRecv::Value(interface),
                     name,
                     args,
                     &[],
                 )
                 .and_then(crate::symbol_resolver::Symbol::call)
                 .map(|selected| selected.member)
-        });
-        let selected = delegated.next()?;
-        delegated
-            .next()
-            .is_none()
-            .then_some(selected)
-            .filter(|member| self.super_member_reachable(member))
+        })
+        .filter(|member| self.super_member_reachable(member))
+    }
+
+    /// What `pick` answers through an interface that `recv`'s class, or else the nearest of its
+    /// superclasses, implements by delegation. A delegating class declares a forwarder for each
+    /// member of the interface, which is a concrete member a `super` access names. The interface is
+    /// given as that class applies it.
+    ///
+    /// The walk ends at the first class that declares the member itself (`declares`), abstract or
+    /// not: that declaration replaces any forwarder of a class above it.
+    fn delegated_super_member<T>(
+        &self,
+        recv: Ty,
+        declares: impl Fn(Ty) -> bool,
+        pick: impl Fn(Ty) -> Option<T>,
+    ) -> Option<T> {
+        let mut current = recv.non_null();
+        loop {
+            if declares(current) {
+                return None;
+            }
+            let class = self.resolver().classifier(current.obj_internal()?)?;
+            let header = class.stable_declaration.and_then(|declaration| {
+                self.resolved_index
+                    .and_then(|index| index.classifier_header(declaration))
+            });
+            let source = self.fed_source();
+            let supertypes = crate::symbol_resolver::direct_supertypes(&source, current);
+            let mut picked = header
+                .into_iter()
+                .flat_map(|header| header.interface_delegations.iter())
+                .filter_map(|delegation| {
+                    let interface = delegation.interface.get().obj_internal();
+                    supertypes
+                        .iter()
+                        .copied()
+                        .find(|supertype| supertype.obj_internal() == interface)
+                })
+                .filter_map(&pick);
+            if let Some(selected) = picked.next() {
+                return picked.next().is_none().then_some(selected);
+            }
+            current = supertypes.iter().copied().find(|supertype| {
+                supertype
+                    .obj_internal()
+                    .is_some_and(|owner| self.classifier_is_interface(owner) != Some(true))
+            })?;
+        }
     }
 
     /// A `super` call that selected no executable member. `searched` is the supertype list the

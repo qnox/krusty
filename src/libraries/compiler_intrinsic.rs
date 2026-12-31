@@ -246,6 +246,11 @@ pub enum CompilerIntrinsic {
     /// A target may supply its collection storage instead of calling the declaration's body.
     /// This is not common lowering of a library algorithm; other targets keep the ordinary call.
     ListStorageConstruction(ListStorageConstruction),
+    /// `fun <T> Iterable<T>.toList(): List<T>` of `kotlin.collections`. Kotlin promises a list of
+    /// the receiver's elements and nothing about its class, so a target may answer with its own
+    /// read-only list instead of calling the declaration's body; other targets keep the ordinary
+    /// call.
+    IterableToList,
     /// An array classifier's own `operator fun get(index: Int)` (`IntArray.get`, `Array<T>.get`).
     /// The array classifiers have no platform class, so a target reads the element directly.
     ArrayGet,
@@ -431,6 +436,10 @@ pub enum CompilerIntrinsic {
         sought: crate::types::Ty,
         last: bool,
     },
+    /// Native's runtime replacement of every UTF-16 unit of a `String` equal to one `Char` by
+    /// another (`kotlin.text.replace`, a private `@GCUnsafeCall` external): the receiver, the old
+    /// and the new `Char`.
+    StringReplaceChar,
     /// Native's runtime copy of `count` elements of one array into another of its kind, a
     /// specialized primitive array or `Array<Any?>` (`kotlin.collections.arrayCopy`, a
     /// `@GCUnsafeCall` external without a body). It checks both ranges itself and copies as if

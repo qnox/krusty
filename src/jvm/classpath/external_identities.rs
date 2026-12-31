@@ -176,6 +176,7 @@ impl Classpath {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         });
         self.records()
             .external_callable_ids
@@ -424,6 +425,20 @@ impl Classpath {
             .get_mut(identity.raw() as usize)
             .expect("a target scheme names an interned external callable")
             .target_scheme = Some(scheme);
+    }
+
+    /// Record that the interned callable `identity` is a dependency's written
+    /// `companion fun/val/var C.name`.
+    pub(crate) fn publish_external_callable_companion_extension(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+    ) {
+        self.records()
+            .external_callables
+            .borrow_mut()
+            .get_mut(identity.raw() as usize)
+            .expect("a companion extension names an interned external callable")
+            .companion_extension = true;
     }
 
     pub(crate) fn publish_external_callable_parameter_identities(

@@ -269,9 +269,16 @@ fn publish_identities(
         };
         let declaration = &ir.functions[*function as usize];
         let signature = member_signature(&declaration.params, declaration.ret)?;
-        let member = numbered(recording, program, number, signature)?;
+        let identity = member_identity(identity);
+        let member = program.runtime.objects.interfaces.numbered_as(
+            program.module,
+            recording.module_name,
+            number,
+            &identity,
+            signature,
+        )?;
         program.runtime.objects.interfaces.publish(
-            member_identity(identity),
+            identity,
             declaration
                 .dispatch_receiver
                 .ok_or("an interface publication without its checked declaring owner")?,

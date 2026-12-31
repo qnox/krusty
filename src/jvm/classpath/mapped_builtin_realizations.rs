@@ -8,7 +8,7 @@ use super::super::mapped_builtin_declarations::{
     collection_bridge_policy_for_declaration, realization_for_declaration, CollectionBridgePolicy,
     MappedBuiltinMember, MappedBuiltinMemberKind,
 };
-use super::{builtin_descriptor, Classpath};
+use super::Classpath;
 use crate::libraries::GenericSig;
 use crate::types::TypeName;
 
@@ -43,14 +43,13 @@ impl Classpath {
             .members
             .iter()
             .map(|member| {
-                let descriptor = builtin_descriptor(&member.generic_sig);
                 let kind = if member.is_property {
                     MappedBuiltinMemberKind::Property
                 } else {
                     MappedBuiltinMemberKind::Function
                 };
                 let physical_name = self
-                    .mapped_builtin_realization(owner, &member.name, &descriptor, kind)
+                    .mapped_builtin_realization(owner, &member.name, &member.descriptor, kind)
                     .map(|(_, name)| name.to_string())
                     .unwrap_or_else(|| {
                         if member.is_property {
@@ -63,7 +62,7 @@ impl Classpath {
                     declaration_owner: owner,
                     source_name: member.name.clone(),
                     physical_name,
-                    descriptor,
+                    descriptor: member.descriptor.clone(),
                     kind,
                     generic_sig: member.generic_sig.clone(),
                     parameter_names: member.param_names.clone(),
@@ -102,12 +101,11 @@ impl Classpath {
                 .iter()
                 .find(|member| member.is_property && member.name == property)
             {
-                let descriptor = builtin_descriptor(&member.generic_sig);
                 let name = self
                     .mapped_builtin_realization(
                         current,
                         &member.name,
-                        &descriptor,
+                        &member.descriptor,
                         MappedBuiltinMemberKind::Property,
                     )
                     .map(|(_, name)| name.to_string())
@@ -118,7 +116,7 @@ impl Classpath {
                     // declaration supplies only the accessor and its own erased descriptor.
                     owner: jvm_owner_id,
                     name,
-                    descriptor,
+                    descriptor: member.descriptor.clone(),
                     is_static: false,
                     is_interface: class.kind == crate::libraries::TypeKind::Interface,
                     static_receiver: None,
@@ -152,7 +150,7 @@ impl Classpath {
             let declares_member = class.members.iter().any(|member| {
                 member.name == source_name
                     && member.is_property == (kind == MappedBuiltinMemberKind::Property)
-                    && builtin_descriptor(&member.generic_sig) == descriptor
+                    && member.descriptor == descriptor
             });
             if declares_member {
                 if let Some(realization) =
@@ -188,7 +186,7 @@ impl Classpath {
             let declares_member = class.members.iter().any(|member| {
                 member.name == source_name
                     && member.is_property == (kind == MappedBuiltinMemberKind::Property)
-                    && builtin_descriptor(&member.generic_sig) == descriptor
+                    && member.descriptor == descriptor
             });
             if declares_member {
                 if let Some(policy) =
@@ -222,18 +220,20 @@ impl Classpath {
                 continue;
             };
             for member in &class.members {
-                let descriptor = builtin_descriptor(&member.generic_sig);
                 let kind = if member.is_property {
                     MappedBuiltinMemberKind::Property
                 } else {
                     MappedBuiltinMemberKind::Function
                 };
-                let Some((physical_owner, physical_name)) =
-                    self.mapped_builtin_realization(current, &member.name, &descriptor, kind)
-                else {
+                let Some((physical_owner, physical_name)) = self.mapped_builtin_realization(
+                    current,
+                    &member.name,
+                    &member.descriptor,
+                    kind,
+                ) else {
                     continue;
                 };
-                if !seen_shapes.insert((member.name.clone(), descriptor.clone(), kind)) {
+                if !seen_shapes.insert((member.name.clone(), member.descriptor.clone(), kind)) {
                     continue;
                 }
                 mappings.push(MappedBuiltinMember {
@@ -241,7 +241,7 @@ impl Classpath {
                     source_name: member.name.clone(),
                     physical_owner,
                     physical_name: physical_name.to_string(),
-                    descriptor,
+                    descriptor: member.descriptor.clone(),
                     kind,
                     parameter_names: member.param_names.clone().into_boxed_slice(),
                 });

@@ -10,8 +10,9 @@
 //! [`IrCheckedOperation::AtomicField`] on that field. An access that reaches anything else, and a
 //! designation no access consumes, decline the body.
 
-use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
+use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::AtomicOperation;
+use crate::types::Ty;
 
 use super::decline::KlibBodyDeclineReason;
 
@@ -80,7 +81,13 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
     let ty = ir
         .logical_type(site)
         .ok_or_else(|| mismatch("an atomic field access has no type"))?;
-    if ty != result {
+    // A read crosses a generic declaration's boundary as the `Any?` the atomic's storage erases
+    // to: a primitive field's value read at `Any?` is boxed there, and an `Any?` field read at
+    // its declared type is cast back, as kotlinc's backends represent the coercion.
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let crossing =
+        (ty == any && !result.is_reference()) || (result == any && ty != any && !ty.is_nullable());
+    if ty != result && !crossing {
         return Err(mismatch(
             "an atomic field access disagrees with its field's storage type",
         ));
@@ -102,6 +109,23 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
         },
         operands,
     }));
+    if crossing {
+        // The access answers the field's own type; the site's `Any?` is that value coerced.
+        let access = ir.add_expr(access);
+        ir.set_logical_type(access, result);
+        let crossed = IrExpr::type_op(IrTypeOp::ImplicitCoercion, access, ty);
+        if statements.is_empty() {
+            ir.exprs[site as usize] = crossed;
+        } else {
+            let crossed = ir.add_expr(crossed);
+            ir.set_logical_type(crossed, ty);
+            ir.exprs[site as usize] = IrExpr::Block {
+                stmts: statements,
+                value: Some(crossed),
+            };
+        }
+        return Ok(());
+    }
     if statements.is_empty() {
         ir.exprs[site as usize] = access;
     } else {
@@ -168,4 +192,57 @@ fn reachable(ir: &IrFile) -> Vec<ExprId> {
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A load of a `Long` field the producer types as `Any?`, or of an `Any?` field it types as
+    /// `Long`, is the field's value coerced to the site's type, not a disagreement.
+    #[test]
+    fn a_field_read_at_the_erased_type_is_the_field_value_coerced() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        for (field, site) in [(Ty::Long, any), (any, Ty::Long)] {
+            coerced_read(field, site);
+        }
+    }
+
+    fn coerced_read(field: Ty, site_type: Ty) {
+        let mut ir = IrFile::default();
+        let receiver = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+        let designation = ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::FieldDesignation {
+                receiver,
+                class: 0,
+                index: 0,
+                ty: field,
+                final_: false,
+            },
+        )));
+        let site = ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::AtomicFieldThrough {
+                operation: AtomicOperation::Load,
+                reference: designation,
+                operands: Vec::new(),
+            },
+        )));
+        ir.set_logical_type(site, site_type);
+        resolve(&mut ir, site).expect("the read resolves");
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.expr(site)
+        else {
+            panic!("the read is coerced to its site's type");
+        };
+        assert_eq!(*type_operand, site_type);
+        assert_eq!(ir.logical_type(*arg), Some(field));
+        assert!(matches!(
+            ir.expr(*arg),
+            IrExpr::Checked(operation) if matches!(**operation, IrCheckedOperation::AtomicField { .. })
+        ));
+    }
 }

@@ -148,13 +148,13 @@ fn c_pointer() -> TypeName {
 
 /// Whether `ty` is a pointer type a C function crosses as an address: `CValuesRef<T>` or
 /// `CPointer<T>`, either nullable. A `CPointer` is its address (`0` for `null`) in every position.
-fn is_pointer(ty: Ty) -> bool {
+pub(super) fn is_pointer(ty: Ty) -> bool {
     is_values_ref(ty) || ty.non_null().nominal_classifier() == Some(c_pointer())
 }
 
 /// Whether `ty` is `CValuesRef<T>` or `CValuesRef<T>?`, the type Kotlin/Native declares for a C
 /// pointer parameter.
-fn is_values_ref(ty: Ty) -> bool {
+pub(super) fn is_values_ref(ty: Ty) -> bool {
     ty.non_null()
         .nominal_classifier()
         .is_some_and(|name| name.matches("kotlinx/cinterop/CValuesRef"))
@@ -450,7 +450,7 @@ impl BodyLowering<'_, '_, '_> {
     /// before the exception check, so a C function that blocks, or calls back into Kotlin on this
     /// or another thread, does not hold every other thread of the program (`kt_native_enter` and
     /// `kt_native_leave`, which also keep this frame's references roots while it is away).
-    fn foreign_call(
+    pub(super) fn foreign_call(
         &mut self,
         call: &mut dyn FnMut(&mut Self) -> Result<Inst, Unsupported>,
     ) -> Result<Option<Value>, Unsupported> {
@@ -521,7 +521,7 @@ fn is_string(ty: Ty) -> bool {
         .is_some_and(|name| name.matches("kotlin/String"))
 }
 
-fn spelling(ty: Ty) -> String {
+pub(super) fn spelling(ty: Ty) -> String {
     let nullable = if ty.is_nullable() { "?" } else { "" };
     match ty.non_null().obj_internal() {
         Some(name) => format!("{}{nullable}", name.render().replace('/', ".")),
