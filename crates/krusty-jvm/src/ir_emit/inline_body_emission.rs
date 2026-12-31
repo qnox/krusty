@@ -99,6 +99,27 @@ impl Emitter<'_> {
         })
     }
 
+    /// [`Self::emit_fn_body_inline`] for a placed `suspend` lambda whose `invoke` returns
+    /// `java/lang/Object`: a body ending in a suspension point leaves that call's erased `Object`
+    /// result directly on the stack instead of narrowing or unboxing it only to box it again.
+    pub(super) fn emit_suspend_fn_body_inline(
+        &mut self,
+        inline_body: u32,
+        param_slots: &[(u16, Ty)],
+        code: &mut CodeBuilder,
+    ) -> Ty {
+        self.in_inline_body_scope(inline_body, param_slots, HashMap::default(), |emitter| {
+            if emitter.emit_erased_suspension_result(inline_body, Ty::obj("java/lang/Object"), code)
+            {
+                Ty::obj("java/lang/Object")
+            } else {
+                let result = emitter.value_ty(inline_body);
+                emitter.emit_value(inline_body, code);
+                result
+            }
+        })
+    }
+
     /// [`Self::emit_fn_body_inline`] for a lambda whose method returns the reference type `declared`:
     /// a body whose value is a generic call's erased result is narrowed once, to `declared`, from the
     /// slot the call leaves, as kotlinc's lambda method does. Any other body keeps its own type.

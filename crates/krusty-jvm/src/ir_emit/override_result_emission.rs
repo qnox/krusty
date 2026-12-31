@@ -211,9 +211,9 @@ impl Emitter<'_> {
         true
     }
 
-    /// `value`, under implicit coercions, is a call whose operands are plain reads but for one
-    /// lambda, so the only lambda inlined under it is the one supplying its result.
-    fn returns_only_inlined_lambda_result(&self, mut value: ExprId) -> bool {
+    /// The compiled `suspend inline` call `value` reads, under implicit coercions, when its
+    /// spliced bytecode already leaves a JVM `Object` result.
+    fn erased_suspend_inline_call(&self, mut value: ExprId) -> Option<ExprId> {
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
@@ -222,19 +222,10 @@ impl Emitter<'_> {
         {
             value = *arg;
         }
-        let plain = |arg: &ExprId| {
-            matches!(
-                self.ir.expr(*arg),
-                IrExpr::GetValue(_) | IrExpr::Const(_) | IrExpr::CurrentContinuation
-            )
-        };
-        match self.ir.expr(value) {
-            IrExpr::InvokeFunction { args, .. } => args.iter().filter(|a| !plain(a)).count() == 1,
-            IrExpr::MethodCall { args, .. } => {
-                args.iter().flatten().filter(|a| !plain(a)).count() == 1
-            }
-            _ => false,
-        }
+        self.ir
+            .compiled_inline_call(value)
+            .filter(|function| self.ir.suspend_funs.contains(function))
+            .map(|_| value)
     }
 
     /// Emit `value` as the result of the function being emitted, declared on the JVM to return
@@ -256,11 +247,11 @@ impl Emitter<'_> {
                 return;
             }
         }
-        if ret == Ty::obj("java/lang/Object") && self.returns_only_inlined_lambda_result(value) {
-            self.returns_inlined_lambda_result = true;
-            self.emit_value(value, code);
-            self.returns_inlined_lambda_result = false;
-            return;
+        if ret == Ty::obj("java/lang/Object") {
+            if let Some(call) = self.erased_suspend_inline_call(value) {
+                self.emit_value(call, code);
+                return;
+            }
         }
         // A smart cast to a primitive returned at a reference is the box it tested.
         if let Some(boxed) = self
