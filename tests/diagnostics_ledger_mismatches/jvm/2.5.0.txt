@@ -2648,7 +2648,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt56949.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt59426.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt63648.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt63841.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt64222.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67875.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67993.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
