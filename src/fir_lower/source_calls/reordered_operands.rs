@@ -237,8 +237,12 @@ impl BodyLowering<'_> {
 
     /// A temporary read physically replays this source operand in declaration-parameter order.
     /// Keep the operand's source line on that replay so the next direct operand can restore its own
-    /// line, exactly as it would without the evaluation-order temporary.
+    /// line, exactly as it would without the evaluation-order temporary. Keep its source origin too:
+    /// kotlinc's read of the temporary spans the operand as written.
     fn reordered_operand_replay(&mut self, source: ExprId, replay: ExprId) -> ExprId {
+        if let Some(origin) = self.ir.fir_origins.get(&source).cloned() {
+            self.ir.fir_origins.insert(replay, origin);
+        }
         if let Some(line) = self.ir.source_line(source) {
             self.ir.set_source_line(replay, line);
         }

@@ -109,9 +109,6 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
-    /// Tail expressions of lambda bodies checked against their fixed result: the lambda's result
-    /// is joined and converted once at its return, so a conditional tail keeps its joined type.
-    pub(super) fixed_result_tails: HashSet<ExprId>,
     /// The value positions of bodies whose `Unit` result the lambda's expected type states. A call
     /// there takes `Unit` as an expectation, which an exit-inferred `Unit` does not give it.
     pub(super) declared_unit_values: HashSet<ExprId>,
@@ -143,7 +140,6 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
-            fixed_result_tails: HashSet::default(),
             declared_unit_values: HashSet::default(),
             returned_values: HashSet::default(),
             implicit_label_returns: HashMap::default(),
@@ -1206,9 +1202,7 @@ impl Checker<'_> {
             let passed_to_builtin_suspend = self.resolved_calls.iter().any(|(call, resolved)| {
                 matches!(self.file.expr(*call), Expr::Call { args, .. } if args.contains(&lambda))
                     && matches!(resolved, super::ResolvedCall::TopLevel(top_level)
-                        if top_level.callable.name == "suspend"
-                            && top_level.callable.declaration_owner
-                                == Some(crate::types::SemanticCallableOwner::Package(type_name("kotlin"))))
+                        if super::suspend_call_forms::is_built_in_suspend(&top_level.callable))
             });
             if passed_to_builtin_suspend {
                 self.diags.report_error(

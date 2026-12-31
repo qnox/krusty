@@ -50,18 +50,26 @@ fn boxes_dir(corpus: &PluginCorpus) -> PathBuf {
     Path::new(krusty::toolchain::checkout_root()).join(&corpus.dir)
 }
 
-/// The `.kt` files directly under `dir`, in name order.
+/// The `.kt` files under `dir`, subdirectories included, in path order.
 fn cases_in(dir: &Path) -> Vec<PathBuf> {
-    let mut cases: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap_or_else(|error| {
+    fn collect(dir: &Path, cases: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir).unwrap_or_else(|error| {
             panic!(
                 "cannot read the corpus directory {}: {error}",
                 dir.display()
             )
-        })
-        .map(|entry| entry.expect("readable corpus entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "kt"))
-        .collect();
+        });
+        for entry in entries {
+            let path = entry.expect("readable corpus entry").path();
+            if path.is_dir() {
+                collect(&path, cases);
+            } else if path.extension().is_some_and(|extension| extension == "kt") {
+                cases.push(path);
+            }
+        }
+    }
+    let mut cases = Vec::new();
+    collect(dir, &mut cases);
     cases.sort();
     cases
 }
@@ -541,6 +549,20 @@ fn plugin_box_corpora_match_their_inventories() {
 #[test]
 fn a_summary_line_carries_the_counts_the_metrics_page_reads() {
     assert_eq!(summary_line("demo", 3, 8, 2), "demo rewrite 3 8 2\n");
+}
+
+#[test]
+fn a_corpus_directory_holds_its_subdirectories_cases_too() {
+    let dir = common::scratch_dir().expect("a scratch directory");
+    for path in ["b/same.kt", "a/same.kt", "top.kt", "a/notes.txt"] {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("scratch directory");
+        std::fs::write(file, "").expect("scratch case");
+    }
+    assert_eq!(
+        cases_in(&dir),
+        ["a/same.kt", "b/same.kt", "top.kt"].map(|path| dir.join(path))
+    );
 }
 
 #[test]

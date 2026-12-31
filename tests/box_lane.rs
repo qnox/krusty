@@ -34,16 +34,10 @@ use super::box_lane_klib_route::KlibRoute;
 use super::box_lane_profile::{timed, Stage};
 use super::box_plugin_host;
 use super::box_ratchet::{self, Platform};
-use super::program_deadline::{ProgramClock, ProgramDeadline};
 use krusty::features::Session;
 
-/// How long one case may run. The programs are tiny; anything near the CPU limit is a miscompiled
-/// loop, and the wall limit ends one that blocks. CI machines have stopped scheduling for two
-/// minutes, so the wall limit is far above that.
-const RUN_DEADLINE: ProgramDeadline = ProgramDeadline {
-    cpu: Duration::from_secs(10),
-    wall: Duration::from_secs(600),
-};
+/// How long one case may run. See [`BOX_HANG_LIMIT_MS`](super::common::BOX_HANG_LIMIT_MS).
+const RUN_TIMEOUT: Duration = Duration::from_millis(super::common::BOX_HANG_LIMIT_MS);
 
 /// Retain enough trailing output for the framed verdict and diagnostics while continuously draining
 /// both child pipes. A broken program may print without bound until the deadline; the harness must
@@ -1187,33 +1181,25 @@ pub fn retain_failure(
 /// Run a program with the lane's deadline; its framed verdict.
 pub fn run_program(command: &mut Command) -> Outcome {
     let invocation = format!(
-        "program {:?}; arguments {:?}; cwd {:?}; {}",
+        "program {:?}; arguments {:?}; cwd {:?}; deadline {}s",
         command.get_program(),
         command.get_args().collect::<Vec<_>>(),
         command.get_current_dir(),
-        deadline_evidence(RUN_DEADLINE)
+        RUN_TIMEOUT.as_secs()
     );
-    let result = timed(Stage::Run, || run_with_deadline(command, RUN_DEADLINE));
+    let result = timed(Stage::Run, || run_with_timeout(command, RUN_TIMEOUT));
     verdict(&invocation, result)
-}
-
-fn deadline_evidence(deadline: ProgramDeadline) -> String {
-    format!(
-        "deadline {}s of CPU time, {}s in all",
-        deadline.cpu.as_secs(),
-        deadline.wall.as_secs()
-    )
 }
 
 /// Run a `wasm-js` loader on this thread's resident Node process, with the lane's deadline; its
 /// framed verdict. The verdict is [`run_program`]'s for the same output.
 pub fn run_resident_node(loader: &Path) -> Outcome {
     let invocation = format!(
-        "resident node; program {loader:?}; {}",
-        deadline_evidence(RUN_DEADLINE)
+        "resident node; program {loader:?}; deadline {}s",
+        RUN_TIMEOUT.as_secs()
     );
     let result = timed(Stage::Run, || {
-        match super::box_lane_node_runner::run(loader, RUN_DEADLINE) {
+        match super::box_lane_node_runner::run(loader, RUN_TIMEOUT) {
             Ok(run) => {
                 let stdout = captured_tail(&run.stdout);
                 let stderr = captured_tail(&run.stderr);
@@ -1234,8 +1220,11 @@ pub fn run_resident_node(loader: &Path) -> Outcome {
             Err(super::box_lane_node_runner::NodeRunError::Harness(error)) => {
                 Err(ProgramRunError::Harness(error))
             }
-            Err(super::box_lane_node_runner::NodeRunError::Deadline(expired)) => {
-                Err(ProgramRunError::Program(expired.to_string()))
+            Err(super::box_lane_node_runner::NodeRunError::Deadline) => {
+                Err(ProgramRunError::Program(format!(
+                    "the program did not finish within {}s",
+                    RUN_TIMEOUT.as_secs()
+                )))
             }
         }
     });
@@ -1277,9 +1266,9 @@ enum ProgramRunError {
 /// Both pipes are drained concurrently into bounded trailing buffers. Waiting before draining can
 /// deadlock once either pipe fills; retaining output without a bound lets a broken program fill the
 /// host until the deadline. Keeping the tail preserves the final result frame.
-fn run_with_deadline(
+fn run_with_timeout(
     command: &mut Command,
-    deadline: ProgramDeadline,
+    timeout: Duration,
 ) -> Result<ProgramOutput, ProgramRunError> {
     let mut child = super::common::spawn_freshly_written(
         command
@@ -1292,26 +1281,23 @@ fn run_with_deadline(
     let stderr = child.stderr.take().expect("piped child stderr");
     let stdout = std::thread::spawn(move || output_tail(stdout));
     let stderr = std::thread::spawn(move || output_tail(stderr));
-    let clock = ProgramClock::start(child.id(), deadline);
+    let started = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => match clock.expired() {
-                None => std::thread::sleep(Duration::from_millis(2)),
-                Some(expired) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let stdout =
-                        captured_output(stdout, "stdout").map_err(ProgramRunError::Harness)?;
-                    let stderr =
-                        captured_output(stderr, "stderr").map_err(ProgramRunError::Harness)?;
-                    return Err(ProgramRunError::Program(format!(
-                        "{expired}; stdout (bounded tail) {:?}; stderr (bounded tail) {:?}",
-                        String::from_utf8_lossy(&stdout.bytes),
-                        String::from_utf8_lossy(&stderr.bytes)
-                    )));
-                }
-            },
+            Ok(None) if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let stdout = captured_output(stdout, "stdout").map_err(ProgramRunError::Harness)?;
+                let stderr = captured_output(stderr, "stderr").map_err(ProgramRunError::Harness)?;
+                return Err(ProgramRunError::Program(format!(
+                    "the program did not finish within {}s; stdout (bounded tail) {:?}; stderr (bounded tail) {:?}",
+                    timeout.as_secs(),
+                    String::from_utf8_lossy(&stdout.bytes),
+                    String::from_utf8_lossy(&stderr.bytes)
+                )));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1949,6 +1935,25 @@ fn unexpected_failure_reason_report(
         .collect()
 }
 
+/// The panic message of a failed lane. It names every failed case and why, so the message alone
+/// explains the failure. Its rows start with `-`, unlike those of the report above it.
+fn failure_message(label: &str, unexpected: &str, failed: &[(PathBuf, String)]) -> String {
+    let mut message = format!(
+        "{} {label} conformance failure(s): every applicable non-pass must match the committed \
+         expected-failure inventory, and compiler panics are never expected",
+        failed.len()
+    );
+    let rows: String = failed
+        .iter()
+        .map(|(file, reason)| box_ratchet::failed_line(file, reason) + "\n")
+        .collect();
+    for line in unexpected.lines().chain(rows.lines()) {
+        message.push_str("\n- ");
+        message.push_str(line.trim());
+    }
+    message
+}
+
 /// A panic inside the compiler, as the outcome of the case it interrupted, attributed to the file
 /// the panic hook recorded.
 fn panic_outcome(panic: Box<dyn std::any::Any + Send>) -> Outcome {
@@ -2167,6 +2172,25 @@ pub fn run(lane: &dyn Lane) {
     if !bless {
         if let Some(baseline) = &baseline {
             let mismatches = box_ratchet::compare(baseline, &current, &corpus_cases);
+            let reasons = traced
+                .iter()
+                .chain(&compiler_panics)
+                .chain(&known_failures)
+                .chain(&failed)
+                .map(|(file, reason)| (relative(file), reason.clone()))
+                .collect();
+            super::box_junit::report(
+                platform.name(),
+                &super::box_junit::Run {
+                    outcomes: &current,
+                    expected: baseline,
+                    mismatches: &mismatches,
+                    reasons: &reasons,
+                    times: &case_times.iter().cloned().collect(),
+                    failure_list: box_ratchet::failure_path(platform, version),
+                    not_applicable_list: box_ratchet::not_applicable_path(platform, version),
+                },
+            );
             unexpected_failure_keys.extend(mismatches.unexpected_failures.iter().cloned());
             if !mismatches.is_empty() {
                 failed.push((
@@ -2207,10 +2231,9 @@ pub fn run(lane: &dyn Lane) {
             super::common::kotlinc_server::kotlinc_server_stats(),
         )
     );
-    eprint!(
-        "{}",
-        unexpected_failure_reason_report(&traced, &unexpected_failure_keys, relative)
-    );
+    let unexpected_reasons =
+        unexpected_failure_reason_report(&traced, &unexpected_failure_keys, relative);
+    eprint!("{unexpected_reasons}");
     if let Ok(path) = std::env::var(env("BOX_KLIB_ROUTE_REPORT")) {
         std::fs::write(path, klib_route.rows(relative))
             .unwrap_or_else(|error| panic!("failed to write {label} KLIB route report: {error}"));
@@ -2283,9 +2306,8 @@ pub fn run(lane: &dyn Lane) {
     }
     assert!(
         failed.is_empty(),
-        "{} {label} conformance failure(s): every applicable non-pass must match the committed \
-         expected-failure inventory, and compiler panics are never expected",
-        failed.len()
+        "{}",
+        failure_message(label, &unexpected_reasons, &failed)
     );
     assert!(
         byte_reference_failures.is_empty(),
@@ -2421,6 +2443,32 @@ fn unexpected_rejection_reporting_uses_exact_ratchet_keys_and_preserves_diagnost
 }
 
 #[test]
+fn a_failed_lane_names_every_case_in_its_panic_message() {
+    let failed = [
+        (
+            PathBuf::from("<wasm-js box expectations>"),
+            "2 file(s) outcome changed:\n  a.kt: expected pass, got fail\n  b.kt: expected fail, got pass"
+                .to_string(),
+        ),
+        (PathBuf::from("c.kt"), "compiler panic: index".to_string()),
+    ];
+    assert_eq!(
+        failure_message(
+            "wasm-js",
+            "  unexpected /corpus/a.kt: no such call\n",
+            &failed
+        ),
+        "2 wasm-js conformance failure(s): every applicable non-pass must match the committed \
+         expected-failure inventory, and compiler panics are never expected\n\
+         - unexpected /corpus/a.kt: no such call\n\
+         - FAILED <wasm-js box expectations>: 2 file(s) outcome changed:\n\
+         - a.kt: expected pass, got fail\n\
+         - b.kt: expected fail, got pass\n\
+         - FAILED c.kt: compiler panic: index",
+    );
+}
+
+#[test]
 fn a_bless_with_a_compiler_panic_cannot_write_expectations() {
     assert_eq!(
         [(false, 0), (false, 1), (true, 1), (true, 0),]
@@ -2453,7 +2501,7 @@ fn runner_does_not_block_on_large_stdout_or_stderr() {
         "i=0\nwhile [ \"$i\" -lt 20000 ]; do\n  printf '0123456789abcdef0123456789abcdef\\n'\n  printf 'fedcba9876543210fedcba9876543210\\n' >&2\n  i=$((i + 1))\ndone\nprintf 'done'",
     );
 
-    let output = run_with_deadline(&mut Command::new(&executable), RUN_DEADLINE)
+    let output = run_with_timeout(&mut Command::new(&executable), Duration::from_secs(5))
         .expect("large output must not fill a pipe and deadlock");
 
     assert!(
@@ -2474,8 +2522,8 @@ fn a_missing_program_is_a_harness_error_not_a_recordable_failure() {
     assert_eq!(
         run_program(&mut Command::new(&missing)),
         Outcome::Harness(format!(
-            "program {missing:?}; arguments []; cwd None; {}; could not start the program: {error}",
-            deadline_evidence(RUN_DEADLINE)
+            "program {missing:?}; arguments []; cwd None; deadline {}s; could not start the program: {error}",
+            RUN_TIMEOUT.as_secs()
         ))
     );
 }
@@ -2518,60 +2566,20 @@ fn a_frame_discarded_from_the_bounded_tail_still_invalidates_the_verdict() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 #[test]
-fn runner_kills_a_program_that_used_up_its_cpu_time() {
+fn runner_kills_a_program_at_its_deadline() {
     let scratch = Scratch::new("runner");
     let executable = executable_script(
         &scratch,
-        "spins",
+        "timeout",
         "printf before-timeout; printf timeout-error >&2; while :; do :; done",
     );
-    let deadline = ProgramDeadline {
-        cpu: Duration::from_millis(20),
-        wall: Duration::from_secs(60),
-    };
 
     assert_eq!(
-        run_with_deadline(&mut Command::new(&executable), deadline),
+        run_with_timeout(&mut Command::new(&executable), Duration::from_millis(20)),
         Err(ProgramRunError::Program(
-            "the program did not finish within 0s of CPU time; stdout (bounded tail) \"before-timeout\"; stderr (bounded tail) \"timeout-error\"".to_string()
-        ))
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn runner_waits_for_a_program_that_is_not_using_the_cpu() {
-    let scratch = Scratch::new("runner");
-    let executable = executable_script(&scratch, "stalls", "sleep 1; printf done");
-    let deadline = ProgramDeadline {
-        cpu: Duration::from_millis(300),
-        wall: Duration::from_secs(60),
-    };
-
-    assert_eq!(
-        run_with_deadline(&mut Command::new(&executable), deadline)
-            .map(|output| output.stdout)
-            .as_deref(),
-        Ok("done")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn runner_kills_a_program_that_never_finishes_without_using_the_cpu() {
-    let scratch = Scratch::new("runner");
-    let executable = executable_script(&scratch, "blocks", "printf waiting; exec sleep 30");
-    let deadline = ProgramDeadline {
-        cpu: Duration::from_secs(10),
-        wall: Duration::from_millis(100),
-    };
-
-    assert_eq!(
-        run_with_deadline(&mut Command::new(&executable), deadline),
-        Err(ProgramRunError::Program(
-            "the program did not finish within 0s; stdout (bounded tail) \"waiting\"; stderr (bounded tail) \"\"".to_string()
+            "the program did not finish within 0s; stdout (bounded tail) \"before-timeout\"; stderr (bounded tail) \"timeout-error\"".to_string()
         ))
     );
 }
