@@ -13,21 +13,13 @@ private open class Base(val first: Int, val second: Int, val third: Int) {
 }
 
 private class ViaThis(val a: Int, val b: Int, val c: Int) {
-    constructor(log: StringBuilder, x: Int) : this(
-        c = note(log, "c", x + 3),
-        a = note(log, "a", x + 1),
-        b = note(log, "b", x + 2),
-    )
+    constructor(log: StringBuilder, x: Int) : this(c = note(log, "c", x + 3), a = note(log, "a", x + 1), b = note(log, "b", x + 2))
 
     val shape get() = "$a,$b,$c"
 }
 
 private class ViaSuper : Base {
-    constructor(log: StringBuilder, x: Int) : super(
-        third = note(log, "t", x + 3),
-        first = note(log, "f", x + 1),
-        second = note(log, "s", x + 2),
-    )
+    constructor(log: StringBuilder, x: Int) : super(third = note(log, "t", x + 3), first = note(log, "f", x + 1), second = note(log, "s", x + 2))
 }
 
 fun reorderedThis(x: Int): String {
