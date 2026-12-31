@@ -321,7 +321,7 @@ fn synthesize(
                 declared_parameter_names: None,
                 preceding_parameter_names: None,
                 from_preceding_interface: false,
-                from_listed_interface: false,
+                restated_result: None,
                 kotlin_declared: true,
                 interface_default: false,
                 slots: SlotMapping::Kotlin,
@@ -450,7 +450,7 @@ fn synthesize(
                 declared_parameter_names: declared_parameter_names(classpath, &node.info, method),
                 preceding_parameter_names: None,
                 from_preceding_interface: false,
-                from_listed_interface: false,
+                restated_result: None,
                 kotlin_declared: kotlin_node,
                 interface_default: interface,
                 slots,
@@ -494,19 +494,35 @@ fn synthesize(
         class,
         class.interfaces_before_superclass as usize,
     );
-    let listed = members_of_interfaces(ir, classpath, class, usize::MAX);
+    // A listed interface restates a member of a Java direct superclass with the Kotlin
+    // declaration, except that a JDK collection which purely implements it (`java.util.ArrayList`)
+    // wins over an interface listed after it. The class that extends the Java one decides: a
+    // subclass of it in this module inherits that choice.
+    let restating = sources.last().map_or(class, |last| last.class);
+    let listed = members_of_interfaces(ir, classpath, restating, usize::MAX);
+    let listed_before = restating.interfaces_before_superclass as usize;
+    let restated_before = members_of_interfaces(ir, classpath, restating, listed_before);
+    let java_superclass = chain
+        .first()
+        .filter(|node| node.info.meta.class_kind.is_none());
+    let later_interfaces_restate = java_superclass
+        .is_some_and(|node| !krusty::jvm::jvm_libraries::is_pure_jdk_collection(&node.info));
     for member in &mut found {
-        if let Some(matched) = preceding.iter().find(|entry| {
+        let declares = |entry: &&ListedInterfaceMember| {
             entry.physical_name == member.method.name
                 && entry.descriptor == member.method.descriptor
-        }) {
+        };
+        if let Some(matched) = preceding.iter().find(declares) {
             member.preceding_parameter_names = matched.parameter_names.clone();
             member.from_preceding_interface = true;
         }
-        member.from_listed_interface = listed.iter().any(|entry| {
-            entry.physical_name == member.method.name
-                && entry.descriptor == member.method.descriptor
-        });
+        let restated = java_superclass.is_some()
+            && (later_interfaces_restate || restated_before.iter().any(|entry| declares(&entry)));
+        member.restated_result = listed
+            .iter()
+            .find(declares)
+            .filter(|_| restated)
+            .map(|entry| entry.generic_result);
     }
     found.sort_by_key(|member| {
         preceding
@@ -762,6 +778,8 @@ struct ListedInterfaceMember {
     physical_name: String,
     descriptor: String,
     parameter_names: Option<Vec<String>>,
+    /// The declared result at the interface's type arguments.
+    generic_result: Ty,
 }
 
 /// Every bridged member the first `count` listed interfaces declare, in kotlinc's order: fake
@@ -825,6 +843,7 @@ fn members_of_interfaces(
                     physical_name: member.physical_name,
                     descriptor: member.descriptor,
                     parameter_names,
+                    generic_result: member.generic_result,
                 });
             }
         }
@@ -999,8 +1018,8 @@ struct FoundMember {
     /// Whether the member's position and scope come from an interface listed before the
     /// superclass.
     from_preceding_interface: bool,
-    /// Whether an interface the class lists, in any position, declares the member.
-    from_listed_interface: bool,
+    /// The result of the listed interface declaration that restates the Java superclass's member.
+    restated_result: Option<Ty>,
     /// Declared by a Kotlin class under its Kotlin name, so not renamed there.
     kotlin_declared: bool,
     /// An interface default the superclass chain inherits; these follow the chain's members.
@@ -1577,15 +1596,16 @@ fn member_bridges(
         .collect();
     // A renamed final bridge of a Kotlin declaration returns the substituted result's own JVM form:
     // the `int` of an `Int` element, which unboxes the `Integer removeAt(int)` it calls. A Java
-    // superclass alone keeps the box; listing a Kotlin interface that declares the member gives the
-    // fake override the Kotlin declaration too.
-    let substituted_result = if (specification.slots == SlotMapping::Kotlin
-        || member.from_listed_interface)
-        && specialized_name != specification.physical_name
-    {
-        physical_result(ir, specification, specification.generic_result)
-    } else {
-        physical_result(ir, specification, substituted_result)
+    // superclass's member keeps the box unless a listed interface restates it.
+    let renamed = specialized_name != specification.physical_name;
+    let substituted_result = match member.restated_result {
+        // The restating declaration states the result itself: a Java superclass fixes the
+        // element as `java.lang.Integer`, while `MutableList<Int>` says `Int`.
+        Some(result) if renamed && !result.is_nullable() => carrier_of(ir, result),
+        _ if renamed && specification.slots == SlotMapping::Kotlin => {
+            physical_result(ir, specification, specification.generic_result)
+        }
+        _ => physical_result(ir, specification, substituted_result),
     };
     let Some((_, super_result)) =
         krusty::jvm::jvm_libraries::parse_method_desc(&member.method.descriptor)
