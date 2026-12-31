@@ -48,6 +48,12 @@ static KChunk *kt_class_chunks[KT_CLASS_COUNT];
    the head keeps an allocation from re-walking them all. A sweep resets every cursor to its head. */
 static KChunk *kt_class_cursor[KT_CLASS_COUNT];
 static KChunk *kt_all_chunks;
+/* The last chunk of each class's list, where a new chunk goes. Behind the cursor every chunk is
+   full, and a new one put there would not be: ahead of it, the next allocation that finds it full
+   would walk every older chunk again, each a cache miss, once per chunk of the heap. */
+static KChunk *kt_class_last[KT_CLASS_COUNT];
+/* How many chunks allocations have looked in for a free slot, for tests. */
+static size_t kt_chunks_searched;
 
 /* The chunk owning each page of the heap, so a candidate root resolves with two loads instead of a
    search. Every chunk is its own mapping, so a page belongs to at most one chunk, and a large chunk
@@ -715,6 +721,17 @@ void kt_gc_release_leases(KThread *thread) {
     }
 }
 
+/* A new chunk goes at the end of its class's list, and the class allocates from it next. */
+static void kt_append_chunk(uint32_t class_index, KChunk *chunk) {
+    if (kt_class_last[class_index] == NULL) {
+        kt_class_chunks[class_index] = chunk;
+    } else {
+        kt_class_last[class_index]->next_in_class = chunk;
+    }
+    kt_class_last[class_index] = chunk;
+    kt_class_cursor[class_index] = chunk;
+}
+
 /* Every allocation the fast path in kt_gc_allocate does not take: a collection is due, the
    class's current chunk is full, or the object is large. Kept out of line so the common case
    saves and restores no registers. */
@@ -743,6 +760,7 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
                 if (chunk->lessee != NULL && chunk->lessee != thread) {
                     continue;
                 }
+                kt_chunks_searched++;
                 object = (uint8_t *)kt_take_from(chunk);
                 if (object != NULL) {
                     kt_class_cursor[class_index] = chunk;
@@ -752,9 +770,7 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
             }
             if (object == NULL) {
                 KChunk *chunk = kt_new_chunk(object_size, KT_CHUNK_BYTES / object_size, false);
-                chunk->next_in_class = kt_class_chunks[class_index];
-                kt_class_chunks[class_index] = chunk;
-                kt_class_cursor[class_index] = chunk;
+                kt_append_chunk(class_index, chunk);
                 kt_lease(thread, class_index, chunk);
                 object = (uint8_t *)kt_take_from(chunk);
             }
@@ -765,6 +781,7 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
         }
         for (KChunk *chunk = kt_class_cursor[class_index]; chunk != NULL;
              chunk = chunk->next_in_class) {
+            kt_chunks_searched++;
             object = (uint8_t *)kt_take_from(chunk);
             if (object != NULL) {
                 kt_class_cursor[class_index] = chunk;
@@ -773,9 +790,7 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
         }
         if (object == NULL) {
             KChunk *chunk = kt_new_chunk(object_size, KT_CHUNK_BYTES / object_size, false);
-            chunk->next_in_class = kt_class_chunks[class_index];
-            kt_class_chunks[class_index] = chunk;
-            kt_class_cursor[class_index] = chunk;
+            kt_append_chunk(class_index, chunk);
             object = (uint8_t *)kt_take_from(chunk);
         }
     } else {
@@ -860,6 +875,8 @@ size_t kt_gc_live_objects(void) {
 }
 
 size_t kt_gc_heap_bytes(void) { return kt_heap_bytes; }
+
+size_t kt_gc_chunks_searched(void) { return kt_chunks_searched; }
 
 size_t kt_gc_live_bytes(void) {
     size_t bytes = 0;

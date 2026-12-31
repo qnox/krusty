@@ -194,6 +194,10 @@ const FAILURES: &[(i32, &str)] = &[
         "a reused slot of some size class was recorded as another slot: a live object was freed \
           and handed out again",
     ),
+    (
+        33,
+        "allocation looked in full chunks again for every chunk filled after them",
+    ),
     (41, "the runtime reported a collection before one had run"),
     (
         42,
@@ -266,7 +270,7 @@ fn describe(code: i32) -> String {
 /// assert. `-O0` (what the linker passes) keeps every local in its own stack slot, so nothing
 /// survives in a callee-saved register across these calls either.
 const PROGRAM: &str = r#"
-#include "krusty_rt.h"
+#include "krusty_internal.h"
 
 /* ---- test types: each begins with the object header and names its reference fields ---------- */
 
@@ -506,6 +510,34 @@ __attribute__((noinline)) static void test_a_collection_rewinds_allocation(void)
         fail(31);
     }
     clobber_stack();
+    kt_gc_collect();
+}
+
+/* 7d. A full chunk is passed once between two collections, not once for every chunk filled after
+   it: the chunks an allocation looks in stay in proportion to the chunks there are. */
+__attribute__((noinline)) static void fill_the_heap(uint32_t first, uint32_t second) {
+    Node *head = build_list(first);
+    size_t searched = kt_gc_chunks_searched();
+    Node *more = build_list(second);
+    size_t chunks = kt_gc_heap_bytes() / (64u * 1024u);
+    /* At most one walk of the list after each of the few collections this allocates enough for,
+       and one look per chunk filled. */
+    if (kt_gc_chunks_searched() - searched > 4 * chunks) {
+        fail(33);
+    }
+    if (head->next == NULL || more->next == NULL) {
+        fail(33);
+    }
+}
+
+/* For one thread, and on the path several threads allocate on. The second run fills more than the
+   first left behind, so it takes new chunks too. */
+__attribute__((noinline)) static void test_filling_the_heap_searches_each_chunk_once(void) {
+    fill_the_heap(100000, 400000);
+    kt_multi = true;
+    fill_the_heap(100000, 900000);
+    kt_multi = false;
+    /* Returns the lease. */
     kt_gc_collect();
 }
 
@@ -815,6 +847,8 @@ void kt_program_entry(void) {
     test_large_objects();
     clobber_stack();
     test_automatic_collection_bounds_the_heap();
+    /* Last: it leaves a large heap mapped, which the heap bound above would count. */
+    test_filling_the_heap_searches_each_chunk_once();
     clobber_stack();
     test_strings_survive_collections();
     clobber_stack();

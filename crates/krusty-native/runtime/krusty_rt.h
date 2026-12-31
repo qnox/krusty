@@ -246,6 +246,7 @@ void kt_gc_add_global_root(void **slot);
    objects, and global slots registered as roots. */
 size_t kt_gc_live_objects(void);
 size_t kt_gc_heap_bytes(void);
+size_t kt_gc_chunks_searched(void);
 size_t kt_gc_live_bytes(void);
 size_t kt_gc_global_roots(void);
 
