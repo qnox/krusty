@@ -91,7 +91,9 @@ fn abstract_classes_and_interfaces_owe_nothing() {
 #[test]
 fn an_inherited_delegation_implements_a_member_of_an_added_interface() {
     common::expect_box_same_as_kotlinc(
-        include_str!("box_regressions/inheritedDelegationImplementsAbstractMemberOfAddedInterface.kt"),
+        include_str!(
+            "box_regressions/inheritedDelegationImplementsAbstractMemberOfAddedInterface.kt"
+        ),
         "source_abstract_member_inherited_delegation",
     );
 }
@@ -99,7 +101,9 @@ fn an_inherited_delegation_implements_a_member_of_an_added_interface() {
 #[test]
 fn a_generic_delegation_implements_a_member_of_an_added_interface() {
     common::expect_box_same_as_kotlinc(
-        include_str!("box_regressions/genericDelegationImplementsAbstractMemberOfAddedInterface.kt"),
+        include_str!(
+            "box_regressions/genericDelegationImplementsAbstractMemberOfAddedInterface.kt"
+        ),
         "source_abstract_member_generic_inherited_delegation",
     );
 }
