@@ -187,15 +187,15 @@ impl Checker<'_> {
         }
         // A proof that admits null, written `B?` or a type parameter bounded so, proves nothing
         // about nullability. Otherwise a type parameter with a nullable bound has no `?` to strip:
-        // it stays as `T & Any`.
-        let declared = if crate::assignable::can_be_null(self, proof) {
-            declared
+        // it is compared as written and kept as `T & Any`, so `x as Any` on a `T` keeps `T`.
+        let (compared, kept) = if crate::assignable::can_be_null(self, proof) {
+            (declared, declared)
         } else {
-            declared.definitely_non_null()
+            (declared.non_null(), declared.definitely_non_null())
         };
         let context = crate::assignable::TyCtx::new();
-        let comparable = crate::assignable::is_subtype(&context, self, declared, proof)
-            || crate::assignable::is_subtype(&context, self, proof, declared);
-        (!comparable).then_some(declared)
+        let comparable = crate::assignable::is_subtype(&context, self, compared, proof)
+            || crate::assignable::is_subtype(&context, self, proof, compared);
+        (!comparable).then_some(kept)
     }
 }
