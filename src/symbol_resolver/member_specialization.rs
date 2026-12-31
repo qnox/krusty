@@ -305,23 +305,16 @@ fn specialize_member_type_with_unbound(
             let narrows_projection = matches!(policy.occurrences, Occurrences::Written)
                 && !bound.upper_bound_admits_null();
             let adjusted = |binding: Ty| {
-                if bound.upper_bound_admits_null() {
+                // A flexible binding satisfies a declared non-null bound and keeps its mark; an
+                // occurrence only tightened to `T & Any` (a Java `@NotNull T`) reads non-null.
+                if crate::types::binding_satisfies_bound(binding, bound)
+                    && (bound.upper_bound_admits_null()
+                        || bindings.is_declared_non_null(name.as_str()))
+                {
                     binding
                 } else {
-                    // A flexible binding read through a declared non-null bound keeps its mark; an
-                    // occurrence only tightened to `T & Any` (a Java `@NotNull T`) reads non-null.
-                    let read = if bindings.is_declared_non_null(name.as_str()) {
-                        crate::types::binding_at_non_null_bound(binding)
-                    } else {
-                        binding.non_null()
-                    };
-                    // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`); a
-                    // flexible binding keeps its mark.
-                    if read.is_platform_nullable() {
-                        read
-                    } else {
-                        read.definitely_non_null()
-                    }
+                    // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`).
+                    binding.non_null().definitely_non_null()
                 }
             };
             match (position, binding.kind()) {
@@ -1245,6 +1238,25 @@ fn specialized_params(
         }
     }
     specialized
+}
+
+/// The declared result of a member specialized for `receiver`, recorded on the member. A
+/// declaration that returns a bare type parameter hands the call an erased reference the call site
+/// reads at the receiver's argument. Metadata members already publish that declaration; one read
+/// from a class file alone does not, and the receiver's binding is about to replace it.
+pub(super) fn specialize_declared_result(function: &mut FunctionInfo, receiver: Ty) -> Ty {
+    let declared_result = function
+        .generic_sig
+        .as_ref()
+        .map_or(function.callable.ret, |signature| signature.ret);
+    if function.callable.declared_ret.is_none() && declared_result.is_ty_param() {
+        function.callable.declared_ret = Some(declared_result);
+    }
+    function
+        .callable
+        .enhanced_result
+        .specialize(receiver.kotlin_class_internal(), declared_result);
+    declared_result
 }
 
 #[cfg(test)]

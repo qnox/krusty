@@ -1,9 +1,11 @@
 # Native cinterop direct-call fixture
 
-`direct_call.klib` is a packed metadata-only interop library generated with Kotlin/Native 2.4.20:
+The tests build `direct_call` and `struct_fields` from their `.def` files with the provisioned
+Kotlin/Native distribution's `cinterop` (`tests/native_c_e2e/interop.rs`), recorded under the shared
+reference archive. No archive is committed. The command is:
 
 ```text
-cinterop -def direct_call.def -target linux_x64 -o direct_call
+cinterop -def direct_call.def -compiler-option -I. -nopack -o direct_call
 ```
 
 The fixture declares one scalar function and one pointer function whose `CValuesRef` parameter takes a
