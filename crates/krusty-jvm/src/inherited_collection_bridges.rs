@@ -321,6 +321,7 @@ fn synthesize(
                 declared_parameter_names: None,
                 preceding_parameter_names: None,
                 from_preceding_interface: false,
+                from_listed_interface: false,
                 kotlin_declared: true,
                 interface_default: false,
                 slots: SlotMapping::Kotlin,
@@ -449,6 +450,7 @@ fn synthesize(
                 declared_parameter_names: declared_parameter_names(classpath, &node.info, method),
                 preceding_parameter_names: None,
                 from_preceding_interface: false,
+                from_listed_interface: false,
                 kotlin_declared: kotlin_node,
                 interface_default: interface,
                 slots,
@@ -486,7 +488,13 @@ fn synthesize(
             .unwrap_or(source_specifications.len() + dependency_specifications.len())
     });
 
-    let preceding = members_of_preceding_interfaces(ir, classpath, class);
+    let preceding = members_of_interfaces(
+        ir,
+        classpath,
+        class,
+        class.interfaces_before_superclass as usize,
+    );
+    let listed = members_of_interfaces(ir, classpath, class, usize::MAX);
     for member in &mut found {
         if let Some(matched) = preceding.iter().find(|entry| {
             entry.physical_name == member.method.name
@@ -495,6 +503,10 @@ fn synthesize(
             member.preceding_parameter_names = matched.parameter_names.clone();
             member.from_preceding_interface = true;
         }
+        member.from_listed_interface = listed.iter().any(|entry| {
+            entry.physical_name == member.method.name
+                && entry.descriptor == member.method.descriptor
+        });
     }
     found.sort_by_key(|member| {
         preceding
@@ -746,26 +758,27 @@ fn source_members<'a>(
     Ok(members)
 }
 
-struct PrecedingInterfaceMember {
+struct ListedInterfaceMember {
     physical_name: String,
     descriptor: String,
     parameter_names: Option<Vec<String>>,
 }
 
-/// Every bridged member the interfaces listed before the superclass declare, in kotlinc's order:
-/// fake overrides follow the supertype declaration order, and a member keeps the place and
-/// parameter names of the first supertype whose scope has it, whichever supertype implements it.
-fn members_of_preceding_interfaces(
+/// Every bridged member the first `count` listed interfaces declare, in kotlinc's order: fake
+/// overrides follow the supertype declaration order, and a member keeps the place and parameter
+/// names of the first supertype whose scope has it, whichever supertype implements it.
+fn members_of_interfaces(
     ir: &IrFile,
     classpath: &Classpath,
     class: &IrClass,
-) -> Vec<PrecedingInterfaceMember> {
-    let mut members: Vec<PrecedingInterfaceMember> = Vec::new();
+    count: usize,
+) -> Vec<ListedInterfaceMember> {
+    let mut members: Vec<ListedInterfaceMember> = Vec::new();
     let interfaces = class
         .supertypes
         .iter()
         .filter(|supertype| supertype.non_null().obj_internal() != Some(class.superclass))
-        .take(class.interfaces_before_superclass as usize);
+        .take(count);
     for supertype in interfaces {
         let Some(owner) = supertype.non_null().obj_internal() else {
             continue;
@@ -808,7 +821,7 @@ fn members_of_preceding_interfaces(
                     Some(java_names) => java_names,
                     None => Some(member.parameter_names),
                 };
-                members.push(PrecedingInterfaceMember {
+                members.push(ListedInterfaceMember {
                     physical_name: member.physical_name,
                     descriptor: member.descriptor,
                     parameter_names,
@@ -986,6 +999,8 @@ struct FoundMember {
     /// Whether the member's position and scope come from an interface listed before the
     /// superclass.
     from_preceding_interface: bool,
+    /// Whether an interface the class lists, in any position, declares the member.
+    from_listed_interface: bool,
     /// Declared by a Kotlin class under its Kotlin name, so not renamed there.
     kotlin_declared: bool,
     /// An interface default the superclass chain inherits; these follow the chain's members.
@@ -1560,9 +1575,12 @@ fn member_bridges(
         .map(|parameter| carrier_of(ir, *parameter))
         .map(|parameter| boxed_int_carried(ir, specification, parameter))
         .collect();
-    // A Kotlin class's renamed final bridge returns the substituted result's own JVM form: the
-    // `int` of an `Int` element, which unboxes the `Integer removeAt(int)` it calls.
-    let substituted_result = if specification.slots == SlotMapping::Kotlin
+    // A renamed final bridge of a Kotlin declaration returns the substituted result's own JVM form:
+    // the `int` of an `Int` element, which unboxes the `Integer removeAt(int)` it calls. A Java
+    // superclass alone keeps the box; listing a Kotlin interface that declares the member gives the
+    // fake override the Kotlin declaration too.
+    let substituted_result = if (specification.slots == SlotMapping::Kotlin
+        || member.from_listed_interface)
         && specialized_name != specification.physical_name
     {
         physical_result(ir, specification, specification.generic_result)
