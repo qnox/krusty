@@ -432,10 +432,12 @@ impl BodyFirChecker<'_> {
                     "fir",
                     "publish function invoke expression={expression:?} callee={callee:?} callee_ty={callee_ty:?} recorded_context={context_params:?} recorded_parameters={parameters:?} arguments={arguments:?}",
                 );
-                // A plain function value publishes its complete stable `Ty::Fun`. Callable
+                // A plain function value publishes the parameters of its stable `Ty::Fun`. Callable
                 // objects such as `KProperty0<V>` are nominal object types, so their resolver-
                 // selected `InvokeKind::Function` signature is the authoritative checked shape.
-                // Both paths cross `ResolvedTy` below; neither can publish pending/error types.
+                // The result is always the checker's: it has the receiver's type arguments
+                // applied, where a member property read as the callee still names the class's
+                // type parameter. Both paths cross `ResolvedTy` below.
                 let (context_params, parameters, ret, suspend) =
                     if let TyKind::Fun(signature) = callee_ty.non_null().kind() {
                         let implicit_context_count = context_params.len();
@@ -449,7 +451,7 @@ impl BodyFirChecker<'_> {
                         }
                         let (context_params, parameters) =
                             signature.params.split_at(implicit_context_count);
-                        (context_params, parameters, signature.ret, signature.suspend)
+                        (context_params, parameters, ret, signature.suspend)
                     } else {
                         (context_params.as_slice(), parameters, ret, suspend)
                     };
