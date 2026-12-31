@@ -31,7 +31,25 @@ class Outer {
 
 enum class E(val n: N = N("e")) { A, B(N("b")) }
 
+// An entry with a body is a subclass, which calls the constructor itself.
+enum class F(val b: N = N("f"), val c: Int = 0) {
+    X,
+    Z(c = 1) {
+        override fun toString() = "zz"
+    },
+}
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class S(val s: N)
+
+// A secondary constructor that leaves out one value class before a supplied one of another.
+class Sec(val r: String) {
+    constructor(a: N = N("a"), b: S = S(N("q")), c: Int = 1) : this("${a.n}${b.s.n}$c")
+}
+
 fun base(value: O): O = value
+
+fun secondary(): String = "${Sec(b = S(N("r"))).r} ${Sec(b = S(N(null)), c = 2).r} ${F.X.b.n} ${F.Z.b.n}"
 
 fun here(): String =
     "${C().n} ${D(2).n} ${D().n} ${base(Local()).m} ${base(Plain()).m} ${base(Delegating()).m} ${Chained(a = N("z")).v} ${E.A.n} ${E.B.n}"
@@ -42,6 +60,8 @@ fun box(): String {
         "${Outer().In().n} ${Outer().In(N("k")).n}"
     val expected = "N(n=null) N(n=x) N(n=y) N(n=s) N(n=in) N(n=k)"
     if (there != expected) return "there: $there"
+    val chosen = secondary()
+    if (chosen != "ar1 anull2 f f") return "secondary: $chosen"
     val local = here()
     val expectedHere = "N(n=null) N(n=d) N(n=s) N(n=l) N(n=o) N(n=o) N(n=z) N(n=e) N(n=b)"
     return if (local == expectedHere) "OK" else "here: $local"

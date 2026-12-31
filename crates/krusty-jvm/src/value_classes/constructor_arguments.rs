@@ -10,7 +10,7 @@ use super::constructor_default_stubs;
 
 /// Each operand a construction passes, with the parameter type it crosses into.
 ///
-/// A class this file declares names its parameters by its own field types. Any other construction
+/// A class this file declares names its primary constructor's parameters by its own field types. Any other construction
 /// records its selected declaration's parameters, which decide whether a value class crosses as its
 /// carrier or as its box: `Holder<T>(T)` called as `Holder(Money(7))` keeps `T`, so the argument is
 /// boxed even though the node's specialized `ctor_params` say `Money`. A construction the backend
@@ -33,8 +33,13 @@ pub(super) fn targets(
     else {
         return Vec::new();
     };
+    let target = ir.construction_targets.get(&construction);
     let declared = match classes.get(internal) {
-        Some(&class) if !fields[class].is_empty() => &fields[class],
+        Some(&class)
+            if !fields[class].is_empty() && target.is_none_or(|target| target.primary()) =>
+        {
+            &fields[class]
+        }
         _ => match ir.construction_declared_params(construction) {
             Some(declared) => declared,
             None => ctor_params.as_deref().unwrap_or(&[]),
@@ -42,7 +47,7 @@ pub(super) fn targets(
     };
     // Prefix parameters are never defaultable; defaults index only the declaration-owned suffix.
     let prefix = *default_prefix_count as usize;
-    let passed = match ir.construction_targets.get(&construction) {
+    let passed = match target {
         Some(target) if !defaults.is_empty() => {
             Cow::Owned(constructor_default_stubs::entry_parameters(
                 ir,

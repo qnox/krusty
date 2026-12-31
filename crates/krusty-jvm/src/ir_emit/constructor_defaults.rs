@@ -377,10 +377,7 @@ pub(super) struct MarkerAccessorAttributes<'a> {
     pub(super) parameters: &'a [krusty::ir::DeclarationAnnotations],
 }
 
-/// Leading `Capture` parameters on a constructed class's constructors that kotlinc's
-/// `LocalDeclarationsLowering` prepends before `DefaultParameterStubGenerator` numbers
-/// default-argument mask bits. `EnclosingInstance` (`inner class` dispatch receiver) and enum
-/// `(name, ordinal)` prefixes are not counted.
+/// Box the `parameters` after `prefix` that the entry of `(class, ordinal)` takes boxed.
 pub(super) fn box_entry_parameters(
     ir: &IrFile,
     (class, ordinal): (TypeName, u32),
@@ -396,6 +393,10 @@ pub(super) fn box_entry_parameters(
     }
 }
 
+/// Leading `Capture` parameters on a constructed class's constructors that kotlinc's
+/// `LocalDeclarationsLowering` prepends before `DefaultParameterStubGenerator` numbers
+/// default-argument mask bits. `EnclosingInstance` (`inner class` dispatch receiver) and enum
+/// `(name, ordinal)` prefixes are not counted.
 /// How far a construction's default masks shift past `owner`'s leading captures.
 pub(super) fn construction_default_mask_shift(
     ir: &IrFile,

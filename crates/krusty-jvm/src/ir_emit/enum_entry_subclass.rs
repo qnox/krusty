@@ -153,6 +153,13 @@ pub(super) fn emit_enum_entry_subclass(
             }
             ctor.aconst_null();
             super_params.push(marker);
+            // The entry takes a nullable value class it defaults as the box.
+            super::constructor_defaults::box_entry_parameters(
+                ir,
+                (c.superclass, c.super_ctor.ordinal),
+                enum_prefix.len(),
+                &mut super_params[..enum_prefix.len() + c.super_ctor_params.len()],
+            );
         } else if super::constructor_accessors::reached_through_accessor(
             c.super_ctor,
             Some(c.fq_name_id()),
