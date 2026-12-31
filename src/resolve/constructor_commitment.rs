@@ -205,7 +205,13 @@ pub(super) fn initial_provider_bindings(
             },
             expected,
         ) {
-            if !inferred.contains_key(formal.as_str()) && !upper_only.contains(formal.as_str()) {
+            let function_typed = bindings
+                .get(formal.as_str())
+                .is_some_and(|binding| binding.non_null().is_fun());
+            if !function_typed
+                && !inferred.contains_key(formal.as_str())
+                && !upper_only.contains(formal.as_str())
+            {
                 bindings.remove(formal.as_str());
             }
         }

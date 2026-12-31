@@ -34346,7 +34346,7 @@ impl<'a> Checker<'a> {
         bindings.retain(|name, ty| {
             classifier.type_params().iter().any(|formal| formal == name)
                 && *ty != Ty::Error
-                && !bounded_above.contains(name)
+                && (!bounded_above.contains(name) || ty.non_null().is_fun())
         });
     }
 
@@ -42246,6 +42246,7 @@ impl<'a> Checker<'a> {
         // through the module's semantic SymbolSource projection. Parser identities disappear
         // before Pass 2, so the latter path is normal for a reparsed local class. Bind its captured
         // declaration parameters from the current lexical scope before checked FIR sees the type.
+        self.record_lambda_solved_constructor_type_arguments(call, internal, instance);
         self.attach_captured_classifier_arguments(scope, call, internal, instance, None)
     }
 
