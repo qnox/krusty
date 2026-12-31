@@ -480,6 +480,7 @@ impl Emitter<'_> {
         } else {
             self.diverges(body)
         };
+        let exceptions_before = code.exception_count();
         self.protected_regions.push(ProtectedRegion {
             finalizer: finally,
             first_body_frame: self.next_inline_frame_identity,
@@ -490,7 +491,7 @@ impl Emitter<'_> {
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     self.inlined_finalizer_lines.insert(finalizer, line);
                 }
             }
@@ -539,7 +540,7 @@ impl Emitter<'_> {
             // every line to. A lambda whose value closes on that line already left it on the
             // `nop` that anchors its frame's end, which the cleanup removes onto this store.
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     let line = line.min(u32::from(u16::MAX)) as u16;
                     if !code.line_anchored_by_trailing_nop(line)
                         && !code.line_marked_at_cursor(line)
@@ -854,6 +855,11 @@ impl Emitter<'_> {
             for (rs, re) in fin_ranges {
                 code.add_exception(rs, re, fin_handler, 0);
             }
+        }
+        if finally.is_some()
+            && (inline_cleanup_result || self.ir.inline_copy_provenance(expression).is_some())
+        {
+            code.sort_exceptions_from(exceptions_before);
         }
 
         if after_reachable {
