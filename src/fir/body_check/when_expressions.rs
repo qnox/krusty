@@ -210,7 +210,11 @@ impl BodyFirChecker<'_> {
                                 .get();
                             FirWhenCondition::SubjectEquals {
                                 candidate: checked,
-                                mode: EqualityMode::of_source_operands(subject_ty, candidate_ty),
+                                mode: if self.info.compares_boxes(condition.expression()) {
+                                    EqualityMode::Structural
+                                } else {
+                                    EqualityMode::of_source_operands(subject_ty, candidate_ty)
+                                },
                                 numeric,
                                 nullable_ieee754,
                             }
