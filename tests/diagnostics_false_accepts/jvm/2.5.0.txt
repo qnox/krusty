@@ -427,10 +427,7 @@ compiler/testData/diagnostics/tests/inner/interfaceInInnerClass.kt
 compiler/testData/diagnostics/tests/inner/nestedClassNotAllowed.kt
 compiler/testData/diagnostics/tests/inner/nestedObject.kt
 compiler/testData/diagnostics/tests/integerLiterals/constantUnaryOperators.kt
-compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Huge.kt
-compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Small.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Useful1.kt
-compiler/testData/diagnostics/tests/intersectedVisibilitiesForNonAbstractPropertyAccessors.kt
 compiler/testData/diagnostics/tests/j+k/brokenCode/classDuplicates.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/irrelevantImplCharSequenceKotlin.kt
 compiler/testData/diagnostics/tests/j+k/collectionOverrides/irrelevantImplMutableList.kt
@@ -669,7 +666,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/valTypeMismatc
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/varTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/dnnOverridesFlexibleOff.kt
 compiler/testData/diagnostics/tests/override/kt2052.kt
-compiler/testData/diagnostics/tests/override/kt4785.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver2.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff.kt
@@ -844,7 +840,6 @@ compiler/testData/diagnostics/tests/valueClasses/jvmInlineApplicability.kt
 compiler/testData/diagnostics/tests/valueClasses/lateinitValueClasses.kt
 compiler/testData/diagnostics/tests/valueClasses/valueClassCanOnlyImplementInterfaces.kt
 compiler/testData/diagnostics/tests/valueClasses/valueClassesInsideAnnotations.kt
-compiler/testData/diagnostics/tests/varOverriddenByValThroughIntersection.kt
 compiler/testData/diagnostics/tests/varargs/MostSepcificVarargsWithJava.kt
 compiler/testData/diagnostics/tests/varargs/inferredNullableArrayAsVararg.kt
 compiler/testData/diagnostics/tests/varargs/varargOfNothing.kt

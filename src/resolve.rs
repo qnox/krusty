@@ -400,6 +400,7 @@ mod lambda_info;
 mod local_function_receiver_uses;
 use declaration_publication::inferred_declaration_ty;
 pub use lambda_info::{LambdaCapture, LambdaInfo};
+mod inherited_override_visibility;
 mod overload_diagnostics;
 mod override_plans;
 mod override_results;
@@ -31422,6 +31423,8 @@ impl<'a> Checker<'a> {
                         receiver,
                         &direct_supertypes,
                     );
+                    self.check_inherited_function_visibility((d, internal), cl, receiver);
+                    self.check_inherited_property_visibility((d, internal), cl, receiver);
                 }
             }
             // Parser-hoisted classifiers nested inside a local class are separate arena
