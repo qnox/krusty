@@ -371,6 +371,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 enhanced_result: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },

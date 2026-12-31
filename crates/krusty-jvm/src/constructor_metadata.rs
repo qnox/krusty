@@ -8,6 +8,7 @@ use crate::ir_emit::{jvm_tys, secondary_prefix_jvm_tys};
 use krusty::ir::{IrClass, IrFile, IrSecondaryCtor};
 use krusty::jvm::names::type_descriptor;
 use krusty::metadata::class_builder::JvmConstructorSignature;
+use krusty::types::Visibility;
 
 /// How the JVM realizes the class's secondary constructor at `ordinal`.
 pub(super) fn secondary_constructor_signature(
@@ -41,6 +42,11 @@ fn declared_constructor_signature(
     } else {
         ""
     };
+    // A value-class-parametered constructor is named by its marker accessor, unless callers never
+    // reach it that way: a private one, and a sealed class's, record the erased `<init>` itself.
+    let named_by_accessor = constructor.vc_params
+        && !class.is_sealed
+        && constructor.metadata_visibility != Some(Visibility::Private);
     JvmConstructorSignature::init(format!(
         "({owner_prefix}{}{}{})V",
         secondary_prefix_jvm_tys(ir, class, constructor)
@@ -51,7 +57,7 @@ fn declared_constructor_signature(
             .iter()
             .map(|&ty| type_descriptor(ty))
             .collect::<String>(),
-        if constructor.vc_params {
+        if named_by_accessor {
             "Lkotlin/jvm/internal/DefaultConstructorMarker;"
         } else {
             ""

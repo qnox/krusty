@@ -60,6 +60,9 @@ pub struct LambdaFunction<'a> {
     /// The result is an enhanced Java value: published as its not-null type with
     /// `EnhancedNullability`, not as a platform type.
     pub enhanced_result: bool,
+    /// The source attributes the result's occurrences keep (`@ParameterName` of a reflective
+    /// result's type arguments).
+    pub result_spelling: &'a crate::spelling::Spelled,
     /// The declarations of the type parameters the function type names, directly or through their
     /// bounds.
     pub type_parameters: &'a [IrTypeParameter],
@@ -71,6 +74,10 @@ pub struct LambdaFunction<'a> {
     pub intersection_approximation: &'a dyn Fn(Ty) -> Option<Ty>,
     /// Checked lookup of inner classifiers named by this signature.
     pub classifier_applications: crate::metadata::ClassifierApplications<'a>,
+    /// The annotations written on the lambda expression (`@Ann { … }`): the `HAS_ANNOTATIONS`
+    /// flag, and the records where kotlinc's `AnnotationsInMetadata` applies.
+    pub annotations: &'a crate::metadata::MetadataAnnotations,
+    pub annotations_in_metadata: bool,
 }
 
 /// `d1` (before its string packing) and `d2` for a lambda class.
@@ -131,20 +138,24 @@ pub fn build(lambda: &LambdaFunction<'_>) -> Result<(Vec<u8>, Vec<String>), Stri
     let mut function = Pb::new();
     // Interned in the order kotlinc's serializer visits them.
     function.field_varint(2, strings.local(lambda.function_name) as u64); // Function.name = 2
-    let result = if lambda.enhanced_result {
-        encode_declared_type(
-            &mut strings,
+    let (result_type, result_spelling) = if lambda.enhanced_result {
+        (
             lambda.result.non_null(),
-            &Spelled {
+            Spelled {
                 enhanced_nullability: true,
-                ..Spelled::default()
+                ..lambda.result_spelling.clone()
             },
-            &parameters,
         )
-        .unwrap_or_else(|error| panic!("invalid lambda metadata type: {error}"))
     } else {
-        encode(&mut strings, lambda.result)
+        (lambda.result, lambda.result_spelling.clone())
     };
+    let result = crate::metadata::type_encoder::encode_spelled_type(
+        &mut strings,
+        result_type,
+        &result_spelling,
+        &parameters,
+    )
+    .unwrap_or_else(|error| panic!("invalid lambda metadata type: {error}"));
     function.field_message(3, &result); // Function.return_type = 3
     for (id, parameter) in own.iter().enumerate() {
         let parameter = encode_metadata_type_parameter(
@@ -178,8 +189,18 @@ pub fn build(lambda: &LambdaFunction<'_>) -> Result<(Vec<u8>, Vec<String>), Stri
             crate::metadata::function_flags::IS_SUSPEND
         } else {
             0
-        };
+        }
+        | u64::from(lambda.annotations.declares_annotations());
     function.field_varint(9, flags); // Function.flags = 9
+    if lambda.annotations_in_metadata {
+        for annotation in lambda.annotations.records() {
+            // Function.annotation = 12
+            function.repeated_message(
+                12,
+                &crate::metadata::builder::annotation_pb(&mut strings, annotation),
+            );
+        }
+    }
 
     // Interned after the Kotlin signature, which is the order kotlinc's serializer visits the
     // `JvmMethodSignature` extension (Function field 100).

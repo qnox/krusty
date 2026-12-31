@@ -1,9 +1,9 @@
-//! Compiler operations authenticated by an exact Kotlin common-stdlib KLIB identity.
+//! Compiler operations of particular stdlib declarations.
 //!
-//! These declarations have shape-equivalent lookalikes, so package/name/signature facts alone do
-//! not grant their operation. JVM pairs the trusted common KLIB identities with its physical
-//! stdlib methods; KLIB targets consume the same identities directly from their selected platform
-//! stdlib.
+//! These declarations have shape-equivalent lookalikes, so a declaration's shape grants its
+//! operation only when its library is the compiler's stdlib. KLIB targets recognise the exact
+//! public identity their platform stdlib records; JVM class files record none, so there the
+//! provider matches the package, name and whole source signature of the stdlib's declaration.
 
 use super::{CompilerIntrinsic, FnKind, FunctionInfo, GenericSig, InlineKind};
 use crate::metadata::id_signature::KlibPublicIdSignature;
@@ -19,7 +19,7 @@ pub(crate) enum StdlibKlibIntrinsic {
 }
 
 impl StdlibKlibIntrinsic {
-    /// Every identity the common stdlib KLIB can carry a role for.
+    /// Every stdlib declaration that is a compiler operation of this kind.
     pub(crate) const ALL: [Self; 5] = [
         Self::DoubleRangeTo,
         Self::FloatRangeTo,
@@ -27,6 +27,20 @@ impl StdlibKlibIntrinsic {
         Self::FloatRangeUntil,
         Self::EnumEntries,
     ];
+
+    /// The operation the stdlib declaration `candidate`, named `name` in `package`, is. Only the
+    /// caller can tell that the declaration is the compiler stdlib's.
+    pub(crate) fn of_declaration(
+        package: TypeName,
+        name: &str,
+        candidate: &FunctionInfo,
+    ) -> Option<Self> {
+        Self::ALL.into_iter().find(|operation| {
+            operation.package() == package
+                && operation.name() == name
+                && operation.accepts_source(candidate)
+        })
+    }
 
     pub(crate) fn compiler_intrinsic(self) -> CompilerIntrinsic {
         match self {
@@ -38,7 +52,7 @@ impl StdlibKlibIntrinsic {
         }
     }
 
-    /// Exact source shape used to join a common identity to its paired JVM realization.
+    /// Exact source shape of the declaration, as the JVM stdlib describes it.
     pub(crate) fn accepts_source(self, candidate: &FunctionInfo) -> bool {
         candidate.generic_sig.as_ref() == Some(&self.generic_signature())
             && self.accepts_flags(candidate)

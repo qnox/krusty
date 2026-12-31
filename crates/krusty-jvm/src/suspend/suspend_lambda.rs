@@ -119,6 +119,7 @@ pub(super) fn route(
     };
     let (form, explicit_suspend, enhanced_result) =
         (origin.form, origin.explicit_suspend, origin.enhanced_result);
+    let result_spelling = origin.result_spelling.clone();
     let deep_copy = origin.deep_copy;
     let superclass = if origin.restricted_receiver {
         type_name(RESTRICTED_SUSPEND_LAMBDA)
@@ -137,6 +138,11 @@ pub(super) fn route(
 
     // The body moves into `invokeSuspend`: `this` takes value 0 and `$result` value 1.
     let expressions = krusty::ir::value_namespace_expressions(ir, body);
+    // The body belongs to the new class: what it reaches of the enclosing class's private members
+    // it reaches from outside.
+    for &expression in &expressions {
+        ir.expression_owners.insert(expression, internal);
+    }
     krusty::ir::shift_value_indices(ir, body, 0, 2);
     let first_parameter = captures.len() as u32 + 2;
     for &expression in &expressions {
@@ -285,6 +291,7 @@ pub(super) fn route(
             form,
             explicit_suspend,
             enhanced_result,
+            result_spelling,
             deep_copy,
         },
     );

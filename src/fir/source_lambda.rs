@@ -12,7 +12,7 @@ pub enum FirLambdaForm {
 
 /// A body written as a lambda literal or an anonymous function, with the source facts its lifted
 /// implementation is named and debugged by.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FirSourceLambda {
     form: FirLambdaForm,
     explicit_suspend: bool,
@@ -21,6 +21,7 @@ pub struct FirSourceLambda {
     enhanced_result: bool,
     binding_name: Option<Box<str>>,
     label: Option<Box<str>>,
+    result_spelling: crate::spelling::Spelled,
 }
 
 impl FirSourceLambda {
@@ -49,7 +50,19 @@ impl FirSourceLambda {
             enhanced_result,
             binding_name: binding_name.map(Into::into),
             label,
+            result_spelling: crate::spelling::Spelled::default(),
         }
+    }
+
+    /// The source attributes the lambda's checked function type keeps (`@ParameterName` of a
+    /// reflective result's type arguments).
+    pub fn with_result_spelling(mut self, spelling: crate::spelling::Spelled) -> Self {
+        self.result_spelling = spelling;
+        self
+    }
+
+    pub fn result_spelling(&self) -> &crate::spelling::Spelled {
+        &self.result_spelling
     }
 
     pub const fn form(&self) -> FirLambdaForm {

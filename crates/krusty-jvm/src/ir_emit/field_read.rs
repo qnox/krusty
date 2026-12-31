@@ -84,13 +84,11 @@ impl Emitter<'_> {
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();
-        let method = {
+        let accessor = {
             let planned = self.run.static_accessor_plan.borrow();
-            static_accessors::cross_class_backing_field_method(
-                self.cw,
+            static_accessors::cross_class_backing_field_accessor_shape(
                 self.ir,
                 self.run,
-                &self.facade,
                 &planned,
                 reader,
                 static_accessors::BackingFieldAccess {
@@ -100,10 +98,29 @@ impl Emitter<'_> {
                 },
             )
         };
-        if let Some(method) = method {
+        if let Some((accessor_owner, shape)) = accessor {
             let baseline = code.stack_height();
-            self.emit_value(receiver, code);
-            code.invokestatic(method, 1, slot_words(field_ty) as i32);
+            // A named object's bridge takes no instance, so its receiver runs only for effects.
+            let receiver_words = u16::from(!shape.is_static);
+            if !shape.is_static {
+                self.emit_value(receiver, code);
+            } else if !self.reads_local_value(receiver)
+                && !self.reads_singleton_receiver(receiver)
+                && !self.reads_own_singleton_instance(receiver, class_decl.fq_name)
+            {
+                self.emit_value(receiver, code);
+                code.pop();
+            }
+            // Named where it is invoked, as kotlinc names it after the receiver's own constants.
+            let method = static_accessors::static_methodref(
+                self.cw,
+                self.ir,
+                &self.facade,
+                accessor_owner,
+                &shape.name,
+                &shape.descriptor,
+            );
+            code.invokestatic(method, receiver_words.into(), slot_words(field_ty) as i32);
             self.record_property_read_realization(
                 expression,
                 PropertyReadRealization::SyntheticAccessor,

@@ -327,3 +327,15 @@ fn a_typealias_must_not_expose_a_less_visible_expansion() {
         20,
     );
 }
+
+#[test]
+fn a_nested_class_of_the_same_name_is_not_the_outer_classifier() {
+    assert_same(
+        "of_nested_namesake",
+        &[(
+            "nestedNamesake.kt",
+            "class C {\n    class C\n\n    companion object {\n        operator fun of(): C = C()\n        operator fun of(vararg args: String) = C()\n    }\n}\n",
+        )],
+        2,
+    );
+}

@@ -49,7 +49,7 @@ pub(crate) use actualization::PlainAlias;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
     ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
-    UnactualizedMembers,
+    UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
 };
 
 pub use super::declaration_stub::*;
@@ -1019,7 +1019,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Accessor,
                 visibility: setter.visibility.unwrap_or(property.visibility),
-                flags: DeclarationFlags::default().with(DeclarationFlags::INLINE, setter.is_inline),
+                flags: flags::setter_flags(setter.is_inline, setter.visibility.is_some()),
             });
         }
     }

@@ -107,6 +107,8 @@ pub(crate) struct SuspendLambdaClass {
     pub explicit_suspend: bool,
     /// The lambda's result is an enhanced Java value, published with `EnhancedNullability`.
     pub enhanced_result: bool,
+    /// The source attributes the lambda's result type keeps, which its metadata records.
+    pub result_spelling: krusty::spelling::Spelled,
     /// The lambda is a deep copy's, which has no declaration to record.
     pub deep_copy: bool,
 }

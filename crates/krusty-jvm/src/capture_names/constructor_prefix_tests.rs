@@ -356,6 +356,7 @@ fn value_class_constructor_and_member_receiver_captures() {
             explicit_suspend: false,
             restricted_receiver: false,
             enhanced_result: false,
+            result_spelling: Default::default(),
             class_provenance: None,
             deep_copy: false,
         },
@@ -377,6 +378,7 @@ fn value_class_constructor_and_member_receiver_captures() {
             explicit_suspend: false,
             restricted_receiver: false,
             enhanced_result: false,
+            result_spelling: Default::default(),
             class_provenance: None,
             deep_copy: false,
         },
@@ -393,27 +395,81 @@ fn value_class_constructor_and_member_receiver_captures() {
     }];
 
     assert_eq!(
-        realized_receiver(&ir, &receivers, 0, Some(primary_ctor), true),
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(primary_ctor),
+                written_in: None,
+                prefix_local_capture: true,
+            },
+        ),
         ("$tmp0".to_string(), false)
     );
     assert_eq!(
-        realized_receiver(&ir, &receivers, 0, Some(primary_ctor), false),
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(primary_ctor),
+                written_in: None,
+                prefix_local_capture: false,
+            },
+        ),
         ("tmp0".to_string(), false)
     );
     assert_eq!(
-        realized_receiver(&ir, &receivers, 0, Some(secondary_ctor), true),
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(secondary_ctor),
+                written_in: None,
+                prefix_local_capture: true,
+            },
+        ),
         ("$tmp0_$this".to_string(), false)
     );
     assert_eq!(
-        realized_receiver(&ir, &receivers, 0, Some(secondary_ctor), false),
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(secondary_ctor),
+                written_in: None,
+                prefix_local_capture: false,
+            },
+        ),
         ("tmp0_$this".to_string(), false)
     );
     assert_eq!(
-        realized_receiver(&ir, &receivers, 0, Some(member), true),
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(member),
+                written_in: None,
+                prefix_local_capture: true,
+            },
+        ),
         ("$arg0".to_string(), false)
     );
     assert_eq!(
-        realized_receiver(&ir, &receivers, 0, Some(member), false),
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(member),
+                written_in: None,
+                prefix_local_capture: false,
+            },
+        ),
         ("$arg0".to_string(), false)
     );
 

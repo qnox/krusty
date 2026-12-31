@@ -22,7 +22,7 @@ mod candidate_access;
 mod classifier_associated;
 mod classifier_reference;
 pub(crate) use classifier_reference::ClassifierReferenceStep;
-mod classifier_scope;
+pub(crate) mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
 
@@ -31,7 +31,7 @@ pub(crate) use classifier_scope::{
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
     ClassifierImportLevel, ScopedClassifier,
 };
-mod declaration_specificity;
+pub(crate) mod declaration_specificity;
 mod default_call_shape;
 use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
@@ -76,7 +76,7 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
+    call_has_bare_bounded_candidate, declaration_default_callable, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;

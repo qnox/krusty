@@ -5,8 +5,9 @@
 //! declared expected type does not accept `null`. The recorded positions become
 //! `Intrinsics.checkNotNullExpressionValue` on the JVM.
 
-use super::{Checker, CheckerScope, TypeInfo};
-use crate::ast::{Expr, ExprId};
+use super::qualifiers::{incdec_runtime_operands, QualifierInput};
+use super::{Checker, CheckerScope, ExprLowering, IncDecSite, TypeInfo};
+use crate::ast::{Expr, ExprId, Stmt};
 use crate::symbol_resolver::ResolvedMember;
 use crate::types::{Ty, TyKind};
 
@@ -55,6 +56,26 @@ impl ParameterTypeExpectation {
     }
 }
 
+/// The declaration's spelling of a subscript operator's value parameter, where it is one of the
+/// operator's own type parameters: `map[key] = value` guards `key` and `value` against `set(K, V)`,
+/// not against the types this call applied. `values` counts the value parameters, which follow any
+/// context parameters in `signature`.
+pub(super) fn declared_operator_parameter(
+    signature: Option<&crate::libraries::GenericSig>,
+    values: usize,
+    parameter: usize,
+) -> Option<Ty> {
+    let signature = signature?;
+    let first = signature.params.len().checked_sub(values)?;
+    let declared = *signature.params.get(first + parameter)?;
+    let name = declared.non_null().ty_param_name()?;
+    signature
+        .formals
+        .iter()
+        .any(|formal| formal.as_str() == name)
+        .then_some(declared)
+}
+
 impl Checker<'_> {
     /// Record that `e`'s PLATFORM type is committed to a declared non-null `expected` here.
     ///
@@ -77,6 +98,12 @@ impl Checker<'_> {
         e: ExprId,
         position: PlatformNarrowing,
     ) {
+        // A parameter narrowed here rejects `null`, even where a Java value made its type flexible
+        // (`<T : Any>` solved as `String!`).
+        let expected = match position {
+            PlatformNarrowing::Argument => expected.platform_lower_bound(),
+            _ => expected,
+        };
         if self.guard_platform_value(expected, e, position) {
             self.note_java_nullable_result(e, expected);
         }
@@ -114,6 +141,17 @@ impl Checker<'_> {
             },
         );
         true
+    }
+
+    /// A value argument of a parameter whose declaration rejects `null`. The call may bind a type
+    /// parameter to a platform type (`T : Any` bound to `String!`), but the declaration still takes
+    /// a checked value, so the check is against the non-null face of the bound parameter.
+    pub(super) fn narrow_platform_argument(&mut self, expected: Ty, argument: ExprId) {
+        self.narrow_platform_value(
+            expected.platform_lower_bound(),
+            argument,
+            PlatformNarrowing::Argument,
+        );
     }
 
     /// The value of a `return` in expression position (`x ?: return java()`) leaving the
@@ -209,6 +247,48 @@ impl Checker<'_> {
     ) {
         self.record_flexible_call_inputs(index, Some(receiver), false);
         self.resolved_calls.insert(index, target);
+    }
+
+    /// Publishes which operands of the expanded `++`/`--` block `e` are evaluated once.
+    pub(super) fn record_incdec_access_operands(&mut self, scope: &CheckerScope<'_>, e: ExprId) {
+        if let Some(access) = self.file.incdec_accesses.get(&e) {
+            let runtime_operands = incdec_runtime_operands(self.file, access, |operand| {
+                self.qualifier(scope, QualifierInput::Expression(operand))
+            });
+            self.expr_lowers
+                .insert(e, ExprLowering::IncDecAccessOperands(runtime_operands));
+        }
+    }
+
+    /// The type of the checked block `e`. A postfix `++`/`--` over a platform value commits the
+    /// value it keeps to the operator's receiver, so the increment's own result is not flexible.
+    pub(super) fn finish_incdec_access(&mut self, e: ExprId, result: Ty) -> Ty {
+        let Some(access) = self
+            .file
+            .incdec_accesses
+            .get(&e)
+            .filter(|access| !access.prefix)
+        else {
+            return result;
+        };
+        let (value, update) = (access.value, access.update);
+        if let (Stmt::Local { init, .. }, Some(resolution)) = (
+            self.file.stmt(value),
+            self.resolved_inc_dec.get(&IncDecSite::Statement(update)),
+        ) {
+            let (init, receiver) = (*init, resolution.receiver_ty);
+            // Only an enhanced result (`ArrayList<Int>.get`) is committed. A flexible one, as of
+            // `Vector<Int>.get`, stays the platform value it is.
+            if !self.has_enhanced_result(init) {
+                return result;
+            }
+            self.narrow_platform_value(receiver, init, PlatformNarrowing::Declaration);
+        }
+        if result.is_platform_nullable() {
+            result.platform_lower_bound()
+        } else {
+            result
+        }
     }
 
     /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
