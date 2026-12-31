@@ -117,6 +117,7 @@ __attribute__((noreturn)) void kt_exit_process(int status) { kt_sys_exit(status)
 __attribute__((weak)) void kt_os_thread_begin(void) {}
 __attribute__((weak)) void kt_os_thread_end(void) {}
 __attribute__((weak)) void kt_os_thread_bind(KThread *thread) { (void)thread; }
+__attribute__((weak)) KThread *kt_os_thread_record(void) { return NULL; }
 
 /* ---- text from outside ------------------------------------------------------------------------
 

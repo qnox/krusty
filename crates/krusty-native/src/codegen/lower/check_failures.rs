@@ -84,25 +84,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<(Inst, Block), Unsupported> {
         let target = self.unwind_target();
         let proceed = self.builder.create_block();
-        if let Some(opened) = self.window {
-            // Raising needs the lock, and a window runs without it: this failure gets its own
-            // block, which takes the lock back first.
-            let block = self.builder.create_block();
-            self.builder.set_cold_block(block);
-            let branch = self.builder.ins().brif(failed, block, &[], proceed, &[]);
-            self.builder.switch_to_block(block);
-            self.builder.seal_block(block);
-            let thread = self.window_thread(opened)?;
-            self.runtime_call_unchecked("kt_window_close", &[Ty::Long], Ty::Unit, &[thread])?;
-            let raiser = self
-                .file
-                .import(failure.raiser(), failure.parameters(), Ty::Unit)?;
-            let raiser = self.func_ref(raiser);
-            self.builder.ins().call(raiser, arguments);
-            self.builder.ins().jump(target, &[]);
-            self.continue_in(proceed);
-            return Ok((branch, proceed));
-        }
         let (branch, made) =
             self.check_failures
                 .branch(self.builder, failed, failure, arguments, target, proceed);
@@ -113,6 +94,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .file
                 .import(failure.raiser(), failure.parameters(), Ty::Unit)?;
             let raiser = self.func_ref(raiser);
+            // The raiser allocates the exception, which needs the lock; the path stays locked.
+            self.window_before(failure.raiser())?;
             self.builder.ins().call(raiser, &arguments);
             // The raiser left its exception pending, so this is a jump and not the check after a
             // call, which would branch on the slot that call just set.

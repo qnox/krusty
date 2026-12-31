@@ -138,6 +138,9 @@ struct KThread {
     /* Bytes allocated inside an unlocked window, added to the heap's count when the window closes. */
     uint64_t window_bytes;
 };
+#if defined(__x86_64__)
+_Static_assert(offsetof(KThread, released) == 128, "compiled code reads `released` at offset 128");
+#endif
 
 /* The roots a collection finds outside its own stack, which `krusty_threads.c` knows and
    `krusty_gc.c` marks: the bottom of the holder's stack (0 before `kt_runtime_init`), and every
@@ -167,6 +170,13 @@ static inline KRef *kt_pending_slot(void) { return kt_parallel ? kt_thread_pendi
 #define KT_PENDING (*kt_pending_slot())
 /* Add bytes a window allocated to the count that decides when the next collection comes. */
 void kt_gc_count_allocated(uint64_t bytes);
+/* How many threads run without the lock. Compiled code under `-Xnative-parallel` reads it before a
+   runtime call that needs the lock: at zero no thread is in a window, itself included. */
+extern uint32_t kt_open_windows;
+/* The running thread's record when it is in a window, else NULL. */
+KThread *kt_window_of_caller(void);
+KThread *kt_job_window_open(void);
+void kt_job_window_close(KThread *window);
 void kt_world_stop(void);
 void kt_world_resume(void);
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
@@ -214,6 +224,8 @@ void kt_os_thread_end(void);
 /* Record `thread` as the runtime's record of the calling thread where the platform layer keeps
    one per thread, so compiled code can find it without the lock; a no-op elsewhere. */
 void kt_os_thread_bind(KThread *thread);
+/* The record `kt_os_thread_bind` stored for the calling thread, or NULL where there is none. */
+KThread *kt_os_thread_record(void);
 
 /* `clone(2)` a thread sharing this process onto the stack ending at `stack_top`, running
    `routine(argument)`, which must not return; the kernel clears `*exited` and wakes it when the

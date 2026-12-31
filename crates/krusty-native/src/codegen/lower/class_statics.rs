@@ -177,15 +177,17 @@ impl<'a> FileLowering<'a> {
                 body.settled_initializer(key, done, retry)?;
 
                 body.continue_in(run);
+                body.run_locked(retry)?;
                 if phase == StaticsPhase::BeforeCompanion {
                     body.root_class_static_storage(class)?;
                 }
                 let flag_address = body.data_address(flag);
-                let started = body.builder.ins().iconst(types::I8, STATICS_STARTED);
-                body.builder
-                    .ins()
-                    .store(trusted(), started, flag_address, 0);
                 body.guard_class_initialization(class, flag_address, &mut |body| {
+                    // Published inside the guard, so a thread that reads it waits.
+                    let started = body.builder.ins().iconst(types::I8, STATICS_STARTED);
+                    body.builder
+                        .ins()
+                        .store(trusted(), started, flag_address, 0);
                     for &(slot, ty, init) in &declarations {
                         let Some(init) = init else {
                             continue;
@@ -213,6 +215,7 @@ impl<'a> FileLowering<'a> {
                     body.builder.ins().jump(done, &[]);
                 }
                 body.continue_in(done);
+                body.leave_initializer(retry)?;
                 Ok(())
             })?;
         }

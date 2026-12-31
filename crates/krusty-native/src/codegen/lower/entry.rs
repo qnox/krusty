@@ -71,6 +71,14 @@ impl<'a> FileLowering<'a> {
                 eager_files.push(self.import(&symbol, &[], Ty::Unit)?);
             }
         }
+        let window_calls = if parallel.is_some() {
+            Some((
+                self.import("kt_job_window_open", &[], Ty::Long)?,
+                self.import("kt_job_window_close", &[Ty::Long], Ty::Unit)?,
+            ))
+        } else {
+            None
+        };
         let main = self.functions[main_index].expect("the entry function has a body");
         let frontend_config = self.module.target_config();
 
@@ -131,7 +139,21 @@ impl<'a> FileLowering<'a> {
                 None => Vec::new(),
             };
             let main_ref = self.module.declare_func_in_func(main, builder.func);
+            // Under `-Xnative-parallel` the program's first thread runs `main` in a window too,
+            // like every thread the runtime starts.
+            let window = match &window_calls {
+                Some((open, _)) => {
+                    let open_ref = self.module.declare_func_in_func(*open, builder.func);
+                    let opened = builder.ins().call(open_ref, &[]);
+                    Some(builder.inst_results(opened)[0])
+                }
+                None => None,
+            };
             let call = builder.ins().call(main_ref, &passed);
+            if let (Some((_, close)), Some(window)) = (&window_calls, window) {
+                let close_ref = self.module.declare_func_in_func(*close, builder.func);
+                builder.ins().call(close_ref, &[window]);
+            }
             // A `throw` nothing caught has left the exception pending and returned a zero value
             // all the way to here. Kotlin ends the program reporting it, which is what this does —
             // and it must happen BEFORE the answer is printed, because that zero is not an answer.

@@ -92,8 +92,11 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Result<Option<Value>, Unsupported> {
         let id = self.file.import(symbol, params, ret)?;
         let func_ref = self.func_ref(id);
+        let taken = self.window_before(symbol)?;
         let call = self.builder.ins().call(func_ref, arguments);
-        Ok(self.builder.inst_results(call).first().copied())
+        let result = self.builder.inst_results(call).first().copied();
+        self.window_after(taken)?;
+        Ok(result)
     }
 
     /// Write the base storage of a `Throwable` under construction, then capture the stack it was
