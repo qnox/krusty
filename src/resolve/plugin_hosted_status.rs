@@ -9,7 +9,7 @@
 use crate::diag::{DiagSink, DiagnosticKind, Span};
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind, DeclarationStub};
 use crate::fx_hash::{HashMap, HashSet};
-use crate::plugin_ir::types::{class_name, package_name};
+use crate::plugin_types::{class_name, package_name};
 use crate::types::{TypeName, Visibility};
 use krusty_plugin_api::fir::{
     AnnotationHeader, ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus,
