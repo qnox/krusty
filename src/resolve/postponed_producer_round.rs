@@ -201,6 +201,12 @@ impl Checker<'_> {
                 "postponed argument call={:?} parameter={parameter} nested_actual={nested_actual:?} outer_bindings={inferred_nested:?}",
                 context.call,
             );
+            let equalities = self.equalities_within_expected_result(
+                context,
+                declared_parameter,
+                bindings,
+                &inferred_nested,
+            );
             crate::symbol_resolver::merge_call_argument_bindings(
                 &source,
                 signature,
@@ -209,6 +215,47 @@ impl Checker<'_> {
                 bindings,
                 inferred_nested,
             );
+            for (formal, actual) in equalities {
+                bindings.insert(formal, actual);
+            }
         }
+    }
+
+    /// Formals the producer's result fixes exactly, below what an expected supertype supplied.
+    ///
+    /// An expected result that the declared return only reads (`R` returned as `R`) bounds `R`
+    /// from above. A producer received where `R` is invariant (`Collector<T, A, R>`) states `R`'s
+    /// value, so that value replaces the bound it fits.
+    fn equalities_within_expected_result(
+        &self,
+        context: &PostponedProducerContext<'_>,
+        declared_parameter: Ty,
+        bindings: &crate::symbol_resolver::GSigBinds,
+        inferred: &crate::symbol_resolver::GSigBinds,
+    ) -> Vec<(crate::types::TyParamName, Ty)> {
+        let Some(expected) = context.expected_result_bindings else {
+            return Vec::new();
+        };
+        let source = self.fed_source();
+        let invariant = |shape: Ty, formal: &str| {
+            crate::symbol_resolver::formal_variance_in_type(&source, shape, formal)
+                == Some(crate::types::TypeVariance::Invariant)
+        };
+        context
+            .signature
+            .formals
+            .iter()
+            .filter_map(|formal| {
+                let upper = *expected.get(formal.as_str())?;
+                let actual = *inferred.get(formal.as_str())?;
+                (bindings.get(formal.as_str()) == Some(&upper)
+                    && actual != upper
+                    && actual != Ty::Nothing
+                    && invariant(declared_parameter, formal.as_str())
+                    && !invariant(context.signature.ret, formal.as_str())
+                    && self.receiver_is_assignable(actual, upper))
+                .then(|| (crate::types::TyParamName::new(formal.as_str()), actual))
+            })
+            .collect()
     }
 }
