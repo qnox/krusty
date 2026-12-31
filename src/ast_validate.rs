@@ -352,6 +352,7 @@ impl File {
                     cond,
                     then_branch,
                     else_branch,
+                    ..
                 } => {
                     expr(self, *cond, &label)?;
                     expr(self, *then_branch, &label)?;

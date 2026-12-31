@@ -8,6 +8,16 @@ use super::{BodyLowering, FirLoweringFailure};
 
 use crate::ir::admits_null_at_runtime;
 
+/// What a run-time type operation names for `target`: `T & Any` is tested through `T`'s compact
+/// non-null face, which a reified `T`'s substitution and marker read.
+fn runtime_type_operand(target: Ty) -> Ty {
+    match target.kind() {
+        TyKind::DefinitelyNotNull(parameter) => parameter.definitely_non_null(),
+        TyKind::Nullable(inner) => Ty::nullable(runtime_type_operand(inner)),
+        _ => target,
+    }
+}
+
 impl BodyLowering<'_> {
     /// `operand is target` (or `!is`), with the one case the LANGUAGE settles folded.
     ///
@@ -113,6 +123,10 @@ impl BodyLowering<'_> {
         operand_id: FirExprId,
         target: Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
+        // A cast keeps the written type, which its failure message spells; a reified target's
+        // marker reads the compact face.
+        let written = target;
+        let target = runtime_type_operand(target);
         let operand_ty = self
             .body
             .expr(operand_id)
@@ -149,6 +163,12 @@ impl BodyLowering<'_> {
                 plan.same_erased_upper_bound,
             )),
             crate::fir::FirTypeOperation::Cast(plan) => {
+                let target = if self.is_reified_type_parameter(target) {
+                    target
+                } else {
+                    written
+                };
+                let operand = self.declared_cast_operand(operand, plan.declared_operand);
                 let cast = self.ir.add_expr(
                     IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
                         .with_erased(plan.erased)
@@ -200,6 +220,8 @@ impl BodyLowering<'_> {
             .ty
             .get();
         let value = self.expression(operand)?;
+        let value = self.declared_cast_operand(value, plan.declared_operand);
+        let operand_type = plan.declared_operand.unwrap_or(operand_type);
         let shape = crate::ir::SafeCastShape {
             erased: plan.erased,
             same_erased_upper_bound: plan.same_erased_upper_bound,
@@ -321,7 +343,8 @@ impl BodyLowering<'_> {
             current = self.ir.add_expr(
                 IrExpr::type_op(op, current, effective_to)
                     .with_same_erased_upper_bound(same_erased_upper_bound)
-                    .with_upcast(upcast),
+                    .with_upcast(upcast)
+                    .with_flow_proven(true),
             );
             self.ir.set_logical_type(current, effective_to);
             current_ty = effective_to;

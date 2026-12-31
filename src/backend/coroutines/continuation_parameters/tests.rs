@@ -172,7 +172,9 @@ fn a_body_that_suspends_is_declined_before_any_signature_changes() {
 
     assert_eq!(
         add_continuation_parameters(&mut ir),
-        Err(ContinuationDecline::Suspends)
+        Err(ContinuationDecline::Suspends {
+            function: Some("f".to_owned())
+        })
     );
     assert!(ir
         .functions
@@ -413,7 +415,9 @@ fn a_call_to_an_overridable_suspend_method_is_declined() {
     let (mut ir, call) = method_call_through_base(true, true);
     assert_eq!(
         add_continuation_parameters(&mut ir),
-        Err(ContinuationDecline::Suspends)
+        Err(ContinuationDecline::Suspends {
+            function: Some("f".to_owned())
+        })
     );
     let IrExpr::MethodCall { args, .. } = &ir.exprs[call as usize] else {
         panic!("the call is left as it was");

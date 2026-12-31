@@ -51,6 +51,8 @@ pub struct BackendCallableFact {
     /// Target owner selected by the provider. This is a physical realization fact (a facade or a
     /// mapped platform class), not the declaration's semantic Kotlin owner.
     pub physical_owner: TypeName,
+    /// The public multifile facade `physical_owner`'s own metadata names, when it is a part.
+    pub multifile_facade: Option<TypeName>,
     /// Declaration visibility. A protected member stays callable from a subclass, and a nested
     /// class of that subclass reaches it through an accessor rather than a public invoke.
     pub visibility: crate::types::Visibility,
@@ -68,6 +70,8 @@ pub struct BackendCallableFact {
     /// Exact declarations this declaration overrides, as checked FIR froze them from the member
     /// hierarchy. A target keys a specially implemented language declaration on them.
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    /// The type-safe collection role the provider read for this declaration.
+    pub collection_barrier: Option<crate::libraries::CollectionBarrier>,
     /// The slot identities of the interface members a serialized class member overrides, from the
     /// serialized declaration. A final class member that implements an interface member is
     /// reached through that member's stub by any receiver of the class, including an object a
@@ -134,6 +138,9 @@ pub struct BackendCallableFact {
     /// The parameters the compiled entry takes after its source parameters, as the provider
     /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
     pub synthetic_parameters: Box<[Ty]>,
+    /// Whether the declaration is a companion extension (`companion fun C.name`), as its provider
+    /// published it.
+    pub companion_extension: bool,
     /// Provider proof of the serialized parameters of a compiled KLIB function.
     pub klib_compiled_function_parameters:
         Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
@@ -410,8 +417,10 @@ mod tests {
             name: "sample".to_string(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: TypeName::ROOT,
             visibility: crate::types::Visibility::Public,
+            collection_barrier: None,
             declaration_owner: None,
             singleton_dispatch: None,
             kind: ExternalCallableKind::Extension,
@@ -455,6 +464,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
@@ -911,8 +921,10 @@ mod tests {
             name: "fromBits".to_string(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: owner,
             visibility: crate::types::Visibility::Public,
+            collection_barrier: None,
             declaration_owner: Some(SemanticCallableOwner::Classifier(crate::types::type_name(
                 "kotlin/Float",
             ))),
@@ -958,6 +970,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
@@ -1624,8 +1637,8 @@ impl CheckedBackendCallables {
         self.freeze_callables(dependencies.conversions, |identity| {
             provider.external_callable(identity)
         })?;
-        for size in dependencies.sizes {
-            self.freeze_property(size, provider)?;
+        for property in dependencies.properties {
+            self.freeze_property(property, provider)?;
         }
         Ok(())
     }
@@ -1886,6 +1899,7 @@ impl CheckedBackendCallables {
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
                 let synthetic_parameters = realization.synthetic_parameters;
+                let companion_extension = realization.companion_extension;
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
@@ -1897,6 +1911,7 @@ impl CheckedBackendCallables {
                     physical_name: callable.physical_name,
                     reflection_name: callable.reflection_name,
                     physical_owner: callable.owner,
+                    multifile_facade: callable.multifile_facade,
                     visibility: callable.visibility,
                     declaration_owner: realization.declaration_owner,
                     singleton_dispatch: None,
@@ -1905,6 +1920,7 @@ impl CheckedBackendCallables {
                     compiler_intrinsic: callable.compiler_intrinsic,
                     semantic_role: callable.semantic_role,
                     overridden_declarations: Box::new([]),
+                    collection_barrier: callable.collection_barrier,
                     overridden_interface_slots: Box::new([]),
                     builtin_implementations: Box::new([]),
                     member_realization: callable.member_realization,
@@ -1940,6 +1956,7 @@ impl CheckedBackendCallables {
                     default_parameters,
                     composable_parameters,
                     synthetic_parameters,
+                    companion_extension,
                     klib_compiled_function_parameters: realization
                         .klib_compiled_function_parameters,
                     target_scheme,

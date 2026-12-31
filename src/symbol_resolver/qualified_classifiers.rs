@@ -34,6 +34,23 @@ pub(crate) enum ClassifierMiss {
     Ambiguous(Vec<ScopedClassifier>),
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ClassifierRootMode {
+    Type,
+    ExpressionQualifier,
+}
+
+impl ClassifierMiss {
+    /// The segment a miss stopped at; a path that failed without naming one stopped at its first
+    /// segment.
+    pub(crate) fn unresolved_segment(miss: Option<Self>, spelling: &str) -> UnresolvedSegment {
+        match miss {
+            Some(Self::Unresolved(segment)) => segment,
+            _ => UnresolvedSegment::new(spelling, 0),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ClassifierPathPrefix {
     Package(TypeName),
@@ -226,6 +243,7 @@ impl SymbolResolver<'_> {
     pub(crate) fn qualified_scoped_classifier_binding_in_scope(
         &self,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> (
         CandidateSelection<ScopedClassifier>,
         Option<UnresolvedSegment>,
@@ -242,7 +260,13 @@ impl SymbolResolver<'_> {
         };
         // Expression qualification commits the first segment once. A missing later segment never
         // reinterprets that root as a lower-priority classifier or package.
-        match self.scoped_classifier_in_scope(first) {
+        let root_selection = match mode {
+            ClassifierRootMode::Type => self.scoped_classifier_in_scope(first),
+            ClassifierRootMode::ExpressionQualifier => {
+                self.scoped_expression_qualifier_in_scope(first)
+            }
+        };
+        match root_selection {
             CandidateSelection::Selected(root) if segments.len() == 1 => {
                 return (CandidateSelection::Selected(root), None);
             }

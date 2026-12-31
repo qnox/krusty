@@ -290,7 +290,7 @@ fn singleton_default(
     Some(ExtractedArm {
         lambda: ExtractedDefaultLambda {
             slot,
-            class: owner.clone(),
+            class: owner.to_string(),
             need_reification: marker.is_some(),
             constructor: None,
         },
@@ -391,18 +391,18 @@ fn constructed_default(
     Ok(ExtractedArm {
         lambda: ExtractedDefaultLambda {
             slot,
-            class: owner.clone(),
+            class: owner.to_string(),
             need_reification: marker.is_some(),
-            constructor: Some(desc.clone()),
+            constructor: Some(desc.to_string()),
         },
         deleted,
         fake_call: Some((
             store,
             Insn::Method {
                 op: INVOKESTATIC,
-                owner: DEFAULT_LAMBDA_FAKE_CALL.to_string(),
-                name: format!("{DEFAULT_LAMBDA_FAKE_CALL}{slot}"),
-                desc: format!("{}V", &desc[..=close]),
+                owner: DEFAULT_LAMBDA_FAKE_CALL.to_string().into(),
+                name: format!("{DEFAULT_LAMBDA_FAKE_CALL}{slot}").into(),
+                desc: format!("{}V", &desc[..=close]).into(),
                 interface: false,
             },
         )),
@@ -1052,15 +1052,15 @@ mod tests {
                 Node::Insn(Insn::Jump { op: IFNULL, target }),
                 Node::Insn(Insn::Type {
                     op: NEW,
-                    class: "java/lang/UnsupportedOperationException".to_owned(),
+                    class: "java/lang/UnsupportedOperationException".to_owned().into(),
                 }),
                 Node::Insn(Insn::Op(DUP)),
                 Node::Insn(Insn::Ldc(Constant::String("no super defaults".into()))),
                 Node::Insn(Insn::Method {
                     op: INVOKESPECIAL,
-                    owner: "java/lang/UnsupportedOperationException".to_owned(),
-                    name: "<init>".to_owned(),
-                    desc: "(Ljava/lang/String;)V".to_owned(),
+                    owner: "java/lang/UnsupportedOperationException".to_owned().into(),
+                    name: "<init>".to_owned().into(),
+                    desc: "(Ljava/lang/String;)V".to_owned().into(),
                     interface: false,
                 }),
                 Node::Insn(Insn::Op(ATHROW)),
@@ -1093,7 +1093,7 @@ mod tests {
         node.nodes.extend([
             Node::Insn(Insn::Type {
                 op: CHECKCAST,
-                class: "kotlin/jvm/functions/Function0".to_owned(),
+                class: "kotlin/jvm/functions/Function0".to_owned().into(),
             }),
             Node::Insn(Insn::Var {
                 op: ASTORE,
@@ -1115,16 +1115,16 @@ mod tests {
     fn construction() -> Node {
         Node::Insn(Insn::Type {
             op: NEW,
-            class: LAMBDA_CLASS.to_owned(),
+            class: LAMBDA_CLASS.to_owned().into(),
         })
     }
 
     fn constructor_call() -> Node {
         Node::Insn(Insn::Method {
             op: INVOKESPECIAL,
-            owner: LAMBDA_CLASS.to_owned(),
-            name: "<init>".to_owned(),
-            desc: "(Ljava/lang/String;)V".to_owned(),
+            owner: LAMBDA_CLASS.to_owned().into(),
+            name: "<init>".to_owned().into(),
+            desc: "(Ljava/lang/String;)V".to_owned().into(),
             interface: false,
         })
     }
@@ -1162,9 +1162,9 @@ mod tests {
                 &Insn::Var { op: ALOAD, slot: 0 },
                 &Insn::Method {
                     op: INVOKESTATIC,
-                    owner: DEFAULT_LAMBDA_FAKE_CALL.to_owned(),
-                    name: format!("{DEFAULT_LAMBDA_FAKE_CALL}1"),
-                    desc: "(Ljava/lang/String;)V".to_owned(),
+                    owner: DEFAULT_LAMBDA_FAKE_CALL.to_owned().into(),
+                    name: format!("{DEFAULT_LAMBDA_FAKE_CALL}1").into(),
+                    desc: "(Ljava/lang/String;)V".to_owned().into(),
                     interface: false,
                 },
                 &Insn::Op(RETURN),
@@ -1210,9 +1210,9 @@ mod tests {
             Node::Insn(Insn::Var { op: ALOAD, slot: 0 }),
             Node::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: "Side".to_owned(),
-                name: "id".to_owned(),
-                desc: "(Ljava/lang/String;)Ljava/lang/String;".to_owned(),
+                owner: "Side".to_owned().into(),
+                name: "id".to_owned().into(),
+                desc: "(Ljava/lang/String;)Ljava/lang/String;".to_owned().into(),
                 interface: false,
             }),
             constructor_call(),
@@ -1685,7 +1685,7 @@ mod tests {
                             }),
                             Node::Insn(Insn::Type {
                                 op: NEW,
-                                class: "java/lang/UnsupportedOperationException".to_owned(),
+                                class: "java/lang/UnsupportedOperationException".to_owned().into(),
                             }),
                         ],
                     );

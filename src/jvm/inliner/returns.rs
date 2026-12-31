@@ -33,9 +33,9 @@ pub(super) fn is_return(insn: &Insn) -> bool {
 pub fn non_local_return_marker(name: String) -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: NON_LOCAL_RETURN.to_string(),
-        name,
-        desc: "()V".to_string(),
+        owner: NON_LOCAL_RETURN.to_string().into(),
+        name: name.into(),
+        desc: "()V".to_string().into(),
         interface: false,
     })
 }
@@ -146,7 +146,7 @@ fn drop_generated_return_landing(node: &mut MethodNode) {
     else {
         return;
     };
-    if matches!(node.nodes[landing], Node::Insn(Insn::Op(RETURN)))
+    if matches!(&node.nodes[landing], Node::Insn(insn) if is_return(insn))
         && !is_marked_return(&node.nodes, landing)
     {
         node.nodes.remove(landing);

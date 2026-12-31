@@ -7,7 +7,7 @@ use super::{ReturnValueStatus, Ty, TypeName, Visibility};
 /// A top-level declaration explicitly has no classifier owner, even when its name contains `$`.
 /// This is independent of the enclosing instance an `inner` class captures. Providers retain this
 /// declaration fact in their own snapshot; an absent record means unavailable ownership evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, Eq, PartialEq)]
 pub enum ClassifierDeclarationName {
     TopLevel { package: TypeName, name: Box<str> },
     Nested { owner: TypeName, name: Box<str> },
@@ -170,7 +170,7 @@ pub enum ClassifierDeclarationKind {
 /// declaration's own type parameters (`Wrapped<T>(val sink: Sink<T>)` declares `sink: Sink<T>` over
 /// `[T]`), so an application `Wrapped<Label>` can substitute its arguments into it wherever the
 /// declaration lives.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct DeclaredValueClass {
     pub property: Box<str>,
     pub underlying: Ty,

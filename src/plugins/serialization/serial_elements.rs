@@ -418,7 +418,8 @@ pub(super) fn is_transient(annotations: &[TypeName]) -> bool {
     annotations.contains(&type_name(TRANSIENT_FQ))
 }
 
-/// `class_id`'s own elements: every backing field but a `@Transient` property's.
+/// `class_id`'s own elements: every backing field but a `@Transient` property's and a delegate's,
+/// which holds the delegate rather than a property value.
 fn own_fields(ir: &IrFile, class_id: ClassId) -> Vec<usize> {
     let class = &ir.classes[class_id as usize];
     let transient = class
@@ -428,8 +429,12 @@ fn own_fields(ir: &IrFile, class_id: ClassId) -> Vec<usize> {
         .filter_map(|property| property.backing_field)
         .map(|field| field as usize)
         .collect::<Vec<_>>();
-    (0..class.fields.len())
-        .filter(|field| !transient.contains(field))
+    class
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(field, declared)| !declared.is_property_delegate() && !transient.contains(field))
+        .map(|(field, _)| field)
         .collect()
 }
 

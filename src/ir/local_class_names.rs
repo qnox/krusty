@@ -97,6 +97,31 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+impl crate::ir::IrFile {
+    /// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
+    /// `source`, `lexical_owner`, and `segments`.
+    pub(crate) fn next_local_class_name_ordinal(
+        &self,
+        source: IrLocalClassNameRoot,
+        lexical_owner: Option<IrLocalClassOwner>,
+        segments: &[String],
+    ) -> u32 {
+        self.lambda_origins
+            .values()
+            .filter_map(|origin| origin.class_provenance.as_ref())
+            .chain(self.local_class_name_provenance.values())
+            .chain(self.callable_reference_provenance.values())
+            .filter(|provenance| {
+                provenance.source == source
+                    && provenance.lexical_owner == lexical_owner
+                    && provenance.segments.as_ref() == segments
+            })
+            .filter_map(|provenance| provenance.ordinal)
+            .max()
+            .map_or(1, |max| max.saturating_add(1))
+    }
+}
+
 /// Appends `.parent` segments and the class's own `.name` (or `.<no name provided>`)
 /// to `path`.
 pub fn push_declaration_tail(
@@ -159,7 +184,9 @@ pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclarati
             path.push('>');
         }
         EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::InstanceInitializer | EnclosingDeclaration::MemberInitializer => {
+            path.push_str("<init>")
+        }
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
 }
@@ -191,6 +218,9 @@ pub fn member_type_names(name: TypeName) -> (String, String) {
     (qualified, simple)
 }
 
+/// What a target erases an intersection of the given components to, when it names one.
+pub type IntersectionCarrier<'a> = dyn Fn(&[Ty]) -> Option<Ty> + 'a;
+
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
@@ -199,6 +229,9 @@ pub(crate) struct IdentityRemap<'a> {
     actualizing_expects: bool,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
+    /// The carrier a target erases an intersection of these components to, when its own
+    /// approximation does not already name one.
+    intersections: Option<&'a IntersectionCarrier<'a>>,
 }
 
 impl<'a> IdentityRemap<'a> {
@@ -208,6 +241,7 @@ impl<'a> IdentityRemap<'a> {
             classifiers,
             actualizing_expects: false,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
+            intersections: None,
         }
     }
 
@@ -222,11 +256,24 @@ impl<'a> IdentityRemap<'a> {
             classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
             actualizing_expects: false,
             carriers,
+            intersections: None,
+        }
+    }
+
+    fn intersection_carriers(carrier: &'a IntersectionCarrier<'a>) -> Self {
+        static NO_CLASSIFIERS: std::sync::OnceLock<HashMap<TypeName, TypeName>> =
+            std::sync::OnceLock::new();
+        static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
+        Self {
+            classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
+            actualizing_expects: false,
+            carriers: NO_CARRIERS.get_or_init(HashMap::default),
+            intersections: Some(carrier),
         }
     }
 
     pub(crate) fn is_identity(&self) -> bool {
-        self.classifiers.is_empty() && self.carriers.is_empty()
+        self.classifiers.is_empty() && self.carriers.is_empty() && self.intersections.is_none()
     }
 }
 
@@ -296,15 +343,17 @@ pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
             None => Ty::ty_param(parameter.as_str(), ty(bound, names)),
         },
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(ty(inner, names))),
-        TyKind::Intersection(parts) => Ty::intersection_approximated_to(
-            &parts
+        TyKind::Intersection(parts) => {
+            let components = parts
                 .iter()
                 .map(|part| ty(*part, names))
-                .collect::<Vec<_>>(),
-            parts
-                .approximation()
-                .map(|approximation| ty(approximation, names)),
-        ),
+                .collect::<Vec<_>>();
+            let approximation = match parts.approximation() {
+                Some(approximation) => Some(ty(approximation, names)),
+                None => names.intersections.and_then(|carrier| carrier(&components)),
+            };
+            Ty::intersection_approximated_to(&components, approximation)
+        }
         TyKind::Captured(..) => value,
         TyKind::Unit
         | TyKind::Null
@@ -520,6 +569,27 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             }
             checked_arguments(arguments, names);
             substitutions
+        }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            *function_result = ty(*function_result, names);
+            return;
+        }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            return;
         }
         IrCheckedOperation::ExternalPropertyRead {
             dispatch,
@@ -1252,11 +1322,6 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
     for argument in &mut class.ctor_args {
         argument.ty = ty(argument.ty, names);
         argument.declared_ty = argument.declared_ty.map(|value| ty(value, names));
-        if let super::IrCtorParameterProvenance::InterfaceDelegate { interface, .. } =
-            &mut argument.provenance
-        {
-            *interface = ty(*interface, names);
-        }
         if let Some(receiver) = argument
             .capture
             .as_mut()
@@ -1471,6 +1536,12 @@ impl super::IrFile {
     /// signatures and metadata still name the parameter.
     pub fn rebind_type_parameter_carriers(&mut self, carriers: &HashMap<String, Ty>) {
         self.remap_identities(&IdentityRemap::carriers(carriers));
+    }
+
+    /// Give every intersection that publishes no approximation the carrier a target selects for
+    /// its components. The components stay, so checking and metadata still see the intersection.
+    pub fn approximate_intersection_carriers(&mut self, carrier: &IntersectionCarrier<'_>) {
+        self.remap_identities(&IdentityRemap::intersection_carriers(carrier));
     }
 
     fn remap_identities(&mut self, names: &IdentityRemap<'_>) {
@@ -2757,7 +2828,9 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {
@@ -2830,7 +2903,9 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {

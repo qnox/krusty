@@ -2,7 +2,6 @@
 
 use super::provider_normalization::normalize_tail;
 use crate::jvm::classpath::Classpath;
-use crate::jvm::common_metadata::CommonExpectationIndex;
 use crate::libraries::{CallSig, FnFlags, FnKind, FunctionInfo, InlineKind, LibraryCallable};
 use crate::symbol_source::SymbolNamespace;
 use crate::types::{SemanticCallableOwner, TypeName};
@@ -11,7 +10,6 @@ use crate::types::{SemanticCallableOwner, TypeName};
 /// bytecode-backed declarations in `overloads`.
 pub(super) fn append(
     cp: &Classpath,
-    common: &CommonExpectationIndex,
     pkg: TypeName,
     namespace: SymbolNamespace,
     name: &str,
@@ -98,6 +96,6 @@ pub(super) fn append(
         function.callable.annotations = builtin.annotations;
         let authority = builtin.compiler_builtin_owner;
         overloads.push(function);
-        normalize_tail(cp, common, namespace, name, authority, overloads);
+        normalize_tail(cp, namespace, name, authority, overloads);
     }
 }

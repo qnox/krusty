@@ -19,10 +19,12 @@ use crate::jvm::bytecode_passes::coroutines::{
     SpillField, SuspendLambda, Transformed,
 };
 use crate::jvm::bytecode_passes::descriptors;
+use crate::jvm::bytecode_passes::opcodes::{ACONST_NULL, ALOAD};
 use crate::jvm::class_node::{ClassMethod, ClassNode};
 use crate::jvm::method_node::{Insn, MethodNode, Node};
 use crate::jvm::names::FOR_INLINE_SUFFIX;
 
+use super::super::functional_arguments::is_invoke_on_lambda;
 use super::super::local_sorter::Sorter;
 use super::RegenerationError;
 
@@ -261,6 +263,75 @@ fn sorted_locals(mut body: MethodNode, first_local: u16) -> MethodNode {
     }
     body.max_locals = sorter.max_locals();
     body
+}
+
+/// A `$$forInline` copy kept beside its rebuilt machine has no transformer of its own, and its
+/// compiler cannot know whether a call inlines the lambda an invoke reads: the invoke of a function
+/// value stays unmarked (see [`super::super::suspend_invoke_markers`]), and its fake continuations
+/// (`mark(FAKE_CONTINUATION)` and the `aconst_null` after it, which an inlined lambda's body wrote
+/// for the continuation it passes on) read the method's own continuation, its last parameter, as
+/// kotlinc's `replaceFakeContinuationsWithRealOnes` does for the machine.
+pub(super) fn finish_kept_copy(body: &mut MethodNode) -> Result<(), RegenerationError> {
+    unmark_function_invokes(body);
+    read_continuation_for_fake_continuations(body)
+}
+
+/// Drop the `mark(BEFORE_SUSPEND)` and `mark(AFTER_SUSPEND)` around each `FunctionN.invoke`.
+fn unmark_function_invokes(body: &mut MethodNode) {
+    let nodes = std::mem::take(&mut body.nodes);
+    let is_mark = |at: usize, marker: SuspendMarker| {
+        matches!(
+            nodes.get(at..at + 2),
+            Some([push, call])
+                if int_constant(push) == Some(marker as i32) && is_suspend_inline_marker(call)
+        )
+    };
+    let is_invoke =
+        |at: usize| matches!(nodes.get(at), Some(Node::Insn(insn)) if is_invoke_on_lambda(insn));
+    let mut kept = Vec::with_capacity(nodes.len());
+    let mut at = 0;
+    while at < nodes.len() {
+        if is_mark(at, SuspendMarker::BeforeSuspend) && is_invoke(at + 2) {
+            at += 2;
+            continue;
+        }
+        if at >= 1 && is_invoke(at - 1) && is_mark(at, SuspendMarker::AfterSuspend) {
+            at += 2;
+            continue;
+        }
+        kept.push(nodes[at].clone());
+        at += 1;
+    }
+    body.nodes = kept;
+}
+
+fn read_continuation_for_fake_continuations(
+    body: &mut MethodNode,
+) -> Result<(), RegenerationError> {
+    let continuation = last_parameter_slot(body)?;
+    let mut nodes = Vec::with_capacity(body.nodes.len());
+    let mut pending = std::mem::take(&mut body.nodes).into_iter().peekable();
+    while let Some(node) = pending.next() {
+        let marks_fake = int_constant(&node) == Some(SuspendMarker::FakeContinuation as i32);
+        if marks_fake {
+            let mut rest = pending.clone();
+            let call = rest.next();
+            let null = rest.next();
+            if call.as_ref().is_some_and(is_suspend_inline_marker)
+                && matches!(null, Some(Node::Insn(Insn::Op(ACONST_NULL))))
+            {
+                pending = rest;
+                nodes.push(Node::Insn(Insn::Var {
+                    op: ALOAD,
+                    slot: continuation,
+                }));
+                continue;
+            }
+        }
+        nodes.push(node);
+    }
+    body.nodes = nodes;
+    Ok(())
 }
 
 /// `getLastParameterIndex`: the slot of the method's last parameter, its continuation.

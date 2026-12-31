@@ -67,6 +67,11 @@ impl DependencyFunctionSignature {
             receiver.map(DependencyMemberReceiver::semantic_type),
             declared.dispatch_receiver,
         ) {
+            // A forwarder of a bodyless member already takes its receiver as its first parameter:
+            // the export is that frame as it stands.
+            (Some(ty), None)
+                if ir.facts(function).forwards_receiver && declared.params.first() == Some(&ty) => {
+            }
             (Some(ty), Some(owner))
                 if matches!(ty.kind(), TyKind::Obj(classifier, _)
                     if classifier == owner) =>
@@ -74,6 +79,12 @@ impl DependencyFunctionSignature {
                 parameters.push(ty)
             }
             (None, None) => {}
+            // A member of an `external` class is an import the host realizes: it keeps its
+            // receiver as its first declared parameter, where any other member's export has it
+            // beside the parameters.
+            (Some(ty), None)
+                if ir.js_externals.contains_key(&function)
+                    && declared.params.first() == Some(&ty) => {}
             _ => return Err("a dependency export whose member receiver disagrees with its body"),
         }
         parameters.extend_from_slice(&declared.params);

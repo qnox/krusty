@@ -15,7 +15,9 @@
 
 use crate::libraries::{CallSig, FunctionInfo, LibraryMember, PropertyInfo};
 use crate::symbol_source::SymbolSource;
-use crate::types::{CollectionKind, MappedCollection, Ty, TyKind, TypeName, TypeVariance};
+use crate::types::{
+    CollectionKind, InlineParameterModifier, MappedCollection, Ty, TyKind, TypeName, TypeVariance,
+};
 
 /// The tail of `NOTHING_TO_OVERRIDE`: each candidate as substituted at the supertype, one per line,
 /// under kotlinc's heading, or nothing when there is no candidate.
@@ -90,6 +92,14 @@ pub(super) fn value_parameter(
     )
 }
 
+/// An enum entry in a redeclaration diagnostic: `enum entry A: E`.
+pub(super) fn enum_entry(source: &dyn SymbolSource, name: &str, enum_class: TypeName) -> String {
+    format!(
+        "enum entry {name}: {}",
+        classifier_display(source, enum_class, &[], false)
+    )
+}
+
 /// A function as its classifier declares it.
 pub(super) fn declared_function(source: &dyn SymbolSource, function: &FunctionInfo) -> String {
     function_declaration(
@@ -97,6 +107,65 @@ pub(super) fn declared_function(source: &dyn SymbolSource, function: &FunctionIn
         function,
         &function.call_sig.param_defaults,
         LegacyContextStyle::UnusedVariable,
+    )
+}
+
+/// A function declared in this compilation's source, spelled the way kotlinc lists it under a
+/// diagnostic about one of its context parameters: each leading context parameter shows the
+/// `noinline` or `crossinline` it wrote.
+pub(super) fn declared_source_function(
+    source: &dyn SymbolSource,
+    function: &SourceFunctionShape<'_>,
+) -> String {
+    FunctionDeclarationShape {
+        name: function.name,
+        suspend: function.suspend,
+        first_reified: false,
+        receiver: function.receiver,
+        context_count: function.context_count,
+        static_member: false,
+        signature: function.signature,
+        call_sig: function.call_sig,
+        declared_defaults: &function.call_sig.param_defaults,
+        legacy_context_style: LegacyContextStyle::UnusedVariable,
+        context_modifiers: function.context_modifiers,
+    }
+    .render(source)
+}
+
+/// What the checker knows of a source function when it reports on its context parameters.
+pub(super) struct SourceFunctionShape<'a> {
+    pub(super) name: &'a str,
+    pub(super) suspend: bool,
+    pub(super) receiver: Option<Ty>,
+    pub(super) context_count: usize,
+    pub(super) signature: &'a crate::libraries::GenericSig,
+    pub(super) call_sig: &'a CallSig,
+    pub(super) context_modifiers: &'a [InlineParameterModifier],
+}
+
+/// A property declared in this compilation's source, spelled like [`declared_source_function`]:
+/// `context(crossinline a: () -> String) val property: String`.
+pub(super) fn declared_source_property(
+    source: &dyn SymbolSource,
+    context: impl Iterator<Item = (String, Ty, InlineParameterModifier)>,
+    mutable: bool,
+    receiver: Option<Ty>,
+    name: &str,
+    ty: Ty,
+) -> String {
+    let context = context_display_with_modifiers(
+        source,
+        context.map(|(name, ty, modifier)| (None, name, ty, modifier)),
+        LegacyContextStyle::UnusedVariable,
+    );
+    let keyword = if mutable { "var" } else { "val" };
+    let receiver = receiver
+        .map(|receiver| format!("{}.", readable_type(source, receiver)))
+        .unwrap_or_default();
+    format!(
+        "{context}{keyword} {receiver}{name}: {}",
+        readable_type(source, ty)
     )
 }
 
@@ -135,6 +204,7 @@ fn function_declaration(
         call_sig: &function.call_sig,
         declared_defaults,
         legacy_context_style,
+        context_modifiers: &[],
     }
     .render(source)
 }
@@ -168,6 +238,7 @@ pub(super) fn declared_member(source: &dyn SymbolSource, member: &LibraryMember)
         call_sig: &member.call_sig,
         declared_defaults: &member.call_sig.param_defaults,
         legacy_context_style: LegacyContextStyle::BareType,
+        context_modifiers: &[],
     }
     .render(source)
 }
@@ -243,6 +314,8 @@ struct FunctionDeclarationShape<'a> {
     call_sig: &'a CallSig,
     declared_defaults: &'a [bool],
     legacy_context_style: LegacyContextStyle,
+    /// The `noinline`/`crossinline` each leading context parameter wrote, or empty.
+    context_modifiers: &'a [InlineParameterModifier],
 }
 
 #[derive(Clone, Copy)]
@@ -263,7 +336,7 @@ impl FunctionDeclarationShape<'_> {
                 .cloned()
                 .unwrap_or_else(|| format!("p{}", index.saturating_sub(context_count)))
         };
-        let context = context_display(
+        let context = context_display_with_modifiers(
             source,
             self.signature.params[..context_count]
                 .iter()
@@ -273,6 +346,10 @@ impl FunctionDeclarationShape<'_> {
                         self.call_sig.parameter_identities.get(index),
                         parameter_name(index),
                         *ty,
+                        self.context_modifiers
+                            .get(index)
+                            .copied()
+                            .unwrap_or_default(),
                     )
                 }),
             self.legacy_context_style,
@@ -357,6 +434,7 @@ pub(super) fn declared_static_function(
         call_sig: &function.call_sig,
         declared_defaults: &function.call_sig.param_defaults,
         legacy_context_style: LegacyContextStyle::BareType,
+        context_modifiers: &[],
     }
     .render(source)
 }
@@ -542,9 +620,35 @@ fn context_display<'a>(
     >,
     legacy_context_style: LegacyContextStyle,
 ) -> String {
+    context_display_with_modifiers(
+        source,
+        parameters.map(|(identity, name, ty)| (identity, name, ty, InlineParameterModifier::None)),
+        legacy_context_style,
+    )
+}
+
+/// [`context_display`] with the `noinline` or `crossinline` modifier each context parameter wrote,
+/// which kotlinc spells before the parameter's name.
+fn context_display_with_modifiers<'a>(
+    source: &dyn SymbolSource,
+    parameters: impl Iterator<
+        Item = (
+            Option<&'a crate::fir::ResolvedParameterIdentity>,
+            String,
+            Ty,
+            InlineParameterModifier,
+        ),
+    >,
+    legacy_context_style: LegacyContextStyle,
+) -> String {
     let parameters = parameters
-        .map(|(identity, fallback_name, ty)| {
+        .map(|(identity, fallback_name, ty, modifier)| {
             let ty = readable_type(source, ty);
+            let modifier = match modifier {
+                InlineParameterModifier::None => "",
+                InlineParameterModifier::Noinline => "noinline ",
+                InlineParameterModifier::Crossinline => "crossinline ",
+            };
             match identity {
                 Some(crate::fir::ResolvedParameterIdentity::LegacyContextReceiver { .. }) => {
                     match legacy_context_style {
@@ -554,11 +658,11 @@ fn context_display<'a>(
                 }
                 Some(crate::fir::ResolvedParameterIdentity::ContextValue {
                     source_name, ..
-                }) => format!("{source_name}: {ty}"),
+                }) => format!("{modifier}{source_name}: {ty}"),
                 Some(crate::fir::ResolvedParameterIdentity::AnonymousContextParameter {
                     ..
-                }) => format!("_: {ty}"),
-                _ => format!("{fallback_name}: {ty}"),
+                }) => format!("{modifier}_: {ty}"),
+                _ => format!("{modifier}{fallback_name}: {ty}"),
             }
         })
         .collect::<Vec<_>>();

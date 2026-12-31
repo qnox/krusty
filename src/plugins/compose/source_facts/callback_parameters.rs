@@ -21,7 +21,7 @@ pub(super) fn reject_result_callback_arguments(
     let materialized = materialized
         .iter()
         .filter(|lambda| lambda.memoization == Memoization::DirectResult)
-        .map(|lambda| (lambda.call, lambda.lambda))
+        .filter_map(|lambda| lambda.site.call().map(|call| (call, lambda.lambda)))
         .collect::<HashSet<_>>();
     for (expression, node) in ir.exprs.iter().enumerate() {
         let IrExpr::Call { callee, args, .. } = node else {
@@ -67,7 +67,12 @@ pub(super) fn has_receiver(ir: &IrFile, callee: &Callee, parameter: u32) -> bool
 /// `IrSimpleFunction.signatureString()` of the anonymous function a lambda passed to parameter
 /// `parameter` of `callee` lowers to: `[Receiver.]$anonymous$(Param,…)Result`.
 pub(super) fn anonymous_signature(ir: &IrFile, callee: &Callee, parameter: u32) -> String {
-    let declared = declared_function_type(ir, callee, parameter);
+    anonymous_signature_of(declared_function_type(ir, callee, parameter))
+}
+
+/// The `signatureString` of the anonymous function a lambda of the declared function type
+/// `declared` lowers to.
+pub(super) fn anonymous_signature_of(declared: Option<Ty>) -> String {
     let (receiver, parameters, result) = match declared.as_ref().map(|ty| ty.kind()) {
         Some(TyKind::Fun(signature)) => {
             let (receiver, rest) = match signature.params.split_first() {
