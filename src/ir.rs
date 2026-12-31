@@ -62,6 +62,7 @@ mod declared_hierarchy;
 mod emitted_body_roots;
 mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
+mod allocation_fields;
 mod enums;
 mod fresh_values;
 mod parameter_flow;
@@ -1002,6 +1003,14 @@ pub enum IrExpr {
         /// The whole array type — see [`IrExpr::Vararg::array_type`].
         array_type: Ty,
         size: ExprId,
+    },
+    /// A zeroed instance of `class` whose constructor has not run: every field holds its zero
+    /// value and nothing has been initialized. The expansion of a constructor call is this value
+    /// bound to a local, the constructor's body with `this` bound to that local, and the local
+    /// as the value, so every store the constructor makes is visible as a field write. Only an
+    /// expansion pass writes it; source lowering never does.
+    Allocation {
+        class: ClassId,
     },
     /// `try { body } catch (e: E) { … } … [finally { f }]`. `result` is the value type (`Unit` when
     /// used as a statement). Each catch binds the exception to a value index and runs its body. A

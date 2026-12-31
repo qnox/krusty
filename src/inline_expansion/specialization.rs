@@ -223,6 +223,7 @@ fn specialize_typed_expression(
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::Lambda { sam: None, .. }
         | IrExpr::UnitInstance
+        | IrExpr::Allocation { .. }
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker

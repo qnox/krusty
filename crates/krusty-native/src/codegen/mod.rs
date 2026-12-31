@@ -287,6 +287,8 @@ impl CraneliftBackend {
             );
             return None;
         }
+        // An object a function only reads and writes through its fields becomes locals.
+        file.ir.replace_allocations_by_fields();
         lower::type_inline_locals(&mut file.ir);
         // Every body now says which accesses it makes; record how each function uses its
         // parameters for the lowering to read.
