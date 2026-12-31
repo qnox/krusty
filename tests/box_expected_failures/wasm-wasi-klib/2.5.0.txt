@@ -86,7 +86,6 @@ nothingValue/nothingValueException.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt
-properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
@@ -107,7 +106,6 @@ secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 specialBuiltins/enumAsOrdinaled.kt
 stringTrim/stringTrim.kt
-syntheticAccessors/accessorForProtectedInvokeVirtual.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 unit/kt3634.kt
