@@ -58,7 +58,6 @@ inlineClasses/annotatedPropertyWithInlineClassTypeInSignature.kt
 inlineClasses/annotationsOnHiddenConstructor.kt
 inlineClasses/constructor.kt
 inlineClasses/inlineClassMembersVisibility.kt
-inlineClasses/inlineClassTypeParametersInConstructor.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
 inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
@@ -69,8 +68,6 @@ inlineClasses/substitutedTypeParameterNullableWrapper.kt
 inlineClasses/substitutedTypeParameterUpperBound.kt
 inlineClasses/substitutedTypeParameterWrapper.kt
 interfaceBridgesDisabled.kt
-interfaceBridgesForInlineClassReturnType.kt
-interfaceBridgesMultipleParents.kt
 jvm8/defaults/disable/bridgeInInterfaceWithProperties.kt
 jvm8/defaults/disable/generatedBridgeGenericSpecializedInline.kt
 jvm8/defaults/enable/bridgeInInterfaceWithProperties.kt

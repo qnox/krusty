@@ -56,6 +56,9 @@ mod enum_static_member;
 pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
 mod shared_cell_aliases;
+mod type_aliases;
+mod unread_capture_storage;
+pub use type_aliases::{IrTypeAlias, IrTypeAliasFormal};
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
@@ -78,7 +81,9 @@ pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
 };
 mod expression_provenance;
-pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+pub use emitted_body_roots::{
+    emitted_body_roots, emitted_declaration_roots, EmittedDeclaration, EmittedRoot,
+};
 mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
@@ -90,6 +95,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+mod held_types;
 mod inline_copies;
 pub mod number_runtime;
 mod range_runtime;
@@ -1785,6 +1791,9 @@ pub struct IrFile {
     /// Transitive superclass forwarding consumes this coordinate instead of synthetic field names.
     pub class_capture_identities:
         crate::fx_hash::HashMap<(ClassId, u32), crate::fir::ClassCaptureIdentity>,
+    /// The captures whose storage a plugin build retires if still unread once its plugins have
+    /// completed, as `(class, constructor-prefix parameter)`.
+    pub(crate) deferred_capture_storage: crate::fx_hash::HashSet<(ClassId, u32)>,
     /// A local class's capture order by first use (`order[position]` is a field), JVM-applied.
     pub class_capture_order: crate::fx_hash::HashMap<ClassId, Box<[u32]>>,
     /// Anonymous-object super-constructor arguments evaluated at the construction site.
@@ -1895,12 +1904,9 @@ pub struct IrFile {
     /// that property's annotations. The property's `JvmPropertySignature` names the marker, so
     /// emission reads its FINAL name from here (the value-class pass may have mangled it).
     pub property_annotation_markers: crate::fx_hash::HashMap<(TypeName, u32), u32>,
-    /// Package property declaration → the JVM facade's synthetic annotation marker. Populated only
-    /// by JVM realization; common lowering carries only the property's semantic annotation facts.
-    jvm_package_property_annotation_markers: crate::fx_hash::HashMap<crate::fir::PropertyId, u32>,
-    /// The JVM facade's synthetic annotation marker of each annotated package typealias, by the
-    /// alias's source order. Populated only by JVM realization.
-    jvm_type_alias_annotation_markers: crate::fx_hash::HashMap<u32, u32>,
+    /// Package property and typealias facade synthetic annotation markers. Populated only by JVM
+    /// realization; common lowering carries only semantic annotation facts.
+    jvm_package_annotation_markers: jvm_static_realization::JvmPackageAnnotationMarkers,
     pub exprs: Vec<IrExpr>,
     /// Checked source/synthetic origin for every expression produced by FIR lowering. Legacy IR may
     /// leave this sparse during migration; the consuming FIR path records every generated node.
@@ -2709,27 +2715,6 @@ pub struct IrFile {
     /// realization so emission does not mistake a value-class spelling (`Token`) for the interface
     /// slot that actually exists (`String`, `int`, …).
     pub lambda_sam_jvm_signature: crate::fx_hash::HashMap<u32, (Vec<Ty>, Ty)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAliasFormal {
-    /// Name written by the source declaration and emitted in Kotlin metadata.
-    pub source_name: String,
-    /// Stable semantic identity carried by every resolved occurrence in the expansion.
-    pub semantic_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAlias {
-    pub name: String,
-    pub formals: Vec<IrTypeAliasFormal>,
-    pub expansion: Ty,
-    pub visibility: crate::types::Visibility,
-    pub expansion_spelling: crate::spelling::Spelled,
-    pub source_order: u32,
-    /// The checked applications written on the alias. Handoff fills them for a top-level alias;
-    /// a backend that has no place for them on its target ignores the field.
-    pub annotations: DeclarationAnnotations,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
