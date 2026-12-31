@@ -1313,6 +1313,19 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// kotlinc on the JVM calls a member a class inherits from an applied generic class with the
+    /// member's own type arguments: `f(t: T)` of `Base<T>` takes a `V` in `class D : Base<V>()`.
+    /// For a value class `V` over `Any`, whose value is an `Object` as the erased `T` is, the call
+    /// passes the bare value where `Base.f` reads a `V`: a list keeps the wrong object, and code
+    /// that casts the parameter to `V` throws `ClassCastException`. The bridges a class inherits for
+    /// a library collection hand the bare value back in the same way. Fixed, both pass the `V`, as a
+    /// call through `Base<V>` does.
+    JvmInheritedGenericParameterTakesObjectCarrier {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A copy of an inline function's anonymous object that renames its own outer instance
     /// (`this$0$inline_fun`) numbers the new field after how many fields share the base name, so
     /// beside a declared field of the numbered name it declares one name twice and the JVM refuses

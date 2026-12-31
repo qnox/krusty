@@ -6,6 +6,7 @@
 //! neither looks up a callable nor infers semantics from an owner/member name.
 
 use super::{desc, erase, repr_of_ty, Repr, Under};
+use crate::inherited_parameters::InheritedParameters;
 use krusty::fx_hash::HashMap;
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile};
 use krusty::types::{Ty, TyKind, TypeName};
@@ -28,6 +29,7 @@ pub(super) struct CallTypes<'a> {
     statics: &'a [krusty::ir::IrStatic],
     joins: &'a HashMap<u32, Ty>,
     constructions: &'a krusty::ir::IrFile,
+    inherited_parameters: Option<&'a InheritedParameters>,
 }
 
 impl<'a> CallTypes<'a> {
@@ -45,7 +47,30 @@ impl<'a> CallTypes<'a> {
             statics: &ir.statics,
             joins: &ir.whens.exhaustive,
             constructions: ir,
+            inherited_parameters: None,
         }
+    }
+
+    /// These types where the values passed to a generic class's member have the type it is
+    /// inherited at.
+    pub(super) fn passing(self, inherited_parameters: &'a InheritedParameters) -> Self {
+        CallTypes {
+            inherited_parameters: Some(inherited_parameters),
+            ..self
+        }
+    }
+
+    /// The type the value `id` is adapted to where it is passed to `parameter`: the one the class it
+    /// is passed through inherits the parameter at, when that is a value class whose carrier has
+    /// the parameter's own JVM type, else the declared one.
+    pub(super) fn passed_parameter(&self, id: u32, parameter: Ty, under: &Under) -> Ty {
+        self.inherited_parameters
+            .and_then(|inherited| inherited.of(id))
+            .filter(|inherited| {
+                matches!(repr_of_ty(inherited, under), Repr::Unboxed(_))
+                    && desc(&erase(inherited, under)) == desc(&erase(&parameter, under))
+            })
+            .unwrap_or(parameter)
     }
 
     /// Whether `id` is a suspend call that hands its value class over as the box.
@@ -226,6 +251,7 @@ mod tests {
             statics: &[],
             joins: &declared,
             constructions: &logical,
+            inherited_parameters: None,
         };
         let absent = krusty::ir::IrFile::default();
         assert!(matches!(

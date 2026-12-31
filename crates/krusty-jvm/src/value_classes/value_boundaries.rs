@@ -77,6 +77,9 @@ pub(super) fn record_value_boundary(
     parameter: Ty,
     under: &Under,
 ) {
+    let parameter = repr_ctx.types.passed_parameter(value, parameter, under);
+    // A type parameter bounded by a value class is passed as that class's own occurrence.
+    let parameter = super::member_names::value_class_bound_occurrence(parameter, under);
     let target = target(&parameter, under);
     let representation = repr_ctx.repr(value);
     krusty::trace_compiler!(

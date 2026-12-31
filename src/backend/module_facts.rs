@@ -315,21 +315,22 @@ impl BackendModuleFacts {
                 .ok_or(BackendFactError::IncompleteClassifier(
                     classifier.classifier,
                 ))? as usize;
-            let own_type_parameter_names = index
+            let own_type_parameter_keys = index
                 .own_type_parameter_types(declaration)
                 .ok_or(BackendFactError::IncompleteClassifier(
                     classifier.classifier,
                 ))?
                 .iter()
                 .map(|parameter| {
-                    parameter
-                        .ty_param_name()
-                        .map(|name| type_parameter_source_name(name).to_owned())
-                        .ok_or(BackendFactError::IncompleteClassifier(
-                            classifier.classifier,
-                        ))
+                    parameter.ty_param_name().map(Box::from).ok_or(
+                        BackendFactError::IncompleteClassifier(classifier.classifier),
+                    )
                 })
-                .collect::<Result<Box<[_]>, _>>()?;
+                .collect::<Result<Box<[Box<str>]>, _>>()?;
+            let own_type_parameter_names = own_type_parameter_keys
+                .iter()
+                .map(|key| type_parameter_source_name(key).to_owned())
+                .collect();
             let mut value_underlying = None;
             let mut value_declaration = None;
             if flags.has(crate::fir::DeclarationFlags::VALUE) {
@@ -390,6 +391,8 @@ impl BackendModuleFacts {
                 own_type_parameter_count,
                 type_param_variances,
                 own_type_parameter_names,
+                own_type_parameter_keys,
+                supertype_templates: classifier.direct_supertypes().collect(),
                 value_underlying,
                 value_declaration,
                 // A source declaration is neither a mapped collection builtin nor a `FunctionN`;

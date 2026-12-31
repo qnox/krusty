@@ -214,6 +214,12 @@ pub struct BackendClassifierFact {
     pub type_param_variances: Box<[TypeVariance]>,
     /// The names of those own parameters, in declaration order, as a generic signature spells them.
     pub own_type_parameter_names: Box<[String]>,
+    /// The same parameters as [`Self::supertype_templates`] and the types of this classifier's
+    /// members name them.
+    pub own_type_parameter_keys: Box<[Box<str>]>,
+    /// The direct supertypes as the declaration applies them, in terms of its own parameters:
+    /// `Base<T?>` for `class Derived<T> : Base<T?>()`.
+    pub supertype_templates: Box<[Ty]>,
     pub value_underlying: Option<Ty>,
     pub value_declaration: Option<crate::types::DeclaredValueClass>,
     /// The role its provider published for the declaration in type checks and casts.
@@ -285,6 +291,8 @@ impl BackendClassifierFact {
             own_type_parameter_count: 0,
             type_param_variances: Box::default(),
             own_type_parameter_names: Box::default(),
+            own_type_parameter_keys: Box::default(),
+            supertype_templates: Box::default(),
             value_underlying: None,
             value_declaration: None,
             role: None,
@@ -324,6 +332,13 @@ impl BackendClassifierFact {
                 .take(shape.own_type_parameter_count)
                 .map(|name| type_parameter_source_name(name).to_owned())
                 .collect(),
+            own_type_parameter_keys: shape
+                .type_params()
+                .iter()
+                .take(shape.own_type_parameter_count)
+                .map(|name| Box::from(name.as_str()))
+                .collect(),
+            supertype_templates: shape.supertype_templates.clone().into_boxed_slice(),
             value_underlying: shape.value_underlying,
             value_declaration: shape.value_declaration.clone(),
             role: shape.classifier_role(),

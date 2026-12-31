@@ -133,6 +133,18 @@ impl ResolvedClassifierHeader {
             .chain(self.superclass)
             .chain(after.iter().copied())
     }
+
+    /// The direct supertypes the declaration has: the written ones, then the root class it extends
+    /// implicitly when it writes no superclass, also when it lists interfaces. Each is a classifier
+    /// application; a written function type is one of the function classifier it instantiates.
+    pub(crate) fn direct_supertypes(&self) -> impl Iterator<Item = Ty> + '_ {
+        let any = crate::types::wk::any();
+        let root = (self.superclass.is_none() && self.classifier != any).then(|| Ty::obj_name(any));
+        self.declared_supertypes()
+            .map(|supertype| supertype.get())
+            .chain(root)
+            .map(crate::libraries::function_classifiers::supertype_classifier)
+    }
 }
 
 impl ResolvedModuleIndex {

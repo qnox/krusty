@@ -1005,6 +1005,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::JvmInheritedGenericParameterTakesObjectCarrier => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/inheritedGenericParameterOverObject.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("FFFCFFFFFTT".to_string()),
+            fixed: Outcome::Answer("TTTTTTTTTTT".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeEqualityReceiverIsNotChecked => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/nonNullEqualityOfNull.kt"),
