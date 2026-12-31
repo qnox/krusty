@@ -377,6 +377,7 @@ impl Message {
             params: Vec::new(),
             ret: Ty::obj("kotlin/Any"),
             owner: None,
+            stray_argument_end: false,
         }))
     }
 }

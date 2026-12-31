@@ -421,6 +421,7 @@ mod tests {
             params: vec![Ty::obj("kotlin/Any")],
             ret: Ty::Int,
             owner: None,
+            stray_argument_end: false,
         });
         ir.set_source_line(call, line);
         call

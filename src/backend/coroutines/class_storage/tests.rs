@@ -43,6 +43,8 @@ fn suspend_function_value_keeps_source_result_and_gets_one_machine_continuation(
             params: vec![Ty::Int],
             ret: result,
             owner: None,
+
+            stray_argument_end: false,
         });
         ir.suspend_calls.insert(source, result);
         let fields = ContinuationFields {

@@ -1549,6 +1549,8 @@ fn a_suspension_block_an_inline_body_creates_survives_the_expansion_of_the_roots
         params: Vec::new(),
         ret: Ty::Int,
         owner: None,
+
+        stray_argument_end: false,
     });
     ir.intrinsic_suspension_points.insert(
         suspension,

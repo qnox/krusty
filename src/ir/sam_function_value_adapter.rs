@@ -60,6 +60,8 @@ impl IrFile {
             params: parameters.clone(),
             ret: target.result,
             owner: None,
+
+            stray_argument_end: false,
         });
         // The captured suspend value takes this adapter's continuation as its last argument.
         // A non-suspend value adapted to a suspend method does not: that call stays `FunctionN`.

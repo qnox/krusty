@@ -698,6 +698,8 @@ fn forwarding_method(
         params: invoke_params,
         ret: invoke_result,
         owner: None,
+
+        stray_argument_end: false,
     });
     if target.suspend && !suspend_adapted {
         ir.suspend_calls.insert(invoke, method_result(target));

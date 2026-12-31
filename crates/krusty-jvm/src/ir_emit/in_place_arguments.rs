@@ -454,7 +454,13 @@ impl Emitter<'_> {
     /// A classpath `@InlineOnly` static call whose arguments are not placed in place but one of
     /// which (an extension receiver excepted) is a plain caller local.
     fn leaves_stray_argument_end(&self, call: u32) -> bool {
-        if self.ir.leaves_stray_argument_end(call) {
+        if matches!(
+            self.ir.expr(call),
+            IrExpr::InvokeFunction {
+                stray_argument_end: true,
+                ..
+            }
+        ) {
             return true;
         }
         let IrExpr::Call {
