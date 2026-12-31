@@ -1020,6 +1020,14 @@ pub(crate) fn formals_contradicted_by_expected_result(
             {
                 return false;
             }
+            // A self-referential bound is not an independent upper constituent, and the expected
+            // type is not reported as contradicting it.
+            if generic_sig.formal_bounds[ordinal]
+                .iter()
+                .any(|bound| crate::types::ty_mentions_param(*bound, formal_slice))
+            {
+                return false;
+            }
             let Some(actual) = bindings.get(generic_sig.formals[ordinal].as_str()).copied() else {
                 return false;
             };
