@@ -320,15 +320,20 @@ pub(crate) fn resolve_bound_violating_bindings(
                 // A bare formal bound (`U : T`) names no class whose applied supertype could be
                 // read; its erasure (`Any`) would bind `T` before the receiver's own bound
                 // (`C : Poly<T>`) has spoken.
-                if !matches!(bound.non_null().kind(), TyKind::Obj(..)) {
+                let function_bound = bound.non_null().is_fun();
+                if !function_bound && !matches!(bound.non_null().kind(), TyKind::Obj(..)) {
                     continue;
                 }
-                let Some(target) = bound.kotlin_class_internal() else {
-                    continue;
+                // A function-type bound (`T : (A) -> R`) has no class to read an applied
+                // supertype of: the solution of `T` is matched against it directly.
+                let applied = if function_bound {
+                    Some(actual)
+                } else {
+                    bound.kotlin_class_internal().and_then(|target| {
+                        crate::assignable::applied_supertype(&oracle, actual, Ty::obj_name(target))
+                    })
                 };
-                let Some(applied) =
-                    crate::assignable::applied_supertype(&oracle, actual, Ty::obj_name(target))
-                else {
+                let Some(applied) = applied else {
                     continue;
                 };
                 let mut inferred = GSigBinds::default();
