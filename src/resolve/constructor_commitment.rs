@@ -168,6 +168,7 @@ pub(super) fn initial_provider_bindings(
     source: &dyn SymbolSource,
     owner: TypeName,
     classifier: &LibraryType,
+    signature: &GenericSig,
     expected: Option<Ty>,
     inferred: &GSigBinds,
     upper_only: &crate::fx_hash::HashSet<String>,
@@ -191,6 +192,24 @@ pub(super) fn initial_provider_bindings(
         expected,
         &mut bindings,
     );
+    // A variable the expected result bounds only from above, and that only a lambda's result
+    // evidences, is solved by that result, not by the expectation.
+    if let Some(expected) = expected {
+        for formal in crate::symbol_resolver::lambda_result_formals_of(
+            source,
+            crate::symbol_resolver::LambdaResultShape {
+                formals: &signature.formals,
+                receiver: signature.receiver,
+                params: &signature.params,
+                ret: signature.ret,
+            },
+            expected,
+        ) {
+            if !inferred.contains_key(formal.as_str()) && !upper_only.contains(formal.as_str()) {
+                bindings.remove(formal.as_str());
+            }
+        }
+    }
     bindings
 }
 

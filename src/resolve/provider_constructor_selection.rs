@@ -549,6 +549,7 @@ impl Checker<'_> {
                     &source,
                     internal,
                     classifier,
+                    signature,
                     expected_classifier,
                     &constraints.bindings,
                     &constraints.upper_only,
@@ -799,13 +800,35 @@ impl Checker<'_> {
                     });
                     continue;
                 }
-                let result_arguments =
+                let mut result_arguments =
                     crate::symbol_resolver::completed_constructor_result_arguments(
                         internal,
                         classifier.type_params(),
                         classifier.type_param_bounds(),
                         &bindings,
                     );
+                // A variable only a postponed lambda's result can solve stays undetermined here;
+                // completing it from its declared bound would fix it before the lambda is analysed.
+                if let Some(expected) = expected_classifier {
+                    let lambda_solved = crate::symbol_resolver::lambda_result_formals_of(
+                        &source,
+                        crate::symbol_resolver::LambdaResultShape {
+                            formals: &signature.formals,
+                            receiver: signature.receiver,
+                            params: &signature.params,
+                            ret: signature.ret,
+                        },
+                        expected,
+                    );
+                    for (index, formal) in classifier.type_params().iter().enumerate() {
+                        if lambda_solved.contains(formal.as_str())
+                            && deferred_lambda_formals.contains(formal.as_str())
+                            && !bindings.contains_key(formal.as_str())
+                        {
+                            result_arguments[index] = Ty::Pending;
+                        }
+                    }
+                }
                 member.ret = Ty::obj_args_name(internal, &result_arguments);
                 member.params = signature
                     .params
