@@ -2387,6 +2387,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     shape: expected_function,
                     type_variable_inputs: reference_selection::TypeVariableInputs::NONE,
                     integer_literal_bounds,
+                    open_result_declared: None,
                 };
                 let selected = reference_selection::select_adapted_instance_candidate(
                     reference_selection::ReferenceSource::new(&source, self.table.reference()),

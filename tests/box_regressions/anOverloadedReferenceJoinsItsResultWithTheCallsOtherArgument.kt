@@ -18,6 +18,8 @@ object Em : Ctx {
 
 class Sz(override val size: Int) : Ctx {
     fun one(o: Ctx): Ctx = Sz(size + o.size)
+    fun pickOne(o: Sz): Int = o.size
+    fun pickOne(o: Ctx): Ctx = Sz(size + o.size)
 }
 
 operator fun Context.plus(other: Context): Context = Sized(size + other.size)
@@ -59,9 +61,10 @@ fun box(): String {
     val c = app2(Em, 4, Ctx::plus).size
     val d = Bx(Sz(4)).fo(Em, Ctx::plus).size
     val e = app(Sz(3), ::pick).size
-    return if (total == 5 && joined == 5 && a == 3 && b == 12 && c == 4 && d == 4 && e == 3) {
+    val f = app(Sz(3), Sz(9)::pickOne).size
+    return if (total == 5 && joined == 5 && a == 3 && b == 12 && c == 4 && d == 4 && e == 3 && f == 12) {
         "OK"
     } else {
-        "Fail: $total $joined $a $b $c $d $e"
+        "Fail: $total $joined $a $b $c $d $e $f"
     }
 }

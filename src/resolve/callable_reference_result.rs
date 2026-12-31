@@ -12,7 +12,7 @@ impl<'a> Checker<'a> {
     /// The result `ret` as the expected result `expected` sees it: for an open expected result,
     /// `ret` viewed as that result's classifier with its nullability kept.
     fn projected_reference_result(&self, ret: Ty, expected: Ty) -> Option<Ty> {
-        if !expected.non_null().mentions_ty_param() {
+        if expected.non_null().is_ty_param() || !expected.non_null().mentions_ty_param() {
             return Some(ret);
         }
         let projected = crate::assignable::applied_supertype(self, ret, expected.non_null())?;

@@ -450,6 +450,7 @@ pub(super) struct InstanceReferenceExpectation<'a> {
     pub(super) shape: &'static crate::types::FnSig,
     pub(super) type_variable_inputs: TypeVariableInputs,
     pub(super) integer_literal_bounds: &'a crate::fir::IntegerLiteralBounds,
+    pub(super) open_result_declared: Option<&'static crate::types::FnSig>,
 }
 
 impl<'a> From<&'static crate::types::FnSig> for InstanceReferenceExpectation<'a> {
@@ -458,6 +459,7 @@ impl<'a> From<&'static crate::types::FnSig> for InstanceReferenceExpectation<'a>
             shape,
             type_variable_inputs: TypeVariableInputs::NONE,
             integer_literal_bounds: crate::fir::IntegerLiteralBounds::empty(),
+            open_result_declared: None,
         }
     }
 }
@@ -822,6 +824,18 @@ pub(super) fn result_is_compatible(
     (allow_unit_coercion && expected.ret == Ty::Unit) || is_assignable(ret, expected_ret)
 }
 
+fn result_bound_input_fits(
+    result_bindings: &crate::symbol_resolver::GSigBinds,
+    input: Ty,
+    declared: Ty,
+    mut is_assignable: impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    let bound = crate::symbol_resolver::ty_subst_keep_unbound(input, result_bindings);
+    bound == input
+        || matches!(bound.non_null().kind(), TyKind::TyParam(..))
+        || is_assignable(bound, declared)
+}
+
 /// Whether each input occurrence of an outer variable that the result binds agrees with that
 /// binding. One candidate is one constraint system: `Int -> String` cannot satisfy `(T) -> T`, since
 /// the result requires `String <: T` and the input `T <: Int`. Inputs whose variables the result
@@ -831,6 +845,17 @@ pub(super) fn inputs_agree_with_result(
     expected: &'static crate::types::FnSig,
     target_params: &[Ty],
     plan: &[AdaptedRefArgument],
+    is_assignable: impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    inputs_and_receiver_agree_with_result(ret, expected, target_params, plan, None, is_assignable)
+}
+
+fn inputs_and_receiver_agree_with_result(
+    ret: Ty,
+    expected: &'static crate::types::FnSig,
+    target_params: &[Ty],
+    plan: &[AdaptedRefArgument],
+    unbound_receiver: Option<(Ty, Ty)>,
     mut is_assignable: impl FnMut(Ty, Ty) -> bool,
 ) -> bool {
     let mut result_bindings = crate::symbol_resolver::GSigBinds::default();
@@ -838,21 +863,24 @@ pub(super) fn inputs_agree_with_result(
     if result_bindings.is_empty() {
         return true;
     }
-    let mut fits = |input: Ty, declared: Ty| {
-        let bound = crate::symbol_resolver::ty_subst_keep_unbound(input, &result_bindings);
-        bound == input
-            || matches!(bound.non_null().kind(), TyKind::TyParam(..))
-            || is_assignable(bound, declared)
-    };
+    if let Some((receiver, declared_receiver)) = unbound_receiver {
+        if !result_bound_input_fits(
+            &result_bindings,
+            declared_receiver,
+            receiver,
+            &mut is_assignable,
+        ) {
+            return false;
+        }
+    }
     plan.iter().enumerate().all(|(target, argument)| {
         let Some(&declared) = target_params.get(target) else {
             return true;
         };
         match argument {
-            AdaptedRefArgument::Value(value) => expected
-                .params
-                .get(*value)
-                .is_none_or(|&input| fits(input, declared)),
+            AdaptedRefArgument::Value(value) => expected.params.get(*value).is_none_or(|&input| {
+                result_bound_input_fits(&result_bindings, input, declared, &mut is_assignable)
+            }),
             AdaptedRefArgument::Vararg {
                 values,
                 whole_array,
@@ -860,10 +888,14 @@ pub(super) fn inputs_agree_with_result(
             } => {
                 let declared = vararg_input_type(declared, *whole_array);
                 values.iter().all(|value| {
-                    expected
-                        .params
-                        .get(*value)
-                        .is_none_or(|&input| fits(input, declared))
+                    expected.params.get(*value).is_none_or(|&input| {
+                        result_bound_input_fits(
+                            &result_bindings,
+                            input,
+                            declared,
+                            &mut is_assignable,
+                        )
+                    })
                 })
             }
             AdaptedRefArgument::Context | AdaptedRefArgument::Default => true,
@@ -1166,6 +1198,7 @@ fn select_adapted_bound_instance_candidate(
     overloads: &[FunctionInfo],
     bind_contexts: bool,
     expected: InstanceReferenceExpectation<'_>,
+    unbound_open_receiver: Option<(Ty, Ty)>,
     mut is_assignable: impl FnMut(Ty, Ty) -> bool,
     shape_at_least_as_specific: impl FnMut(&[Ty], &[Ty]) -> bool,
 ) -> Option<(FunctionInfo, Vec<AdaptedRefArgument>, Vec<Ty>)> {
@@ -1173,6 +1206,7 @@ fn select_adapted_bound_instance_candidate(
         shape: expected,
         type_variable_inputs,
         integer_literal_bounds,
+        open_result_declared,
     } = expected;
     let mut candidates = overloads
         .iter()
@@ -1224,6 +1258,18 @@ fn select_adapted_bound_instance_candidate(
                 &mut is_assignable,
             ) {
                 return None;
+            }
+            if let Some(declared_open) = open_result_declared {
+                if !inputs_and_receiver_agree_with_result(
+                    candidate.callable.ret,
+                    declared_open,
+                    &candidate.semantic_params(),
+                    &plan,
+                    unbound_open_receiver,
+                    &mut is_assignable,
+                ) {
+                    return None;
+                }
             }
             Some((candidate, plan, type_arguments, declared))
         })
@@ -1287,11 +1333,30 @@ pub(super) fn select_adapted_instance_candidate<'a>(
         shape: expected,
         type_variable_inputs,
         integer_literal_bounds,
+        open_result_declared,
     } = expected.into();
     let type_variable_inputs = match unbound_receiver {
         Some(_) => type_variable_inputs.without(0),
         None => type_variable_inputs,
     };
+    let (method_open_declared, unbound_open_receiver) =
+        match (unbound_receiver, open_result_declared) {
+            (Some(receiver), Some(declared_open)) => {
+                let (&declared_receiver, open_values) = declared_open.params.split_first()?;
+                let TyKind::Fun(method_open) = Ty::fun_with_shape(
+                    open_values.to_vec(),
+                    declared_open.ret,
+                    declared_open.context_count,
+                    false,
+                    declared_open.suspend,
+                )
+                .kind() else {
+                    unreachable!("unbound member expectation is always a function")
+                };
+                (Some(method_open), Some((receiver, declared_receiver)))
+            }
+            (_, open) => (open, None),
+        };
     let method = match unbound_receiver {
         Some(receiver) => {
             let (&expected_receiver, expected_values) = expected.params.split_first()?;
@@ -1326,7 +1391,9 @@ pub(super) fn select_adapted_instance_candidate<'a>(
             shape: method,
             type_variable_inputs,
             integer_literal_bounds,
+            open_result_declared: method_open_declared,
         },
+        unbound_open_receiver,
         is_assignable,
         shape_at_least_as_specific,
     )?;
