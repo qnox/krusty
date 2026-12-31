@@ -5132,14 +5132,11 @@ compiler/testData/diagnostics/tests/visibility/exposedTypeParameters.kt
 compiler/testData/diagnostics/tests/visibility/innerNestedAndAnonymousClasses.kt
 compiler/testData/diagnostics/tests/visibility/invisiblePrivateThroughSubClass.kt
 compiler/testData/diagnostics/tests/visibility/invisiblePrivateThroughSubClassDoubleSmartCast.kt
-compiler/testData/diagnostics/tests/visibility/invisiblePrivateThroughSubClassSmartCast.kt
 compiler/testData/diagnostics/tests/visibility/invisibleSetterOfJavaClass.kt
 compiler/testData/diagnostics/tests/visibility/javaInterfaceFieldDirectAccess.kt
-compiler/testData/diagnostics/tests/visibility/kt56283.kt
 compiler/testData/diagnostics/tests/visibility/kt63434.kt
 compiler/testData/diagnostics/tests/visibility/lackOfInvisibleSetterOfJavaClassInSamePackage.kt
 compiler/testData/diagnostics/tests/visibility/moreSpecificProtected.kt
-compiler/testData/diagnostics/tests/visibility/moreSpecificProtectedSimple.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticInterfaceFieldViaKotlinClass.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticInterfaceMethod.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticViaInternal.kt
