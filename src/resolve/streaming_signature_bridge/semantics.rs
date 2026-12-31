@@ -731,7 +731,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         );
         self.selected_calls.forget_abbreviation(origin);
         self.forget_selected_result_publication(origin);
-        let entry_candidates = self.enclosing_enum_entry_callables(scope, spelling);
+        let entry_candidates = enum_entries::entry_callables(self.headers, scope, spelling);
         if !entry_candidates.is_empty() {
             let argument_types = arguments
                 .iter()
@@ -974,6 +974,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 selected_argument_types,
                 postponed_bindings,
                 extension_parameters,
+                member_publication,
             )) = self.with_resolver(scope, |resolver| {
                 let level = self
                     .receiver_member_level_with_context_status(scope, resolver, receiver, spelling)
@@ -1018,8 +1019,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
                 }
                 if selected.kind == crate::libraries::FnKind::Member || selected_constructor.get() {
-                    let mut member = selected.member_with_return(result);
-                    member.params = parameters.clone();
+                    let (member, publication) = CompactSelectedResultPublication::member_call(
+                        &selected,
+                        result,
+                        parameters.clone(),
+                        Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
+                        whole_array_arguments(arguments),
+                        resolved_type_arguments.as_slice().into(),
+                    );
                     return Some((
                         result,
                         Some(member),
@@ -1028,6 +1035,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         selected_argument_types,
                         postponed_bindings,
                         None,
+                        Some(publication),
                     ));
                 }
                 Some((
@@ -1038,6 +1046,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     selected_argument_types,
                     postponed_bindings,
                     Some(parameters),
+                    None,
                 ))
             }) {
                 self.commit_postponed_bindings(scope, postponed_bindings);
@@ -1146,6 +1155,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     ),
                     None => result,
                 };
+                if let Some(publication) = member_publication {
+                    let inputs = SelectionInputs::new(Some(receiver), &selected_argument_types);
+                    self.record_selected_result_publication(origin, publication, inputs);
+                }
                 crate::trace_compiler!(
                     "signature",
                     "implicit receiver call selected receiver={receiver:?} spelling={spelling} result={result:?}",
@@ -1176,53 +1189,26 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 }
             }
             let argument_names = Self::written_argument_names(arguments);
-            for dispatch_receiver in self.signature_dispatch_receivers(scope) {
-                let selected = self.signature_member_extension_call(
-                    scope,
-                    receiver,
-                    dispatch_receiver,
+            if let Some((result, _)) = self.dispatched_member_extension_call(
+                scope,
+                super::super::DispatchedMemberExtension {
+                    origin,
+                    extension_receiver: receiver,
                     spelling,
-                    super::lookups::SignatureMemberExtensionArguments {
+                    arguments: super::lookups::SignatureMemberExtensionArguments {
                         arguments: &argument_kinds,
                         names: argument_names.as_deref(),
                         explicit_type_arguments: &resolved_type_arguments,
                         trailing_lambda,
                     },
-                    super::super::CallResultConstraint::direct(
+                    constraint: super::super::CallResultConstraint::direct(
                         expected.map(crate::fir::ResolvedTy::get),
                     ),
-                    super::super::MemberExtensionSelection::All,
-                );
-                let (result, declaration) = match selected {
-                    super::lookups::SignatureMemberExtensionCallSelection::Selected {
-                        result,
-                        declaration,
-                    } => (result, declaration),
-                    super::lookups::SignatureMemberExtensionCallSelection::None(_) => {
-                        crate::trace_compiler!(
-                            "signature",
-                            "member extension miss name={spelling} extension={receiver:?} dispatch={dispatch_receiver:?}",
-                        );
-                        continue;
-                    }
-                    super::lookups::SignatureMemberExtensionCallSelection::Ambiguous(_) => {
-                        return Err(self.record_ambiguous_member(scope.owner, origin, spelling));
-                    }
-                };
-                crate::trace_compiler!(
-                    "signature",
-                    "member extension selected name={spelling} extension={receiver:?} dispatch={dispatch_receiver:?} result={result:?} declaration={declaration:?}",
-                );
-                if let Some(declaration) = declaration {
-                    if self
-                        .headers
-                        .stub(declaration)
-                        .is_some_and(|stub| stub.signature_inference.is_some())
-                    {
-                        return demand(declaration).map(|signature| signature.result);
-                    }
-                }
-                return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
+                    selection: super::super::MemberExtensionSelection::All,
+                },
+                demand,
+            )? {
+                return Ok(result);
             }
         }
         let scoped_classifier = self.bound_or_scoped_classifier(scope, spelling, classifier);
@@ -2698,7 +2684,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         if self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || self.enclosing_enum_entry_property(scope, root).is_some()
+            || enum_entries::entry_property(self, scope, root).is_some()
         {
             return Ok(true);
         }
@@ -2742,7 +2728,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         if root == "this"
             || self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || self.enclosing_enum_entry_property(scope, root).is_some()
+            || enum_entries::entry_property(self, scope, root).is_some()
         {
             return Ok(true);
         }
@@ -3015,22 +3001,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         if spelling == "invoke" && type_arguments.is_empty() {
             if let Ok(result) = self.invoke_result(scope, origin, receiver, arguments, demand) {
-                return Ok(crate::fir::ResolvedMemberCall {
-                    ty: Some(result),
-                    declaration: None,
-                });
+                return Ok(crate::fir::ResolvedMemberCall::computed(result));
             }
         }
         if spelling == "get" {
             if let [index] = ordinary_argument_types.as_slice() {
                 if *index == Ty::Int {
                     if let Some(element) = receiver.get().array_read_elem() {
-                        return crate::fir::ResolvedTy::new(element)
-                            .map(|ty| crate::fir::ResolvedMemberCall {
-                                ty: Some(ty),
-                                declaration: None,
-                            })
-                            .map_err(|_| Self::failure());
+                        return Self::resolved(element)
+                            .map(crate::fir::ResolvedMemberCall::computed);
                     }
                 }
             }
@@ -3108,51 +3087,29 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             let returned = Self::open_result(&selected, &type_arguments, declared_expected, result);
             let postponed_bindings = projected.selected_bindings(&selected);
             let argument_types = mapped.selected_types(&selected);
-            let parameter_by_argument = Self::selected_argument_parameters(
-                &selected,
-                arguments,
-                trailing_lambda,
-            );
             selected_constructor.set(selected.constructor.is_some());
             if selected_constructor.get() {
                 *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
             }
-            if selected.kind == crate::libraries::FnKind::Member || selected_constructor.get() {
-                let (member, publication) = CompactSelectedResultPublication::member_call(
+            let (member, extension_parameters, publication) =
+                CompactSelectedResultPublication::selected_call(
                     &selected,
                     result,
                     parameters,
-                    parameter_by_argument,
+                    Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
                     whole_array_arguments(arguments),
                     type_arguments.as_slice().into(),
                 );
-                let publication = projected::settled(captures.as_ref(), publication);
-                return Some((
-                    returned,
-                    Some(member),
-                    None,
-                    argument_types,
-                    postponed_bindings,
-                    None,
-                    publication,
-                ));
-            }
-            let publication = CompactSelectedResultPublication::extension(
-                &selected,
-                result,
-                &parameters,
-                parameter_by_argument,
-                whole_array_arguments(arguments),
-                type_arguments.as_slice().into(),
-            );
             let publication = projected::settled(captures.as_ref(), publication);
             Some((
                 returned,
-                None,
-                selected.stable_declaration,
+                member,
+                extension_parameters
+                    .as_ref()
+                    .and(selected.stable_declaration),
                 argument_types,
                 postponed_bindings,
-                Some(parameters),
+                extension_parameters,
                 publication,
             ))
         });
@@ -3179,10 +3136,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                             expected,
                         )?;
                         self.record_final_selected_publication(origin, publication, ty, inputs);
-                        return Ok(crate::fir::ResolvedMemberCall {
-                            ty: Some(ty),
-                            declaration: None,
-                        });
+                        return Ok(crate::fir::ResolvedMemberCall::computed(ty));
                     }
                     let ty = self.selected_inner_constructor_result(
                         scope,
@@ -3192,10 +3146,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         &type_arguments,
                     )?;
                     self.record_final_selected_publication(origin, publication, ty, inputs);
-                    return Ok(crate::fir::ResolvedMemberCall {
-                        ty: Some(ty),
-                        declaration: None,
-                    });
+                    return Ok(crate::fir::ResolvedMemberCall::computed(ty));
                 }
                 if let Some(parameters) = extension_parameters {
                     // An extension's selected value parameters can still contain active builder
@@ -3234,10 +3185,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 )? {
                     if let Ok(result) = self.invoke_result(scope, origin, callee, arguments, demand)
                     {
-                        return Ok(crate::fir::ResolvedMemberCall {
-                            ty: Some(result),
-                            declaration: None,
-                        });
+                        return Ok(crate::fir::ResolvedMemberCall::computed(result));
                     }
                     // A nominal property value may declare `operator fun invoke` without being a
                     // function type or a `fun interface`. Run that convention through this same
@@ -3276,65 +3224,40 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     .iter()
                     .map(Self::call_argument_kind)
                     .collect::<Vec<_>>();
-                for dispatch_receiver in self.signature_dispatch_receivers(scope) {
-                    let selected = self.signature_member_extension_call(
-                        scope,
-                        receiver.get(),
-                        dispatch_receiver,
+                if let Some((result, declaration)) = self.dispatched_member_extension_call(
+                    scope,
+                    super::super::DispatchedMemberExtension {
+                        origin,
+                        extension_receiver: receiver.get(),
                         spelling,
-                        super::lookups::SignatureMemberExtensionArguments {
+                        arguments: super::lookups::SignatureMemberExtensionArguments {
                             arguments: &argument_kinds,
                             names: argument_names.as_deref(),
                             explicit_type_arguments: &type_arguments,
                             trailing_lambda,
                         },
-                        result_constraint,
-                        super::super::MemberExtensionSelection::All,
-                    );
-                    let (result, declaration) = match selected {
-                        super::lookups::SignatureMemberExtensionCallSelection::Selected {
-                            result,
-                            declaration,
-                        } => (result, declaration),
-                        super::lookups::SignatureMemberExtensionCallSelection::None(_) => continue,
-                        super::lookups::SignatureMemberExtensionCallSelection::Ambiguous(_) => {
-                            return Err(self.record_ambiguous_member(
-                                scope.owner,
-                                origin,
-                                spelling,
-                            ));
-                        }
-                    };
-                    if let Some(declaration) = declaration {
-                        if self
-                            .headers
-                            .stub(declaration)
-                            .is_some_and(|stub| stub.signature_inference.is_some())
-                        {
-                            return demand(declaration).map(|signature| {
-                                crate::fir::ResolvedMemberCall {
-                                    ty: Some(signature.result),
-                                    declaration: Some(declaration),
-                                }
-                            });
-                        }
+                        constraint: result_constraint,
+                        selection: super::super::MemberExtensionSelection::All,
+                    },
+                    demand,
+                )? {
+                    return Ok(crate::fir::ResolvedMemberCall {
+                        ty: Some(result),
+                        declaration,
+                    });
+                }
+                if type_arguments.is_empty() {
+                    if let Some(result) = self.scope_value_receiver_invoke(
+                        scope, spelling, origin, receiver, arguments, demand,
+                    )? {
+                        return Ok(crate::fir::ResolvedMemberCall::computed(result));
                     }
-                    return crate::fir::ResolvedTy::new(result)
-                        .map(|ty| crate::fir::ResolvedMemberCall {
-                            ty: Some(ty),
-                            declaration,
-                        })
-                        .map_err(|_| Self::failure());
                 }
                 if ordinary_argument_types.is_empty() {
                     if matches!(spelling, "inc" | "dec") {
                         if let Some(result) = super::super::builtin_inc_dec_result(receiver.get()) {
-                            return crate::fir::ResolvedTy::new(result)
-                                .map(|ty| crate::fir::ResolvedMemberCall {
-                                    ty: Some(ty),
-                                    declaration: None,
-                                })
-                                .map_err(|_| Self::failure());
+                            return Self::resolved(result)
+                                .map(crate::fir::ResolvedMemberCall::computed);
                         }
                     }
                     let operator = match spelling {
@@ -3350,12 +3273,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                             operator,
                         )
                     }) {
-                        return crate::fir::ResolvedTy::new(result)
-                            .map(|ty| crate::fir::ResolvedMemberCall {
-                                ty: Some(ty),
-                                declaration: None,
-                            })
-                            .map_err(|_| Self::failure());
+                        return Self::resolved(result)
+                            .map(crate::fir::ResolvedMemberCall::computed);
                     }
                 }
                 let mut rejected = || {
@@ -3381,12 +3300,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     .checked_binary(scope, origin, operator, receiver.get(), *argument)
                     .map_or_else(
                         |_| rejected(),
-                        |ty| {
-                            Ok(crate::fir::ResolvedMemberCall {
-                                ty: Some(ty),
-                                declaration: None,
-                            })
-                        },
+                        |ty| Ok(crate::fir::ResolvedMemberCall::computed(ty)),
                     );
             }
         };

@@ -356,6 +356,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// `cinterop -Xccall-mode direct` marks every function a header defines with a body as having
+    /// no callable symbol ("defined in a header file"), `extern inline` ones included. Only
+    /// internal linkage leaves a function without a symbol: an `extern inline` function (glibc's
+    /// `stat`) is still defined by the C library the program links, and a program calls it by that
+    /// symbol, as it does through the stock platform libraries.
+    NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
@@ -475,6 +486,15 @@ quirks! {
     }
     /// Nullable type checks put the non-null instance test before the null arm.
     NullableInstanceOfTestsNonNullFirst {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// The `remove(Object)` bridge of a collection over `Int` tests its null-accepting boxed
+    /// argument as `null || is Integer`: the null arm pushes `true` and both arms reach the one
+    /// branch. From 2.5.0 a null argument branches straight past the type test.
+    BoxedIntRemoveBridgeJoinsNullTest {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
@@ -879,9 +899,9 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list, and the
-    /// `toList()` of a one-element collection, is an `ArrayList`, so a cast to `MutableList`
-    /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
+    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list is an
+    /// `ArrayList`, so a cast to `MutableList` passes and `add` grows it, where `listOf(a, b)` on
+    /// the same platform is no `MutableList`.
     /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
     SingleElementListIsArrayList {
         since: None,
@@ -899,12 +919,45 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
+    /// Kotlin/Native's `Iterable<T>.toList()` runs the standard library's body: it asks a
+    /// collection its `size`, answers an `ArrayList` copy for two elements or more, and copies a
+    /// list that is already read-only. krusty's Native runtime answers its read-only list: the
+    /// receiver itself when the runtime made it read-only, and otherwise one exact copy, so a cast
+    /// of the result to `MutableList` fails and `toList()` of a `listOf` answers the same object.
+    IterableToListRunsTheStandardLibraryBody {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
     /// Kotlin/Native's `ArrayList.addAll(elements)` asks a collection of the program's own for its
     /// `size`, then for its `iterator()`, and reads that many elements without asking `hasNext`;
     /// `ArrayList(elements)` and `toMutableList()` ask the size once more, for the capacity.
     /// krusty's Native runtime walks the collection until its iterator ends, and the copying
     /// constructor asks the size once.
     ArrayListAddAllAsksItsArgumentsSize {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native keeps the box a boxed `Int` came in when it is added to a list, so reading it
+    /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
+    /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
+    /// that was added is not the box that comes back. Kotlin promises nothing about the identity
+    /// of a boxed number.
+    NativeListKeepsBoxedInts {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native runs an expanded library loop such as `filter` over the boxes its receiver
+    /// holds: the element it stores into the destination is the object it read (`===`). krusty's
+    /// Native runtime reads the element as its number, hands the number to the loop's body, and
+    /// boxes it where the destination wants a reference, so the destination holds a second box.
+    /// Kotlin promises nothing about the identity of a boxed number.
+    NativeLibraryLoopHandsOnTheBoxItRead {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
@@ -944,6 +997,16 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm 2.4 never initializes a value class's companion object when the class is
+    /// constructed: the construction is the stored value and no constructor runs, so the
+    /// companion's initializer first runs when something else uses the class. Kotlin/Wasm 2.5
+    /// initializes it at the first use of the class, as the JVM and Kotlin/Native do.
+    WasmValueClassConstructionSkipsItsCompanion {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
     /// Kotlin/Wasm 2.4 skips a default-member superinterface that has a companion object but
@@ -1254,7 +1317,8 @@ quirks! {
     /// kotlinc on the JVM keeps no null check on a cast of a nullable boxed value class to a
     /// non-null supertype (`ic as Any` with `ic: ICInt?`): a `null` passes as the `Any` result,
     /// where Kotlin/Native throws `NullPointerException`, as the language rule for a cast to a
-    /// non-null type says. Fixed, the cast keeps its null check.
+    /// non-null type says. The same goes for a cast back from a nullable supertype
+    /// (`ic as Any? as ICInt`). Fixed, the cast keeps its null check.
     NullableBoxedValueClassCastToSupertypeKeepsNull {
         since: None,
         fixed_in: None,
@@ -1719,12 +1783,20 @@ mod tests {
                 assert!(released.under(asked.union(fixed)).has(quirk), "{argument}");
             }
         }
+        let known = Quirk::ALL
+            .iter()
+            .filter(|quirk| quirk.kind() == QuirkKind::NativeRuntime)
+            .map(|quirk| quirk.name())
+            .collect::<Vec<_>>()
+            .join(", ");
         assert_eq!(
             QuirkFixes::from_argument("-Xkotlinc-native-runtime=NullReceiverIsNotChecked")
                 .unwrap()
                 .unwrap_err(),
-            "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
-             reproduces: SingleElementListIsArrayList"
+            format!(
+                "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
+                 reproduces: {known}"
+            )
         );
         assert!(
             QuirkFixes::from_argument(&format!("{FIX_KOTLINC_DEFECTS}={}", quirk.name()))

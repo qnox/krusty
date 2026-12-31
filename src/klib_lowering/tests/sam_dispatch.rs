@@ -59,7 +59,7 @@ fn official_sam_dispatch_families_preserve_headers_frames_and_copy_without_body_
             .external_callable(function.callable.external_identity.unwrap())
             .unwrap();
         let callable = selected.klib_body_callable().unwrap();
-        let checked = crate::resolve::for_checked_klib_bodies(
+        let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
             &libraries,
             libraries.declaration_bodies(),
             [callable],

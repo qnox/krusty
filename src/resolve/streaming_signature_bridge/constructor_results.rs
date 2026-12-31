@@ -149,21 +149,15 @@ impl ProductionSignatureSemantics<'_> {
             expected,
             &mut bindings,
         );
-        let mut result_arguments = class
-            .type_params
-            .iter()
-            .enumerate()
-            .map(|(index, formal)| {
-                bindings.get(formal.as_str()).copied().unwrap_or_else(|| {
-                    class
-                        .type_param_bounds
-                        .get(index)
-                        .copied()
-                        .filter(|bound| *bound != Ty::Error)
-                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-                })
-            })
-            .collect::<Vec<_>>();
+        let mut result_arguments =
+            crate::symbol_resolver::selected_constructor::constructor_result_arguments(
+                selected,
+                owner,
+                &class.type_params,
+                &class.type_param_bounds,
+                &bindings,
+                explicit_type_arguments.is_empty() && expected.is_none(),
+            );
         if !class.captured_type_parameters.type_params.is_empty() {
             let receivers = bound_outer
                 .into_iter()
