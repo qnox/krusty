@@ -527,8 +527,9 @@ fn completed_source_with_features(source: &str, extra_features: &[&str]) -> IrFi
 
 #[test]
 fn whole_constructor_lambda_has_no_field_and_keeps_the_exact_receiver_operand() {
-    // This complete official program already has its shared runtime-corpus obligation. Here the
-    // real compiler stream additionally checks the completed common-IR storage/transport contract.
+    // The upstream corpus runs this shape on every backend (closures/captureInSuperConstructorCall/
+    // kt4174.kt). Here the real compiler stream additionally checks the completed common-IR
+    // storage/transport contract.
     let ir = completed_source(include_str!(
         "../../fir/body_check/local_class_tests/fixtures/localSuperclassOuterCapture.kt"
     ));

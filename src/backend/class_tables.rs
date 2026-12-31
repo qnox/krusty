@@ -681,3 +681,6 @@ fn class_tables(
         .collect();
     Ok((tables, order, interfaces))
 }
+
+#[cfg(test)]
+mod inline_template_tests;
