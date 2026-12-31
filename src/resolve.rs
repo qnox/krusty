@@ -8499,47 +8499,17 @@ impl<'a> Checker<'a> {
                                 {
                                     return checked;
                                 }
-                                if let Some(pt) = module_lambda_shape
-                                    .as_ref()
-                                    .and_then(|shape| shape.param_types.get(i))
-                                    .and_then(Option::as_deref)
-                                {
-                                    let receiver = module_lambda_shape
-                                        .as_ref()
-                                        .and_then(|shape| shape.receivers.get(i))
-                                        .copied()
-                                        .flatten();
-                                    if let Some(signature) = module_lambda_shape
-                                        .as_ref()
-                                        .and_then(|shape| shape.signatures.get(i))
-                                        .copied()
-                                        .flatten()
-                                    {
-                                        return c
-                                            .check_lambda_with_function_type_and_params_labeled(
-                                                scope,
-                                                a,
-                                                signature,
-                                                pt,
-                                                receiver.is_some(),
-                                                call_fn_name.as_deref(),
-                                            );
-                                    }
-                                    if let Some(receiver) = receiver {
-                                        return c.check_lambda_with_receiver_labeled(
-                                            scope,
-                                            a,
-                                            receiver,
-                                            pt.get(1..).unwrap_or_default(),
-                                            call_fn_name.as_deref(),
-                                        );
-                                    }
-                                    return c.check_lambda_with_types_labeled(
+                                if let Some(checked) = module_lambda_shape.as_ref().and_then(|shape| {
+                                    c.check_module_member_lambda(
                                         scope,
+                                        call,
+                                        shape,
+                                        i,
                                         a,
-                                        pt,
                                         call_fn_name.as_deref(),
-                                    );
+                                    )
+                                }) {
+                                    return checked;
                                 }
                             }
                             if let Some(ref pts) = provider_member_lambda_pts {
@@ -10635,55 +10605,22 @@ impl<'a> Checker<'a> {
                     if ordinary_this_member_postponed.is_none()
                         && matches!(self.file.expr(a), Expr::Lambda { .. })
                     {
-                        if let Some((pt, receiver, signature, inlined)) =
-                            ordinary_this_member_lambda_shape
-                                .as_ref()
-                                .and_then(|shape| {
-                                    shape
-                                        .param_types
-                                        .get(i)
-                                        .and_then(Option::as_ref)
-                                        .map(|types| {
-                                            (
-                                                types.clone(),
-                                                shape.receivers.get(i).copied().flatten(),
-                                                shape.signatures.get(i).copied().flatten(),
-                                                shape.inlined.get(i).copied().unwrap_or(false),
-                                            )
-                                        })
+                        if let Some(shape) = ordinary_this_member_lambda_shape.as_ref() {
+                            let inlined = shape.inlined.get(i).copied().unwrap_or(false);
+                            if let Some(checked) =
+                                self.with_argument_lambda(a, inlined, |checker| {
+                                    checker.check_module_member_lambda(
+                                        scope,
+                                        call,
+                                        shape,
+                                        i,
+                                        a,
+                                        call_fn_name.as_deref(),
+                                    )
                                 })
-                        {
-                            if let Some(signature) = signature {
-                                return self.with_argument_lambda(a, inlined, |checker| {
-                                    checker.check_lambda_with_function_type_and_params_labeled(
-                                        scope,
-                                        a,
-                                        signature,
-                                        &pt,
-                                        receiver.is_some(),
-                                        call_fn_name.as_deref(),
-                                    )
-                                });
+                            {
+                                return checked;
                             }
-                            if let Some(receiver) = receiver {
-                                return self.with_argument_lambda(a, inlined, |checker| {
-                                    checker.check_lambda_with_receiver_labeled(
-                                        scope,
-                                        a,
-                                        receiver,
-                                        pt.get(1..).unwrap_or_default(),
-                                        call_fn_name.as_deref(),
-                                    )
-                                });
-                            }
-                            return self.with_argument_lambda(a, inlined, |checker| {
-                                checker.check_lambda_with_types_labeled(
-                                    scope,
-                                    a,
-                                    &pt,
-                                    call_fn_name.as_deref(),
-                                )
-                            });
                         }
                     }
                     if let Some(ref pts) = this_member_lambda_pts {
@@ -35427,45 +35364,31 @@ impl<'a> Checker<'a> {
                 }
                 match pt {
                     Some(pt) if matches!(self.file.expr(x), Expr::Lambda { .. }) => {
-                        let lambda_receiver = if module_pt.is_some() {
-                            module_shape
-                                .as_ref()
-                                .and_then(|shape| shape.receivers.get(i))
-                                .copied()
-                                .flatten()
-                        } else {
-                            receivers.and_then(|items| items.get(i)).copied().flatten()
-                        };
-                        if module_pt.is_some() {
-                            if let Some(signature) = module_shape
-                                .as_ref()
-                                .and_then(|shape| shape.signatures.get(i))
-                                .copied()
-                                .flatten()
-                            {
-                                let inlined = module_shape
-                                    .as_ref()
-                                    .and_then(|shape| shape.inlined.get(i))
-                                    .copied()
-                                    .unwrap_or(false);
-                                return self.with_argument_lambda(x, inlined, |checker| {
-                                    checker.check_lambda_with_function_type_and_params_labeled(
+                        if let Some(shape) = module_shape.as_ref().filter(|_| module_pt.is_some()) {
+                            let inlined = shape.inlined.get(i).copied().unwrap_or(false);
+                            if let Some(checked) =
+                                self.with_argument_lambda(x, inlined, |checker| {
+                                    checker.check_module_member_lambda(
                                         scope,
+                                        call,
+                                        shape,
+                                        i,
                                         x,
-                                        signature,
-                                        pt,
-                                        lambda_receiver.is_some(),
                                         Some(name),
                                     )
-                                });
+                                })
+                            {
+                                return checked;
                             }
                         }
+                        let lambda_receiver =
+                            receivers.and_then(|items| items.get(i)).copied().flatten();
                         // A shape carries any CONTEXT parameters ahead of the receiver, and the
                         // receiver ahead of the written parameters. Reading past one entry only
                         // would hand `context(P) R.(X) -> T` its own receiver as a value parameter.
-                        let context_count = (module_pt.is_none())
-                            .then(|| context_counts.and_then(|counts| counts.get(i)).copied())
-                            .flatten()
+                        let context_count = context_counts
+                            .and_then(|counts| counts.get(i))
+                            .copied()
                             .unwrap_or_default()
                             .min(pt.len());
                         let value_start = context_count + usize::from(lambda_receiver.is_some());
@@ -41865,132 +41788,6 @@ impl<'a> Checker<'a> {
                 result_constraint: LambdaResultConstraint::Open,
             },
         )
-    }
-
-    /// For the already-selected generic higher-order member (`box.map { it.length }` where
-    /// `box: Box<String>`), produce its lambda-shaping plan: the member's [`GenericMethod`] shape
-    /// paired with the receiver class bindings, explicit/contextual/partial argument bindings, and
-    /// any enclosing postponed call constraints. Returns `None` when the selected member carries no
-    /// generic signature, belongs to an unreachable owner (e.g. a nested constructor), or needs no
-    /// symbolic signature inference.
-    fn plan_generic_member(
-        &self,
-        rt: Ty,
-        member: &crate::libraries::LibraryMember,
-        query: GenericMemberQuery<'_>,
-    ) -> Option<GenericMemberPlan> {
-        let GenericMemberQuery {
-            args,
-            partial_args,
-            partial_arg_names,
-            explicit_type_args,
-            expected_result,
-        } = query;
-        let signature = member.generic_sig.as_ref()?.clone();
-        let selected_owner = member.owner?;
-        let source = self.fed_source();
-        let (owner, owner_ty, _) = crate::symbol_resolver::applied_hierarchy(&source, rt)
-            .into_iter()
-            .find(|(owner, _, _)| *owner == selected_owner)?;
-        let class = source.classifier(owner)?;
-        let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
-        // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
-        // classifier parameter identity while contextually checking a callable that mentions
-        // it, so every declared upper bound remains available in the lambda scope. Erasing the
-        // slot to its first bound here loses the rest of an intersection before the selected
-        // SAM/function shape can consume it.
-        for (index, formal) in class.type_params().iter().enumerate() {
-            if owner_ty.type_args().get(index).is_some() {
-                continue;
-            }
-            let bound = class
-                .type_param_bounds()
-                .get(index)
-                .and_then(|bounds| bounds.first())
-                .copied()
-                .filter(|bound| *bound != Ty::Error)
-                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-            class_binds.insert(
-                crate::types::TyParamName::new(formal),
-                Ty::ty_param(formal, bound),
-            );
-        }
-        let gm = GenericMethod {
-            signature,
-            params: member.params.clone(),
-            param_names: member.call_sig.param_names.clone(),
-        };
-        let has_symbolic_signature = gm.signature.params.iter().any(|parameter| {
-            parameter.is_fun()
-                || ty_mentions_param(*parameter, class.type_params())
-                || ty_mentions_param(*parameter, &gm.signature.formals)
-        }) || ty_mentions_param(gm.signature.ret, class.type_params())
-            || ty_mentions_param(gm.signature.ret, &gm.signature.formals);
-        crate::trace_compiler!(
-            "expected_call",
-            "generic member plan name={} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
-            member.name,
-            gm.signature.ret,
-            gm.signature.formals,
-            class.type_params(),
-        );
-        if !has_symbolic_signature && !self.symbolic_signature_inference {
-            return None;
-        }
-        let mut input_subst = class_binds;
-        for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
-            input_subst.insert(crate::types::TyParamName::new(formal), *actual);
-        }
-        if let Some(expected) = expected_result.filter(|expected| *expected != Ty::Error) {
-            let contextual = crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
-                &self.fed_source(),
-                &gm.signature,
-                expected,
-                |actual, bound| self.receiver_is_assignable(actual, bound),
-            );
-            crate::trace_compiler!(
-                "expected_call",
-                "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
-                gm.signature.ret,
-            );
-            if let Some(bindings) = contextual {
-                let bounded_above = crate::symbol_resolver::lambda_result_formals_bounded_above(
-                    &self.fed_source(),
-                    &gm.signature,
-                    expected,
-                );
-                for (formal, actual) in bindings {
-                    // A function-typed expectation also gives the lambda's own result lambda its
-                    // parameters, so it stays the contextual binding.
-                    if !bounded_above.contains(&formal) || actual.non_null().is_fun() {
-                        input_subst.entry(formal).or_insert(actual);
-                    }
-                }
-            }
-        }
-        let typed = partial_args.unwrap_or_default();
-        for (formal, actual) in
-            self.typed_member_argument_bindings(member, &gm, args, typed, partial_arg_names)
-        {
-            input_subst.entry(formal).or_insert(actual);
-        }
-        let mut call_bindings = input_subst;
-        // The receiver may itself contain an enclosing postponed-call variable. Keep
-        // declaration/class substitution and the enclosing call's current solution in
-        // one semantic map so a following lambda is shaped from the accumulated
-        // constraints rather than from the variable's erased upper bound.
-        for constraints in &self.postponed_call_constraints {
-            call_bindings.extend(
-                constraints
-                    .lower
-                    .iter()
-                    .map(|(formal, actual)| (*formal, *actual)),
-            );
-        }
-        Some(GenericMemberPlan {
-            method: gm,
-            call_bindings,
-        })
     }
 
     /// Bind the declaring class's type parameters from the applied receiver while leaving the
