@@ -25,7 +25,7 @@ mod default_calls;
 mod default_constructions;
 mod delegate_names;
 mod descriptor_parameters;
-mod equality;
+pub(crate) mod equality;
 mod function_invocation;
 mod function_references;
 mod hidden_constructors;

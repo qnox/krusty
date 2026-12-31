@@ -1025,6 +1025,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NullableVariableComparisonReadsAfterRightOperand => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/nullableVariableReadAfterRightOperand.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("false true false false false".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::PrimitiveBoundAfterInterfaceBoundCrashes => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/primitiveBoundAfterInterfaceBound.kt"),
