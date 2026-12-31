@@ -156,11 +156,8 @@ impl JvmLibraries {
         // arguments.
         let view = self.superclass_application(owner, declaring)?;
         if let Some(signature) = function.generic_sig.as_mut() {
-            signature.ret = crate::assignable::applied_supertype_templates(
-                &record.type_parameters,
-                &[signature.ret],
-                view,
-            )[0];
+            signature.ret =
+                crate::types::ty_subst(signature.ret, &applied_arguments(&record, view));
         }
         Some(function)
     }
@@ -183,13 +180,11 @@ impl JvmLibraries {
         while current != ancestor {
             let record = self.classifier_record(current)?;
             let superclass = self.cp.find_name(current)?.super_class?;
-            view = crate::assignable::applied_supertype_templates(
-                &record.type_parameters,
-                &record.supertype_templates,
-                view,
-            )
-            .into_iter()
-            .find(|supertype| supertype.obj_internal() == Some(superclass))?;
+            let template = record
+                .supertype_templates
+                .iter()
+                .find(|supertype| supertype.obj_internal() == Some(superclass))?;
+            view = crate::types::ty_subst(*template, &applied_arguments(&record, view));
             current = superclass;
         }
         Some(view)
@@ -228,4 +223,14 @@ impl JvmLibraries {
             .generic_sig
             .map(|signature| signature.ret)
     }
+}
+
+/// The classifier's type parameters bound to the arguments of its application `view`.
+fn applied_arguments(record: &LibraryType, view: Ty) -> crate::types::TyParamBindings {
+    record
+        .type_params()
+        .iter()
+        .map(|formal| crate::types::TyParamName::from(formal.as_str()))
+        .zip(view.type_args().iter().copied())
+        .collect()
 }
