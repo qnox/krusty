@@ -13,6 +13,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.deprecation_warning_format("ProhibitVarInJsModuleFile");
     file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
+    file.language.extension_function_supertypes =
+        features.has("FunctionalTypeWithExtensionAsSupertype");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
     file.language.contextual_reference_requires_opt_in = features
@@ -116,6 +118,11 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features,
         "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
         crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
+    );
+    file.language.jvm_serializable_lambda_on_inlined_literals = feature_deprecation(
+        features,
+        "ForbidJvmSerializableLambdaOnInlinedFunctionLiterals",
+        crate::diagnostic_wording::JVM_SERIALIZABLE_LAMBDA_ON_INLINED_MESSAGE,
     );
     file.language.deprecation_migrations =
         crate::features::DeprecationMigrations::from_features(features);

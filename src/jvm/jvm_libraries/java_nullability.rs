@@ -171,7 +171,12 @@ fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
         // reads `Array<out T>` as its upper bound, so `Array<out String>` overrides
         // `String @NotNull []`.
         Some(JavaNullability::NotNull) => {
-            let ty = ty.definitely_non_null();
+            // A type variable keeps the wrapper rather than a tightened bound, which would read
+            // like a declared `T : Any` and let a flexible `T!` argument through it.
+            let ty = match ty.kind() {
+                TyKind::TyParam(..) | TyKind::Var(..) => ty.contributed_through_nullable_formal(),
+                _ => ty.definitely_non_null(),
+            };
             if java_type_keeps_flexible_upper_bound(ty) {
                 Ty::mutability_flexible(ty)
             } else {
@@ -588,7 +593,7 @@ mod tests {
         );
         assert_eq!(
             java_type_nullability(Ty::ty_param("E", any), Some(JavaNullability::NotNull)),
-            Ty::ty_param("E", any),
+            Ty::ty_param("E", Ty::nullable(any)).contributed_through_nullable_formal(),
             "`@NotNull E` stays `E & Any`"
         );
     }
