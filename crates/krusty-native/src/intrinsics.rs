@@ -9,100 +9,15 @@
 //! the backend never infers that fact from a rendered owner or a `Kt` suffix.
 
 use krusty::types::any_member::AnyMember;
-use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
+use krusty::types::{Ty, TyKind, TypeName};
 
+mod declaration_owner;
+pub(super) use declaration_owner::DeclarationOwner;
 mod kotlin_native_externals;
 mod list_iterator;
 pub(super) mod reflection_types;
 mod regex_decomposition;
 mod string_builders;
-
-/// Exact selected declaration owner as the native runtime tables see it.
-///
-/// `physical` remains the provider-interned emission identity. `semantic` is the exact source
-/// namespace frozen from the provider; a JVM facade and a KLIB package can therefore share one
-/// comparison, while a mapped JVM class cannot erase the Kotlin classifier that declared a member.
-#[derive(Clone, Copy)]
-pub(super) struct DeclarationOwner {
-    physical: TypeName,
-    semantic: Option<SemanticCallableOwner>,
-}
-
-impl DeclarationOwner {
-    pub(super) fn callable(physical: TypeName, semantic: Option<SemanticCallableOwner>) -> Self {
-        Self { physical, semantic }
-    }
-
-    pub(super) fn physical(self) -> TypeName {
-        self.physical
-    }
-
-    /// Render the already-recorded semantic namespace for an unsupported-call diagnostic. This is
-    /// a boundary conversion only; dispatch continues to compare interned identities above.
-    pub(super) fn diagnostic_name(self) -> String {
-        match self.semantic {
-            Some(SemanticCallableOwner::Package(owner)) => {
-                format!("package {}", owner.render().replace('/', "."))
-            }
-            Some(SemanticCallableOwner::Classifier(owner)) => {
-                format!("classifier {}", owner.render().replace('/', "."))
-            }
-            None => "unknown semantic owner".to_string(),
-        }
-    }
-
-    pub(super) fn semantic_classifier(self) -> Option<TypeName> {
-        match self.semantic {
-            Some(SemanticCallableOwner::Classifier(owner)) => Some(owner),
-            Some(SemanticCallableOwner::Package(_)) | None => None,
-        }
-    }
-
-    /// A member's owner that is the classifier `physical` itself.
-    pub(super) fn classifier(physical: TypeName) -> Self {
-        Self {
-            physical,
-            semantic: Some(SemanticCallableOwner::Classifier(physical)),
-        }
-    }
-
-    pub(super) fn package_matches(self, package: &str) -> bool {
-        matches!(
-            self.semantic,
-            Some(SemanticCallableOwner::Package(owner)) if owner.matches(package)
-        )
-    }
-
-    fn package_is(self, package: TypeName) -> bool {
-        self.semantic == Some(SemanticCallableOwner::Package(package))
-    }
-
-    /// Whether this declares its members on one of the unsigned arrays (`UIntArray`, …).
-    fn is_unsigned_array_class(self) -> bool {
-        match self.semantic {
-            Some(SemanticCallableOwner::Classifier(owner)) => {
-                krusty::types::prim_array_element(owner).is_some_and(Ty::is_unsigned)
-            }
-            Some(SemanticCallableOwner::Package(_)) => false,
-            None => false,
-        }
-    }
-
-    /// Whether the declaration is a member of a classifier. Kotlin admits no member of `Any`'s
-    /// signatures that does not override `Any`'s, so an interface that redeclares one
-    /// (`KClass.hashCode`) answers the same member even where a KLIB body records no edge.
-    fn is_classifier_member(self) -> bool {
-        matches!(self.semantic, Some(SemanticCallableOwner::Classifier(_)))
-    }
-
-    fn classifier_matches(self, kotlin: &str) -> bool {
-        match self.semantic {
-            Some(SemanticCallableOwner::Classifier(owner)) => classifier_matches(owner, kotlin),
-            Some(SemanticCallableOwner::Package(_)) => false,
-            None => classifier_matches(self.physical, kotlin),
-        }
-    }
-}
 
 /// Complete semantic identity of one selected function declaration.
 ///
@@ -2085,6 +2000,7 @@ pub(super) fn is_any_runtime_member(signature: FunctionSignature<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use krusty::types::SemanticCallableOwner;
 
     #[test]
     fn a_walk_reads_only_the_primitive_iterators_own_unboxed_member_as_next() {
@@ -2114,20 +2030,17 @@ mod tests {
 
     fn facade(path: &str) -> DeclarationOwner {
         let physical = krusty::types::type_name(path);
-        DeclarationOwner {
+        DeclarationOwner::callable(
             physical,
-            semantic: Some(SemanticCallableOwner::Package(
+            Some(SemanticCallableOwner::Package(
                 physical.parent().unwrap_or(TypeName::ROOT),
             )),
-        }
+        )
     }
 
     fn package(path: &str) -> DeclarationOwner {
         let physical = krusty::types::type_name(path);
-        DeclarationOwner {
-            physical,
-            semantic: Some(SemanticCallableOwner::Package(physical)),
-        }
+        DeclarationOwner::callable(physical, Some(SemanticCallableOwner::Package(physical)))
     }
 
     fn function<'a>(
