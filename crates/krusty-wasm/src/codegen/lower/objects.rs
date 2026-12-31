@@ -807,6 +807,28 @@ impl Body<'_> {
         }
     }
 
+    /// Drop the value the member call `id` left where its checked type names none: the getter of a
+    /// property typed `Unit` answers the singleton, and the read is a `Unit` expression, whose use
+    /// pushes the singleton itself. Left behind, the value would be read as the next operand.
+    pub(super) fn discard_unread_result(
+        &mut self,
+        id: u32,
+        callee: &Callee,
+    ) -> Result<(), Unsupported> {
+        let answered = match callee {
+            Callee::Virtual { params, .. } => params.as_ref().map(|(_, result)| *result),
+            Callee::Super { ret, .. } => Some(*ret),
+            _ => None,
+        };
+        let Some(answered) = answered else {
+            return Ok(());
+        };
+        if self.type_of(id)? == Some(Ty::Unit) && carrier(answered)?.is_some() {
+            self.code.drop_();
+        }
+        Ok(())
+    }
+
     /// `receiver.f(args)` through the stub of an interface member.
     fn interface_call(
         &mut self,
