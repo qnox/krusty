@@ -1281,6 +1281,11 @@ fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
         if let Some(answer) = common::kotlin_native_box(detail.source) {
             assert_eq!(answer, kotlinc_native, "{quirk:?} kotlinc-native {release}");
         }
+        let named_answer = if asked.has(quirk) {
+            kotlinc_native
+        } else {
+            krusty
+        };
         let together = common::FragmentCompilation::Together;
         let reproduce = QuirkKind::NativeRuntime
             .reproduce_argument()
@@ -1289,17 +1294,11 @@ fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
         for (arguments, expected) in [
             (&[][..], krusty),
             (&[reproduce][..], kotlinc_native),
-            (&[named.as_str()][..], kotlinc_native),
+            // Naming a detail the release has left out changes nothing: the program answers as it
+            // does by default, where the whole-runtime switch also enables the other details.
+            (&[named.as_str()][..], named_answer),
             (&["-Xfix-kotlinc-defects"][..], krusty),
-        ]
-        .into_iter()
-        // Naming a detail the release has left out changes nothing, and what the program answers
-        // then is what that release's other details make of it.
-        .filter(|(arguments, _)| {
-            asked.has(quirk)
-                || detail.kotlinc_native_without.is_none()
-                || arguments.first() != Some(&named.as_str())
-        }) {
+        ] {
             if let Some(outcome) = krusty_native_outcome(detail.source, together, arguments) {
                 assert_eq!(
                     outcome,
