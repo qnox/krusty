@@ -229,13 +229,27 @@ fn every_use_of_an_enum_of_this_file_is_realized() {
     let color = class(&ir, "Color");
     let shade = class(&ir, "Shade");
     assert_eq!(
-        ir.enum_initializers.get(&color),
-        Some(&function(&ir, "Color$initEntries"))
+        ir.enum_initializers[&color].function,
+        function(&ir, "Color$initEntries")
     );
     assert_eq!(
-        ir.enum_initializers.get(&shade),
-        Some(&function(&ir, "Shade$initEntries"))
+        ir.enum_initializers[&shade].function,
+        function(&ir, "Shade$initEntries")
     );
+}
+
+#[test]
+fn an_enums_initialized_flag_is_carried_by_its_slot() {
+    let ir = lowered(colors());
+    for name in ["Color", "Shade"] {
+        let flag = ir.enum_initializers[&class(&ir, name)].initialized_flag;
+        let slot = &ir.statics[flag as usize];
+        assert_eq!(
+            (slot.name.as_str(), slot.ty),
+            (format!("{name}$initialized").as_str(), Ty::Boolean)
+        );
+    }
+    assert_eq!(ir.enum_initializers.len(), 2);
 }
 
 /// The constants an initializer's build constructs, in order: each one's published slot, name,
