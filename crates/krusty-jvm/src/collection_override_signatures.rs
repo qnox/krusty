@@ -46,6 +46,15 @@ impl CollectionOverrideSignatures {
     pub(super) fn policy(&self, function: FunId) -> Option<OverrideSignature> {
         self.by_function.get(&function).copied()
     }
+
+    /// Whether `function` is signed with its checked parameters erased to `Object`, a signature
+    /// kotlinc keeps even where it spells the descriptor back.
+    pub(super) fn erases_checked_parameters(&self, function: FunId) -> bool {
+        matches!(
+            self.policy(function),
+            Some(OverrideSignature::ErasedCheckedParameters(_))
+        )
+    }
 }
 
 pub(super) fn select(ir: &IrFile, classpath: &Classpath) -> CollectionOverrideSignatures {

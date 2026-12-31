@@ -538,7 +538,7 @@ pub(super) fn placed_declared_method_signature(
         .policy(function)
         .filter(|_| !ir.jvm_value_class_receiver_impls.contains(&function));
     if let Some(policy) = policy {
-        return collection_override_signature(formatter, ir, function, policy);
+        return collection_override_signature(formatter, ir, override_results, function, policy);
     }
     // The unboxed shape decides whether a signature is needed at all; boxing a primitive result
     // never adds generic structure.
@@ -605,18 +605,29 @@ fn declared_method_signature_parts_for_slot(
 
 /// kotlinc's signature for an override of a collection declaration with a signature policy: the
 /// declaration's collection parameter star-projected, every declaration-site variance of the
-/// parameters written, or a type-safe declaration's checked parameters as `Object`. `None` when
-/// that spells the descriptor back.
+/// parameters written, or a type-safe declaration's checked parameters as `Object`.
 fn collection_override_signature(
     formatter: &JvmSignatureFormatter<'_>,
     ir: &IrFile,
+    override_results: &OverrideResults,
     function: u32,
     policy: OverrideSignature,
 ) -> Option<String> {
     let declaration = &ir.functions[function as usize];
-    let (parameters, result) = semantic_signature(ir, function);
-    let signature = policy_signature(formatter, parameters, result, policy)?;
-    (signature != ir_method_desc(&declaration.params, &declaration.ret)).then_some(signature)
+    let (parameters, mut result) = semantic_signature(ir, function);
+    // The signature and the descriptor name the wrapper where the method returns it.
+    let mut physical = declaration.ret;
+    if override_results.boxes(function) {
+        result = Ty::nullable(result);
+        physical = Ty::nullable(physical);
+    }
+    written_signature(
+        formatter,
+        parameters,
+        result,
+        policy,
+        &ir_method_desc(&declaration.params, &physical),
+    )
 }
 
 /// The signature policy's shape for the interface entry a value class writes on its box for the
@@ -645,10 +656,32 @@ pub(super) fn value_class_entry_collection_signature(
             );
             (declaration.params[1..].to_vec(), declaration.ret)
         });
-    Some(
-        policy_signature(formatter, parameters, result, policy)
-            .filter(|signature| signature != descriptor),
-    )
+    Some(written_signature(
+        formatter, parameters, result, policy, descriptor,
+    ))
+}
+
+/// The `Signature` a policy override writes beside `descriptor`. kotlinc signs an override whose
+/// checked parameters it erases whenever the declared types needed a signature, even where the
+/// erased one spells the descriptor, unless the method returns a scalar.
+fn written_signature(
+    formatter: &JvmSignatureFormatter<'_>,
+    parameters: Vec<Ty>,
+    result: Ty,
+    policy: OverrideSignature,
+    descriptor: &str,
+) -> Option<String> {
+    let needed = match policy {
+        OverrideSignature::ErasedCheckedParameters(_) => {
+            !jvm_declared_ty(&result).is_jvm_scalar()
+                && formatter
+                    .method_positions(&parameters, &result)
+                    .is_some_and(|declared| declared != descriptor)
+        }
+        OverrideSignature::Policy(_) => false,
+    };
+    policy_signature(formatter, parameters, result, policy)
+        .filter(|signature| needed || signature != descriptor)
 }
 
 /// `function`'s semantic parameters and result.

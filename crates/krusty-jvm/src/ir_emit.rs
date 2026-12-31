@@ -3477,7 +3477,11 @@ fn emit_placed_method(
         access,
         method_signatures::SignatureKeeping {
             when_synthetic: method_signatures::keeps_signature_when_synthetic(ir, fid),
-            descriptor_spelling: method_signatures::keeps_signature_spelling_descriptor(ir, fid),
+            descriptor_spelling: method_signatures::keeps_signature_spelling_descriptor(ir, fid)
+                || env
+                    .override_results
+                    .collection_signatures
+                    .erases_checked_parameters(fid),
         },
         &reserved_desc,
         reserved_sig,

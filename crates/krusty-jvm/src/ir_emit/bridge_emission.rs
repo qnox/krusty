@@ -656,7 +656,6 @@ fn emit_bridge(
         Some(crate::bridge_adaptations::BridgeResultAdapter::Unbox(plan)) => Some(plan),
         _ => None,
     };
-    let ep = jvm_tys(&b.erased_params);
     let static_target = static_bridge_target(ir, c, b);
     let target_parameters = static_target.map(|(function, _)| jvm_function_params(ir, function));
     let cp = target_parameters
@@ -664,18 +663,24 @@ fn emit_bridge(
         .and_then(|parameters| parameters.get(1..))
         .map_or_else(|| jvm_tys(&b.concrete_params), <[Ty]>::to_vec);
     let tr = bridge_target_result(ir, c, override_results, b);
-    // The special bridge of an adapted member takes its unchecked parameters as the target does.
+    // The special bridge of an adapted member takes its unchecked parameters as the target does,
+    // in its descriptor and in its debug tables alike.
     let takes_target_parameters =
         realization == BridgeRealization::TargetResult && b.barrier_plan.is_some();
-    let ep = if takes_target_parameters {
-        special_parameters(&krusty::ir::Bridge {
-            concrete_params: cp.clone(),
-            erased_params: ep,
+    let target_typed;
+    let b = if takes_target_parameters {
+        target_typed = krusty::ir::Bridge {
+            erased_params: special_parameters(&krusty::ir::Bridge {
+                concrete_params: cp.clone(),
+                ..b.clone()
+            }),
             ..b.clone()
-        })
+        };
+        &target_typed
     } else {
-        ep
+        b
     };
+    let ep = jvm_tys(&b.erased_params);
     let (er, cr) = if realization == BridgeRealization::TargetResult {
         (tr, tr)
     } else {
