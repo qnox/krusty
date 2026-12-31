@@ -93,21 +93,13 @@ pub(crate) fn finalize_streamed_top_level_conflicts(
                 .anchor(stub.id)
                 .is_some_and(|anchor| anchor.owner.is_some())
     }) {
-        if let Some(span) = streamed_callable_signature_span(headers, stub.id) {
-            index.publish_callable_signature_span(stub.id, span);
-        }
-        if let Some(spans) = streamed_callable_parameter_spans(headers, stub.id) {
-            index.publish_callable_parameter_spans(stub.id, spans);
-        }
+        index.publish_callable_origin(headers, stub.id);
     }
     let mut functions = Vec::with_capacity(entries.len());
     for entry in &entries {
-        let span = streamed_callable_signature_span(headers, entry.declaration)
+        let span = index
+            .publish_callable_origin(headers, entry.declaration)
             .expect("a top-level callable must retain its signature origin");
-        index.publish_callable_signature_span(entry.declaration, span);
-        if let Some(spans) = streamed_callable_parameter_spans(headers, entry.declaration) {
-            index.publish_callable_parameter_spans(entry.declaration, spans);
-        }
         let header = streamed_callable_header_by_declaration(headers, entry.declaration)
             .expect("a top-level function must retain its compact callable header");
         let Some(key) = TopLevelFunctionConflictKey::from_signature(

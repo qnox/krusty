@@ -36,6 +36,38 @@ impl ResolvedModuleIndex {
         self.temporary_declaration_range(declaration)
     }
 
+    /// Publishes the signature origin and each parameter's whole source range of the callable
+    /// `declaration` from its retained header, and returns the signature span. A declaration that
+    /// is not a callable publishes nothing.
+    pub(crate) fn publish_callable_origin(
+        &mut self,
+        headers: &super::StreamedHeaderModule,
+        declaration: DeclarationId,
+    ) -> Option<Span> {
+        let header = headers.syntax.declaration(declaration)?;
+        let super::HeaderDeclarationKind::Callable {
+            signature_start,
+            signature_end,
+            parameters,
+            ..
+        } = header.kind
+        else {
+            return None;
+        };
+        let signature = Span::new(signature_start, signature_end);
+        self.publish_callable_signature_span(declaration, signature);
+        self.publish_callable_parameter_spans(
+            declaration,
+            headers
+                .syntax
+                .parameters(parameters)
+                .iter()
+                .map(|parameter| parameter.declaration_span)
+                .collect(),
+        );
+        Some(signature)
+    }
+
     /// A callable's signature origin: the span starting at its `fun` keyword.
     pub(crate) fn publish_callable_signature_span(
         &mut self,

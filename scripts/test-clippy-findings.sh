@@ -3,6 +3,7 @@
 # not change since the last run is reported again (cargo does not re-emit a fresh crate's
 # diagnostics), and a dependency outside the workspace is not linted again.
 set -euo pipefail
+unset KRUSTY_TEST_REPORTS
 
 script="$(cd "$(dirname "$0")" && pwd)/clippy-findings.sh"
 fixture=$(mktemp -d)
@@ -59,4 +60,39 @@ ext_stamp="$(stat -c %Y.%y "$ext_fingerprint"/*)"
 second="$(bash "$script")"
 [ "$second" = "$expected" ] || { echo "second run reported:"; echo "$second"; exit 1; }
 [ "$(stat -c %Y.%y "$ext_fingerprint"/*)" = "$ext_stamp" ] || { echo "the dependency was linted again" >&2; exit 1; }
+
+# With reports asked for, clippy-sarif gets what failed the check, each diagnostic once: the findings
+# a baseline check names, or the errors of a build that did not compile. The stand-in converter
+# prints what it was given.
+mkdir -p "$fixture/bin"
+cat >"$fixture/bin/clippy-sarif" <<'T'
+#!/usr/bin/env bash
+jq -r '"\(.message.level) \(.message.spans[0].file_name):\(.message.spans[0].line_start) \(.message.message)"'
+T
+chmod +x "$fixture/bin/clippy-sarif"
+export PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports"
+report="$(dirname "$script")/sarif-report.sh"
+cat >>app/src/lib.rs <<'T'
+pub fn returned() -> u32 {
+    return 1;
+}
+T
+KRUSTY_CLIPPY_MESSAGES="$fixture/messages" bash "$script" >"$fixture/findings"
+[ "$(wc -l <"$fixture/findings")" -eq 2 ] || { echo "two findings reported as:"; cat "$fixture/findings"; exit 1; }
+bash "$report" clippy "$fixture/messages"
+[ ! -e "$fixture/reports" ] || { echo "a build without errors has a report" >&2; exit 1; }
+grep -F 'unneeded `return`' "$fixture/findings" | cut -f 2- >"$fixture/new"
+bash "$report" clippy "$fixture/messages" "$fixture/new"
+expected='warning app/src/lib.rs:6 unneeded `return` statement'
+[ "$(cat "$fixture/reports/clippy.sarif")" = "$expected" ] \
+  || { echo "the report of a new finding holds:"; cat "$fixture/reports/clippy.sarif"; exit 1; }
+echo 'pub fn wrong() -> u32 { "a" }' >>app/src/lib.rs
+if bash "$script" >/dev/null 2>"$fixture/errors"; then
+  echo "clippy-findings passed a workspace that does not compile" >&2
+  exit 1
+fi
+grep -q '^app/src/lib.rs:8:[0-9]*: error\[E0308\]: mismatched types' "$fixture/errors" \
+  || { echo "the compile error is not in the log:"; cat "$fixture/errors"; exit 1; }
+[ "$(cat "$fixture/reports/clippy.sarif")" = 'error app/src/lib.rs:8 mismatched types' ] \
+  || { echo "the report of a compile error holds:"; cat "$fixture/reports/clippy.sarif"; exit 1; }
 echo "clippy findings tests passed"

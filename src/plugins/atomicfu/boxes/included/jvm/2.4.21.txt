@@ -1,0 +1,15 @@
+# Kotlin 2.4.21 atomicfu box cases that pass and are part of the corpus on jvm, relative to
+# the upstream corpus directory. Later releases with no file of their own read this one.
+# Regenerate with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local run.
+atomic_extensions/KT67332.kt
+atomic_extensions/LockFreeIntBitsTest.kt
+atomics_basic/ArithmeticTest.kt
+atomics_basic/LockFreeLongCounterTest.kt
+atomics_basic/LockFreeStackTest.kt
+atomics_basic/LongConcatenationTest.kt
+atomics_basic/LoopTest.kt
+atomics_basic/MultiInitTest.kt
+atomics_basic/SimpleLockTest.kt
+atomics_basic/inliningAndSMAP.kt
+locks/ReentrantLockTest.kt
+locks/SynchronizedObjectTest.kt

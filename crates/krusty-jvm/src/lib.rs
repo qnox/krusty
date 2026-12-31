@@ -98,6 +98,7 @@ mod reified_anonymous;
 mod reified_operations;
 mod result_null_checks;
 mod runtime_capabilities;
+mod safe_cast_checks;
 mod sam_projected_adapters;
 mod sam_slots;
 mod sam_wrappers;

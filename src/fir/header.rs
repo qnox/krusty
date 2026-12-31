@@ -1022,7 +1022,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Accessor,
                 visibility: setter.visibility.unwrap_or(property.visibility),
-                flags: DeclarationFlags::default().with(DeclarationFlags::INLINE, setter.is_inline),
+                flags: flags::setter_flags(setter.is_inline, setter.visibility.is_some()),
             });
         }
     }
