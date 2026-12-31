@@ -5,6 +5,7 @@ use crate::fx_hash::HashMap;
 
 use crate::ast::{CatchClause, ExprId};
 use crate::fir::FirCatch;
+use crate::types::TyKind;
 
 use super::{BodyCheckFailure, BodyCheckFailureKind, BodyFirChecker, FirExprKind};
 
@@ -24,6 +25,12 @@ impl BodyFirChecker<'_> {
                     BodyCheckFailureKind::UnresolvedTypeSyntax,
                 )
             })?;
+            // A clause tests a class. `catch (e: E & Any)` takes it from `E`'s bound, which the
+            // intersection's compact face carries.
+            let parameter_ty = match parameter_ty.kind() {
+                TyKind::DefinitelyNotNull(parameter) => parameter.definitely_non_null(),
+                _ => parameter_ty,
+            };
             self.scopes.push(HashMap::default());
             self.delegate_scopes.push(HashMap::default());
             let parameter_ty = self.resolved_type(catch.ty.span, parameter_ty)?;

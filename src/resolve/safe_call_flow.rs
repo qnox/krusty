@@ -327,11 +327,14 @@ impl Checker<'_> {
         declined: &mut Vec<DeclinedFlowNarrowing>,
         site: Span,
     ) {
-        match self
-            .stable_path_ty(scope, path, site)
-            .and_then(proven_non_null)
-        {
+        let stable = self.stable_path_ty(scope, path, site);
+        match stable.and_then(proven_non_null) {
             Some(proven) => out.push((path.clone(), proven)),
+            // A flexible value keeps its type under a null check. The proof is still recorded:
+            // what a Java qualifier only reports about that value no longer applies.
+            None if path.segments.is_empty() && stable.is_some_and(Ty::is_platform_nullable) => {
+                out.extend(stable.map(|flexible| (path.clone(), flexible)));
+            }
             None => {
                 if let Some((name, mutated)) = self.closure_mutated_decline(scope, path, site) {
                     if let Some(proven) = proven_non_null(mutated) {
@@ -371,7 +374,8 @@ pub(super) struct DeclinedRead {
 /// `V & Any`. A type that already excludes null proves nothing new.
 pub(super) fn proven_non_null(ty: Ty) -> Option<Ty> {
     match ty.kind() {
-        TyKind::Nullable(inner) => Some(inner),
+        // `T?` with a `T` that admits null is proven to be `T & Any`, not merely `T`.
+        TyKind::Nullable(inner) => Some(proven_non_null(inner).unwrap_or(inner)),
         TyKind::TyParam(..) if ty.upper_bound_admits_null() => Some(ty.definitely_non_null()),
         _ => None,
     }

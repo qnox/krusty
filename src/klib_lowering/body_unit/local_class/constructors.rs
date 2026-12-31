@@ -36,10 +36,10 @@ impl<'s> Linker<'_, 's> {
                 ),
                 SecondaryDelegation::Super(_) => {
                     let (owner, target_params, target) = match superclass {
-                        Some((owner, target_params, Some(target))) => {
+                        Some((owner, target_params, Some(target), _)) => {
                             (owner, target_params, target)
                         }
-                        Some((_, _, None)) => {
+                        Some((_, _, None, _)) => {
                             return Err(KlibBodyDeclineReason::SignatureMismatch(
                                 "a delegation to a superclass names no selected constructor"
                                     .to_owned(),
@@ -125,9 +125,11 @@ impl<'s> Linker<'_, 's> {
 }
 
 /// A superclass constructor a delegation reaches: its class, its parameters, and its place among
-/// that class's constructors when this unit lays the class out.
+/// that class's constructors when this unit lays the class out, or else the dependency constructor
+/// of a class the target lays out itself.
 pub(super) type LinkedSuperclass = (
     crate::types::TypeName,
     Vec<crate::types::Ty>,
     Option<IrConstructorTarget>,
+    Option<crate::fir::ExternalCallableId>,
 );

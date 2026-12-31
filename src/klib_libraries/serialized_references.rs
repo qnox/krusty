@@ -1,13 +1,13 @@
 //! Exact serialized member references normalized before dependency template lowering.
 
-use super::{KlibCalleeOrigin, KlibLibraries};
+use super::{declaration_bodies::declaration_signature, KlibCalleeOrigin, KlibLibraries};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{package_function_signature, MetadataClass, MetadataContainer};
-use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{tree::KlibIrArena, KlibIrSignature, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
-use std::sync::Mutex;
+use std::sync::RwLock;
 
 /// The dispatch classifier named by a reference and its applied declaring superclass/interface.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,48 +40,138 @@ pub enum KlibReferenceOrigin {
 #[derive(Default)]
 pub struct KlibReferenceBindings {
     libraries: Option<std::sync::Arc<KlibLibraries>>,
-    bound: Mutex<HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>>,
+    /// Each module's references, each bound once: the lock guards only the table of slots, and a
+    /// slot is filled outside it, so threads binding different references run side by side while
+    /// two binding the same one wait for the first.
+    bound: RwLock<HashMap<String, HashMap<KlibDeclarationSignature, std::sync::Arc<Slot>>>>,
+    /// The trees of each module whose references are all bound, by the address of their arena.
+    /// `libraries` keeps every decoded tree alive, so an address names one tree for as long as
+    /// these bindings do. A body graph reaches many declarations of one tree, in every
+    /// compilation; this is what walks and looks up the tree's references only once.
+    bound_trees: RwLock<HashMap<String, HashSet<usize>>>,
 }
+
+type Slot = std::sync::OnceLock<KlibReferenceOrigin>;
 
 impl KlibReferenceBindings {
     /// Bindings made against `opened`, the libraries as they opened.
     pub(super) fn over(opened: std::sync::Arc<KlibLibraries>) -> Self {
         Self {
             libraries: Some(opened),
-            bound: Mutex::default(),
+            bound: RwLock::default(),
+            bound_trees: RwLock::default(),
         }
     }
 
+    /// Bind the exact callable references of `arena`, a tree a body of `module` is read from:
+    /// every call, construction and callable reference of its declaration and of what is nested
+    /// in it. No inherited alias enters the declaration index or the narrower intrinsic-support
+    /// call graph.
+    pub(super) fn bind_tree(&self, module: &str, arena: &KlibIrArena) {
+        let tree = std::ptr::from_ref(arena) as usize;
+        if self
+            .bound_trees
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(module)
+            .is_some_and(|trees| trees.contains(&tree))
+        {
+            return;
+        }
+        self.bind(
+            module,
+            arena
+                .callable_symbols_of_every_function()
+                .filter_map(|symbol| declaration_signature(&symbol.signature)),
+        );
+        // Recorded only now that every slot is filled: a thread that skips the tree looks its
+        // references up right away.
+        self.bound_trees
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(module.to_owned())
+            .or_default()
+            .insert(tree);
+    }
+
+    /// How many trees have had their references bound.
+    #[cfg(test)]
+    pub(super) fn bound_tree_count(&self) -> usize {
+        self.bound_trees
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(HashSet::len)
+            .sum()
+    }
+
     /// Bind the `references` that the bodies of `module` name, unless they are bound already.
-    pub fn bind(
-        &self,
-        module: &str,
-        references: impl IntoIterator<Item = KlibDeclarationSignature>,
-    ) {
+    fn bind(&self, module: &str, references: impl IntoIterator<Item = KlibDeclarationSignature>) {
         let Some(libraries) = &self.libraries else {
             return;
         };
-        let mut bound = self
-            .bound
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for reference in references {
-            let key = (module.to_owned(), reference);
-            if let std::collections::hash_map::Entry::Vacant(slot) = bound.entry(key) {
-                let origin = normalize_reference(libraries, module, &slot.key().1);
-                slot.insert(origin);
+        let references: Vec<KlibDeclarationSignature> = references.into_iter().collect();
+        // Almost every reference a body names is bound already, so the common case only reads: the
+        // threads checking different files look the table up together, and only a reference no
+        // thread has bound takes the write lock.
+        let mut pending = Vec::new();
+        let mut unseen = Vec::new();
+        {
+            let bound = self
+                .bound
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let slots = bound.get(module);
+            for reference in references {
+                match slots.and_then(|slots| slots.get(&reference)) {
+                    Some(slot) => {
+                        if slot.get().is_none() {
+                            pending.push((reference, std::sync::Arc::clone(slot)));
+                        }
+                    }
+                    None => unseen.push(reference),
+                }
             }
+        }
+        if !unseen.is_empty() {
+            let mut bound = self
+                .bound
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !bound.contains_key(module) {
+                bound.insert(module.to_owned(), HashMap::default());
+            }
+            let slots = bound
+                .get_mut(module)
+                .expect("the module's table was just made");
+            for reference in unseen {
+                let slot = match slots.get(&reference) {
+                    Some(slot) => std::sync::Arc::clone(slot),
+                    None => {
+                        let slot = std::sync::Arc::new(Slot::new());
+                        slots.insert(reference.clone(), std::sync::Arc::clone(&slot));
+                        slot
+                    }
+                };
+                pending.push((reference, slot));
+            }
+        }
+        for (reference, slot) in pending {
+            slot.get_or_init(|| normalize_reference(libraries, module, &reference));
         }
     }
 
     /// Lookup only: hierarchy selection and signature projection finished when the body that
     /// names `reference` was bound. A reference no reached body names is missing.
     pub fn get(&self, module: &str, reference: &KlibDeclarationSignature) -> KlibReferenceOrigin {
-        self.bound
-            .lock()
+        let slot = self
+            .bound
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(module.to_owned(), reference.clone()))
-            .cloned()
+            .get(module)
+            .and_then(|slots| slots.get(reference))
+            .cloned();
+        slot.and_then(|slot| slot.get().cloned())
             .unwrap_or(KlibReferenceOrigin::Missing)
     }
 }

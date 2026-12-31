@@ -17,8 +17,16 @@ void kt_os_thread_set(KOsThread *block) {
 #endif
 }
 
+/* The program's first thread's block. */
+static KOsThread kt_main_os_thread = {.running = 1};
+
 KOsThread *kt_os_thread_self(void) {
     KOsThread *block;
+    if (kt_loader_started) {
+        /* The pointer is glibc's thread control block, not a block of ours. Such a program has
+           one thread: the linker refuses one that imports from C and can start another. */
+        return &kt_main_os_thread;
+    }
 #if defined(__x86_64__)
     /* Every thread the layer knows has `%fs` set before it runs a line of the program, the first
        one in `_start`; the word there is the block's own address. */
@@ -31,27 +39,25 @@ KOsThread *kt_os_thread_self(void) {
     return block;
 }
 
-/* The program's first thread's block. */
-static KOsThread kt_main_os_thread = {.running = 1};
-
 /* What `errno` is on a thread with no block of its own: shared, so wrong only for a thread that
    foreign code started without the layer and that races another such thread. */
 static int kt_shared_error;
 
-int *__errno_location(void) {
+__attribute__((weak)) int *__errno_location(void) {
     KOsThread *self = kt_os_thread_self();
     return self != NULL ? &self->error : &kt_shared_error;
 }
 
-/* Whether the program's first thread has its block: until it does, there is no thread pointer to
-   read (on x86_64 reading one would fault). */
-static bool kt_main_os_thread_set;
-
 /* The runtime's hooks: the program's first thread and every thread `kt_thread_start` makes get a
-   block of their own. These replace the runtime's do-nothing defaults. */
+   block of their own. These replace the runtime's do-nothing defaults. In a dynamic image the C
+   library owns the thread pointer and starts the threads, so there is no block to set. */
 void kt_os_thread_begin(void) {
-    if (!kt_main_os_thread_set) {
-        kt_main_os_thread_set = true;
+    if (kt_loader_started) {
+        return;
+    }
+    static bool main_thread_set;
+    if (!main_thread_set) {
+        main_thread_set = true;
         kt_os_thread_set(&kt_main_os_thread);
         return;
     }
@@ -155,7 +161,7 @@ __attribute__((noreturn)) static void kt_os_thread_main(void *start) {
     kt_os_thread_finish(self, self->routine(self->argument));
 }
 
-int pthread_create(KOsThread **thread, const void *attributes, void *(*routine)(void *),
+__attribute__((weak)) int pthread_create(KOsThread **thread, const void *attributes, void *(*routine)(void *),
                    void *argument) {
     kt_reap_finished_threads();
     const KThreadAttributes *own = (const KThreadAttributes *)attributes;
@@ -194,7 +200,7 @@ static void kt_wait_for_end(KOsThread *thread) {
     }
 }
 
-int pthread_join(KOsThread *thread, void **result) {
+__attribute__((weak)) int pthread_join(KOsThread *thread, void **result) {
     kt_wait_for_end(thread);
     if (result != NULL) {
         *result = thread->result;

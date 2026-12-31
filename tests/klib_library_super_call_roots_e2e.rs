@@ -2,18 +2,32 @@
 //! defaults only through `super` calls that sit in an anonymous class and in a top-level property
 //! initializer, each of which overrides the default; the consumer calls the producer's functions.
 //! The portable programs are `tests/box_regressions/librarySuperCallRoots.kt` and
-//! `tests/box_regressions/libraryOpenMethodSuperCall.kt`.
+//! `tests/box_regressions/libraryOpenMethodSuperCall.kt`. A source class that extends an open
+//! official library class whose delegated property overrides an interface's reads it through the
+//! class's own table (`tests/box_regressions/multimodule/OpenLibraryClassOverridesInterfacePropertyByDelegate.kt`).
 
 use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
 const PROGRAM: &str = include_str!("box_regressions/librarySuperCallRoots.kt");
+const DELEGATED_OVERRIDE_PROGRAM: &str = include_str!(
+    "box_regressions/multimodule/OpenLibraryClassOverridesInterfacePropertyByDelegate.kt"
+);
 const OPEN_METHOD_PROGRAM: &str = include_str!("box_regressions/libraryOpenMethodSuperCall.kt");
 
 #[test]
 fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_default() {
     run_two_module_program(PROGRAM, "LibrarySuperCallRoots");
+}
+
+#[test]
+fn a_source_class_extends_an_official_library_class_that_overrides_an_interface_property_by_delegate(
+) {
+    run_two_module_program(
+        DELEGATED_OVERRIDE_PROGRAM,
+        "LibraryDelegatedPropertyOverride",
+    );
 }
 
 /// The members `super` reaches override no dependency member, so each call stays direct.

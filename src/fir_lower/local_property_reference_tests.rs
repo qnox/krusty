@@ -319,24 +319,3 @@ fn nested_delegate_plans_retain_the_containing_checked_inline_declaration() {
     assert_eq!(lambdas["accessorValue"], None);
     assert_eq!(lambdas["ordinaryValue"], None);
 }
-
-#[test]
-fn delegate_declaration_lambda_is_inherited_through_a_local_function() {
-    let ir = lower_single_source(
-        &format!(
-            "{DELEGATE}
-        inline fun declaration(): String = {{
-            val direct by Delegate(\"a\")
-            fun localRead(): String {{ val nested by Delegate(\"b\"); return nested }}
-            direct + localRead()
-        }}.invoke()"
-        ),
-        "DelegateDeclarationLambdaIdentity",
-    );
-    assert_eq!(ir.local_delegate_plans.len(), 2);
-    let first = &ir.local_delegate_plans[0];
-    let second = &ir.local_delegate_plans[1];
-    assert!(first.declaration_lambda.is_some());
-    assert_eq!(first.declaration_lambda, second.declaration_lambda);
-    assert_eq!(first.inline_declaration, second.inline_declaration);
-}

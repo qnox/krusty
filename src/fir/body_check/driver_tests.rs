@@ -2003,7 +2003,7 @@ fn public_anonymous_result_call_uses_the_finalized_stable_approximation() {
         .expect("stable public foo signature");
     assert_eq!(foo.result.get(), Ty::obj("kotlin/Any"));
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
 }
 
@@ -2024,7 +2024,7 @@ fn production_stream_does_not_publish_anonymous_super_arguments_as_properties() 
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2047,7 +2047,7 @@ fn production_stream_republishes_anonymous_delegate_as_synthetic_constructor_par
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2069,7 +2069,7 @@ fn production_stream_infers_nested_classifier_companion_invoke() {
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2091,7 +2091,7 @@ fn production_stream_finalizes_defaulted_member_through_interface_delegation() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "signatures must finalize");
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2118,7 +2118,7 @@ fn production_stream_checks_expect_constructor_default_against_actual_signature(
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2153,7 +2153,7 @@ fun box(): String = C().get()
         .default_arguments()
         .len();
     assert_eq!(default_fragments, 1);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2175,7 +2175,7 @@ fn qualified_array_factory_is_folded_as_annotation_array_payload() {
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2203,7 +2203,7 @@ fn annotation_folding_uses_resolved_enum_identity_for_every_source_spelling() {
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2233,7 +2233,7 @@ fn expected_classifier_resolves_a_java_static_property_as_a_semantic_property() 
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2271,7 +2271,7 @@ fn context_sensitive_mode_resolves_this_and_singleton_in_java_static_calls() {
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2302,7 +2302,7 @@ fn context_sensitive_mode_reports_unresolved_bare_name_argument_without_dropping
         |_, _| {},
         &mut diagnostics,
     );
-    let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     let actual: Vec<_> = diagnostics
         .diags
         .iter()
@@ -2360,7 +2360,7 @@ fn accessor_property_inherited_through_java_keeps_exact_source_accessor_targets(
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2496,7 +2496,7 @@ fn production_stream_captures_unnamed_context_in_crossinline_lambda() {
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2517,7 +2517,7 @@ fn production_stream_types_contextual_sam_lambda_with_implicit_receiver() {
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2538,7 +2538,7 @@ fn production_stream_publishes_cross_file_suspend_function_fun_interface() {
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2720,7 +2720,7 @@ fn member_constant_payload_survives_into_authoritative_pass_two() {
         &Session::default(),
         &mut diagnostics,
     );
-    let census = crate::compiler::check_frontend_only(production, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(production, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2983,7 +2983,7 @@ inline fun bumpSafeIndex(holder: SafeIndexHolder?): Int {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "signatures must finalize");
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.is_conformant(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }

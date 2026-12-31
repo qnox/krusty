@@ -24,6 +24,7 @@ mod multiplatform_declarations;
 mod nested_classifiers;
 pub(crate) mod property_flags;
 mod source_classifiers;
+mod type_occurrence_spans;
 mod type_use_annotations;
 mod visibility_suppressions;
 mod written_type_projection;
@@ -47,8 +48,8 @@ pub(crate) use actualization::AnnotationConstructorDefaults;
 pub(crate) use actualization::PlainAlias;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
-    UnactualizedMembers,
+    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, CallableModality,
+    ExpectActualMismatches, UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
 };
 
 pub use super::declaration_stub::*;
@@ -198,9 +199,7 @@ pub struct HeaderSyntaxArena {
     /// The `<…>` lists a qualified classifier type wrote on its segments before the last one
     /// (`TypeRef::qualifier_arguments`), by compact type.
     qualifier_arguments: crate::fx_hash::HashMap<HeaderTypeId, crate::ast::QualifierArgumentLists>,
-    /// The `<…>` list each classifier occurrence wrote on its own (last) segment, keyed by source
-    /// and the occurrence's span (`File::type_argument_list_spans`).
-    type_argument_lists: crate::fx_hash::HashMap<(SourceFileId, Span), Span>,
+    type_occurrences: type_occurrence_spans::TypeOccurrenceSpans,
     classifier_types: Vec<HeaderClassifierType>,
     type_operands: Vec<HeaderTypeId>,
     path_segments: Vec<LookupNameId>,
@@ -352,22 +351,14 @@ impl HeaderSyntaxArena {
         id
     }
 
-    /// Retain the parser's own-segment type-argument list spans of one source file.
-    pub(super) fn capture_type_argument_lists(
-        &mut self,
-        source: SourceFileId,
-        lists: &crate::fx_hash::HashMap<Span, Span>,
-    ) {
-        self.type_argument_lists.extend(
-            lists
-                .iter()
-                .map(|(reference, list)| ((source, *reference), *list)),
-        );
-    }
-
     /// The `<…>` list written on the own segment of the classifier occurrence at `reference`.
     pub(crate) fn type_argument_list(&self, source: SourceFileId, reference: Span) -> Option<Span> {
-        self.type_argument_lists.get(&(source, reference)).copied()
+        self.type_occurrences.argument_list(source, reference)
+    }
+
+    /// The span of segment `index` of the type written at `anchor`.
+    pub(crate) fn type_segment_span(&self, source: SourceFileId, anchor: Span, index: u32) -> Span {
+        self.type_occurrences.segment(source, anchor, index)
     }
 
     /// Consume the parser's temporary alias-rewrite sidecar for the compact types added since
@@ -1028,7 +1019,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Accessor,
                 visibility: setter.visibility.unwrap_or(property.visibility),
-                flags: DeclarationFlags::default().with(DeclarationFlags::INLINE, setter.is_inline),
+                flags: flags::setter_flags(setter.is_inline, setter.visibility.is_some()),
             });
         }
     }
@@ -1354,7 +1345,7 @@ fn extract_file_stub_inventory(
                 visibility: Visibility::Public,
                 flags: DeclarationFlags::default(),
             });
-            for (method_index, method) in entry.methods.iter().enumerate() {
+            for (method_index, method) in file.enum_entry_methods(entry).iter().enumerate() {
                 out.push(function_stub(
                     file,
                     source,
@@ -1365,15 +1356,14 @@ fn extract_file_stub_inventory(
                     u32::try_from(method_index).expect("too many enum-entry methods"),
                 ));
             }
-            for (property_index, property) in entry.props.iter().enumerate() {
+            for (property_index, property) in file.enum_entry_properties(entry).iter().enumerate() {
                 property_stubs(
                     file,
                     &mut stub_build(source, ids, names),
                     property,
                     Some(entry_id),
                     u32::try_from(property_index).expect("too many enum-entry properties"),
-                    entry
-                        .init_order
+                    file.enum_entry_init_order(entry)
                         .iter()
                         .position(|step| {
                             matches!(step, ClassInit::PropInit(property) if *property == property_index)
@@ -1384,7 +1374,9 @@ fn extract_file_stub_inventory(
                     out,
                 );
             }
-            for (initializer_index, initializer) in entry.init_order.iter().enumerate() {
+            for (initializer_index, initializer) in
+                file.enum_entry_init_order(entry).iter().enumerate()
+            {
                 let ClassInit::Block(expression) = initializer else {
                     continue;
                 };
@@ -2404,7 +2396,7 @@ pub fn extract_file_header_syntax(
                 DeclarationKind::EnumEntry,
                 u32::try_from(entry_index).expect("too many enum entries"),
             );
-            for (index, method) in entry.methods.iter().enumerate() {
+            for (index, method) in file.enum_entry_methods(entry).iter().enumerate() {
                 function(
                     file,
                     source,
@@ -2414,7 +2406,7 @@ pub fn extract_file_header_syntax(
                     &mut header_arenas(ids, names, headers),
                 );
             }
-            for (index, value) in entry.props.iter().enumerate() {
+            for (index, value) in file.enum_entry_properties(entry).iter().enumerate() {
                 property(
                     file,
                     source,
@@ -2958,8 +2950,7 @@ impl HeaderInventoryBuilder {
             &mut self.lookup_names,
             &mut self.syntax,
         );
-        self.syntax
-            .capture_type_argument_lists(source, &file.type_argument_list_spans);
+        self.syntax.type_occurrences.capture(source, file);
         self.syntax.capture_source_spellings(
             first_source_type,
             &file.alias_spellings,

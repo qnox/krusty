@@ -24,7 +24,8 @@ pub(crate) fn is_receiver_member(
     candidate.is_member()
         && candidate.class_contract().is_some_and(|class| {
             if represented {
-                emits_represented_final_member(candidate, class, bodies)
+                callees.leaves_member(candidate)
+                    || emits_represented_final_member(candidate, class, bodies)
             } else {
                 class.emits_receiver_members()
             }

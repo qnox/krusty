@@ -4,7 +4,7 @@
 
 /* ---- kernel interface ---------------------------------------------------------------------- */
 
-void kt_exit(kt_int status) { kt_sys_exit(status); }
+void kt_exit(kt_int status) { kt_exit_process((int)status); }
 
 /* ---- freestanding C support --------------------------------------------------------------- */
 
@@ -149,6 +149,8 @@ KT_SUSPEND_FUNCTION_TYPE(22)
    an `is` against `KProperty0` or `KMutableProperty` compares with. */
 #define KT_REFLECT_TYPE(identifier, simple) KT_MARKER_TYPE(identifier, "kotlin.reflect.", simple)
 
+KT_REFLECT_TYPE(kt_type_kannotated_element, "KAnnotatedElement")
+KT_REFLECT_TYPE(kt_type_kdeclaration_container, "KDeclarationContainer")
 KT_REFLECT_TYPE(kt_type_kcallable, "KCallable")
 KT_REFLECT_TYPE(kt_type_ktype, "KType")
 KT_REFLECT_TYPE(kt_type_kclassifier, "KClassifier")
@@ -213,6 +215,10 @@ KT_ARRAY_TYPE(kt_type_char_array, "kotlin.", "CharArray", 2, 0)
 KT_ARRAY_TYPE(kt_type_boolean_array, "kotlin.", "BooleanArray", 1, 0)
 KT_ARRAY_TYPE(kt_type_float_array, "kotlin.", "FloatArray", 4, 0)
 KT_ARRAY_TYPE(kt_type_double_array, "kotlin.", "DoubleArray", 8, 0)
+/* `kotlin.native.internal.NativePtrArray`: raw machine words the collector never looks inside. The
+   runtime allocates it for a throwable's stack; Kotlin code only reads and writes its slots. */
+KT_ARRAY_TYPE(kt_type_native_ptr_array, "kotlin.native.internal.", "NativePtrArray", sizeof(void *),
+              0)
 
 /* A NEGATIVE length is `IllegalArgumentException`, which a program may catch, with the JVM's
    message, the length; no array is made and the NULL answered is never read, the caller checking
@@ -1251,6 +1257,26 @@ KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_off
     return destination;
 }
 
+/* Kotlin/Native's `Kotlin_String_replace`, behind `String.replace(oldChar, newChar)`: every UTF-16
+   unit equal to `old_char` becomes `new_char`. Units, not code points, so a surrogate half is
+   replaced like any other and the pair around it is cut. A string with no such unit comes back
+   as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char) {
+    kt_int length = kt_string_length(self);
+    if (kt_string_index_of_char(self, old_char, 0) < 0) {
+        return self;
+    }
+    KRef chars = kt_array_new(&kt_type_char_array, length);
+    kt_string_to_char_array(self, chars, 0, 0, length);
+    kt_char *units = (kt_char *)((KArray *)kt_array_storage(chars) + 1);
+    for (kt_int at = 0; at < length; at++) {
+        if (units[at] == old_char) {
+            units[at] = new_char;
+        }
+    }
+    return kt_string_from_char_array(chars, 0, length);
+}
+
 /* Render any value as bytes. `*storage` receives the heap object that owns the bytes (NULL when
    they are in static storage); a caller that allocates before it has finished with the bytes
    must keep it in a local, so the collector sees a root. */
@@ -1888,24 +1914,36 @@ KRef kt_box_double(kt_double value) {
 /* Unboxing a `null` is Kotlin's `NullPointerException` — the one `!!` raises, so with no message.
    `kt_throw` records it and COMES BACK, so the raise is followed by a return of its own: falling
    through would read the field of the very null just rejected, and crash before the caller could
-   find the exception. The zero returned is never read: the caller checks the pending slot first. */
-#define KT_UNBOX(suffix, field, type)                                                              \
-    type kt_unbox_##suffix(KRef value) {                                                           \
+   find the exception. The zero returned is never read: the caller checks the pending slot first.
+
+   A box of another type is a `ClassCastException`, which kotlinc-native raises at the unboxing too:
+   an unchecked cast like `list as List<Int>` leaves a String where the site expects an Int, and
+   reading its payload would answer garbage. Both failures leave through one cold function, so the
+   hot path is one compare and a tail call it does not take, with no frame. */
+#define KT_UNBOX(suffix, descriptor, field, ctype)                                                 \
+    __attribute__((noinline, cold)) static ctype kt_unbox_##suffix##_fails(KRef value) {           \
         if (value == NULL) {                                                                       \
             kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));                     \
-            return 0;                                                                              \
+        } else {                                                                                   \
+            kt_fail_cast(value, &descriptor);                                                      \
+        }                                                                                          \
+        return 0;                                                                                  \
+    }                                                                                              \
+    ctype kt_unbox_##suffix(KRef value) {                                                          \
+        if (__builtin_expect(value == NULL || value->header.type != &descriptor, 0)) {             \
+            return kt_unbox_##suffix##_fails(value);                                               \
         }                                                                                          \
         return value->as.field;                                                                    \
     }
 
-KT_UNBOX(byte, byte_value, kt_byte)
-KT_UNBOX(short, short_value, kt_short)
-KT_UNBOX(int, int_value, kt_int)
-KT_UNBOX(long, long_value, kt_long)
-KT_UNBOX(char, char_value, kt_char)
-KT_UNBOX(boolean, boolean_value, kt_boolean)
-KT_UNBOX(float, float_value, kt_float)
-KT_UNBOX(double, double_value, kt_double)
+KT_UNBOX(byte, kt_type_byte, byte_value, kt_byte)
+KT_UNBOX(short, kt_type_short, short_value, kt_short)
+KT_UNBOX(int, kt_type_int, int_value, kt_int)
+KT_UNBOX(long, kt_type_long, long_value, kt_long)
+KT_UNBOX(char, kt_type_char, char_value, kt_char)
+KT_UNBOX(boolean, kt_type_boolean, boolean_value, kt_boolean)
+KT_UNBOX(float, kt_type_float, float_value, kt_float)
+KT_UNBOX(double, kt_type_double, double_value, kt_double)
 
 #undef KT_UNBOX
 
@@ -2059,7 +2097,8 @@ static KRef kt_class_to_string(KRef self);
 static const kt_fn kt_class_vtable[] = {(kt_fn)kt_class_equals, (kt_fn)kt_class_hash_code,
                                         (kt_fn)kt_class_to_string};
 
-static const KType *const kt_kclass_interfaces[] = {&kt_type_kclassifier};
+static const KType *const kt_kclass_interfaces[] = {
+    &kt_type_kclassifier, &kt_type_kannotated_element, &kt_type_kdeclaration_container};
 
 const KType kt_type_kclass = {KT_NAMED("kotlin.reflect.", "KClass"),
                               .instance_size = sizeof(KClass),
@@ -2067,7 +2106,7 @@ const KType kt_type_kclass = {KT_NAMED("kotlin.reflect.", "KClass"),
                               .vtable = kt_class_vtable,
                               .vtable_length = 3,
                               .interfaces = kt_kclass_interfaces,
-                              .interface_count = 1};
+                              .interface_count = sizeof(kt_kclass_interfaces) / sizeof(KType *)};
 
 KRef kt_class_literal(const KType *type) {
     KClass *literal = (KClass *)kt_gc_allocate(&kt_type_kclass, sizeof(KClass));
@@ -2076,6 +2115,41 @@ KRef kt_class_literal(const KType *type) {
 }
 
 const KType *kt_class_type(KRef literal) { return ((const KClass *)literal)->described; }
+
+/* ---- associated objects ---------------------------------------------------------------------- */
+
+/* One row per class annotated with an `@AssociatedObjectKey` annotation naming an `object`: the
+   annotated class, the annotation class, and the function answering the object. The compiler
+   writes rows into the `kt_associated` section of every object file and the link lays them end to
+   end between these two symbols, so a lookup is a scan over exactly the rows the program declares
+   and a program with none scans nothing: the runtime declares one row of its own that no class
+   can match, so the section always exists and every linker defines both bounds, and the bounds
+   are hidden so every target reaches them directly, never through a GOT entry. A row names
+   descriptors by address, never by name. */
+typedef struct KAssociatedObject {
+    const KType *owner;
+    const KType *key;
+    KRef (*object)(void);
+} KAssociatedObject;
+
+/* The section's one row the runtime owns: no descriptor is null, so no lookup matches it. */
+__attribute__((used, section("kt_associated"))) static const KAssociatedObject kt_associated_anchor = {
+    NULL, NULL, NULL};
+
+extern const KAssociatedObject __start_kt_associated[] __attribute__((visibility("hidden")));
+extern const KAssociatedObject __stop_kt_associated[] __attribute__((visibility("hidden")));
+
+KRef kt_find_associated_object(KRef klass, KRef key) {
+    const KType *owner = ((const KClass *)klass)->described;
+    const KType *wanted = ((const KClass *)key)->described;
+    for (const KAssociatedObject *row = __start_kt_associated; row != __stop_kt_associated;
+         row++) {
+        if (row->owner == owner && row->key == wanted) {
+            return row->object();
+        }
+    }
+    return NULL;
+}
 
 KRef kt_class_of(KRef value) {
     if (value == NULL) {
@@ -2890,13 +2964,13 @@ kt_long kt_range_iterator_next(KRef iterator) {
             }
             const KType *boxed = element->header.type;
             if (boxed == &kt_type_char) {
-                return kt_unbox_char(element);
+                return element->as.char_value;
             }
             if (boxed == &kt_type_long) {
-                return kt_unbox_long(element);
+                return element->as.long_value;
             }
             if (boxed == &kt_type_int) {
-                return kt_unbox_int(element);
+                return element->as.int_value;
             }
         }
         KT_FAIL("krusty: this value is no iterator\n");
