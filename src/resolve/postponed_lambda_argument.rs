@@ -63,7 +63,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         (call, argument): (ExprId, ExprId),
         formals: &[crate::types::TyParamName],
-        expected: Ty,
+        (expected, open_result_declared): (Ty, Option<Ty>),
         aggregate: &mut PostponedCallConstraints,
     ) -> (Ty, Ty) {
         let (instantiated, collects) = PostponedCallConstraints::enter_for_type(
@@ -72,8 +72,21 @@ impl Checker<'_> {
             formals,
             expected,
         );
+        let instantiated_open_declared = open_result_declared.map(|declared| {
+            if collects {
+                self.postponed_call_constraints
+                    .last()
+                    .map_or(declared, |frame| frame.instantiate_type(declared))
+            } else {
+                declared
+            }
+        });
         let diagnostic_mark = collects.then_some(self.diags.diags.len());
-        let nominal = self.expr_expected(scope, argument, instantiated);
+        let nominal = self.with_open_reference_declared_shape(
+            argument,
+            instantiated_open_declared,
+            |checker| checker.expr_expected(scope, argument, instantiated),
+        );
         if let Some(mark) = diagnostic_mark {
             self.postponed_diagnostics
                 .capture_since(argument, self.diags, mark);

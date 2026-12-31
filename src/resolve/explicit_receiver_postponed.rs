@@ -97,15 +97,18 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             .copied()
             .zip(shape.typed_arguments.iter().copied())
             .collect::<Vec<_>>();
-        let (expect, open) =
-            super::lambda_call_shapes::open_reference_result::reference_expected_type(
-                signature,
-                declared,
-                context.explicit_type_args,
-                &bindings,
-                &fixed,
-                &typed,
-            );
+        let super::lambda_call_shapes::open_reference_result::ReferenceExpectation {
+            expected: expect,
+            open_formals: open,
+            open_result_declared,
+        } = super::lambda_call_shapes::open_reference_result::reference_expected_type(
+            signature,
+            declared,
+            context.explicit_type_args,
+            &bindings,
+            &fixed,
+            &typed,
+        );
         let expected = checker
             .functional_parameter_shape(expect)
             .unwrap_or_else(|| expect.non_null());
@@ -127,7 +130,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             scope,
             (self.call, argument),
             &open,
-            expected,
+            (expected, open_result_declared),
             &mut self.aggregate,
         );
         checker.record_reference_argument_bindings(

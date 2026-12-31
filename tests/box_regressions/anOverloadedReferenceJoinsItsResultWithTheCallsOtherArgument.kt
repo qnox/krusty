@@ -34,6 +34,10 @@ operator fun Ctx.plus(o: List<Int>): Ctx = this
 
 fun solo(a: Ctx): Ctx = a
 
+fun pick(x: Sz): Int = x.size
+
+fun pick(x: Ctx): Ctx = x
+
 fun <R> app(r: R, f: (R) -> R): R = f(r)
 
 fun <R> app2(r: R, s: Int, f: (R, Sz) -> R): R = f(r, Sz(s))
@@ -54,9 +58,10 @@ fun box(): String {
     val b = app(Sz(3), Sz(9)::one).size
     val c = app2(Em, 4, Ctx::plus).size
     val d = Bx(Sz(4)).fo(Em, Ctx::plus).size
-    return if (total == 5 && joined == 5 && a == 3 && b == 12 && c == 4 && d == 4) {
+    val e = app(Sz(3), ::pick).size
+    return if (total == 5 && joined == 5 && a == 3 && b == 12 && c == 4 && d == 4 && e == 3) {
         "OK"
     } else {
-        "Fail: $total $joined $a $b $c $d"
+        "Fail: $total $joined $a $b $c $d $e"
     }
 }

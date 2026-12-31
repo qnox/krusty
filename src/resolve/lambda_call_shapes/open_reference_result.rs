@@ -59,7 +59,7 @@ impl Checker<'_> {
         known_generic_bindings: &crate::symbol_resolver::GSigBinds,
         callable_reference_constraints: &crate::fx_hash::HashSet<crate::types::TyParamName>,
         is_callable_ref: bool,
-    ) -> Option<(Ty, Vec<crate::types::TyParamName>)> {
+    ) -> Option<ReferenceExpectation> {
         let source = self.fed_source();
         let expected_bindings = crate::symbol_resolver::callable_reference_expected_bindings(
             &source,
@@ -73,7 +73,11 @@ impl Checker<'_> {
         if !is_callable_ref {
             let expected =
                 crate::symbol_resolver::ty_subst_keep_unbound(declared, &expected_bindings);
-            return Some((expected, Vec::new()));
+            return Some(ReferenceExpectation {
+                expected,
+                open_formals: Vec::new(),
+                open_result_declared: None,
+            });
         }
         let typed = args
             .iter()
@@ -102,6 +106,96 @@ impl Checker<'_> {
             &typed,
         ))
     }
+
+    pub(in crate::resolve) fn check_shaped_extension_callable_ref(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (argument, index): (ExprId, usize),
+        module_expected: Option<Ty>,
+        extension_expected: Option<Ty>,
+        argument_lambda_shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+    ) -> Option<Ty> {
+        let (expected, open_declared) =
+            module_expected
+                .map(|expected| (expected, None))
+                .or_else(|| {
+                    let expected = extension_expected?;
+                    let open = argument_lambda_shape
+                        .and_then(|shape| shape_open_result_declared(shape, index, expected));
+                    Some((expected, open))
+                })?;
+        Some(
+            self.with_open_reference_declared_shape(argument, open_declared, |checker| {
+                checker.expr_expected(scope, argument, expected)
+            }),
+        )
+    }
+
+    pub(in crate::resolve) fn with_open_reference_declared_shape<R>(
+        &mut self,
+        argument: ExprId,
+        declared: Option<Ty>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let shape = declared.and_then(|ty| match ty.non_null().kind() {
+            TyKind::Fun(signature) => Some((argument, signature)),
+            _ => None,
+        });
+        let previous = std::mem::replace(&mut self.active_open_reference_declared_shape, shape);
+        let result = run(self);
+        self.active_open_reference_declared_shape = previous;
+        result
+    }
+}
+
+pub(in crate::resolve) struct ReferenceExpectation {
+    pub(in crate::resolve) expected: Ty,
+    pub(in crate::resolve) open_formals: Vec<crate::types::TyParamName>,
+    pub(in crate::resolve) open_result_declared: Option<Ty>,
+}
+
+fn open_result_declared_shape(
+    declared: Ty,
+    bindings: &crate::symbol_resolver::GSigBinds,
+    lower_bounded: &[crate::types::TyParamName],
+) -> Option<Ty> {
+    if lower_bounded.is_empty() {
+        return None;
+    }
+    let TyKind::Fun(function) = declared.non_null().kind() else {
+        return None;
+    };
+    if !ty_mentions_param(function.ret, lower_bounded) {
+        return None;
+    }
+    let mut open = bindings.clone();
+    for formal in lower_bounded {
+        if ty_mentions_param(function.ret, std::slice::from_ref(formal)) {
+            open.remove(formal.as_str());
+        }
+    }
+    Some(substitute_reference_parameter(declared, &open, &open, &[]))
+}
+
+pub(in crate::resolve) fn shape_open_result_declared(
+    shape: &crate::symbol_resolver::LambdaCallShape,
+    index: usize,
+    expected: Ty,
+) -> Option<Ty> {
+    let declared = *shape.argument_parameters.get(index)?;
+    let TyKind::Fun(function) = expected.non_null().kind() else {
+        return None;
+    };
+    let lower_bounded = shape
+        .generic_formals
+        .iter()
+        .filter(|formal| {
+            shape.fixed_input_bindings.contains_key(formal.as_str())
+                && ty_mentions_param(function.ret, std::slice::from_ref(*formal))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    open_result_declared_shape(declared, &shape.fixed_input_bindings, &lower_bounded)
 }
 
 /// Substitute `declared`'s inputs with `input_bindings` and its result with `output_bindings`,
@@ -153,13 +247,13 @@ pub(in crate::resolve) fn reference_expected_type(
     bindings: &crate::symbol_resolver::GSigBinds,
     fixed: &crate::fx_hash::HashSet<crate::types::TyParamName>,
     arguments: &[(Ty, bool)],
-) -> (Ty, Vec<crate::types::TyParamName>) {
+) -> ReferenceExpectation {
     let lower_bounded = lower_bounded_formals(signature, type_arguments, arguments)
         .into_iter()
         .filter(|formal| !fixed.contains(formal))
         .collect::<Vec<_>>();
     let expected = substitute_reference_parameter(declared, bindings, bindings, &lower_bounded);
-    let open = signature
+    let open_formals = signature
         .formals
         .iter()
         .copied()
@@ -169,7 +263,11 @@ pub(in crate::resolve) fn reference_expected_type(
                     && ty_mentions_param(expected, std::slice::from_ref(formal)))
         })
         .collect();
-    (expected, open)
+    ReferenceExpectation {
+        expected,
+        open_formals,
+        open_result_declared: open_result_declared_shape(declared, bindings, &lower_bounded),
+    }
 }
 
 /// The callee variables that only arguments bound, and only from below: some typed argument's
