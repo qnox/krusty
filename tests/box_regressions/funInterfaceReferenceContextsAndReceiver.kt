@@ -2,43 +2,45 @@
 // kotlinc 2.4 crashes lowering a reference that binds a receiver and a context
 // (JvmContextualReferenceBindingSeveralValuesCrashes), so the program has no 2.4 oracle.
 // LANGUAGE: +ContextParameters +CallableReferencesToContextual
+// References converted to a fun interface bind two context arguments, and a second group also
+// binds a receiver and leaves a default argument out. Wrappers are equal exactly when they bind
+// equal values.
 
-fun interface F {
-    fun run(): String
+fun interface Render {
+    fun text(): String
 }
 
-fun id(f: F): F = f
+fun keep(render: Render): Render = render
 
-context(a: String, b: Int)
-fun foo(): String = a + b
+context(unit: String, amount: Int)
+fun plain(): String = "$amount$unit"
 
-object O {
-    context(a: String, b: Int)
-    fun bar(suffix: String = "!"): String = a + b + suffix
+object Frame {
+    context(unit: String, amount: Int)
+    fun framed(close: String = "]"): String = "[" + amount + unit + close
 }
 
 fun box(): String {
-    val f1: F = context("A", 1) { id(::foo) }
-    val f2: F = context("B", 2) { id(::foo) }
-    val f3: F = context("A", 1) { id(::foo) }
+    val plainKg: Render = context("kg", 2) { keep(::plain) }
+    val plainLb: Render = context("lb", 3) { keep(::plain) }
+    val plainKgAgain: Render = context("kg", 2) { keep(::plain) }
 
-    if (f1.run() != "A1") return "FAIL invoke f1: ${f1.run()}"
-    if (f2.run() != "B2") return "FAIL invoke f2: ${f2.run()}"
+    if (plainKg.text() != "2kg") return "Fail plainKg: ${plainKg.text()}"
+    if (plainLb.text() != "3lb") return "Fail plainLb: ${plainLb.text()}"
+    if (plainKg == plainLb) return "Fail: references binding different contexts are equal"
+    if (plainKg != plainKgAgain) return "Fail: references binding equal contexts differ"
+    if (plainKg.hashCode() != plainKgAgain.hashCode()) return "Fail: equal references hash differently"
 
-    if (f1 == f2) return "FAIL: fun interface wrappers capturing different context arguments compare equal"
-    if (f1 != f3) return "FAIL: fun interface wrappers capturing equal context arguments compare unequal"
-    if (f1.hashCode() != f3.hashCode()) return "FAIL: equal fun interface wrappers have different hashCodes"
+    val framedKg: Render = context("kg", 2) { keep(Frame::framed) }
+    val framedLb: Render = context("lb", 3) { keep(Frame::framed) }
+    val framedKgAgain: Render = context("kg", 2) { keep(Frame::framed) }
 
-    val a1: F = context("A", 1) { id(O::bar) }
-    val a2: F = context("B", 2) { id(O::bar) }
-    val a3: F = context("A", 1) { id(O::bar) }
-
-    if (a1.run() != "A1!") return "FAIL invoke a1: ${a1.run()}"
-    if (a2.run() != "B2!") return "FAIL invoke a2: ${a2.run()}"
-
-    if (a1 == a2) return "FAIL: adapted fun interface wrappers capturing different context arguments compare equal"
-    if (a1 != a3) return "FAIL: adapted fun interface wrappers capturing equal context arguments compare unequal"
-    if (a1.hashCode() != a3.hashCode()) return "FAIL: equal adapted fun interface wrappers have different hashCodes"
+    if (framedKg.text() != "[2kg]") return "Fail framedKg: ${framedKg.text()}"
+    if (framedLb.text() != "[3lb]") return "Fail framedLb: ${framedLb.text()}"
+    if (framedKg == framedLb) return "Fail: adapted references binding different contexts are equal"
+    if (framedKg != framedKgAgain) return "Fail: adapted references binding equal contexts differ"
+    if (framedKg.hashCode() != framedKgAgain.hashCode()) return "Fail: equal adapted references hash differently"
+    if (plainKg == framedKg) return "Fail: references to different functions are equal"
 
     return "OK"
 }
