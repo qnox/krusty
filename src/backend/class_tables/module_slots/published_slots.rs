@@ -266,6 +266,7 @@ fn table(
         runtime_exception: false,
         entries,
         slots,
+        forwarded: Default::default(),
         function_invokes: physical.function_invokes.clone(),
     })
 }
