@@ -2,8 +2,8 @@
 //! every path reaching the boundary arrives in the representation the destination takes.
 
 use super::{erase, is_ref, target, BoxOp, Repr, ReprCtx, Target, Under};
-use krusty::ir::{value_tails, Callee, ExprId, IrExpr, IrFile};
-use krusty::types::Ty;
+use krusty::ir::{selected_values, value_tails, Callee, ExprId, IrExpr, IrFile};
+use krusty::types::{Ty, TypeName};
 
 /// The receiver of a property access `id` crosses into its selected accessor. A value-class
 /// property accessor is a static `-impl` over the unboxed carrier, regardless of whether this
@@ -111,14 +111,12 @@ pub(super) fn record_value_boundary(
                 ops.push((value, op));
                 return;
             }
-            let mut tails = Vec::new();
-            value_tails(exprs, value, &mut tails);
-            for tail in tails {
-                if matches!(repr_ctx.repr(tail), Repr::Unboxed(tail_class) if tail_class == value_class)
-                {
-                    ops.push((tail, repr_ctx.box_op(tail, value_class)));
-                }
-            }
+            box_unboxed_tails(ops, exprs, repr_ctx, value);
+        }
+        // Branches of different kinds: the merge is described by the first one, but each value
+        // class among them is widened as its own.
+        Repr::NotVc if matches!(target, Target::Boxed) => {
+            box_unboxed_tails(ops, exprs, repr_ctx, value);
         }
         // An unboxed branch result may still contain a boxed value-class tail. Unbox that tail so
         // every path entering the merge has the same representation.
@@ -159,17 +157,160 @@ pub(super) fn record_value_boundary(
     }
 }
 
+/// Box each tail of `value` that leaves a carrier, as the value class that tail is: branches of
+/// one merge may hold different value classes.
+fn box_unboxed_tails(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    exprs: &[IrExpr],
+    repr_ctx: &ReprCtx<'_>,
+    value: ExprId,
+) {
+    box_branch(ops, exprs, repr_ctx, value, false);
+}
+
+/// Box what the branch `node` brings to the merge, and say whether anything was boxed. A nested
+/// conditional, or a `try`, of one value class merges on its carrier and is boxed as a whole, as
+/// kotlinc does. One of several classes boxes inside, and then merges boxes.
+fn box_branch(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    exprs: &[IrExpr],
+    repr_ctx: &ReprCtx<'_>,
+    node: ExprId,
+    nested: bool,
+) -> bool {
+    match &exprs[node as usize] {
+        IrExpr::Block {
+            value: Some(value), ..
+        } => return box_branch(ops, exprs, repr_ctx, *value, nested),
+        IrExpr::Block { value: None, stmts } => {
+            return stmts
+                .last()
+                .is_some_and(|&last| box_branch(ops, exprs, repr_ctx, last, nested));
+        }
+        IrExpr::When { .. } | IrExpr::Try { .. } => {}
+        _ => {
+            let Repr::Unboxed(value_class) = repr_ctx.repr(node) else {
+                return false;
+            };
+            ops.push((node, repr_ctx.box_op(node, value_class)));
+            return true;
+        }
+    }
+    let mut tails = Vec::new();
+    for branch in selected_values(&exprs[node as usize]) {
+        merge_tails(exprs, repr_ctx, branch, &mut tails);
+    }
+    let one_class = one_value_class(repr_ctx, &tails);
+    // The class of the first value here that has one.
+    let class = tails
+        .iter()
+        .filter(|&&tail| !repr_ctx.types.never_completes(tail))
+        .filter(|&&tail| !repr_ctx.operand_null_only(tail))
+        .find_map(|&tail| match repr_ctx.repr(tail) {
+            Repr::Unboxed(value_class) | Repr::Boxed(value_class) => Some(value_class),
+            Repr::NotVc => None,
+        });
+    if one_class && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
+        let Some(value_class) = class else {
+            return false;
+        };
+        // The merged value is `null` only where one of the values it merges is.
+        let nonnull = tails
+            .iter()
+            .filter(|&&tail| !repr_ctx.types.never_completes(tail))
+            .all(|&tail| !repr_ctx.operand_null_only(tail) && repr_ctx.operand_nonnull(tail));
+        ops.push((
+            node,
+            if nonnull {
+                BoxOp::Box(value_class)
+            } else {
+                repr_ctx.box_op(node, value_class)
+            },
+        ));
+        return true;
+    }
+    let mut boxed = false;
+    for branch in selected_values(&exprs[node as usize]) {
+        boxed |= box_branch(ops, exprs, repr_ctx, branch, true);
+    }
+    if nested && boxed {
+        ops.push((node, BoxOp::Rejoin(class.filter(|_| one_class))));
+    }
+    boxed
+}
+
+/// The values that reach the merge at `value`: its tails, looking through a `try` whose body and
+/// handlers yield different kinds of value. A `try` of one value class merges on the carrier and
+/// stays whole.
+fn merge_tails(exprs: &[IrExpr], repr_ctx: &ReprCtx<'_>, value: ExprId, out: &mut Vec<ExprId>) {
+    let mut tails = Vec::new();
+    value_tails(exprs, value, &mut tails);
+    for tail in tails {
+        if !matches!(exprs[tail as usize], IrExpr::Try { .. }) {
+            out.push(tail);
+            continue;
+        }
+        let mut branches = Vec::new();
+        for branch in krusty::ir::selected_values(&exprs[tail as usize]) {
+            merge_tails(exprs, repr_ctx, branch, &mut branches);
+        }
+        if one_value_class(repr_ctx, &branches) {
+            out.push(tail);
+        } else {
+            out.append(&mut branches);
+        }
+    }
+}
+
+/// The value class whose carrier `tail` brings to a merge. A suspend call hands the class over as
+/// its box, which kotlinc unboxes where the merge holds the carrier. A nullable result may be `null`
+/// instead of a box, so it stays a box of its own.
+fn carried_class(repr_ctx: &ReprCtx<'_>, tail: ExprId) -> Option<TypeName> {
+    match repr_ctx.repr(tail) {
+        Repr::Unboxed(value_class) => Some(value_class),
+        Repr::Boxed(value_class)
+            if repr_ctx.types.hands_over_box(tail) && repr_ctx.operand_nonnull(tail) =>
+        {
+            Some(value_class)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `tails` merge on one value class's carrier: every one that completes with a value other
+/// than `null` is an unboxed value of the same class, and a `null` among them fits that carrier.
+fn one_value_class(repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
+    let completing = tails
+        .iter()
+        .copied()
+        .filter(|&tail| !repr_ctx.types.never_completes(tail))
+        .collect::<Vec<_>>();
+    let mut classes = completing
+        .iter()
+        .filter(|&&tail| !repr_ctx.operand_null_only(tail))
+        .map(|&tail| carried_class(repr_ctx, tail));
+    let Some(first) = classes.next() else {
+        return true;
+    };
+    let null_needs_box = completing
+        .iter()
+        .any(|&tail| repr_ctx.operand_null_only(tail))
+        && first.is_some_and(|value_class| super::nullable_is_boxed(value_class, repr_ctx.under));
+    first.is_some() && !null_needs_box && classes.all(|class| class == first)
+}
+
 /// The box a value whose `when` joins on the carrier of `value_class` takes as a whole. When every
 /// branch (a safe call `x?.id` included) yields that carrier or `null`, the merge holds the carrier,
 /// so boxing a branch tail would only be unboxed again there. Like kotlinc, box the joined value
 /// once; a nullable `X?` keeps its `null` (`dup; ifnull`), a non-null `X` takes plain `box-impl`.
+/// A branch that never completes brings no value to the merge.
 /// A join realized on the box itself (`X?` over a primitive carrier), or one with any other branch,
 /// returns `None`: its branches are boxed individually.
 fn carrier_join_box(
     exprs: &[IrExpr],
     repr_ctx: &ReprCtx<'_>,
     value: ExprId,
-    value_class: krusty::types::TypeName,
+    value_class: TypeName,
     under: &Under,
 ) -> Option<BoxOp> {
     let mut join = value;
@@ -183,13 +324,16 @@ fn carrier_join_box(
         return None;
     }
     let mut tails = Vec::new();
-    value_tails(exprs, join, &mut tails);
+    merge_tails(exprs, repr_ctx, join, &mut tails);
     let mut nullable = false;
     for tail in tails {
+        // A branch that never completes brings no value to the merge.
+        if repr_ctx.types.never_completes(tail) {
+            continue;
+        }
         if repr_ctx.operand_null_only(tail) {
             nullable = true;
-        } else if matches!(repr_ctx.repr(tail), Repr::Unboxed(tail_class) if tail_class == value_class)
-        {
+        } else if carried_class(repr_ctx, tail) == Some(value_class) {
             nullable |= !repr_ctx.operand_nonnull(tail);
         } else {
             return None;
@@ -267,4 +411,28 @@ pub(super) fn when_merge_pairs(
         return None;
     }
     Some(branches.iter().map(|&(_, value)| (value, result)).collect())
+}
+
+/// The declared type of each property write into a supertype slot, read before erasure retypes the
+/// write: the assigned value is adapted to it, so a value class stored as `Any` or an interface is
+/// boxed. A write of a value-class property passes the carrier to its mangled setter.
+pub(super) fn supertype_property_writes(
+    ir: &IrFile,
+    under: &Under,
+) -> krusty::fx_hash::HashMap<ExprId, Ty> {
+    ir.exprs
+        .iter()
+        .enumerate()
+        .filter_map(|(id, expression)| match expression {
+            IrExpr::PropertyWrite { ty, .. }
+                if !ty
+                    .non_null()
+                    .obj_internal()
+                    .is_some_and(|name| under.contains_key(&name)) =>
+            {
+                Some((id as ExprId, *ty))
+            }
+            _ => None,
+        })
+        .collect()
 }

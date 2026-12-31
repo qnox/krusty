@@ -81,8 +81,11 @@ pub(super) fn encode_primary_constructor(
                 format!("an annotated type in `{}`", written.name),
             ));
         }
-        let ty = super::types::identity(parameter.ty.get(), super::types::TypeParameters::NONE)
-            .map_err(|what| refuse(written.span, what))?;
+        let ty = crate::plugin_types::identity(
+            parameter.ty.get(),
+            crate::plugin_types::TypeParameters::NONE,
+        )
+        .map_err(|what| refuse(written.span, what))?;
         // kotlinc starts a parameter that declares a property, and that property, at `val` or
         // `var`, past the modifiers; the property's initializer keeps them. Any other parameter
         // is its whole declaration.
@@ -238,8 +241,11 @@ pub(super) fn encode_secondary_constructor(
                 format!("an annotated type in a constructor of `{name}`"),
             ));
         }
-        let ty = super::types::identity(parameter.get(), super::types::TypeParameters::NONE)
-            .map_err(|what| refuse(written.span, what))?;
+        let ty = crate::plugin_types::identity(
+            parameter.get(),
+            crate::plugin_types::TypeParameters::NONE,
+        )
+        .map_err(|what| refuse(written.span, what))?;
         let span = plugin_span(scope.offsets, written.span);
         let annotations = super::annotations::encode_parameter_annotations(
             index,

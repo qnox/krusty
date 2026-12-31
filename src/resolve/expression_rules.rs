@@ -1,8 +1,10 @@
 //! The `Checker`'s side of the expression checkers: it builds the subject of a finalized
 //! expression from resolved facts and runs the registry's expression checks on it.
 
-use super::checkers::{self, ExpressionKind, ExpressionSubject, Reporter, SourceSpans};
-use super::{Checker, CheckerScope, ExprId, ExprLowering, Span, Ty};
+use super::checkers::{
+    self, ExpressionKind, ExpressionSubject, LambdaSubject, Reporter, SourceSpans,
+};
+use super::{Checker, CheckerScope, Expr, ExprId, ExprLowering, Span, Ty};
 use crate::synthetics::SyntheticKind;
 use crate::types::wk;
 
@@ -192,6 +194,44 @@ impl Checker<'_> {
             &self.active_lexical_policies,
         );
         checkers::check_expression(self.compilation_target, &subject, &mut reporter);
+    }
+
+    /// Run the registry's lambda checks on `lambda`, a finalized lambda literal of type `ty`.
+    pub(super) fn check_lambda_rules(&mut self, scope: &CheckerScope<'_>, lambda: ExprId, ty: Ty) {
+        if self.discover_anonymous_captures
+            || !matches!(self.file.expr(lambda), Expr::Lambda { .. })
+        {
+            return;
+        }
+        let Some(written) = self.file.expression_annotations.get(&lambda) else {
+            return;
+        };
+        let annotations = written
+            .iter()
+            .filter_map(|use_site| {
+                let annotation = &use_site.annotation;
+                let identity = self.annotation_identity_in_scope(scope, annotation)?;
+                Some((
+                    identity,
+                    Span::new(annotation.at, annotation.application_end),
+                ))
+            })
+            .collect();
+        let subject = LambdaSubject {
+            spans: SourceSpans {
+                default: self.span(lambda),
+                modifiers: Vec::new(),
+                annotations,
+                name: None,
+            },
+            is_suspend: matches!(ty.kind(), crate::types::TyKind::Fun(sig) if sig.suspend),
+        };
+        let mut reporter = Reporter::new(
+            self.diags,
+            self.file.language.reference,
+            &self.active_lexical_policies,
+        );
+        checkers::check_lambda(self.compilation_target, &subject, &mut reporter);
     }
 
     /// The facts of `expression` the registry has a check for, or `None` when it has none.
