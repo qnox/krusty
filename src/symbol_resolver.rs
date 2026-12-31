@@ -143,7 +143,7 @@ pub(crate) use member_specialization::{
     InputProjection, TypePosition, UnboundSpecialization,
 };
 use member_specialization::{
-    bind_function_member_return_tracking, preserve_receiver_identity_bindings, specialize_call_sig,
+    bound_member_return_tracking, preserve_receiver_identity_bindings, specialize_call_sig,
     specialize_callable, specialize_member_type,
 };
 #[cfg(test)]
@@ -1444,7 +1444,9 @@ impl<'a> SymbolResolver<'a> {
         if selected.flags.is_abstract {
             return None;
         }
-        let ret = selected.ret.apply(selected.callable.ret);
+        // A super call takes the same declared result an ordinary call of the member does.
+        let (ret, _) =
+            bound_member_return_tracking(self.lib, &self.src, &selected, recv, args, &[]);
         Some(selected.member_with_return(ret))
     }
 
@@ -2443,12 +2445,7 @@ fn resolved_member_from_info_tracking(
     type_args: &[Ty],
     o: FunctionInfo,
 ) -> (ResolvedMember, GSigBinds) {
-    let (ret, bindings) = bind_function_member_return_tracking(source, &o, recv, args, type_args);
-    let ret = o.ret.apply(
-        o.generic_sig
-            .as_ref()
-            .map_or(ret, |sig| sig.apply_return_policy(lib, ret)),
-    );
+    let (ret, bindings) = bound_member_return_tracking(lib, source, &o, recv, args, type_args);
     let member = o.member_with_return(o.callable.ret);
     (
         ResolvedMember::from_function(recv, &o, member, ret),

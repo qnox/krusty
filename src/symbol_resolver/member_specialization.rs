@@ -9,6 +9,7 @@ use crate::libraries::{
     FunctionInfo, GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
     InlineIterationTraversal, LibraryCallable, LibraryMember, PropertyInfo,
 };
+use crate::symbol_resolver::SemanticPlatform;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
@@ -97,6 +98,24 @@ pub(super) fn bind_member_return(
         },
     )
     .0
+}
+
+/// The logical result of the member `o` selected on `recv`, with the type variables it bound.
+pub(super) fn bound_member_return_tracking(
+    lib: &dyn SemanticPlatform,
+    source: &dyn SymbolSource,
+    o: &FunctionInfo,
+    recv: Ty,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> (Ty, GSigBinds) {
+    let (ret, bindings) = bind_function_member_return_tracking(source, o, recv, args, type_args);
+    let ret = o.ret.apply(
+        o.generic_sig
+            .as_ref()
+            .map_or(ret, |sig| sig.apply_return_policy(lib, ret)),
+    );
+    (ret, bindings)
 }
 
 pub(super) fn bind_function_member_return_tracking(
