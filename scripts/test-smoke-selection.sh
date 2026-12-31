@@ -185,6 +185,50 @@ actual=$(env -u KRUSTY_HARNESS_OPT_LEVEL KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL=1 
 actual=$(KRUSTY_HARNESS_OPT_LEVEL=2 KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL=1 bash scripts/smoke.sh master)
 [ "$actual" = 2 ] || fail "an explicit harness optimization is kept: got '$actual'"
 
+# The diagnostics lane runs for every change that can alter what krusty reports, not only for one
+# that edits its expectations: the merge queue runs it for all of them.
+expect_diagnostics() {
+    local scenario=$1 path=$2 expected=$3 actual
+    reset_branch
+    mkdir -p "$(dirname "$path")"
+    echo changed >>"$path"
+    git add -A
+    git commit -q -m "$scenario"
+    actual=$(KRUSTY_SMOKE_PRINT_DIAGNOSTICS=1 bash scripts/smoke.sh master)
+    [ "$actual" = "$expected" ] || fail "$scenario: diagnostics lane expected $expected, got '$actual'"
+}
+expect_diagnostics "the checker" src/resolve/calls.rs 1
+expect_diagnostics "the classpath the checker reads" src/jvm/jvm_libraries.rs 1
+expect_diagnostics "a core crate" crates/krusty-core/src/names.rs 1
+expect_diagnostics "the JVM backend" crates/krusty-jvm/src/lib.rs 1
+expect_diagnostics "a dependency" Cargo.lock 1
+expect_diagnostics "its expectations" tests/diagnostics_false_accepts/jvm/2.4.21.txt 1
+expect_diagnostics "its test" tests/kotlin_diagnostics_jvm_conformance.rs 1
+expect_diagnostics "the Native backend" crates/krusty-native/src/lib.rs 0
+expect_diagnostics "the KLIB lowering" src/klib_lowering/lib.rs 0
+expect_diagnostics "a box expectation" tests/box_expected_failures/jvm/2.4.21.txt 0
+expect_diagnostics "documentation" docs/guide.md 0
+actual=$(KRUSTY_SMOKE_DIAGNOSTICS=1 KRUSTY_SMOKE_PRINT_DIAGNOSTICS=1 bash scripts/smoke.sh master)
+[ "$actual" = 1 ] || fail "KRUSTY_SMOKE_DIAGNOSTICS=1 forces the lane: got '$actual'"
+
+# The conformance jobs of one version. A change that selects no box lane still runs the diagnostics
+# lane it selects.
+expect_jobs() {
+    local scenario=$1 path=$2 versions=$3 expected=$4 actual
+    reset_branch
+    mkdir -p "$(dirname "$path")"
+    echo changed >>"$path"
+    git add -A
+    git commit -q -m "$scenario"
+    actual=$(KRUSTY_SMOKE_PRINT_JOBS="$versions" bash scripts/smoke.sh master | tr '\n' ' ')
+    [ "$actual" = "$expected" ] || fail "$scenario: expected '$expected', got '$actual'"
+}
+expect_jobs "a change of supported releases" kotlin-versions "2.4.21 2.4.21" "diagnostics "
+expect_jobs "the same on an older release" kotlin-versions "2.4.20 2.4.21" ""
+expect_jobs "a checker change" src/resolve/calls.rs "2.4.21 2.4.21" \
+    "jvm native wasm-js wasm-wasi nonbox native-focus wasm-focus diagnostics "
+expect_jobs "documentation alone" docs/guide.md "2.4.21 2.4.21" ""
+
 # The lint list is read from the merge with origin/master, so a branch behind master runs master's
 # checks, never a list naming a script the merged tree no longer has.
 git checkout -q master

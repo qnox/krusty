@@ -988,6 +988,11 @@ Performance-relevant harness state:
   the harness is compiled without incremental state, which otherwise adds to its peak on a rebuild. The wrapper chains
   an existing `RUSTC_WRAPPER` and does not change artifact identity, so a plain `cargo` build reuses
   what it built. `KRUSTY_RUSTC_MEMORY_MIB=<n>` sets the budget; without `flock` compiles start at once.
+- `scripts/smoke.sh` runs the diagnostics lanes for every change that can move what krusty reports:
+  compiler source and build files, except those confined to the Native or Wasm backend or the KLIB
+  code, and the lanes' own expectations, tests and script. It says so when it leaves them out, and
+  fails when `KRUSTY_SMOKE_VERSIONS` omits the newest release, which is the one they run on.
+  `KRUSTY_SMOKE_DIAGNOSTICS=1` forces them.
 - `scripts/smoke.sh` builds without incremental state (`CARGO_INCREMENTAL=0` unless set): a run builds
   each checkout once, and the state took over 20 GB of a sandbox's disk.
 - `scripts/smoke.sh` compiles the `krusty` unit-test harness, and only it, unoptimized

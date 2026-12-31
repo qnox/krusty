@@ -51,7 +51,8 @@
 #      parallel jobs, on the newest Kotlin version, and on the others too if it fails: per lane
 #      (JVM, Native, wasm-js, wasm-wasi) an even sample of the box corpus and the owned regressions
 #      (`tests/box_regressions/`), the non-box conformance (CLI and bytecode corpora), the focused
-#      Native and Wasm tests, and the diagnostics lane when this change touches its expectations.
+#      Native and Wasm tests, and the diagnostics lane when this change can move what krusty
+#      reports (see select_diagnostics).
 #      On the newest version the JVM lane runs the whole box corpus instead of a sample, so the
 #      byte-identity ratchet (`tests/box_byte_non_identical/`) is judged in both directions: a case
 #      that newly diverges from kotlinc and a listed case that is identical now both fail here,
@@ -62,7 +63,7 @@
 #
 # Knobs: KRUSTY_SMOKE_BOX_LIMIT (corpus cases sampled per lane, default 150; 0 runs the owned
 # regressions only), KRUSTY_SMOKE_LANES (overrides the selected lanes, e.g. "jvm native wasm-js
-# wasm-wasi"; empty runs none), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
+# wasm-wasi"; empty runs no box lane), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
 # "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default half the CPUs, fewer on a host with less memory),
 # KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS (deadline of the owned-regression run per lane, default
 # 7200), KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
@@ -148,6 +149,44 @@ select_lanes() {
 }
 lanes="${KRUSTY_SMOKE_LANES-$(select_lanes)}"
 
+# Whether to run the diagnostics lane, which scores what krusty reports on kotlinc's diagnostics test
+# data. It compiles for the JVM, so any compiler source or build change can move its verdicts, except
+# one confined to the Native or Wasm backend or the KLIB code; the merge queue runs it for every
+# change. So do its expectations, its tests and its script.
+select_diagnostics() {
+  local file
+  [ "${KRUSTY_SMOKE_DIAGNOSTICS:-}" != 1 ] || { echo 1; return; }
+  while IFS= read -r file; do
+    case "$file" in
+      tests/diagnostics_false_accepts/* | tests/diagnostics_not_scored/* | tests/diagnostics_ledger_mismatches/* | \
+        tests/kotlin_diagnostics_jvm_conformance.rs | tests/kotlin_diagnostics_ledger_jvm_conformance.rs | \
+        tests/diagnostic_markers.rs | scripts/diagnostics-conformance.sh) echo 1; return ;;
+      crates/krusty-native/* | crates/krusty-wasm/* | src/klib_lowering/* | src/klib/* | *.md) ;;
+      src/* | crates/* | build.rs | Cargo.toml | Cargo.lock | .cargo/* | kotlin-versions) echo 1; return ;;
+    esac
+  done < <(affected)
+  echo 0
+}
+diagnostics="$(select_diagnostics)"
+
+# The conformance jobs of <version>, given the <newest> supported one.
+version_jobs() { # <version> <newest>
+  local lane
+  for lane in $lanes; do echo "$lane"; done
+  [ -z "$lanes" ] || echo nonbox
+  case " $lanes " in *" native "*) echo native-focus ;; esac
+  case " $lanes " in *" wasm-js "* | *" wasm-wasi "*) echo wasm-focus ;; esac
+  if [ "$diagnostics" = 1 ] && [ "$1" = "$2" ]; then echo diagnostics; fi
+}
+# The jobs alone, for the scenario test: "<version> <newest>", no checks, no build.
+if [ -n "${KRUSTY_SMOKE_PRINT_JOBS:-}" ]; then
+  version_jobs $KRUSTY_SMOKE_PRINT_JOBS
+  exit 0
+fi
+# Whether any job runs, so the conformance binary has to be built.
+conformance=0
+[ -z "$lanes" ] && [ "$diagnostics" != 1 ] || conformance=1
+
 # The e2e modules a change can affect: the modules it changes, and the modules that name a plugin
 # whose source it changes. A plugin is the directory (or file stem) directly under src/plugins/ that
 # a changed path is in; a module covers it when its file, or any file of its directory, names the
@@ -176,6 +215,11 @@ fi
 # The selection alone, for the scenario test: no checks, no build.
 if [ "${KRUSTY_SMOKE_PRINT_LANES:-}" = 1 ]; then
   printf '%s\n' "$lanes"
+  exit 0
+fi
+
+if [ "${KRUSTY_SMOKE_PRINT_DIAGNOSTICS:-}" = 1 ]; then
+  printf '%s\n' "$diagnostics"
   exit 0
 fi
 
@@ -299,7 +343,7 @@ done < <(changed 'tests/box_regressions/*.kt' 'tests/box_regressions/**/*.kt')
 libs=(krusty krusty-native krusty-wasm krusty-jvm)
 build=(--lib)
 for package in "${libs[@]}"; do build+=(-p "$package"); done
-[ -z "$lanes" ] || build+=(--test conformance)
+[ "$conformance" = 0 ] || build+=(--test conformance)
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
 artifacts="$(mktemp)"
@@ -395,7 +439,7 @@ if [ -n "$(changed 'tools/krusty-analysis-api/*' 'tests/psi_ranges/*')" ]; then
     tools/krusty-analysis-api/gradlew --no-daemon -p tools/krusty-analysis-api test
 fi
 
-if [ -z "$lanes" ]; then
+if [ "$conformance" = 0 ]; then
   step "no conformance lane is affected by this change"
   step "passed"
   exit 0
@@ -411,8 +455,8 @@ build_cli
 #                     and the bytecode corpora against the reference compiler
 #   <v> native-focus  scripts/target-conformance-regressions.sh native
 #   <v> wasm-focus    scripts/target-conformance-regressions.sh wasm
-#   <max> diagnostics the diagnostics test data lane; a full run compiles every case, so it runs
-#                     when the branch changes its expectations or KRUSTY_SMOKE_DIAGNOSTICS=1
+#   <max> diagnostics the diagnostics test data lane, when the change can move what krusty reports
+#                     (see select_diagnostics) or KRUSTY_SMOKE_DIAGNOSTICS=1
 # Deadlines and parallelism: see KRUSTY_SMOKE_JOBS and the *_TIMEOUT_SECONDS defaults below.
 # A job's output goes to a log that is printed only when the job fails. All jobs run to the end so
 # one push fixes every failure the try would have reported.
@@ -451,12 +495,6 @@ regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
 
 export KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE=1
 export KRUSTY_KLIB_REFERENCE_CACHE="${KRUSTY_KLIB_REFERENCE_CACHE:-$PWD/target/cache/klib-references}"
-
-diagnostics=0
-[ "${KRUSTY_SMOKE_DIAGNOSTICS:-}" = 1 ] && diagnostics=1
-if [ -n "$(affected 'tests/diagnostics_false_accepts/**' 'tests/diagnostics_not_scored/**' 'tests/kotlin_diagnostics_jvm_conformance.rs' 'tests/diagnostics_ledger_mismatches/**' 'tests/kotlin_diagnostics_ledger_jvm_conformance.rs' 'tests/diagnostic_markers.rs')" ]; then
-  diagnostics=1
-fi
 
 # One lane of one version: the sampled corpus slice, then owned regressions. JVM, wasm-js and
 # wasm-wasi run every owned regression; their inventory keeps only the ones that apply to the
@@ -558,11 +596,7 @@ run_versions() {
     esac
   done
   for v in "$@"; do
-    for lane in $lanes; do start_job "$v" "$lane"; done
-    start_job "$v" nonbox
-    case " $lanes " in *" native "*) start_job "$v" native-focus ;; esac
-    case " $lanes " in *" wasm-js "*|*" wasm-wasi "*) start_job "$v" wasm-focus ;; esac
-    if [ "$diagnostics" = 1 ] && [ "$v" = "$newest" ]; then start_job "$v" diagnostics; fi
+    for lane in $(version_jobs "$v" "$newest"); do start_job "$v" "$lane"; done
   done
   # A run that scheduled nothing must not read as a pass.
   [ "${#order[@]}" -gt 0 ] || { echo "smoke: no conformance job was scheduled" >&2; exit 1; }
@@ -579,6 +613,12 @@ run_versions() {
   done
   }
 
+if [ "$diagnostics" != 1 ]; then
+  step "diagnostics lane not run: this change cannot move what krusty reports"
+elif ! printf '%s\n' $first $rest | grep -qxF "$newest"; then
+  echo "smoke: the diagnostics lane runs on Kotlin $newest, which KRUSTY_SMOKE_VERSIONS leaves out: add it, or unset the variable" >&2
+  exit 1
+fi
 run_versions $first
 # Only the default falls back; an explicit list runs exactly that list.
 if [ "${#failed[@]}" -gt 0 ] && [ -z "${KRUSTY_SMOKE_VERSIONS:-}" ]; then
