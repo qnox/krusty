@@ -14,12 +14,10 @@ mod function;
 mod operators;
 mod property;
 mod type_operator;
-pub(crate) mod types;
 mod when;
 
 pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};
 pub(crate) use function::{external_callable_identity, Layout};
-pub(crate) use types::{classifier_type_name, ty_from_identity};
 
 use crate::diag::{DiagSink, Span};
 use crate::fir::SourceFileId;

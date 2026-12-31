@@ -35,7 +35,7 @@ mod declared_type_parameters;
 pub(super) use closure_headers::{closure_header, local_function_header, CaptureParameter};
 pub(super) use declared_type_parameters::{file_private_formals, own as own_type_parameters};
 mod reference_headers;
-pub(super) use reference_headers::reference_header;
+pub(super) use reference_headers::{captured_reference_header, reference_header};
 pub(super) mod vararg_parameters;
 
 /// One parameter as the body reads it.

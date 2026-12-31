@@ -26,11 +26,11 @@ impl DependencyBodyUnit {
     }
 
     pub(super) fn record_authenticated_singleton(&mut self, callable: KlibBodyCallable<'_>) {
-        if let Some(singleton) = callable.singleton_dispatch() {
+        if let Some(singleton) = callable.published_receiver() {
             self.authenticated_singleton_dispatches
                 .insert(callable.identity().clone(), singleton);
         }
-        if let Some(classifier) = callable.singleton_classifier() {
+        if let Some(classifier) = callable.published_classifier() {
             self.authenticated_singleton_classifiers
                 .insert(callable.identity().clone(), classifier);
         }

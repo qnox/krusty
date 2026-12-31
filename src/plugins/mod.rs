@@ -1212,6 +1212,22 @@ fn complete_in(
     ctx: PluginContext,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
+    generate_in(ir, plugins, module_name, ctx, classifiers);
+    // The plugins have now added every consumer they synthesize, so the capture storage their
+    // files still leave unread can go. A plugin-less file retired it at the handoff.
+    if !plugins.is_empty() {
+        let captures = std::mem::take(&mut ir.deferred_capture_storage);
+        ir.retire_unread_capture_storage(&captures);
+    }
+}
+
+fn generate_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }
