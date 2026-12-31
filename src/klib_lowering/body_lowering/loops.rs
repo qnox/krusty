@@ -456,15 +456,12 @@ impl BodyLowering<'_> {
         };
         let start_ty = bound_ty(self, start)?;
         let end_ty = bound_ty(self, end)?;
-        // Mixed bounds widen, and an unsigned counter compares through a provider-selected
-        // operation, which this form does not record.
+        // Mixed signed bounds widen to the counter exactly as the built-in range overload does
+        // (`Int until Long` is a `LongRange`). An unsigned counter compares through a
+        // provider-selected operation, which this form does not record.
         let counter = match Ty::range_counter_type_for(start_ty, end_ty) {
-            Some(counter @ (Ty::Int | Ty::Long | Ty::Char))
-                if start_ty == counter && end_ty == counter =>
-            {
-                counter
-            }
-            _ => return unsupported("a range literal loop over mixed or unsigned bounds"),
+            Some(counter @ (Ty::Int | Ty::Long | Ty::Char)) => counter,
+            _ => return unsupported("a range literal loop over unsigned bounds"),
         };
         if self.semantic(variable.ty)? != counter {
             return Err(mismatch(
@@ -474,8 +471,8 @@ impl BodyLowering<'_> {
         if self.loops.iter().any(|(id, _)| *id == serialized.id) {
             return Err(mismatch("a loop repeats an enclosing loop's identity"));
         }
-        let start = self.operand(start, counter)?;
-        let end = self.operand(end, counter)?;
+        let start = self.range_bound(start, start_ty, counter)?;
+        let end = self.range_bound(end, end_ty, counter)?;
         let symbol = variable.base.symbol.clone();
         let name = variable.name.clone();
         let local = self.locals.slot(variable, counter)?;
@@ -504,6 +501,21 @@ impl BodyLowering<'_> {
                 with_index: None,
             },
         )))))
+    }
+
+    /// A range literal's bound of type `ty`, widened to the loop's `counter` when the other bound
+    /// is wider: a narrower signed integral bound becomes the counter through the conversion the
+    /// built-in range overload applies to it.
+    fn range_bound(&mut self, bound: KlibIrExprId, ty: Ty, counter: Ty) -> Lowered<ExprId> {
+        let lowered = self.operand(bound, ty)?;
+        if ty == counter {
+            return Ok(lowered);
+        }
+        Ok(self.ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            lowered,
+            counter,
+        )))
     }
 
     /// The loop variable `binding` (or a destructured loop's element temporary) declared from
