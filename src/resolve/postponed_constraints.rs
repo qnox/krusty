@@ -709,7 +709,7 @@ impl Checker<'_> {
             })
     }
 
-    fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
+    pub(super) fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
         let mut values = Vec::new();
         for argument in arguments {
             if let Expr::Lambda { body, .. } = self.file.expr(*argument) {
