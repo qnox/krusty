@@ -835,7 +835,6 @@ compiler/testData/diagnostics/tests/throwableSubclass.kt
 compiler/testData/diagnostics/tests/tooLargeFunctionNThroughACallableReference.kt
 compiler/testData/diagnostics/tests/typeExposureAsAnInternalBound.kt
 compiler/testData/diagnostics/tests/typeParameters/cannotHaveManyClassUpperBounds.kt
-compiler/testData/diagnostics/tests/typeParameters/extFunctionTypeAsUpperBound.kt
 compiler/testData/diagnostics/tests/typeParameters/functionTypeAsUpperBound.kt
 compiler/testData/diagnostics/tests/typeParameters/inProjectedDnnParameter.kt
 compiler/testData/diagnostics/tests/typeParameters/kt46186withEmptyIntersections.kt
