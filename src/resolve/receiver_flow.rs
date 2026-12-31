@@ -49,7 +49,7 @@ impl Checker<'_> {
     /// (`check(this is B); field = x`).
     fn receiver_view_with_proof(&self, declared: Ty, narrowed: Ty) -> Ty {
         match self.declared_constituent_beside_proof(declared, narrowed) {
-            Some(kept) => Ty::intersection(&[narrowed, kept]),
+            Some(kept) => self.intersection_of(&[narrowed, kept]),
             None => narrowed,
         }
     }
@@ -249,6 +249,7 @@ impl Checker<'_> {
         }
         // `this@label` names its receiver explicitly, so `@DslMarker` scope control never applies.
         receiver.dsl_shadowed = false;
+        self.note_labelled_lambda_receiver(scope, read, receiver);
         self.mark_implicit_receiver_selection(read, receiver);
         narrowed
     }
@@ -523,7 +524,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let path = self.flow_read_path(argument)?;
         let constituents = self.lookup_intersection_narrowing(scope, &path);
-        (constituents.len() > 1).then(|| Ty::intersection(&constituents))
+        (constituents.len() > 1).then(|| self.intersection_of(&constituents))
     }
 }
 

@@ -258,7 +258,7 @@ pub(super) fn emit_func_ref_class(
         // kotlinc names a carrier's constructor parameters after the fields they fill.
         let locals = fr.invoke.map(|_| {
             let mut parameters = fr
-                .capture_fields
+                .capture_parameters
                 .iter()
                 .map(String::as_str)
                 .zip(ctor_capture_descs.iter().map(String::as_str))

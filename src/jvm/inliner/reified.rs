@@ -207,7 +207,7 @@ pub(super) fn specialize(
             } => {
                 let stub = node.nodes[*instruction].clone();
                 set_type_operand(&mut node.nodes[*instruction], class)?;
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
                 let target = ReifiedTarget {
                     class,
                     nullable: *nullable,
@@ -228,14 +228,14 @@ pub(super) fn specialize(
             }
             Repoint::Catch { class } => {
                 retarget_catch(node, marker.operation, class)?;
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
             }
             Repoint::Enum {
                 placeholder,
                 with,
                 consumed,
             } => {
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
                 replacements.push((*placeholder, with.clone()));
                 replacements.push((*consumed, Vec::new()));
             }
@@ -243,7 +243,7 @@ pub(super) fn specialize(
                 placeholder,
                 argument,
             } => {
-                erase_marker(node, marker);
+                erase_marker(&mut replacements, marker);
                 let realization = arguments
                     .type_of
                     .get(argument)
@@ -370,9 +370,11 @@ fn plan(
     Ok(markers)
 }
 
-fn erase_marker(node: &mut MethodNode, marker: &Marker) {
+/// Remove the three instructions of a consumed marker, as kotlinc's `processReifyMarker` does.
+/// A `nop` left behind would stand between a catch handler and its store.
+fn erase_marker(replacements: &mut Vec<(usize, Vec<Node>)>, marker: &Marker) {
     for at in [marker.operation, marker.name, marker.call] {
-        node.nodes[at] = Node::Insn(Insn::Op(0x00));
+        replacements.push((at, Vec::new()));
     }
 }
 
@@ -719,13 +721,13 @@ mod tests {
 
         specialize(&mut node, &arguments, &mut NoEnumEntriesReads).expect("specializes");
 
-        assert!(node.nodes[..3]
-            .iter()
-            .all(|node| matches!(node, Node::Insn(Insn::Op(0x00)))));
-        assert!(matches!(
-            &node.nodes[3],
-            Node::Insn(Insn::Type { op: 0xc1, class }) if class == "java/lang/String"
-        ));
+        assert_eq!(
+            node.nodes,
+            [Node::Insn(Insn::Type {
+                op: 0xc1,
+                class: "java/lang/String".into(),
+            })]
+        );
     }
 
     #[test]
@@ -760,13 +762,9 @@ mod tests {
             let mut fresh = MethodNode::new(0x0008, "isT", "(Ljava/lang/Object;)Z");
             let null = fresh.new_label();
             let end = fresh.new_label();
-            let nop = Node::Insn(Insn::Op(0x00));
             assert_eq!(
                 node.nodes,
                 vec![
-                    nop.clone(),
-                    nop.clone(),
-                    nop,
                     Node::Insn(Insn::Op(0x59)),
                     Node::Insn(Insn::Jump {
                         op: 0xc6,
@@ -817,13 +815,9 @@ mod tests {
         let mut fresh = MethodNode::new(0x0008, "isT", "(Ljava/lang/Object;)Z");
         let fail = fresh.new_label();
         let end = fresh.new_label();
-        let nop = Node::Insn(Insn::Op(0x00));
         assert_eq!(
             node.nodes,
             vec![
-                nop.clone(),
-                nop.clone(),
-                nop,
                 Node::Insn(Insn::Op(0x59)),
                 Node::Insn(Insn::Type {
                     op: 0xc1,
@@ -907,8 +901,8 @@ mod tests {
         specialize(&mut node, &arguments, &mut NoEnumEntriesReads).expect("specializes typeOf");
 
         assert!(matches!(
-            &node.nodes[3],
-            Node::Insn(Insn::Ldc(Constant::Class(class))) if class == "java/lang/String"
+            node.nodes.as_slice(),
+            [Node::Insn(Insn::Ldc(Constant::Class(class)))] if class == "java/lang/String"
         ));
     }
 
@@ -1000,7 +994,7 @@ mod tests {
         let mut node = enum_value_of(method(INVOKESTATIC, ENUM, "valueOf", ERASED_VALUE_OF));
         specialize(&mut node, &concrete_enum(), &mut NoEnumEntriesReads).expect("specializes");
         assert_eq!(
-            node.nodes[3..],
+            node.nodes,
             [
                 Node::Insn(Insn::Var { op: ALOAD, slot: 0 }),
                 Node::Insn(method(
@@ -1115,7 +1109,7 @@ mod tests {
             [(crate::types::type_name("Color"), "Color".to_owned())]
         );
         assert_eq!(
-            node.nodes[3..],
+            node.nodes,
             [Node::Insn(method(
                 INVOKESTATIC,
                 "Color",
@@ -1206,12 +1200,13 @@ mod tests {
             node.try_catch_blocks[2].catch_type.as_deref(),
             Some("java/lang/Throwable")
         );
-        assert!(node.nodes[2..5]
-            .iter()
-            .all(|node| matches!(node, Node::Insn(Insn::Op(0x00)))));
         assert!(matches!(
-            &node.nodes[5],
-            Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            node.nodes.as_slice(),
+            [
+                Node::Label(_),
+                Node::Line { line: 4, .. },
+                Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            ]
         ));
     }
 
@@ -1274,12 +1269,14 @@ mod tests {
             node.try_catch_blocks[0].catch_type.as_deref(),
             Some("ChildFailure")
         );
-        assert!(node.nodes[3..6]
-            .iter()
-            .all(|node| matches!(node, Node::Insn(Insn::Op(0x00)))));
         assert!(matches!(
-            &node.nodes[6],
-            Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            node.nodes.as_slice(),
+            [
+                Node::Label(_),
+                Node::Label(_),
+                Node::Line { line: 4, .. },
+                Node::Insn(Insn::Var { op: 0x3a, slot: 1 })
+            ]
         ));
     }
 

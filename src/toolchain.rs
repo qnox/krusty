@@ -331,6 +331,13 @@ fn kotlin_native_root(version: &str, use_environment: bool) -> Option<PathBuf> {
     })
 }
 
+/// The Kotlin/Native distribution of the environment's release, when there is one: the lookup the
+/// compiler makes, for tests that run kotlinc-native or read its stdlib. A test must not read
+/// `KRUSTY_KOTLIN_NATIVE` itself, which misses a distribution `just kotlin-native` provisioned.
+pub fn environment_kotlin_native_distribution() -> Option<PathBuf> {
+    kotlin_native_distribution_for_release(crate::kotlin_version::environment_release()).ok()
+}
+
 /// Where `just platform-libraries` makes krusty's platform libraries in a checkout:
 /// `target/cache/platform-libraries`, laid out as `<release>/<target>/<module>.klib`.
 pub fn provisioned_platform_libraries() -> Option<PathBuf> {

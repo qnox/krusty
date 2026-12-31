@@ -20,9 +20,6 @@ pub enum ResolvedInterfaceDelegateSource {
     /// Declared primary-constructor parameter ordinal whose read-only property's backing field is
     /// the delegate, as kotlinc realizes it: no separate delegate field is synthesized.
     ConstructorProperty(u32),
-    /// Exact physical ordinal in the compiler-supplied constructor prefix. Pass 2 fixes this after
-    /// anonymous-object capture discovery and carries the checked value on the construction FIR.
-    SyntheticConstructorParameter(u32),
     /// The checked primary-constructor FIR contains an initializer statement at this delegation's
     /// stable ordinal. Lowering records the resulting field coordinate while consuming that body.
     ConstructorBodyInitializer,

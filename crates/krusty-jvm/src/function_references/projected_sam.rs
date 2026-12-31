@@ -205,7 +205,7 @@ fn publish_parameters(ir: &mut IrFile, implementation: FunId, reference: &IrCall
             .unwrap_or(parameter_type);
         parameters.push(identity);
         checks.push(
-            (declared && crate::parameter_assertions::requires_reference_guard(ty))
+            (declared && crate::parameter_assertions::requires_reference_guard(ir, ty))
                 .then_some(IrParameterCheck::NonNull),
         );
     }
