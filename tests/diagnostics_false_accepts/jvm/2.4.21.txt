@@ -380,10 +380,8 @@ compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigat
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAccess.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAssignment.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixingTVForLambadaWithShallowDependencyToOuter2.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt43710b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt49263.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53422.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt53422b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
 compiler/testData/diagnostics/tests/inference/pcla/specialCallsWithCallableReferencesDontCareTypeInBlockExression.kt
 compiler/testData/diagnostics/tests/inference/pcla/specialCallsWithCallableReferencesErrorType.kt

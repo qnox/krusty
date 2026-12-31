@@ -9090,14 +9090,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let mut inapplicable_candidates = rejected_member_candidates;
-                // This is the constraint-collection visit of a postponed builder call. The
-                // enclosing invocation rechecks the lambda after solving its variables; member
-                // applicability is only final during that concrete visit.
-                if self.postponed_call_mentions(rt)
-                    || arg_tys
-                        .iter()
-                        .any(|argument| self.postponed_call_mentions(*argument))
-                {
+                if self.defer_postponed_receiver_call_error(
+                    rt,
+                    &arg_tys,
+                    call,
+                    &name,
+                    member_mapping_failure.is_some() || !inapplicable_candidates.is_empty(),
+                ) {
                     return Ty::Error;
                 }
                 if self.call_has_error_argument(args)

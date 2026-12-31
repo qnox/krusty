@@ -1062,9 +1062,12 @@ impl Checker<'_> {
         {
             return;
         }
+        let span = self.member_name_span(call, name);
+        if self.defer_postponed_member_error(receiver_ty, Some(call), span, name) {
+            return;
+        }
         let message = self.unresolved_member_diagnostic(scope, Some(receiver), name, receiver_ty);
-        self.diags
-            .report_error(self.member_name_span(call, name), message);
+        self.diags.report_error(span, message);
     }
 
     /// The one candidate more specific than every other rejected one, a non-generic declaration
