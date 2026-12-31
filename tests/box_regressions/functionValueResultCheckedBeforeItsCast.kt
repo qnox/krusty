@@ -1,4 +1,5 @@
 // TARGET_BACKEND: JVM
+// FULL_JDK
 // PLATFORM-SPECIFIC: `java.util.Optional` and `System.getProperty` are JDK declarations whose
 // results are checked before kotlinc casts the erased value a function value returned.
 
@@ -29,5 +30,6 @@ fun box(): String {
     val recorded = every { Optional.of("K") }
     val fromLambda: Optional<String> = recorded.body()
     platform(); member()
-    return asString.get() + fromLambda.get() + local() + parameter { Optional.of("!") }
+    val got = asString.get() + fromLambda.get() + local() + parameter { Optional.of("!") }
+    return if (got == "OKK!") "OK" else "fail: $got"
 }
