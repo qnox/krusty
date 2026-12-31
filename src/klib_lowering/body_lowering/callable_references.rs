@@ -148,6 +148,11 @@ impl BodyLowering<'_> {
             }
         }
         let adapter = super::super::function_lowering::declare_function(self.ir, &header);
+        // The reference's function type may name formals of the enclosing declaration, which a
+        // reflective carrier describes through their recorded declarations.
+        let type_parameters = self.closure_type_parameters(function_type)?;
+        self.ir
+            .record_lambda_type_parameters(adapter, type_parameters);
         self.ir
             .lambda_own_params_from
             .insert(adapter, (capture_count + bound_count) as u32);
@@ -241,7 +246,10 @@ impl BodyLowering<'_> {
         header: &FunctionHeader,
     ) -> Lowered<FunctionReferenceInvocation> {
         let bound_count = usize::from(reference.receiver.is_some());
-        let linked = match reference.target {
+        // A reference to a fake override of a member a class private to its file inherits names a
+        // signature no declaration has; it stands for the member it inherits, as a call of it does.
+        let inherited = self.linker.inherited_member(reference.target)?;
+        let linked = match inherited.as_ref().unwrap_or(reference.target) {
             KlibIrSignature::Public(target) => self.linker.link_reference(self.ir, target)?,
             // A top-level function private to its file has no provider declaration: the unit
             // emits it as a function of its own, which the reference names physically.
