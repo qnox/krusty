@@ -98,6 +98,10 @@ pub(crate) fn weak_incompatibility(
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PARAMETER_NAMES,
             "the parameter names are different",
         ),
+        crate::fir::WeakIncompatibility::Visibility => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_VISIBILITY,
+            "the visibilities are different",
+        ),
         crate::fir::WeakIncompatibility::ReturnType => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
             "the return types are different",

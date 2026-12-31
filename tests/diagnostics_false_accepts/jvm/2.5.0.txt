@@ -590,7 +590,6 @@ compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/expectValueCl
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpectClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/equalsOverrideInActualInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/expectFunInterface.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActual.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/superClass.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/actualizeSubtypeBeforeSupertype.kt
@@ -627,7 +626,6 @@ compiler/testData/diagnostics/tests/multiplatform/scopes/manyImplMemberNotImplem
 compiler/testData/diagnostics/tests/multiplatform/scopes/manyInterfacesMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/multipleDefaultsInhereted.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/inlineFun.kt
-compiler/testData/diagnostics/tests/multiplatform/widerVisibilityInActualClassifier.kt
 compiler/testData/diagnostics/tests/multipleDefaultsAnonymousObject.kt
 compiler/testData/diagnostics/tests/multipleDefaultsIncorrectlyAllowed1.kt
 compiler/testData/diagnostics/tests/multipleDefaultsNoSource.kt
