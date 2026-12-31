@@ -8,7 +8,7 @@ use super::{
     LibraryType, PropertyInfo, ResolvedSymbols,
 };
 use crate::fx_hash::HashMap;
-use crate::symbol_source::SymbolNamespace;
+use crate::symbol_source::{ProviderMemos, SymbolNamespace};
 use crate::types::FunctionTypeKinds;
 use crate::types::{Ty, TypeName};
 use crate::worker_cells::SharedCell;
@@ -145,6 +145,7 @@ pub(crate) struct FunctionKindView {
     symbols: SharedCell<HashMap<(SymbolNamespace, String), Arc<ResolvedSymbols>>>,
     facets: SharedCell<HashMap<(SymbolNamespace, String), Arc<ClassifierFacet>>>,
     classifiers: SharedCell<HashMap<TypeName, Arc<LibraryType>>>,
+    memos: ProviderMemos,
 }
 
 impl FunctionKindView {
@@ -152,6 +153,16 @@ impl FunctionKindView {
     pub(crate) fn set_kinds(&self, kinds: &FunctionTypeKinds) {
         if !kinds.is_empty() {
             let _ = self.kinds.set(kinds.clone());
+        }
+    }
+
+    /// The memos for what this view publishes. They hold declarations as published, so a view with
+    /// kinds cannot use the `shared` ones of a provider whose memos outlive its compilation.
+    pub(crate) fn memos<'a>(&'a self, shared: &'a ProviderMemos) -> &'a ProviderMemos {
+        if self.kinds.get().is_some() {
+            &self.memos
+        } else {
+            shared
         }
     }
 

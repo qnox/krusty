@@ -428,11 +428,16 @@ impl SymbolSource for KlibLibraries {
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
-        Some(&self.per.memos.builtin_implementations)
+        Some(
+            &self
+                .function_kinds
+                .memos(&self.per.memos)
+                .builtin_implementations,
+        )
     }
 
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
-        Some(&self.per.memos.hierarchy_members)
+        Some(&self.function_kinds.memos(&self.per.memos).hierarchy_members)
     }
 
     fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {

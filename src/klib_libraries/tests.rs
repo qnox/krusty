@@ -1605,3 +1605,28 @@ fn a_wasm_stdlib_default_imports_kotlin_js_on_each_target() {
         assert_eq!(wasm.platform_default_import_packages(), &["kotlin.js"]);
     }
 }
+
+/// Compilations share a provider's memos, which hold declarations as they were published, so one
+/// that registers function type kinds keeps memos of its own.
+#[test]
+fn a_compilation_with_function_type_kinds_keeps_its_own_memos() {
+    use crate::libraries::SemanticPlatform;
+    let libraries = kotlin_io();
+    let [plain, other, kinded] = [(); 3].map(|()| libraries.for_compilation());
+    kinded.set_function_type_kinds(&crate::types::FunctionTypeKinds::new(vec![
+        crate::types::FunctionTypeKind {
+            annotation: type_name("demo/Kinded"),
+            classifier_prefix: type_name("demo/KindedFunction"),
+        },
+    ]));
+    let hierarchy = |provider: &KlibLibraries| {
+        std::ptr::from_ref(provider.hierarchy_member_memo().expect("a memo"))
+    };
+    let builtin = |provider: &KlibLibraries| {
+        std::ptr::from_ref(provider.builtin_implementation_memo().expect("a memo"))
+    };
+    assert_eq!(hierarchy(&plain), hierarchy(&other));
+    assert_eq!(builtin(&plain), builtin(&other));
+    assert_ne!(hierarchy(&kinded), hierarchy(&plain));
+    assert_ne!(builtin(&kinded), builtin(&plain));
+}
