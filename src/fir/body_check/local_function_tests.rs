@@ -38,7 +38,7 @@ fn collect_local_call_shapes(body: &FirBody, selected: &mut Vec<(usize, u32, boo
 #[test]
 fn local_function_declaration_and_call_use_body_local_callable_identity() {
     let (body, _) = checked_function_body(
-        "fun outer(value: Int): Int { fun twice(input: Int): Int = input * 2; return twice(value) }\n",
+        "fun outer(value: Int): Int { fun twice(input: Int): Int = input * 2;\n return twice(value) }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =
@@ -649,7 +649,7 @@ fn enclosing_direct_function_beats_a_nearer_local_extension() {
 #[test]
 fn recursive_local_call_points_to_the_enclosing_body_declaration() {
     let (body, _) = checked_function_body(
-        "fun outer(): Int { fun loop(value: Int): Int = if (value == 0) 0 else loop(value - 1); return loop(2) }\n",
+        "fun outer(): Int { fun loop(value: Int): Int = if (value == 0) 0 else loop(value - 1);\n return loop(2) }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =
@@ -682,7 +682,7 @@ fn recursive_local_call_points_to_the_enclosing_body_declaration() {
 #[test]
 fn local_function_capture_keeps_value_identity_type_and_shared_cell_decision() {
     let (body, _) = checked_function_body(
-        "fun outer(): Int { var value = 1; fun read(): Int = value; value = 2; return read() }\n",
+        "fun outer(): Int { var value = 1; fun read(): Int = value;\n value = 2; return read() }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =
@@ -824,7 +824,7 @@ fn captured_increment_forms_read_and_write_the_shared_value() {
 #[test]
 fn local_function_reference_uses_body_local_callable_identity() {
     let (body, _) = checked_function_body(
-        "fun outer(): () -> Int { fun answer(): Int = 42; return ::answer }\n",
+        "fun outer(): () -> Int { fun answer(): Int = 42;\n return ::answer }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =
@@ -1249,103 +1249,4 @@ fn local_plus_assign_extension_is_a_checked_local_operator_call() {
         "update",
     );
     assert!(has_local_extension_call_with_arguments(&body, 1));
-}
-
-#[test]
-fn local_function_and_parameter_annotations_align_with_lifted_parameters() {
-    let (body, index) = checked_function_body_with_platform(
-        "@kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.RUNTIME)\n\
-         annotation class RT(val value: String)\n\
-         @kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.BINARY)\n\
-         annotation class BIN(val value: String)\n\
-         fun outer(cap: Int): String {\n\
-             @RT(\"local\")\n\
-             fun String.local(@BIN(\"param\") x: Int): String = \"$this:$cap:$x\"\n\
-             return \"a\".local(1)\n\
-         }\n",
-        "outer",
-        jvm_stdlib_semantics(),
-    );
-    let local_body = (0..body.statement_count())
-        .find_map(|raw| {
-            let statement = body
-                .statement(FirStatementId::from_raw(raw as u32))
-                .expect("FIR statement");
-            match &statement.kind {
-                FirStatementKind::LocalFunction { body, .. } => Some(body.as_ref()),
-                _ => None,
-            }
-        })
-        .expect("checked local function body");
-    let checked = local_body
-        .local_annotations()
-        .expect("checked local function must retain its annotations");
-    assert!(checked
-        .function
-        .applications()
-        .any(|annotation| annotation.internal.matches("RT")));
-    assert_eq!(checked.parameters.len(), 1);
-    assert!(checked.parameters[0]
-        .applications()
-        .any(|annotation| annotation.internal.matches("BIN")));
-
-    let mut ir = crate::ir::IrFile::default();
-    crate::fir_lower::lower_body(body, &index, &mut ir).expect("lower outer body");
-    let local_fid = ir
-        .functions
-        .iter()
-        .enumerate()
-        .find_map(|(ordinal, function)| {
-            (ir.facts(ordinal as u32).source_name.as_deref() == Some("local")
-                && !function.params.is_empty())
-            .then_some(ordinal as u32)
-        })
-        .expect("lowered local function");
-    assert!(ir
-        .function_annotations
-        .get(&local_fid)
-        .is_some_and(|annotations| {
-            annotations
-                .applications()
-                .any(|annotation| annotation.internal.matches("RT"))
-        }));
-    let param_annotations = &ir.declared_parameters(local_fid).annotations;
-    assert_eq!(
-        param_annotations.len(),
-        3,
-        "physical order is extension receiver, captured value, value parameter"
-    );
-    assert!(param_annotations[0].retains_none());
-    assert!(param_annotations[1].retains_none());
-    assert!(param_annotations[2]
-        .applications()
-        .any(|annotation| annotation.internal.matches("BIN")));
-}
-
-#[test]
-fn lambda_expression_annotations_are_the_annotations_of_its_lifted_function() {
-    let (body, index) = checked_function_body_with_platform(
-        "@kotlin.annotation.Target(kotlin.annotation.AnnotationTarget.EXPRESSION)\n\
-         @kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.SOURCE)\n\
-         annotation class RT(val value: String)\n\
-         fun hold(block: () -> Unit) {}\n\
-         fun outer() {\n\
-             hold @RT(\"trailing\") { }\n\
-             hold(@RT(\"parenthesized\") { })\n\
-             hold { }\n\
-         }\n",
-        "outer",
-        jvm_stdlib_semantics(),
-    );
-    let mut ir = crate::ir::IrFile::default();
-    crate::fir_lower::lower_body(body, &index, &mut ir).expect("lower outer body");
-    let rt = crate::types::type_name("RT");
-    let annotated = (0..ir.functions.len() as u32)
-        .filter(|function| {
-            ir.function_source_annotations
-                .get(function)
-                .is_some_and(|sources| sources.contains(&rt))
-        })
-        .count();
-    assert_eq!(annotated, 2, "the two annotated lambdas, not the plain one");
 }

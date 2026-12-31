@@ -799,6 +799,10 @@ fn expression_type(
         | IrExpr::PropertyWrite { .. }
         | IrExpr::While { .. }
         | IrExpr::InlineFrameMarker
+        // The node leaves nothing on the stack whatever type is recorded beside it, as when an
+        // expanded dependency body records the erased `T` its value stands for; a use that wants
+        // the `Unit` object converts from `Unit`.
+        | IrExpr::UnitInstance
         | IrExpr::Block { value: None, .. } => Ty::Unit,
         IrExpr::Block {
             value: Some(value), ..
@@ -2926,6 +2930,7 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::PropertyReference { .. } => "PropertyReference",
         IrCheckedOperation::ForeignStructCall { .. } => "ForeignStructCall",
         IrCheckedOperation::StaticCStructEntry { .. } => "StaticCStructEntry",
+        IrCheckedOperation::IndirectCCall { .. } => "IndirectCCall",
     }
 }
 
