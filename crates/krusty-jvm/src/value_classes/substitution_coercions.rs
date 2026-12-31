@@ -46,30 +46,34 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         let (BoxOp::Box(value_class) | BoxOp::BoxNull(value_class)) = op else {
             continue;
         };
-        let IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            ..
-        } = ir.exprs[coercion as usize]
-        else {
+        let Some((arg, through_cast)) = reboxed_operand(ir, &uses, coercion) else {
             continue;
         };
-        // A generic result crosses the declaration's read and then the consumer's: the unbox sits
-        // on the producer beneath every coercion only this chain uses.
-        let arg = sole_use_producer(ir, &uses, arg);
-        let unbox = match op {
-            BoxOp::Box(_) => BoxOp::Unbox(value_class),
-            BoxOp::BoxNull(_) if unboxes.contains(&(arg, BoxOp::UnboxNull(value_class))) => {
-                BoxOp::UnboxNull(value_class)
+        // A generic result crosses the declaration's read and then the consumer's: the unbox may
+        // sit on the coercion directly beneath, or on a producer beneath coercions only this chain
+        // uses.
+        let mut operand = arg;
+        loop {
+            let unboxes_null = unboxes.contains(&(operand, BoxOp::UnboxNull(value_class)));
+            let unbox = match op {
+                // A cast that kept no check boxes back whatever its operand unboxed, null included.
+                BoxOp::Box(_) if through_cast && unboxes_null => BoxOp::UnboxNull(value_class),
+                BoxOp::Box(_) => BoxOp::Unbox(value_class),
+                BoxOp::BoxNull(_) if unboxes_null => BoxOp::UnboxNull(value_class),
+                BoxOp::BoxNull(_) => BoxOp::Unbox(value_class),
+                _ => unreachable!("guarded box operation"),
+            };
+            if unboxes.contains(&(operand, unbox)) {
+                candidates
+                    .entry(operand)
+                    .or_default()
+                    .push((coercion, op, unbox));
+                break;
             }
-            BoxOp::BoxNull(_) => BoxOp::Unbox(value_class),
-            _ => unreachable!("guarded box operation"),
-        };
-        if unboxes.contains(&(arg, unbox)) {
-            candidates
-                .entry(arg)
-                .or_default()
-                .push((coercion, op, unbox));
+            let Some(beneath) = sole_use_coercion_operand(ir, &uses, operand) else {
+                break;
+            };
+            operand = beneath;
         }
     }
 
@@ -90,21 +94,56 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
     ops.retain(|operation| !identities.contains(operation));
 }
 
-/// The producer beneath the implicit coercions over `expression` that nothing else reads, or
-/// `expression` itself when the first coercion has another use.
-fn sole_use_producer(ir: &IrFile, uses: &HashMap<ExprId, usize>, mut expression: ExprId) -> ExprId {
-    while let IrExpr::TypeOp {
+/// The operand a coercion behind `boxed` reads through. A cast of a value already of the value
+/// class realizes as such a coercion under a statement-less block: kotlinc leaves that box where
+/// it is, so a consumer of the box sees neither the `checkcast` nor the pair of conversions.
+/// The flag says the coercion stood behind such a cast.
+fn reboxed_operand(
+    ir: &IrFile,
+    uses: &HashMap<ExprId, usize>,
+    boxed: ExprId,
+) -> Option<(ExprId, bool)> {
+    let coercion = through_blocks(ir, uses, boxed);
+    let IrExpr::TypeOp {
         op: IrTypeOp::ImplicitCoercion,
         arg,
         ..
-    } = ir.exprs[expression as usize]
+    } = ir.exprs[coercion as usize]
+    else {
+        return None;
+    };
+    Some((through_blocks(ir, uses, arg), coercion != boxed))
+}
+
+/// The expression a chain of statement-less blocks yields, each link having no other reader.
+fn through_blocks(ir: &IrFile, uses: &HashMap<ExprId, usize>, mut id: ExprId) -> ExprId {
+    while let IrExpr::Block {
+        stmts,
+        value: Some(value),
+    } = &ir.exprs[id as usize]
     {
-        if uses.get(&expression).copied().unwrap_or_default() != 1 {
+        if !stmts.is_empty() || uses.get(value).copied() != Some(1) {
             break;
         }
-        expression = arg;
+        id = *value;
     }
-    expression
+    id
+}
+
+/// The operand of `expression` when it is an implicit coercion nothing else reads.
+fn sole_use_coercion_operand(
+    ir: &IrFile,
+    uses: &HashMap<ExprId, usize>,
+    expression: ExprId,
+) -> Option<ExprId> {
+    match ir.exprs[expression as usize] {
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if uses.get(&expression).copied().unwrap_or_default() == 1 => Some(arg),
+        _ => None,
+    }
 }
 
 /// Drop an `unbox-impl` only when every use of its operand is a discarded implicit coercion, and

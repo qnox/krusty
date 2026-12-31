@@ -4,7 +4,7 @@
 
 /* ---- kernel interface ---------------------------------------------------------------------- */
 
-void kt_exit(kt_int status) { kt_sys_exit(status); }
+void kt_exit(kt_int status) { kt_exit_process((int)status); }
 
 /* ---- freestanding C support --------------------------------------------------------------- */
 
@@ -149,6 +149,8 @@ KT_SUSPEND_FUNCTION_TYPE(22)
    an `is` against `KProperty0` or `KMutableProperty` compares with. */
 #define KT_REFLECT_TYPE(identifier, simple) KT_MARKER_TYPE(identifier, "kotlin.reflect.", simple)
 
+KT_REFLECT_TYPE(kt_type_kannotated_element, "KAnnotatedElement")
+KT_REFLECT_TYPE(kt_type_kdeclaration_container, "KDeclarationContainer")
 KT_REFLECT_TYPE(kt_type_kcallable, "KCallable")
 KT_REFLECT_TYPE(kt_type_ktype, "KType")
 KT_REFLECT_TYPE(kt_type_kclassifier, "KClassifier")
@@ -213,6 +215,10 @@ KT_ARRAY_TYPE(kt_type_char_array, "kotlin.", "CharArray", 2, 0)
 KT_ARRAY_TYPE(kt_type_boolean_array, "kotlin.", "BooleanArray", 1, 0)
 KT_ARRAY_TYPE(kt_type_float_array, "kotlin.", "FloatArray", 4, 0)
 KT_ARRAY_TYPE(kt_type_double_array, "kotlin.", "DoubleArray", 8, 0)
+/* `kotlin.native.internal.NativePtrArray`: raw machine words the collector never looks inside. The
+   runtime allocates it for a throwable's stack; Kotlin code only reads and writes its slots. */
+KT_ARRAY_TYPE(kt_type_native_ptr_array, "kotlin.native.internal.", "NativePtrArray", sizeof(void *),
+              0)
 
 /* A NEGATIVE length is `IllegalArgumentException`, which a program may catch, with the JVM's
    message, the length; no array is made and the NULL answered is never read, the caller checking
@@ -2091,7 +2097,8 @@ static KRef kt_class_to_string(KRef self);
 static const kt_fn kt_class_vtable[] = {(kt_fn)kt_class_equals, (kt_fn)kt_class_hash_code,
                                         (kt_fn)kt_class_to_string};
 
-static const KType *const kt_kclass_interfaces[] = {&kt_type_kclassifier};
+static const KType *const kt_kclass_interfaces[] = {
+    &kt_type_kclassifier, &kt_type_kannotated_element, &kt_type_kdeclaration_container};
 
 const KType kt_type_kclass = {KT_NAMED("kotlin.reflect.", "KClass"),
                               .instance_size = sizeof(KClass),
@@ -2099,7 +2106,7 @@ const KType kt_type_kclass = {KT_NAMED("kotlin.reflect.", "KClass"),
                               .vtable = kt_class_vtable,
                               .vtable_length = 3,
                               .interfaces = kt_kclass_interfaces,
-                              .interface_count = 1};
+                              .interface_count = sizeof(kt_kclass_interfaces) / sizeof(KType *)};
 
 KRef kt_class_literal(const KType *type) {
     KClass *literal = (KClass *)kt_gc_allocate(&kt_type_kclass, sizeof(KClass));

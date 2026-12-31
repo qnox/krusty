@@ -19,6 +19,7 @@
 //! generator whose objects it links follows.
 
 mod associated_objects;
+pub mod bitcode;
 mod c_abi;
 mod captures;
 pub mod cinterop;
@@ -26,8 +27,10 @@ mod classes;
 mod codegen;
 mod compiler_tool;
 mod dependency_references;
+mod included_archives;
 mod interface_calls;
 mod interop_libraries;
+mod interop_stubs;
 mod intrinsics;
 mod laid_out_classes;
 mod linker;
@@ -41,12 +44,13 @@ mod symbols;
 
 #[cfg(feature = "test-support")]
 pub use codegen::DriverEntry;
-pub use codegen::{CraneliftBackend, Entry, BOX_RESULT_FRAME};
+pub use codegen::{CraneliftBackend, DependencyOperations, Entry, BOX_RESULT_FRAME};
 pub use compiler_tool::{
     compile_native, NativeCompileError, NativeCompileOptions, NativeCompiled, NativeProduct,
     NativeSource,
 };
 pub use interop_libraries::{signature_link, NativeKlibInputs, NativeKlibInputsOpenError};
+pub use interop_stubs::BitcodeStubs;
 pub use linker::{
     can_link, link_program, link_program_with_libraries, runtime_symbols, runtime_weak_symbols,
     Export, ExportKind, ImportLibrary, ProgramLinkError,

@@ -12,7 +12,6 @@ associatedObjects/findAssociatedObjectAndDCE.kt
 associatedObjects/findAssociatedObjectLazyness.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
-basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
 binaryOp/kt44402.kt
@@ -22,7 +21,6 @@ bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/overridesTwoDeclarations/abstractDeclarationOverridesAbstractAndConcreteDeclarations.kt
 bridges/test15.kt
-bridges/test19.kt
 bridges/test23.kt
 bridges/test24.kt
 bridges/test3.kt
@@ -41,7 +39,6 @@ constants/kt9532.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
-coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
@@ -66,7 +63,6 @@ inline/crossinlineLambdaAllocation.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt

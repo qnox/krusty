@@ -428,6 +428,22 @@ impl Default for KtStringBuf {
     }
 }
 
+/// A well-formed value by its text, any other by its code units; the two never coincide.
+impl crate::canonical::Canonical for KtString {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self.as_str() {
+            Some(text) => {
+                out.push(0);
+                text.encode(out);
+            }
+            None => {
+                out.push(1);
+                self.units().collect::<Vec<u16>>().encode(out);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
