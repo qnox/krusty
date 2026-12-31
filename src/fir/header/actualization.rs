@@ -185,6 +185,8 @@ pub enum WeakIncompatibility {
     },
     /// A value parameter is named otherwise.
     ParameterNames,
+    /// One is a `val` and the other a `var`.
+    PropertyKind,
     /// The written result type is another type.
     ReturnType,
     /// The implementation is visible otherwise than the `expect` allows.
@@ -758,6 +760,28 @@ pub fn actualization(
         ShapeMismatch::of(bounds_match, inputs_match)
     }
 
+    /// `Some(true)` when both sides are properties and one is a `var` where the other is a `val`.
+    fn property_kinds_differ(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        let (
+            HeaderDeclarationKind::Property {
+                mutable: expect, ..
+            },
+            HeaderDeclarationKind::Property {
+                mutable: actual, ..
+            },
+        ) = (
+            headers.syntax.declaration(pair.expect)?.kind,
+            headers.syntax.declaration(pair.actual)?.kind,
+        )
+        else {
+            return None;
+        };
+        Some(expect != actual)
+    }
+
     /// `Some(true)` when both sides are callables with as many value parameters and one of them is
     /// named otherwise. Context parameters are not value parameters and are not compared.
     fn parameter_names_differ(
@@ -1043,7 +1067,17 @@ pub fn actualization(
         else {
             return Err(ShapeMismatch::Unmeasured);
         };
-        if expect_mutable && !candidate_mutable {
+        // A property the actual class declares itself that is a `val` or `var` otherwise is still
+        // paired and reported on itself. An inherited `val` cannot answer an `expect` `var`; its
+        // wording on the actual class is not measured yet.
+        let owner_identity = |declaration: DeclarationId| {
+            let owner = headers.declarations.anchor(declaration)?.owner;
+            Some(owner.and_then(|owner| bindings.declaration_classifier(owner)))
+        };
+        let declared_by_actual_class = owner_identity(candidate)
+            .zip(owner_identity(expect))
+            .is_some_and(|(candidate, expect)| candidate == expect);
+        if expect_mutable && !candidate_mutable && !declared_by_actual_class {
             return Err(ShapeMismatch::Unmeasured);
         }
         let expect_type_parameters = headers.syntax.type_parameters(expect_type_parameters);
@@ -2033,6 +2067,9 @@ pub fn actualization(
             }
             if parameter_names_differ(headers, pair) == Some(true) {
                 reasons.push(WeakIncompatibility::ParameterNames);
+            }
+            if property_kinds_differ(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::PropertyKind);
             }
             if results_differ(headers, bindings, &actualized_aliases, pair) == Some(true) {
                 reasons.push(WeakIncompatibility::ReturnType);

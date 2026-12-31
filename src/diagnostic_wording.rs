@@ -93,7 +93,9 @@ pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'act
 pub(crate) fn weak_incompatibility(
     reason: crate::fir::WeakIncompatibility,
 ) -> (crate::diag::DiagnosticName, String) {
-    use crate::fir::WeakIncompatibility::{Modality, ParameterNames, ReturnType, Visibility};
+    use crate::fir::WeakIncompatibility::{
+        Modality, ParameterNames, PropertyKind, ReturnType, Visibility,
+    };
     match reason {
         Modality { expect, actual } => {
             let word = |modality| match modality {
@@ -113,6 +115,10 @@ pub(crate) fn weak_incompatibility(
         ParameterNames => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PARAMETER_NAMES,
             "the parameter names are different".to_string(),
+        ),
+        PropertyKind => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PROPERTY_KIND,
+            "the property kinds are different (val vs var)".to_string(),
         ),
         ReturnType => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
