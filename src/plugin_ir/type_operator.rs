@@ -1,11 +1,13 @@
 //! `is`, `!is`, `as`, `as?` and the casts a smart cast inserts, as kotlinc's IR writes them.
 
-use krusty_plugin_api::ir::{ExpressionIr, ExpressionKind, TypeOperator, TypeOperatorIr};
+use krusty_plugin_api::ir::{
+    ExpressionIr, ExpressionKind, StatementIr, TypeOperator, TypeOperatorIr,
+};
 
 use super::function::BodyEncoder;
 use super::Refusal;
 use crate::diag::Span;
-use crate::fir::{FirExprId, FirReceiver, FirTypeOperation};
+use crate::fir::{FirExprId, FirExprKind, FirReceiver, FirTypeOperation};
 use crate::types::{Ty, TyKind};
 
 impl BodyEncoder<'_, '_> {
@@ -78,6 +80,38 @@ impl BodyEncoder<'_, '_> {
             }
             _ => Ok((value, ty)),
         }
+    }
+
+    /// `value` where its consumer takes `Unit`, or nothing at all: kotlinc's IR spells the
+    /// coercion of every value that is neither `Unit` nor never there. A braced block is typed
+    /// `Unit` itself and coerces its last value, as fir2ir builds a discarded branch or a
+    /// `finally`.
+    pub(super) fn discarded(
+        &mut self,
+        value: FirExprId,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        let mut encoded = self.expression(value)?;
+        let last = match self.observed.body.expr(value).map(|value| &value.kind) {
+            Some(FirExprKind::Block { result, .. }) => *result,
+            _ => None,
+        };
+        if self.is_unit_or_nothing(last.unwrap_or(value)) {
+            return Ok(encoded);
+        }
+        if let (Some(_), ExpressionKind::Block(block)) = (last, &mut encoded.kind) {
+            block.ty = self.ty(Ty::Unit, span)?;
+            if let Some(StatementIr::Expression(result)) = block.statements.pop() {
+                let coerced = self.coerced_to_unit(result, span)?;
+                block.statements.push(StatementIr::Expression(coerced));
+            }
+            return Ok(encoded);
+        }
+        self.coerced_to_unit(encoded, span)
+    }
+
+    fn coerced_to_unit(&self, value: ExpressionIr, span: Span) -> Result<ExpressionIr, Refusal> {
+        self.implicit_operator(TypeOperator::ImplicitCoercionToUnit, value, Ty::Unit, span)
     }
 
     fn implicit_operator(

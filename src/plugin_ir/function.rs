@@ -513,6 +513,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let body = self.observed.body;
         match body.statement(root).map(|statement| &statement.kind) {
             Some(FirStatementKind::Expression(expression)) => {
+                let origin = body.statement(root).map(|statement| statement.origin);
+                let body_span_of_root = self.span(origin.expect("matched statement"))?;
                 match body.expr(*expression).map(|expression| &expression.kind) {
                     Some(FirExprKind::Block {
                         statements: block,
@@ -522,7 +524,9 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                             statements.push(self.statement(statement)?);
                         }
                         if let Some(result) = result {
-                            statements.push(StatementIr::Expression(self.expression(*result)?));
+                            // A block body returns nothing but through a `return`.
+                            let value = self.discarded(*result, body_span_of_root)?;
+                            statements.push(StatementIr::Expression(value));
                         }
                     }
                     _ => statements.push(self.statement(root)?),
@@ -541,7 +545,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let span = self.span(statement.origin)?;
         match &statement.kind {
             FirStatementKind::Expression(expression) => {
-                Ok(StatementIr::Expression(self.expression(*expression)?))
+                Ok(StatementIr::Expression(self.discarded(*expression, span)?))
             }
             FirStatementKind::Local {
                 target,
@@ -589,10 +593,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     ) -> Result<ExpressionIr, Refusal> {
         match conversion.map(|conversion| conversion.kind) {
             None | Some(FirConversionKind::NullabilityWidening { .. }) => self.expression(value),
-            // kotlinc writes no coercion over a value that is `Unit` or never completes.
-            Some(FirConversionKind::CoerceToUnit) if self.is_unit_or_nothing(value) => {
-                self.expression(value)
-            }
+            Some(FirConversionKind::CoerceToUnit) => self.discarded(value, span),
             // A value whose declared bounds already reach the type is read as it is.
             Some(
                 FirConversionKind::SmartCast { upcast: true, .. }
@@ -697,7 +698,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         }
     }
 
-    fn is_unit_or_nothing(&self, value: FirExprId) -> bool {
+    pub(super) fn is_unit_or_nothing(&self, value: FirExprId) -> bool {
         self.observed
             .body
             .expr(value)
@@ -730,7 +731,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             Some(FirConversionKind::SmartCast {
                 to, upcast: false, ..
             }) => Ok(to.get()),
-            Some(FirConversionKind::CoerceToUnit) if self.is_unit_or_nothing(value) => Ok(Ty::Unit),
+            Some(FirConversionKind::CoerceToUnit) => Ok(Ty::Unit),
             Some(other) => {
                 Err(self.refuse(span, format!("the conversion {}", conversion_kind(&other))))
             }
@@ -1162,7 +1163,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     });
                 }
                 let finally = finally
-                    .map(|expr| self.expression(expr).map(Box::new))
+                    .map(|expr| self.discarded(expr, span).map(Box::new))
                     .transpose()?;
                 ExpressionKind::Try(Box::new(TryIr {
                     ty: self.ty(expression.ty.get(), span)?,

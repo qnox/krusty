@@ -1040,6 +1040,15 @@ impl BodyDecoder<'_, '_> {
         let ty = ty_from_identity(&operation.ty, self.platform)?;
         let type_operand = ty_from_identity(&operation.type_operand, self.platform)?;
         let (mut argument, argument_ty) = self.expression(&operation.argument)?;
+        if operation.operator == TypeOperator::ImplicitCoercionToUnit {
+            if argument_ty != Ty::Unit {
+                let (unit, block) = self.ir.unit_after_effect(argument);
+                self.ir.set_logical_type(unit, Ty::Unit);
+                self.ir.set_logical_type(block, Ty::Unit);
+                argument = block;
+            }
+            return Ok((argument, Ty::Unit));
+        }
         // As in source code, a safe cast handles a `Unit` operand itself.
         if argument_ty == Ty::Unit && operation.operator != TypeOperator::SafeCast {
             let (unit, block) = self.ir.unit_after_effect(argument);
@@ -1083,6 +1092,7 @@ impl BodyDecoder<'_, '_> {
                 type_operand,
             )),
             // The check names the value it guards, which only the checked body records.
+            TypeOperator::ImplicitCoercionToUnit => unreachable!("handled above"),
             TypeOperator::ImplicitNotNull => {
                 return Err("compiler plugin rewrote an implicit not-null assertion, which krusty cannot apply yet".into());
             }
