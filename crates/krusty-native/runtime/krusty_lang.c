@@ -136,34 +136,66 @@ KRef kt_box_ulong(kt_long value) {
 /* Unboxing a `null` is Kotlin's `NullPointerException`, the one `!!` raises. `kt_throw` records it
    and RETURNS, so each of these returns too — falling through would read the value out of the null
    just rejected. The zero is never read: the caller checks the pending slot first. */
-kt_byte kt_unbox_ubyte(KRef value) {
+__attribute__((noinline, cold)) static kt_byte kt_unbox_ubyte_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ubyte);
+    }
+    return 0;
+}
+
+kt_byte kt_unbox_ubyte(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ubyte, 0)) {
+        return kt_unbox_ubyte_fails(value);
     }
     return value->as.byte_value;
 }
 
-kt_short kt_unbox_ushort(KRef value) {
+__attribute__((noinline, cold)) static kt_short kt_unbox_ushort_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ushort);
+    }
+    return 0;
+}
+
+kt_short kt_unbox_ushort(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ushort, 0)) {
+        return kt_unbox_ushort_fails(value);
     }
     return value->as.short_value;
 }
 
-kt_int kt_unbox_uint(KRef value) {
+__attribute__((noinline, cold)) static kt_int kt_unbox_uint_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_uint);
+    }
+    return 0;
+}
+
+kt_int kt_unbox_uint(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_uint, 0)) {
+        return kt_unbox_uint_fails(value);
     }
     return value->as.int_value;
 }
 
-kt_long kt_unbox_ulong(KRef value) {
+__attribute__((noinline, cold)) static kt_long kt_unbox_ulong_fails(KRef value) {
     if (value == NULL) {
         kt_throw(kt_throwable_new(&kt_type_null_pointer_exception, NULL));
-        return 0;
+    } else {
+        kt_fail_cast(value, &kt_type_ulong);
+    }
+    return 0;
+}
+
+kt_long kt_unbox_ulong(KRef value) {
+    if (__builtin_expect(value == NULL || value->header.type != &kt_type_ulong, 0)) {
+        return kt_unbox_ulong_fails(value);
     }
     return value->as.long_value;
 }
