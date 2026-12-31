@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests collect-reports-tests run-jvm-build-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -126,6 +126,14 @@ rustc-memory-admission-tests:
 quiet-test-binary-tests:
     bash scripts/test-quiet-test-binary.sh
 
+# The last step before a job uploads its JUnit and SARIF reports.
+collect-reports-tests:
+    bash scripts/test-collect-reports.sh
+
+# The wrapper that reports a Gradle or Maven build's compile errors as SARIF.
+run-jvm-build-tests:
+    bash scripts/test-run-jvm-build.sh
+
 # The release job's signing key id selection, against keys generated in a throwaway keyring, its
 # Maven Central upload, against a stand-in Gradle build and Central Portal, and the Gradle wrapper
 # check it depends on, against stand-in published checksums.
@@ -140,6 +148,7 @@ release-tests:
     bash scripts/test-check-gradle-wrappers.sh
     bash scripts/test-check-binary-files.sh
     bash scripts/test-check-third-party-notices.sh
+    bash scripts/test-dependency-notices.sh
     bash scripts/test-just-without-rust.sh
     bash scripts/test-check-cache-writers.sh
 
@@ -178,7 +187,9 @@ clippy-baseline-check:
     set -euo pipefail
     base="clippy-baseline.tsv"
     [ -f "$base" ] || { echo "missing $base — run 'just clippy-baseline'" >&2; exit 1; }
-    cur="$(just clippy-findings)"
+    messages="$(mktemp)" new="$(mktemp)"
+    trap 'rm -f "$messages" "$new"' EXIT
+    cur="$(KRUSTY_CLIPPY_MESSAGES="$messages" just clippy-findings)"
     fail=0
     while IFS=$'\t' read -r cnt file msg; do
         [ -z "${file:-}" ] && continue
@@ -186,10 +197,12 @@ clippy-baseline-check:
         b=${b:-0}
         if [ "$cnt" -gt "$b" ]; then
             echo "NEW clippy finding ($cnt > $b allowed) — $file: $msg" >&2
+            printf '%s\t%s\n' "$file" "$msg" >>"$new"
             fail=1
         fi
     done <<< "$cur"
     if [ "$fail" -ne 0 ]; then
+        scripts/sarif-report.sh clippy "$messages" "$new"
         echo "clippy: new findings beyond baseline. Fix them, or 'just clippy-baseline' if intentional." >&2
         exit 1
     fi
@@ -956,6 +969,10 @@ package TARGET PRODUCT="krusty":
     cp "$bindir/$binary" "$staging/"
     # The Apache license and the notices of the code krusty carries travel with the binary.
     cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
+    # So do the license notices of the crates linked into this binary for this target. The script
+    # refuses a crate that offers no permissive license.
+    if [ "$product" = krusty ]; then cargo_package=krusty-cli; else cargo_package="$product"; fi
+    python3 scripts/dependency-notices.py "$cargo_package" "{{TARGET}}" > "$staging/THIRD_PARTY_DEPENDENCY_NOTICES.md"
     if [ "$product" = krusty ]; then
         mkdir -p "$staging/platform-libraries"
         for release in $(just supported-kotlin | tr , ' '); do
@@ -978,7 +995,7 @@ package TARGET PRODUCT="krusty":
         fi
         echo "dist/${name}.zip"
     else
-        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" LICENSE THIRD_PARTY_NOTICES.md $([ "$product" = krusty ] && echo platform-libraries)
+        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_DEPENDENCY_NOTICES.md $([ "$product" = krusty ] && echo platform-libraries)
         echo "dist/${name}.tar.gz"
     fi
 
