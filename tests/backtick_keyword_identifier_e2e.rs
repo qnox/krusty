@@ -53,10 +53,13 @@ fn escaped_keyword_is_assignable_and_callable() {
 
 #[test]
 fn escaped_modifier_stays_a_callable_value() {
+    // kotlinc reports `MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND` for a bare `` `suspend` { } `` call
+    // even when the name is escaped, so the escaped `suspend` is invoked with a value-argument list.
     const MAIN: &str = "fun box(): String {\n\
         \x20   val `suspend`: (() -> String) -> String = { block -> block() }\n\
+        \x20   val `data`: (() -> String) -> String = { block -> block() }\n\
         \x20   val `inline` = \"O\"\n\
-        \x20   return `inline` + `suspend` { \"K\" }\n\
+        \x20   return `inline` + `data` { \"\" } + `suspend`({ \"K\" })\n\
         }\n";
     assert_eq!(run(MAIN), "OK");
 }
