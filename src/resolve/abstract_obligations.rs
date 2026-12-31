@@ -515,7 +515,7 @@ fn unimplemented_abstract_members_in_source(
                 .iter()
                 .any(|property| !property.accessor_derived());
             properties
-                .into_iter()
+                .iter()
                 .filter(move |property| declared || !property.accessor_derived())
         })
         .flat_map(|property| {
