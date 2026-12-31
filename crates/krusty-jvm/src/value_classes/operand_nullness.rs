@@ -33,8 +33,14 @@ fn operand_nonnull(
     constructs_value_class: &dyn Fn(ExprId) -> bool,
     id: ExprId,
 ) -> bool {
-    let non_null_ty = |t: &Ty| matches!(t.kind(), TyKind::Obj(..));
+    let non_null_ty = |t: &Ty| matches!(t.kind(), TyKind::Obj(..)) || t.is_unsigned();
     match &exprs[id as usize] {
+        IrExpr::Const(
+            krusty::ir::IrConst::UByte(_)
+            | krusty::ir::IrConst::UShort(_)
+            | krusty::ir::IrConst::UInt(_)
+            | krusty::ir::IrConst::ULong(_),
+        ) => true,
         // An array allocation is a fresh non-null reference. Treating `newarray` as nullable
         // dropped the `box-impl` a null-safe coercion to a supertype has to emit.
         IrExpr::New { .. } | IrExpr::NewArray { .. } | IrExpr::Vararg { .. } => true,
@@ -102,6 +108,8 @@ fn operand_nonnull(
             )
             .is_some_and(non_null_ty),
         IrExpr::GetValue(i) => slots.get(i).is_some_and(non_null_ty),
+        // A captured mutable unsigned local is read at its declared type.
+        IrExpr::RefGet { elem, .. } => elem.is_unsigned(),
         IrExpr::InvokeFunction { ret, .. } => non_null_ty(ret),
         IrExpr::Block { value: Some(v), .. } => {
             operand_nonnull(exprs, rets, fields, slots, constructs_value_class, *v)

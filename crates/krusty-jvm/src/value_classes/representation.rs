@@ -210,6 +210,11 @@ pub(crate) fn instance_representation(ir: &IrFile, classifier: TypeName) -> Ty {
 /// (`kotlin/Int`, `kotlin/Boolean`, …) emits as a JVM primitive (`I`, `Z`, …), so it is NOT a
 /// reference; its NULLABLE form is the boxed wrapper (`Integer`), which is. Everything else that is a
 /// `Class` is a reference.
+/// Whether `ty` is `T & Any`, which occupies the slot `T` does.
+pub(super) fn is_definitely_non_null_parameter(ty: Ty) -> bool {
+    matches!(ty.kind(), TyKind::DefinitelyNotNull(inner) if inner.is_ty_param())
+}
+
 pub(super) fn is_ref(t: &Ty) -> bool {
     if t.is_nullable() {
         return true;
@@ -218,7 +223,7 @@ pub(super) fn is_ref(t: &Ty) -> bool {
     // bound names a primitive-like Kotlin class. Treating `T` as non-reference loses the boxing
     // boundary in `Holder<T>(value: T)` and stores an unboxed value-class carrier as `Integer`
     // instead of the value class's boxed wrapper.
-    if t.non_null().is_ty_param() {
+    if t.non_null().is_ty_param() || is_definitely_non_null_parameter(*t) {
         return true;
     }
     // A JVM scalar (`Int`/`Long`/… AND the unsigned `UInt`/`ULong`, which are unboxed primitives) is NOT a

@@ -173,6 +173,25 @@ pub(super) fn bound_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypePar
         .unwrap_or_default()
 }
 
+/// Spell `T & Any` again where `T` is bounded by a nullable value that JVM represents differently
+/// from its non-null form: the occurrence keeps the representation of `T`.
+pub(super) fn restore_definitely_non_null(ir: &mut IrFile) {
+    let declared: HashMap<String, Ty> = ir
+        .signatures
+        .values()
+        .chain(ir.class_signatures().map(|(_, signature)| signature))
+        .flat_map(|signature| &signature.type_params)
+        .filter_map(|parameter| {
+            let bound = declared_primary_bound(parameter)?;
+            (bound.upper_bound_admits_null() && primitive_wrapper(bound.non_null()).is_some())
+                .then(|| (parameter.semantic_name.clone(), bound))
+        })
+        .collect();
+    if !declared.is_empty() {
+        ir.restore_definitely_non_null(&declared);
+    }
+}
+
 pub(super) fn lower_function_type_parameters(ir: &mut IrFile) {
     let signatures = ir
         .signatures

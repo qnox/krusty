@@ -1843,18 +1843,7 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                // Unbox a platform receiver or scalar-bounded parameter to its scalar first.
-                let receiver = source_type.platform_lower_bound();
-                let operand = if source_type.is_platform_nullable()
-                    && receiver.is_jvm_scalar()
-                    && receiver != to.get()
-                {
-                    self.lower_numeric_conversion(expression, receiver)
-                } else {
-                    let scalar = source_type.through_scalar_bound();
-                    self.coerce_to_declared(expression, source_type, scalar)
-                };
-                self.lower_numeric_conversion(operand, to.get())
+                self.lower_checked_numeric_conversion(expression, source_type, to.get())
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
@@ -2874,11 +2863,6 @@ impl BodyLowering<'_> {
             self.ir
                 .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, source_operator)
         }
-    }
-
-    pub(super) fn lower_numeric_conversion(&mut self, operand: ExprId, to: Ty) -> ExprId {
-        self.ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, to))
     }
 }
 

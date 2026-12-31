@@ -34,6 +34,23 @@ impl IrKlibChecks<bool> {
     }
 }
 
+/// The facts about a file that make a kotlinc with the matching defect fail to compile it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KotlincCrashFacts {
+    /// Where the KLIB kotlinc fails compiling a call of a function whose type parameter has a
+    /// primitive class bound after an interface bound
+    /// ([`crate::kotlin_version::Quirk::PrimitiveBoundAfterInterfaceBoundCrashes`]).
+    pub primitive_bound: IrKlibChecks<bool>,
+    /// A counted loop negates a progression step whose type is a type parameter, which every
+    /// kotlinc with the defect fails lowering
+    /// ([`crate::kotlin_version::Quirk::NegatedTypeParameterStepCrashes`]).
+    pub negated_type_parameter_step: bool,
+    /// Whether the JVM compilation reproduces that loop lowering failure.
+    pub jvm_step_negation: bool,
+    /// Whether each KLIB compilation reproduces it.
+    pub klib_step_negation: IrKlibChecks<bool>,
+}
+
 /// What a type operation checks on one platform beyond what its operator says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct IrTypeCheck {
@@ -81,7 +98,7 @@ impl IrFile {
         let unchecked_parameter_cast =
             IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeParameterIsUnchecked);
         let unbox_traps = IrKlibChecks::reproducing(profile, Quirk::NullablePrimitiveUnboxTraps);
-        self.primitive_bound_crashes = IrKlibChecks {
+        self.kotlinc_crashes.primitive_bound = IrKlibChecks {
             native: profile.has_on(
                 Quirk::PrimitiveBoundAfterInterfaceBoundCrashes,
                 KotlincPlatform::Native,
@@ -91,6 +108,10 @@ impl IrFile {
                 KotlincPlatform::WasmJs,
             ),
         };
+        self.kotlinc_crashes.jvm_step_negation =
+            profile.has_on(Quirk::NegatedTypeParameterStepCrashes, KotlincPlatform::Jvm);
+        self.kotlinc_crashes.klib_step_negation =
+            IrKlibChecks::reproducing(profile, Quirk::NegatedTypeParameterStepCrashes);
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
         self.equality_receiver_is_unchecked =

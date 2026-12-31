@@ -150,6 +150,27 @@ impl Checker<'_> {
         // A nullable candidate keeps its own type; only a non-null one is converted.
         let nullable_candidate = candidate.nullable_primitive();
         let candidate_value = nullable_candidate.unwrap_or(candidate);
+        // An equality over an unsigned-bounded type parameter compares references, by the subject
+        // as `==` does by its left operand.
+        let subject_reference = declared_subject.is_unsigned_bounded_type_parameter();
+        if candidate != Ty::Null
+            && (subject_reference || candidate.is_unsigned_bounded_type_parameter())
+        {
+            let any = Ty::nullable(Ty::obj("kotlin/Any"));
+            self.when_subject_plans.numeric_equalities.insert(
+                condition_expression,
+                WhenSubjectNumericEquality {
+                    subject_unbox: if subject_reference {
+                        any
+                    } else {
+                        declared_subject
+                    },
+                    subject_widening: None,
+                    candidate_widening: Some(any),
+                },
+            );
+            return;
+        }
         // A subject of a scalar-bounded type parameter is compared as that scalar.
         let scalar = declared_subject.through_scalar_bound();
         if scalar != declared_subject && candidate_value.is_builtin_scalar() {

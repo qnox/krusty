@@ -109,15 +109,17 @@ fun box(): String {\n\
     return if (equal) \"OK\" else \"wrong\"\n\
 }\n";
 
+// PLATFORM-SPECIFIC: only the JVM kotlinc re-reads `left` after `run` assigned it, a defect krusty's
+// JVM backend reproduces (`NullableVariableComparisonReadsAfterRightOperand`). Native evaluates left
+// to right, so the values are equal there.
 #[test]
-fn a_nullable_local_is_captured_before_the_mutating_right_operand() {
-    // Left-to-right evaluation reads `left` before `run` assigns it, so the values are equal.
-    // kotlinc 2.4.20 re-reads the local after that assignment and returns false.
+fn a_nullable_local_the_right_operand_assigns_is_read_as_each_platforms_kotlinc_reads_it() {
+    let reference = common::kotlinc_box_result(CAPTURED_LOCAL);
+    assert_eq!(reference, "wrong");
     assert_eq!(
-        common::expect_box_run_with_stdlib(CAPTURED_LOCAL, "UnsignedCapturedLocal"),
-        "OK"
+        common::expect_box_run_with_stdlib_diverging(CAPTURED_LOCAL, "UnsignedCapturedLocal", "OK"),
+        reference
     );
-    assert_eq!(common::kotlinc_box_result(CAPTURED_LOCAL), "wrong");
 }
 
 #[test]
