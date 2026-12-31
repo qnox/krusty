@@ -92,9 +92,9 @@ pub(crate) use module_members::*;
 use operand_nullness::operand_null_only;
 pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
-    boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
-    is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
-    type_operation_internal_name, unboxed_value_class_parameter,
+    boxed_value_class_carrier, boxed_value_class_underlying, carried_value_class,
+    instance_representation, is_boxed_value_class, nullable_value_class_is_boxed,
+    provider_default_stub_value_class_box, type_operation_internal_name, CarriedValueClass,
 };
 use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use sole_property_concat::property_has_erased_generic_slot;

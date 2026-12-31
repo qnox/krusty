@@ -144,6 +144,20 @@ fn ordinary_generic_signatures_retain_projection_and_inner_class_parsing() {
 }
 
 #[test]
+fn a_supertype_argument_carries_the_bound_of_its_formal() {
+    let (formals, _, supertypes) =
+        parse_class_gsig("<E:Ljava/lang/Object;>Ljava/util/AbstractSet<TE;>;")
+            .expect("class signature");
+    let nullable = Ty::nullable(Ty::obj("fixture/Name"));
+    let bindings: crate::fx_hash::HashMap<String, Ty> =
+        formals.into_iter().zip([nullable]).collect();
+    assert_eq!(
+        crate::types::ty_subst(supertypes[0], &bindings).type_args(),
+        &[nullable]
+    );
+}
+
+#[test]
 fn class_generic_signature_canonicalizes_unsigned_arguments() {
     let (_, _, supertypes) =
         parse_class_gsig("Ljava/lang/Object;Ljava/lang/Iterable<Lkotlin/UInt;>;")

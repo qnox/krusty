@@ -140,20 +140,32 @@ pub(super) fn primitive_array_value_class(
     carrier.is_array().then_some((classifier, carrier))
 }
 
-/// The value class a non-null parameter of type `ty` is, and the carrier its member parameter
-/// slot holds in place of the box (`Key` over `Int` is an `int` slot). `None` for any other type,
-/// and for a value class that keeps its own name in the slot ([`primitive_array_value_class`]).
-pub(crate) fn unboxed_value_class_parameter(ir: &IrFile, ty: Ty) -> Option<(TypeName, Ty)> {
-    if ty.is_nullable() {
-        return None;
-    }
-    let classifier = ty.obj_internal()?;
+/// A value class whose carrier a JVM slot holds, and the adaptation between that carrier and the
+/// class's box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CarriedValueClass {
+    pub(crate) class: TypeName,
+    pub(crate) carrier: Ty,
+    /// The slot's declared type admits `null`, which the carrier (`String?` of a nullable value
+    /// class over `String`) and the box both hold as `null`.
+    pub(crate) nullable: bool,
+}
+
+/// The value class a parameter or result declared `ty` holds as its carrier. `None` for any other
+/// type, and for a nullable value class whose carrier has no room for its `null`, which stays the
+/// box.
+pub(crate) fn carried_value_class(ir: &IrFile, ty: Ty) -> Option<CarriedValueClass> {
+    let class = ty.non_null().obj_internal()?;
     let under = known_underlyings(ir);
-    if !under.contains_key(&classifier) {
+    if !under.contains_key(&class) {
         return None;
     }
     let carrier = erase(&ty, &under);
-    (carrier != ty).then_some((classifier, carrier))
+    (carrier != ty).then_some(CarriedValueClass {
+        class,
+        carrier,
+        nullable: ty.is_nullable(),
+    })
 }
 
 /// The JVM slot published for `ty` when erasure keeps the semantic name so element reads stay

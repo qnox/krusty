@@ -190,6 +190,13 @@ pub fn parse_method_gsig(sig: &str) -> Option<GenericSig> {
     parse_member_method_gsig(sig, &crate::fx_hash::HashMap::default())
 }
 
+/// The generic signature of a method declared in a class whose own `Signature` is `class_signature`:
+/// the class's formals it names carry the bounds declared there.
+pub fn parse_class_member_gsig(class_signature: Option<&str>, method: &str) -> Option<GenericSig> {
+    let class_bounds = class_formal_bounds(class_signature, &crate::fx_hash::HashMap::default());
+    parse_member_method_gsig(method, &class_bounds)
+}
+
 /// Parse a JVM method generic signature `<formals>(params)ret` whose free type variables may be the
 /// declaring class's formals, bounded as `class_bounds` records ([`JvmLibraries::member_class_formal_bounds`]). A method
 /// formal of the same name shadows the class formal.
@@ -281,7 +288,7 @@ fn parse_qualified_class_signature(
     qualify: impl Fn(usize, usize, Ty) -> Ty,
 ) -> Option<ParsedClassGenericSignature> {
     let (formals, mut formal_bounds, mut s) = parse_qualified_formals(sig, build, qualify);
-    hydrate_formal_bounds(
+    let inline_bounds = hydrate_formal_bounds(
         &formals,
         &mut formal_bounds,
         &crate::fx_hash::HashMap::default(),
@@ -289,7 +296,10 @@ fn parse_qualified_class_signature(
     let mut supers = Vec::new();
     while !s.is_empty() {
         let parsed = parse_type_with(s, false, build)?;
-        supers.push(parsed.ty);
+        supers.push(crate::types::ty_with_param_bounds(
+            parsed.ty,
+            &inline_bounds,
+        ));
         s = parsed.rest;
     }
     Some((formals, formal_bounds, supers))
@@ -569,16 +579,9 @@ impl JvmLibraries {
         if scope == JavaNullnessScope::Unmarked && qualifiers.is_empty() {
             return parse_class_gsig(signature);
         }
-        let (formals, bounds, mut supers) = parse_qualified_class_signature(
-            signature,
-            &ordinary_application,
-            |formal, bound, ty| qualify_formal_bound(ty, formal, bound, qualifiers, scope),
-        )?;
-        let inline_bounds = formal_inline_bounds(&formals, &bounds, &Default::default());
-        for supertype in &mut supers {
-            *supertype = crate::types::ty_with_param_bounds(*supertype, &inline_bounds);
-        }
-        Some((formals, bounds, supers))
+        parse_qualified_class_signature(signature, &ordinary_application, |formal, bound, ty| {
+            qualify_formal_bound(ty, formal, bound, qualifiers, scope)
+        })
     }
 
     fn java_class_formal_bounds(

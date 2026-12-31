@@ -9,6 +9,7 @@ use krusty::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::value_classes::{carried_value_class, CarriedValueClass};
 use krusty::ir::{IrClass, IrFile};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::{ClassInfo, MethodSig};
@@ -76,10 +77,10 @@ pub(super) enum InheritedCollectionBridgeBody {
         delegate_result: Ty,
         /// Per entry parameter, the value class its carrier slot is boxed back into for the
         /// superclass's erased slot (`Key.box-impl`).
-        boxed_parameters: Vec<Option<TypeName>>,
+        boxed_parameters: Vec<Option<CarriedValueClass>>,
         /// The value class whose carrier the specialization returns, boxed in the superclass's
         /// erased result (`Key.unbox-impl`).
-        boxed_result: Option<TypeName>,
+        boxed_result: Option<CarriedValueClass>,
         signature: Option<InheritedBridgeSignature>,
     },
     /// A bridge that delegates to another entry on the generated class.
@@ -92,7 +93,7 @@ pub(super) enum InheritedCollectionBridgeBody {
         delegate_result: Ty,
         /// The value class whose carrier the delegate returns when this bridge's own result is
         /// the erased reference (`Key.box-impl`).
-        boxed_result: Option<TypeName>,
+        boxed_result: Option<CarriedValueClass>,
         cast_arguments: Vec<InheritedCollectionCheck>,
         signature: Option<InheritedBridgeSignature>,
     },
@@ -125,7 +126,7 @@ pub(super) struct InheritedCollectionCheck {
     pub(super) jumps_past_type_test: bool,
     /// The checked reference is a value class's box and the delegate takes its carrier
     /// (`unbox-impl`).
-    pub(super) unbox: bool,
+    pub(super) unbox: Option<CarriedValueClass>,
 }
 
 /// Select every inherited-collection bridge after ordinary override bridges are known. This is a
@@ -443,7 +444,10 @@ fn synthesize(
                     name: method.name.clone(),
                     descriptor: method.descriptor.clone(),
                     is_abstract: method.is_abstract(),
-                    substitution: MethodSubstitution::Classfile(method.signature.clone()),
+                    substitution: MethodSubstitution::Classfile {
+                        class_signature: node.info.signature.clone(),
+                        signature: method.signature.clone(),
+                    },
                 },
                 class_bindings: node.bindings.clone(),
                 declared_parameter_names: declared_parameter_names(classpath, &node.info, method),
@@ -931,8 +935,12 @@ struct InheritedMethod {
 /// Where the types a superclass method has under the subclass's substitution come from.
 #[derive(Clone)]
 enum MethodSubstitution {
-    /// A classfile method: its generic `Signature`, when it has one, else its descriptor.
-    Classfile(Option<String>),
+    /// A classfile method: its generic `Signature` over its class's, when it has one, else its
+    /// descriptor.
+    Classfile {
+        class_signature: Option<String>,
+        signature: Option<String>,
+    },
     /// A method of a class compiled in the same session: its declared parameters and result,
     /// before the class's type parameters are bound.
     Declared { parameters: Vec<Ty>, result: Ty },
@@ -1411,13 +1419,10 @@ fn builtin_bridge_members(
     members
 }
 
-/// The specialization's result with the nullability its builtin declares: `Map.get` answers `V?`,
-/// so over `V = Key` it answers the boxed `Key?`, not the carrier of a non-null `Key`.
-fn declared_result(ir: &IrFile, specification: &BridgeMember) -> Ty {
-    let result = specification.result;
-    if specification.generic_result.is_nullable()
-        && crate::value_classes::unboxed_value_class_parameter(ir, result).is_some()
-    {
+/// The specialization's `result` with the nullability its builtin declares: `Map.get` answers `V?`,
+/// so over `V = Key` it answers `Key?`, not the carrier of a non-null `Key`.
+fn declared_result(ir: &IrFile, specification: &BridgeMember, result: Ty) -> Ty {
+    if specification.generic_result.is_nullable() && carried_value_class(ir, result).is_some() {
         Ty::nullable(result)
     } else {
         result
@@ -1425,15 +1430,9 @@ fn declared_result(ir: &IrFile, specification: &BridgeMember) -> Ty {
 }
 
 fn carrier_of(ir: &IrFile, ty: Ty) -> Ty {
-    crate::value_classes::unboxed_value_class_parameter(ir, ty).map_or(ty, |(_, carrier)| carrier)
+    carried_value_class(ir, ty).map_or(ty, |carried| carried.carrier)
 }
 
-fn unboxed_value_class_parameter_class(ir: &IrFile, ty: Ty) -> Option<TypeName> {
-    crate::value_classes::unboxed_value_class_parameter(ir, ty).map(|(class, _)| class)
-}
-
-/// A non-null value-class result travels as its carrier; a nullable one (`Map.get`'s `V?`) stays
-/// the box.
 /// The parameter `MutableCollection.remove` takes when its element is `Int`-carried: the box, so
 /// the member does not collide with `remove(int)`.
 fn boxed_int_carried(ir: &IrFile, specification: &BridgeMember, parameter: Ty) -> Ty {
@@ -1448,11 +1447,7 @@ fn boxed_int_carried(ir: &IrFile, specification: &BridgeMember, parameter: Ty) -
 }
 
 fn physical_result(ir: &IrFile, specification: &BridgeMember, ty: Ty) -> Ty {
-    if specification.generic_result.is_nullable() {
-        ty
-    } else {
-        carrier_of(ir, ty)
-    }
+    carrier_of(ir, declared_result(ir, specification, ty))
 }
 
 fn specialize_generic_slot(declared: Ty, bindings: &HashMap<String, Ty>) -> Ty {
@@ -1462,7 +1457,13 @@ fn specialize_generic_slot(declared: Ty, bindings: &HashMap<String, Ty>) -> Ty {
         .ty_param_name()
         .is_some_and(|name| bindings.contains_key(name))
     {
-        reference_of(substituted)
+        let reference = reference_of(substituted);
+        // A nullable value class is another carrier, or the box, and another mangled name.
+        if substituted.is_nullable() {
+            Ty::nullable(reference)
+        } else {
+            reference
+        }
     } else {
         substituted
     }
@@ -1537,7 +1538,7 @@ fn member_bridges(
     let specialized_name = specification.kotlin_jvm_name();
     // The entry is the fake override itself, so its name is mangled over its own substituted
     // signature when that mentions a value class (`get-imQSdUA` for `Map<Key, V>`).
-    let declared_result = declared_result(ir, specification);
+    let declared_result = declared_result(ir, specification, specification.result);
     let emitted_name = if specification.kind == MappedBuiltinMemberKind::Function {
         crate::value_classes::member_names::member_jvm_name(
             ir,
@@ -1555,6 +1556,12 @@ fn member_bridges(
     else {
         return BridgeSelection::default();
     };
+    // A slot the substitution gives a value class holds its carrier (`getOrDefault`'s default
+    // value), where a checked one holds the box in an erased `Object`.
+    let carrier_slots: Vec<bool> = substituted_parameters
+        .iter()
+        .map(|parameter| carried_value_class(ir, *parameter).is_some())
+        .collect();
     let substituted_parameters: Vec<Ty> = substituted_parameters
         .iter()
         .map(|parameter| carrier_of(ir, *parameter))
@@ -1590,16 +1597,15 @@ fn member_bridges(
     } else {
         declared_result
     };
-    let result_class = unboxed_value_class_parameter_class(ir, specialized_result);
+    let result_class = carried_value_class(ir, specialized_result);
     let specialized_result = carrier_of(ir, specialized_result);
+    // The final bridge at the carrier itself hands it on (`final String remove(int)`).
+    let boxed_final_result = result_class.filter(|_| substituted_result != specialized_result);
     // A value-class parameter of the specialization holds its carrier (`containsKey-imQSdUA(int)`).
     let entry_parameters: Vec<Ty> = specification
         .parameters
         .iter()
-        .map(|parameter| {
-            crate::value_classes::unboxed_value_class_parameter(ir, *parameter)
-                .map_or(*parameter, |(_, carrier)| carrier)
-        })
+        .map(|parameter| carrier_of(ir, *parameter))
         .collect();
     let specialized_descriptor = descriptor(&entry_parameters, specialized_result);
     // A source superclass's override that narrows the builtin's signature (`get(String)` of
@@ -1612,7 +1618,7 @@ fn member_bridges(
     {
         return BridgeSelection::default();
     }
-    if specialized_name == specification.physical_name
+    if emitted_name == specification.physical_name
         && specialized_descriptor == substituted_descriptor
     {
         return BridgeSelection::default();
@@ -1650,11 +1656,12 @@ fn member_bridges(
             specification,
             name: specification.physical_name.clone(),
             parameters: substituted_parameters,
+            carrier_slots: &carrier_slots,
             result: substituted_result,
-            delegate_name: &specialized_name,
+            delegate_name: &emitted_name,
             delegate_descriptor: &specialized_descriptor,
             delegate_result: specialized_result,
-            boxed_result: result_class,
+            boxed_result: boxed_final_result,
             access: InheritedCollectionBridgeAccess::Final,
             signature: None,
         });
@@ -1717,7 +1724,8 @@ fn member_bridges(
             // which names its parameter.
             (None, None, SlotMapping::JavaReferences)
                 if !member.interface_default
-                    && !(member.stated_rigidly && emitted_name != specification.physical_name) =>
+                    && !(member.stated_rigidly
+                        && specialized_name != specification.physical_name) =>
             {
                 (0..specification.parameters.len())
                     .map(crate::parameter_names::inherited_collection_specialized_local)
@@ -1751,10 +1759,7 @@ fn member_bridges(
                     boxed_parameters: specification
                         .parameters
                         .iter()
-                        .map(|parameter| {
-                            crate::value_classes::unboxed_value_class_parameter(ir, *parameter)
-                                .map(|(class, _)| class)
-                        })
+                        .map(|parameter| carried_value_class(ir, *parameter))
                         .collect(),
                     signature,
                 }
@@ -1775,6 +1780,7 @@ fn member_bridges(
             specification,
             name: specification.physical_name.clone(),
             parameters,
+            carrier_slots: &[],
             result,
             delegate_name: &emitted_name,
             delegate_descriptor: &specialized_descriptor,
@@ -1789,11 +1795,12 @@ fn member_bridges(
         specification,
         name: specification.physical_name.clone(),
         parameters: substituted_parameters,
+        carrier_slots: &carrier_slots,
         result: substituted_result,
         delegate_name: &emitted_name,
         delegate_descriptor: &specialized_descriptor,
         delegate_result: specialized_result,
-        boxed_result: result_class,
+        boxed_result: boxed_final_result,
         access: InheritedCollectionBridgeAccess::Final,
         signature: physical_signature,
     }));
@@ -1813,6 +1820,7 @@ fn member_bridges(
             specification,
             name: emitted_name.clone(),
             parameters,
+            carrier_slots: &[],
             result,
             delegate_name: &emitted_name,
             delegate_descriptor: &specialized_descriptor,
@@ -1829,6 +1837,7 @@ fn member_bridges(
                 specification,
                 name: ordinary.name.clone(),
                 parameters: ordinary.parameters.clone(),
+                carrier_slots: &[],
                 result: ordinary.result,
                 delegate_name: &emitted_name,
                 delegate_descriptor: &specialized_descriptor,
@@ -1856,11 +1865,17 @@ fn substituted_method(
 ) -> Option<(Vec<Ty>, Ty)> {
     let slots = specification.slots;
     match &method.substitution {
-        MethodSubstitution::Classfile(None) => {
-            krusty::jvm::jvm_libraries::parse_method_desc(&method.descriptor)
-        }
-        MethodSubstitution::Classfile(Some(raw_signature)) => {
-            let signature = krusty::jvm::jvm_libraries::parse_method_gsig(raw_signature)?;
+        MethodSubstitution::Classfile {
+            signature: None, ..
+        } => krusty::jvm::jvm_libraries::parse_method_desc(&method.descriptor),
+        MethodSubstitution::Classfile {
+            class_signature,
+            signature: Some(signature),
+        } => {
+            let signature = krusty::jvm::jvm_libraries::parse_class_member_gsig(
+                class_signature.as_deref(),
+                signature,
+            )?;
             let parameters = signature
                 .params
                 .iter()
@@ -1902,11 +1917,13 @@ struct CheckedBridgeInput<'a> {
     specification: &'a BridgeMember,
     name: String,
     parameters: Vec<Ty>,
+    /// The parameters whose slot holds a value class's carrier, which the delegate takes as it is.
+    carrier_slots: &'a [bool],
     result: Ty,
     delegate_name: &'a str,
     delegate_descriptor: &'a str,
     delegate_result: Ty,
-    boxed_result: Option<TypeName>,
+    boxed_result: Option<CarriedValueClass>,
     access: InheritedCollectionBridgeAccess,
     signature: Option<InheritedBridgeSignature>,
 }
@@ -1917,6 +1934,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
         specification,
         name,
         parameters,
+        carrier_slots,
         result,
         delegate_name,
         delegate_descriptor,
@@ -1946,7 +1964,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
                     && !ir
                         .reference
                         .has(krusty::kotlin_version::Quirk::BoxedIntRemoveBridgeJoinsNullTest),
-                unbox: false,
+                unbox: None,
             })
         })
         .collect();
@@ -1954,17 +1972,18 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
         .iter()
         .zip(&specification.parameters)
         .enumerate()
-        .filter(|(_, (physical, semantic))| {
-            physical.is_reference()
+        .filter(|(index, (physical, semantic))| {
+            !carrier_slots.get(*index).copied().unwrap_or(false)
+                && physical.is_reference()
                 && descriptor_of(**physical) != descriptor_of(**semantic)
-                && semantic.is_reference()
+                && (semantic.is_reference() || carried_value_class(ir, **semantic).is_some())
         })
         .map(|(index, (_, semantic))| InheritedCollectionCheck {
             parameter: u16::try_from(index).expect("bridge parameter count fits u16"),
             class_name: class_name(reference_of(*semantic)),
             nullable: false,
             jumps_past_type_test: false,
-            unbox: crate::value_classes::unboxed_value_class_parameter(ir, *semantic).is_some(),
+            unbox: carried_value_class(ir, *semantic),
         })
         .collect();
     assert_eq!(
@@ -2032,8 +2051,23 @@ fn declares(
     class.methods.iter().any(|function| {
         let declaration = &ir.functions[*function as usize];
         declaration.name == name
-            && crate::ir_emit::function_descriptor(ir, override_results, *function) == descriptor
+            && declared_descriptor(ir, override_results, *function) == descriptor
     })
+}
+
+/// The descriptor a declared method takes once its value classes are carriers.
+fn declared_descriptor(
+    ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    function: krusty::ir::FunId,
+) -> String {
+    let parameters: Vec<Ty> = ir.functions[function as usize]
+        .params
+        .iter()
+        .map(|parameter| carrier_of(ir, *parameter))
+        .collect();
+    let result = carrier_of(ir, override_results.physical_result(ir, function));
+    descriptor(&parameters, result)
 }
 
 /// Whether a superclass of `class` publishes the final special bridge `name` `descriptor`.
