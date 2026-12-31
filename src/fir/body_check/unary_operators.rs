@@ -12,7 +12,8 @@ impl BodyFirChecker<'_> {
         operand: ExprId,
     ) -> Result<FirExprId, BodyCheckFailure> {
         let actual = self.expression_type(operand)?;
-        let receiver = actual.get().non_null();
+        // A parameter bounded by a primitive (`T : Boolean`, `T & Any`) is read as that primitive.
+        let receiver = actual.get().range_operand_bound().non_null();
         if receiver == actual.get() {
             return self.expression(operand);
         }

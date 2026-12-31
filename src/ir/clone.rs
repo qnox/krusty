@@ -702,11 +702,13 @@ pub(crate) fn remap_direct_children(
                 }
             }
             IrCheckedOperation::ForeignStructCall {
+                pointer,
                 arguments,
                 argument_writes,
                 result_read,
                 ..
             } => {
+                pointer.iter_mut().for_each(|value| *value = map(*value));
                 arguments.iter_mut().for_each(|value| *value = map(*value));
                 argument_writes
                     .iter_mut()
@@ -715,6 +717,12 @@ pub(crate) fn remap_direct_children(
                 result_read
                     .iter_mut()
                     .for_each(|value| *value = map(*value));
+            }
+            IrCheckedOperation::IndirectCCall {
+                pointer, arguments, ..
+            } => {
+                *pointer = map(*pointer);
+                arguments.iter_mut().for_each(|value| *value = map(*value));
             }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,

@@ -1851,7 +1851,9 @@ impl BodyLowering<'_> {
                 )
             })?)
         };
-        // An accessor captures no projection: its arguments are bound as serialized.
+        // An accessor captures a projected receiver as a function does (`KSerializer<out Any>`
+        // handed to `val <T : Any> KSerializer<T>.nullable`), and binds the rest as serialized.
+        let captured = self.captured_type_arguments(CaptureShape::of_accessor(&linked), access)?;
         let TypeArgumentBindings {
             values: _,
             bindings,
@@ -1859,7 +1861,7 @@ impl BodyLowering<'_> {
         } = self.bind_type_arguments(
             &linked.type_parameters,
             access,
-            &crate::fx_hash::HashMap::default(),
+            &captured,
             &crate::fx_hash::HashMap::default(),
             target,
         )?;
@@ -2443,7 +2445,7 @@ impl BodyLowering<'_> {
         if linked.type_parameters.is_empty() {
             return Ok(linked);
         }
-        let captured = self.captured_type_arguments(&linked, access)?;
+        let captured = self.captured_type_arguments(CaptureShape::of_callee(&linked), access)?;
         let mut unset = crate::fx_hash::HashMap::default();
         if access.type_arguments.iter().any(Option::is_none) {
             // The serialized result type binds a formal it names; a result that leaves a formal
@@ -2635,7 +2637,7 @@ impl BodyLowering<'_> {
     /// parameter, used or not. Any other shape declines; nothing is bound.
     fn captured_type_arguments(
         &self,
-        linked: &LinkedCallee,
+        linked: CaptureShape<'_>,
         access: &KlibIrMemberAccess,
     ) -> Lowered<crate::fx_hash::HashMap<crate::types::TyParamName, Ty>> {
         let values = arguments(access)
@@ -2644,7 +2646,9 @@ impl BodyLowering<'_> {
         let mut operands = Vec::with_capacity(linked.params.len());
         for (&declared, argument) in linked.params.iter().zip(values) {
             let actual = match argument.and_then(|argument| self.arena.expr(argument).ty) {
-                Some(serialized) => Some(self.semantic(serialized)?),
+                // A nullable operand reaches a non-null parameter only where a null proof
+                // narrows it, so the capture reads the type the proof leaves.
+                Some(serialized) => Some(self.semantic(serialized)?.non_null()),
                 None => None,
             };
             operands.push((declared, actual));
@@ -2736,7 +2740,7 @@ impl BodyLowering<'_> {
     /// ledger is no proof.
     fn bounds_admit_capture(
         &self,
-        linked: &LinkedCallee,
+        linked: CaptureShape<'_>,
         access: &KlibIrMemberAccess,
         name: crate::types::TyParamName,
         projection: Ty,
@@ -2761,7 +2765,6 @@ impl BodyLowering<'_> {
         own.insert(name, capture);
         let Some(ledger) = linked
             .type_parameter_bounds
-            .as_ref()
             .filter(|ledger| ledger.len() == linked.type_parameters.len())
         else {
             return false;
@@ -2825,6 +2828,36 @@ pub(super) fn names(ty: Ty, name: crate::types::TyParamName) -> bool {
         }
     }
     walk(ty, name, &mut Vec::new())
+}
+
+/// What a call's projection capture reads of its callee: the receiver and parameter types its
+/// operands are matched against and the type parameters with their declared bounds.
+#[derive(Clone, Copy)]
+struct CaptureShape<'a> {
+    receiver: Option<Ty>,
+    params: &'a [Ty],
+    type_parameters: &'a [crate::types::TyParamName],
+    type_parameter_bounds: Option<&'a [Vec<Ty>]>,
+}
+
+impl<'a> CaptureShape<'a> {
+    fn of_callee(linked: &'a LinkedCallee) -> Self {
+        Self {
+            receiver: linked.receiver,
+            params: &linked.params,
+            type_parameters: &linked.type_parameters,
+            type_parameter_bounds: linked.type_parameter_bounds.as_deref(),
+        }
+    }
+
+    fn of_accessor(linked: &'a LinkedAccessor) -> Self {
+        Self {
+            receiver: linked.receiver,
+            params: &linked.params,
+            type_parameters: &linked.type_parameters,
+            type_parameter_bounds: Some(&linked.type_parameter_bounds),
+        }
+    }
 }
 
 /// The declared signature a call's operands are read at.
