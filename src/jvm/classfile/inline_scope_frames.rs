@@ -18,7 +18,9 @@ use std::ops::Range;
 use super::line_numbers::interleave_dropped_lines;
 use super::local_variables::LocalEntryPlacement;
 use super::{ClassWriter, CodeBuilder};
+use crate::jvm::bytecode::instruction_len;
 use crate::jvm::inliner::{inline_scopes, InlineScopes};
+use crate::jvm::method_node::{InlineLocalRange, MethodNode, Node};
 use crate::kotlin_version::ReferenceProfile;
 
 pub(super) type LocalEntry = (u16, Option<u16>, u16, String, String);
@@ -118,6 +120,38 @@ impl CodeBuilder {
 
     pub(super) fn inline_local_ranges(&self) -> &[(Range<usize>, u16)] {
         &self.inline_scopes.local_ranges
+    }
+
+    /// Bound each closed inline-local range in `node`, read from this builder's code, by labels of
+    /// its own, so a pass over the node still treats the range as an inlined body. `None` when the
+    /// code cannot be decoded.
+    pub(super) fn restore_inline_local_ranges(&self, node: &mut MethodNode) -> Option<()> {
+        for (range, first_local) in &self.inline_scopes.local_ranges {
+            let mut bound = |offset: usize| {
+                let mut pc = 0;
+                let mut at = node.nodes.len();
+                for (index, entry) in node.nodes.iter().enumerate() {
+                    if matches!(entry, Node::Insn(_)) {
+                        if pc >= offset {
+                            at = index;
+                            break;
+                        }
+                        pc += instruction_len(&self.bytes, pc)?;
+                    }
+                }
+                let label = node.new_label();
+                node.nodes.insert(at, Node::Label(label));
+                Some(label)
+            };
+            let start = bound(range.start)?;
+            let end = bound(range.end)?;
+            node.inline_local_ranges.push(InlineLocalRange {
+                start,
+                end,
+                first_local: *first_local,
+            });
+        }
+        Some(())
     }
 
     /// A transfer's cleanup is outside every inline frame it left before running that cleanup.

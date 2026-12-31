@@ -678,6 +678,9 @@ fn inline_lambda(
     let parameters = lambda_parameters(lambda, host);
     let mut node = lambda_node.clone();
     super::try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
+    // A body already inlined into the lambda was preprocessed and renumbered on its own, whether or
+    // not the lambda around it suspends.
+    crate::jvm::bytecode_passes::spliced_locals::sort_scoped_locals_before_optimization(&mut node);
     let mut node = super::preprocess_node_before_inline(node, &parameters)?;
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;

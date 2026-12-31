@@ -305,6 +305,9 @@ impl ClassWriter {
         if code.code == builder.bytes && builder.has_copied_line_starts(code.lines) {
             builder.restore_copied_line_starts(&mut node, true)?;
         }
+        if same_code {
+            builder.restore_inline_local_ranges(&mut node)?;
+        }
         Some(node)
     }
 }
