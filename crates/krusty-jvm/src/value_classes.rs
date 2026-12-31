@@ -59,6 +59,7 @@ mod substitution_coercions;
 mod suspend_results;
 mod synth_members;
 pub(crate) use declaration_inventory::ModuleValueClasses;
+mod per_branch_boxing;
 mod tail_boxing;
 mod type_operation_boundaries;
 mod type_operation_roles;
@@ -71,7 +72,7 @@ use crate::operation_relocation::clone_below_representation_wrapper;
 pub(super) use adapter_realization::box_callee;
 use body_scopes::{append_inline_body_scopes, collect_reachable, collect_reachable_scoped};
 use boxing_rewrites::{
-    box_wrap, box_wrap_nullable, to_string_wrap, to_string_wrap_nullable, BoxOp,
+    box_wrap, box_wrap_nullable, rejoin, to_string_wrap, to_string_wrap_nullable, BoxOp,
 };
 use call_results::CallTypes;
 pub(crate) use class_annotations::class_file_annotations;
@@ -1576,6 +1577,7 @@ pub(crate) fn lower_value_classes(
     // records sole-property reads and later `BoxOp::Unbox` results for the tail rewrites.
     let mut carrier_unboxes = CarrierUnboxes::default();
     let mut value_member_constructor_ops: Vec<(ExprId, BoxOp)> = Vec::new();
+    let declared = per_branch_boxing::declared_values(&ir.exprs);
     let override_statics = override_calls::OverrideStatics::plan(
         ir,
         &facts.override_results.collection_boxed_parameters,
@@ -1638,10 +1640,7 @@ pub(crate) fn lower_value_classes(
         enum Rw {
             Ctor(IrExpr),
             /// A value whose checked JVM representation is the boxed value-class object.
-            BoxedValue {
-                expr: IrExpr,
-                owner: TypeName,
-            },
+            BoxedValue(ExprId, TypeName, Vec<ExprId>),
             /// A source value-class construction rewritten to its erased helper call. Keep this distinct
             /// from other helper-producing rewrites so downstream safety checks can rely on semantic
             /// origin instead of matching a generated method name.
@@ -1830,17 +1829,12 @@ pub(crate) fn lower_value_classes(
                 && !matches!(repr_ctx.repr(*arg), Repr::Boxed(_)) =>
             {
                 let fq_name = type_operand.non_null().obj_internal().unwrap();
-                Some(Rw::BoxedValue {
-                    expr: IrExpr::Call {
-                        callee: Box::new(Callee::ValueClassAdapter {
-                            adapter: ValueClassAdapter::Box,
-                            owner: fq_name,
-                        }),
-                        dispatch_receiver: None,
-                        args: vec![*arg],
-                    },
-                    owner: fq_name,
-                })
+                let tails = if declared.contains(&id) {
+                    per_branch_boxing::tails(&repr_ctx, *arg, fq_name)
+                } else {
+                    Vec::new()
+                };
+                Some(Rw::BoxedValue(*arg, fq_name, tails))
             }
             // `x.v` (sole-field read): identity on an unboxed value, `unbox-impl()` on a boxed one.
             IrExpr::GetField {
@@ -2196,13 +2190,8 @@ pub(crate) fn lower_value_classes(
         };
         let rewrite = match rw {
             Some(Rw::Ctor(e)) => Some(e),
-            Some(Rw::BoxedValue { expr, owner }) => {
-                ir.set_physical_type(id, Ty::obj_name(owner));
-                // kotlinc's inline-class lowering builds this `box-impl` call without source
-                // offsets: a dispatch on line 0 marks no line, not even the one an inlined
-                // operand left forgotten.
-                ir.mark_dispatch_line(id, 0);
-                Some(expr)
+            Some(Rw::BoxedValue(value, owner, tails)) => {
+                Some(per_branch_boxing::boxed(ir, id, value, owner, &tails))
             }
             Some(Rw::ValueConstruction {
                 expr,
@@ -3253,27 +3242,20 @@ pub(crate) fn lower_value_classes(
     // recorded for that exact call. A suspend function returning the same box hands that value
     // back as it is (see `restore_boxed_suspension_tails`).
     let mut boxed_suspension_unboxes = HashSet::default();
+    ops.sort_by_key(|&(id, _)| per_branch_boxing::waits_for_branches(ir, id));
     for (id, op) in ops {
         krusty::trace_compiler!(
             "value_classes",
             "apply representation op expr {id} {:?} op={}",
             &ir.exprs[id as usize],
-            match op {
-                BoxOp::Box(_) => "Box",
-                BoxOp::BoxNull(_) => "BoxNull",
-                BoxOp::Unbox(_) => "Unbox",
-                BoxOp::UnboxNull(_) => "UnboxNull",
-                BoxOp::Narrow(_) => "Narrow",
-                BoxOp::StringOf(..) => "StringOf",
-                BoxOp::StringOfNull(_) => "StringOfNull",
-            }
+            op.name()
         );
         // Box/unbox a value class at a boundary uniformly — a classpath value class (`kotlin/Result`) has
         // `box-impl`/`unbox-impl` on the classpath and is boxed in reference slots and unboxed at its
         // members like any user value class. (kotlinc observes the boxed form's `toString`/`equals`/
         // `hashCode` for a `Result` in an `Object` slot too.)
         match op {
-            BoxOp::Box(x) => box_wrap(ir, id, x),
+            BoxOp::Box(x) => per_branch_boxing::box_value(ir, id, x, &declared),
             BoxOp::BoxNull(x) => {
                 box_wrap_nullable(ir, id, x, &under, fresh);
                 fresh += 1;
@@ -3294,6 +3276,7 @@ pub(crate) fn lower_value_classes(
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
+            BoxOp::Rejoin(x) => rejoin(ir, id, x),
             BoxOp::StringOf(x, concat) => to_string_wrap(ir, id, concat, x, &under),
             BoxOp::StringOfNull(x) => {
                 to_string_wrap_nullable(ir, id, x, &under, fresh);

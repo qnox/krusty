@@ -3,7 +3,7 @@ use std::cell::RefCell;
 
 use krusty::backend::{Artifact, CheckedIrFile, DependencyExportSignatures, DependencyMetadata};
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
+use krusty::klib_writer::backend::KlibBackend;
 
 use super::QualifiedArtifacts;
 

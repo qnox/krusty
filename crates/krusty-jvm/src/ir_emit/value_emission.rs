@@ -111,7 +111,9 @@ impl super::Emitter<'_> {
         match node {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
+                let started_live = code.can_fall_through();
                 self.emit_value(*producer, code);
+                self.mark_dead_bottom_completion(*producer, started_live, code);
                 if self.completes_bottom_value(e) {
                     bottom_values::finish(self.cw, code, baseline, true);
                 }
@@ -1028,6 +1030,23 @@ impl super::Emitter<'_> {
                         if self.emit_value_class_property_equals(*ty, left, right, code) {
                             return;
                         }
+                        let scalar = ty.non_null();
+                        if !ty.is_nullable() && matches!(scalar, Ty::Float | Ty::Double) {
+                            // The total order of a generated `equals`: `<Box>.compare(a, b) == 0`,
+                            // materialized as kotlinc's `ifne F; iconst_1; goto E; F: iconst_0`.
+                            self.emit_value(left, code);
+                            self.emit_value(right, code);
+                            let (owner, descriptor) = match scalar {
+                                Ty::Float => ("java/lang/Float", "(FF)I"),
+                                _ => ("java/lang/Double", "(DD)I"),
+                            };
+                            let method = self.cw.methodref(owner, "compare", descriptor);
+                            code.invokestatic(method, (slot_words(scalar) * 2) as i32, 1);
+                            let unequal = code.new_label();
+                            code.ifne(unequal);
+                            self.materialize_cmp_bool(unequal, code);
+                            return;
+                        }
                         self.emit_value(left, code);
                         self.box_scalar_operand(self.value_ty(left), code);
                         self.emit_value(right, code);
@@ -1191,9 +1210,10 @@ impl super::Emitter<'_> {
                         // An operand elided because the body never reads it needs the splice too,
                         // and forwarding an enclosing `Splice` inline parameter into a real call
                         // leaves kotlinc's bytecode inliner with a dangling parameter slot.
-                        let elided = args
-                            .iter()
-                            .any(|&arg| self.ir.is_unread_inline_operand(arg));
+                        let elided = args.iter().any(|&arg| {
+                            self.ir.is_unread_inline_operand(arg)
+                                || self.ir.inline_callable_reference_arguments.contains(&arg)
+                        });
                         let forwards_inline_param = self.function.is_some_and(|fid| {
                             self.ir.inline_fns.contains(&fid)
                                 && args
@@ -1206,6 +1226,7 @@ impl super::Emitter<'_> {
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
                             self.run.inline_failure.record_at(e, "inline splice failed");
+                            return;
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1943,6 +1964,11 @@ impl super::Emitter<'_> {
             } => {
                 self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);
+            }
+            IrExpr::CallableReference(_) => {
+                self.run.set_emit_error(
+                    "an unlowered callable reference reached JVM value emission".to_string(),
+                );
             }
             _ => {}
         }

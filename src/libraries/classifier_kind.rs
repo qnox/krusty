@@ -1,6 +1,6 @@
 /// What a library type *is*. Mutually exclusive at the source level; at the JVM level an
 /// `Annotation` also carries `ACC_INTERFACE`, which classifier queries reflect.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TypeKind {
     Class,
     Interface,
