@@ -2251,3 +2251,45 @@ fn a_composable_call_in_a_nested_branch_is_declined() {
 
 #[path = "cli_compiler_plugin_e2e/atomic_visibility.rs"]
 mod atomic_visibility;
+
+#[test]
+fn repeated_target_markers_reach_the_caller() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    let switches = vec![format!("-Xplugin={}", compose.display())];
+    let name = "compose-repeated-markers";
+    let probe = Probe::new(
+        name,
+        r#"package probe
+import androidx.compose.runtime.*
+@Retention(AnnotationRetention.BINARY)
+@ComposableTargetMarker(description = "First")
+@Target(AnnotationTarget.FUNCTION)
+annotation class First
+@Retention(AnnotationRetention.BINARY)
+@ComposableTargetMarker(description = "Second")
+@Target(AnnotationTarget.FUNCTION)
+annotation class Second
+@Composable @First @Second fun Leaf() {}
+@Composable fun Caller() { Leaf() }
+"#,
+    );
+    let reference = probe.kotlinc_classes(&classpath, &switches);
+    let compiled = probe.krusty(&classpath, &switches);
+    assert_eq!(compiled.stderr, format!("info: {partial}\n"), "{name}");
+    assert_eq!(compiled.code, Some(0), "{name}");
+    assert_eq!(compiled.classes, reference, "{name}");
+    for class in &reference {
+        assert_eq!(
+            std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+            std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+            "{name}: {class} differs from kotlinc's"
+        );
+    }
+}

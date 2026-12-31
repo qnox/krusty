@@ -25,6 +25,8 @@ pub(super) struct TargetConstraints {
     pub(super) calls: Vec<LambdaCall>,
     /// The concrete applier of each library composable the body calls that is compiled with one.
     pub(super) appliers: Vec<String>,
+    /// Target markers on a single declaration jointly constrain its callers.
+    pub(super) markers: Vec<String>,
 }
 
 /// A call of a function of the same file that is passed lambda parameters.
@@ -41,7 +43,7 @@ pub(super) struct Scheme {
     target: Option<u32>,
     parameters: Vec<Option<u32>>,
     /// The concrete applier the function's own calls need, which `@ComposableTarget` records.
-    applier: Option<String>,
+    applier: Vec<String>,
 }
 
 /// Why a function's scheme cannot be inferred yet.
@@ -61,7 +63,7 @@ impl Scheme {
     /// The `@ComposableInferredTarget` scheme string, when inference bound anything; kotlinc
     /// annotates only a scheme it changed from the declared all-open one.
     pub(super) fn inferred(&self) -> Option<String> {
-        if self.applier.is_some() {
+        if !self.applier.is_empty() {
             return None;
         }
         if self.target.is_none() && self.parameters.iter().all(Option::is_none) {
@@ -77,8 +79,8 @@ impl Scheme {
     }
 
     /// The `@ComposableTarget` applier, when the function's own calls need a concrete one.
-    pub(super) fn applier(&self) -> Option<&str> {
-        self.applier.as_deref()
+    pub(super) fn appliers(&self) -> &[String] {
+        &self.applier
     }
 }
 
@@ -108,36 +110,33 @@ pub(super) fn infer(
 /// A function whose calls need two different appliers is refused, whichever is met first.
 fn concrete_appliers(
     functions: &HashMap<FunId, TargetConstraints>,
-) -> Result<HashMap<FunId, String>, Unsupported> {
+) -> Result<HashMap<FunId, Vec<String>>, Unsupported> {
     let mut order = functions.keys().copied().collect::<Vec<_>>();
     order.sort_unstable();
-    let mut appliers: HashMap<FunId, String> = HashMap::default();
+    let mut appliers: HashMap<FunId, Vec<String>> = HashMap::default();
     loop {
         let mut changed = false;
         for &function in &order {
             let constraints = &functions[&function];
-            let mut needed = constraints
-                .appliers
+            let mut required = Vec::new();
+            for group in constraints
+                .calls
                 .iter()
-                .map(String::as_str)
-                .chain(
-                    constraints
-                        .calls
-                        .iter()
-                        .filter_map(|call| appliers.get(&call.callee).map(String::as_str)),
-                )
-                .collect::<Vec<_>>();
-            needed.sort_unstable();
-            needed.dedup();
-            match needed.as_slice() {
-                [] => {}
-                [applier] => {
-                    if appliers.get(&function).map(String::as_str) != Some(applier) {
-                        appliers.insert(function, applier.to_string());
-                        changed = true;
-                    }
+                .filter_map(|call| appliers.get(&call.callee).map(Vec::as_slice))
+                .chain(constraints.appliers.iter().map(std::slice::from_ref))
+                .chain(std::iter::once(constraints.markers.as_slice()))
+            {
+                if group.is_empty() {
+                    continue;
                 }
-                _ => return Err(Unsupported::ConflictingAppliers(function)),
+                if !required.is_empty() && required != group {
+                    return Err(Unsupported::ConflictingAppliers(function));
+                }
+                required = group.to_vec();
+            }
+            if !required.is_empty() && appliers.get(&function) != Some(&required) {
+                appliers.insert(function, required);
+                changed = true;
             }
         }
         if !changed {
@@ -149,7 +148,7 @@ fn concrete_appliers(
 fn scheme_of(
     function: FunId,
     functions: &HashMap<FunId, TargetConstraints>,
-    appliers_of: &HashMap<FunId, String>,
+    appliers_of: &HashMap<FunId, Vec<String>>,
     schemes: &mut HashMap<FunId, Scheme>,
     inferring: &mut Vec<FunId>,
 ) -> Result<Scheme, Unsupported> {
@@ -173,7 +172,7 @@ fn scheme_of(
     for &parameter in &constraints.invoked {
         appliers.union(0, node(parameter));
     }
-    let applier = appliers_of.get(&function).cloned();
+    let applier = appliers_of.get(&function).cloned().unwrap_or_default();
     for call in &constraints.calls {
         // A call that passes nothing on constrains only the applier, which a call of the function
         // itself does not change.
@@ -204,7 +203,7 @@ fn scheme_of(
         }
     }
     inferring.pop();
-    if applier.is_some() && !constraints.lambdas.is_empty() {
+    if !applier.is_empty() && !constraints.lambdas.is_empty() {
         return Err(Unsupported::ConcreteWithLambdas(function));
     }
     let roots = (0..=constraints.lambdas.len())
@@ -277,6 +276,7 @@ mod tests {
             lambdas: lambdas.to_vec(),
             invoked: invoked.to_vec(),
             appliers: Vec::new(),
+            markers: Vec::new(),
             calls: calls
                 .iter()
                 .map(|&(callee, arguments)| LambdaCall {
@@ -339,9 +339,9 @@ mod tests {
         .into_iter()
         .collect::<HashMap<_, _>>();
         let schemes = infer(&functions).expect("no recursion");
-        assert_eq!(schemes[&0].applier(), Some("my.Applier"));
-        assert_eq!(schemes[&1].applier(), Some("my.Applier"));
-        assert_eq!(schemes[&2].applier(), None);
+        assert_eq!(schemes[&0].appliers(), &["my.Applier"]);
+        assert_eq!(schemes[&1].appliers(), &["my.Applier"]);
+        assert!(schemes[&2].appliers().is_empty());
         assert_eq!(schemes[&0].inferred(), None);
     }
 
@@ -364,11 +364,7 @@ mod tests {
         .collect::<HashMap<_, _>>();
         let schemes = infer(&functions).expect("no lambda is passed around the cycle");
         for function in 0..3 {
-            assert_eq!(
-                schemes[&function].applier(),
-                Some("my.Applier"),
-                "{function}"
-            );
+            assert_eq!(schemes[&function].appliers(), &["my.Applier"], "{function}");
         }
     }
 
@@ -422,8 +418,8 @@ mod tests {
         .into_iter()
         .collect::<HashMap<_, _>>();
         assert_eq!(
-            infer(&same).expect("one applier")[&1].applier(),
-            Some("a.One")
+            infer(&same).expect("one applier")[&1].appliers(),
+            &["a.One"]
         );
     }
 }

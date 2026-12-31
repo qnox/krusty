@@ -85,6 +85,9 @@ pub struct PackagePropertyAnnotations {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeclarationAnnotations {
     retained: Vec<RetainedAnnotation>,
+    /// Repeatable method applications keep their individual payloads for metadata. A target
+    /// that requires one physical container per annotation type groups them at emission.
+    repeatable_methods: Vec<TypeName>,
     /// The identities of checked SOURCE applications. They still belong to this declaration
     /// although their payload is absent from class files and Kotlin metadata; a backend may map one
     /// to a physical modifier (`@Synchronized`). Erased optional expectations have no carrier.
@@ -132,6 +135,7 @@ impl DeclarationAnnotations {
     pub fn new(annotations: Vec<RetainedAnnotation>) -> Self {
         Self {
             retained: annotations,
+            repeatable_methods: Vec::new(),
             source_applications: Vec::new(),
             declared_in_order: Vec::new(),
             erased_optional_expectations: false,
@@ -260,6 +264,19 @@ impl DeclarationAnnotations {
     pub fn push_metadata_visible(&mut self, annotation: RetainedAnnotation) {
         let checked = self.retained.len() - self.lowered;
         self.retained.insert(checked, annotation);
+    }
+
+    /// Record a metadata-visible application of a repeatable method annotation.
+    pub fn push_repeatable_method_annotation(&mut self, application: RetainedAnnotation) {
+        let classifier = application.annotation.internal;
+        if !self.repeatable_methods.contains(&classifier) {
+            self.repeatable_methods.push(classifier);
+        }
+        self.push_metadata_visible(application);
+    }
+
+    pub(crate) fn is_repeatable_method_annotation(&self, classifier: TypeName) -> bool {
+        self.repeatable_methods.contains(&classifier)
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, RetainedAnnotation> {

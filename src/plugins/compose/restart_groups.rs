@@ -2188,8 +2188,8 @@ fn annotate_key(ir: &mut IrFile, facts: &RestartableFunction) {
     if let Some(scheme) = &facts.inferred_target {
         annotations.push_metadata_visible(runtime::composable_inferred_target(scheme));
     }
-    if let Some(applier) = &facts.applier_target {
-        annotations.push_metadata_visible(runtime::composable_target(applier));
+    for applier in &facts.applier_targets {
+        annotations.push_repeatable_method_annotation(runtime::composable_target(applier));
     }
     if facts.key_meta {
         annotations.push(runtime::function_key_meta(facts.key, facts.offsets));
@@ -2430,7 +2430,7 @@ mod tests {
                 trace: None,
                 key_meta: false,
                 inferred_target: None,
-                applier_target: None,
+                applier_targets: Vec::new(),
                 opening_line: 1,
                 declaration_line: 1,
                 closing_line: 1,
@@ -2487,7 +2487,7 @@ mod tests {
                 trace: None,
                 key_meta: false,
                 inferred_target: None,
-                applier_target: None,
+                applier_targets: Vec::new(),
                 opening_line: 1,
                 declaration_line: 1,
                 closing_line: 1,
@@ -2569,7 +2569,7 @@ mod tests {
             trace: None,
             key_meta: false,
             inferred_target: None,
-            applier_target: None,
+            applier_targets: Vec::new(),
             opening_line: 0,
             declaration_line: 0,
             closing_line: 0,

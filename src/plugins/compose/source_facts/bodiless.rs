@@ -78,7 +78,7 @@ pub(super) fn function(
         trace: None,
         key_meta: context.options.function_key_meta,
         inferred_target: None,
-        applier_target: None,
+        applier_targets: Vec::new(),
         opening_line: 0,
         declaration_line: 0,
         closing_line: 0,
