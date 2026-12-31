@@ -55,7 +55,6 @@ mod value_class_types;
 
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::kt_string::KtString;
-use crate::libraries::InlineKind;
 use crate::names::property_getter_name;
 use crate::plugins::{
     FrontendCallable, FrontendClassContext, FrontendExpressionContext, IrPlugin, PluginContext,
@@ -1512,6 +1511,7 @@ impl IrPlugin for SerializationPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::libraries::InlineKind;
     use crate::plugins::{synthetic_class, PluginHost};
 
     fn jvm_type_descriptor(ty: Ty) -> Option<String> {
