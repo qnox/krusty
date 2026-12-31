@@ -159,9 +159,41 @@ impl Checker<'_> {
         if self.unbound_call_result_signature(call).is_some() {
             return ty.ty_param_bound();
         }
+        let signature = self.lambda_completed_result_signature(call)?;
+        let formal = signature.ret.non_null().ty_param_name()?;
+        let index = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)?;
+        Some(
+            signature
+                .formal_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
+        )
+    }
+
+    /// The signature of `call` when its bare result formal was only completed from the
+    /// unconstrained producer a lambda argument returns (`run { m() }`, whose result is the
+    /// provisional `Nothing` of `m()`'s variable). Its result is as open to a sibling or an
+    /// expectation as an unbound call's.
+    pub(super) fn lambda_completed_result_signature(
+        &self,
+        call: ExprId,
+    ) -> Option<std::borrow::Cow<'_, GenericSig>> {
         let Expr::Call { args, .. } = self.file.expr(call) else {
             return None;
         };
+        if self
+            .file
+            .call_type_args
+            .get(&call.0)
+            .is_some_and(|arguments| !arguments.is_empty())
+        {
+            return None;
+        }
         let signature = self.selected_result_signature(call)?;
         let formal = signature.ret.non_null().ty_param_name()?;
         let index = signature
@@ -174,14 +206,7 @@ impl Checker<'_> {
             .copied()
             .flatten()?;
         self.lambda_result_completes_unconstrained_producer(args, solution)
-            .then(|| {
-                signature
-                    .formal_bounds
-                    .get(index)
-                    .and_then(|bounds| bounds.first())
-                    .copied()
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-            })
+            .then_some(signature)
     }
 
     /// Record a source constructor call's inferred declaration-order `bindings`, where a type
