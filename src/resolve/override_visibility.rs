@@ -13,13 +13,12 @@
 //! the property's modifier, so a default getter and setter of one property share one report. A
 //! property is named `accessor` in the message, whatever its own name.
 
-use super::Checker;
-use crate::ast::{
-    AnnotationRef, ClassDecl, DeclId, ExprId, FunDecl, ModifierKeyword, PropDecl, PropParam,
-};
+use super::{Checker, CheckerScope};
+use crate::ast::{ClassDecl, DeclId, FunDecl, ModifierKeyword, PropDecl, PropParam};
 use crate::diag::{DiagnosticName, Span};
-use crate::libraries::{FunctionInfo, PropKind, PropertyInfo};
-use crate::types::{Ty, TypeName, Visibility};
+use crate::fir::DeclarationId;
+use crate::libraries::{FunctionInfo, PropKind, PropertyInfo, SourceMember};
+use crate::types::{PropertyAnnotationSite, Ty, TypeName, Visibility};
 
 /// What the weakened override is reported for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,10 +80,25 @@ struct Accessor {
     span: Span,
 }
 
+/// Where a property's own and accessor-level annotations live.
+enum PropertyPolicyOwner<'a> {
+    Body(&'a PropDecl),
+    Parameter(&'a PropParam),
+}
+
+/// Exact current-module coordinate for looking up a property's `PropertyInfo`.
+struct PropertyCoordinate<'a> {
+    name: &'a str,
+    stable_declaration: Option<DeclarationId>,
+    source_member: SourceMember,
+    policy_owner: PropertyPolicyOwner<'a>,
+}
+
 impl Checker<'_> {
     /// Report an overriding function whose visibility is below that of a member it overrides.
     pub(super) fn check_function_override_visibility(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: (DeclId, TypeName),
         function: &FunDecl,
         implementation: &FunctionInfo,
@@ -102,12 +116,19 @@ impl Checker<'_> {
                     )
             })
             .collect::<Vec<_>>();
-        self.report_function_weakening(class, function, implementation.visibility, &overridden);
+        self.report_function_weakening(
+            scope,
+            class,
+            function,
+            implementation.visibility,
+            &overridden,
+        );
     }
 
     /// Report `function` when `own` is below the visibility of a member in `overridden`.
     fn report_function_weakening(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: (DeclId, TypeName),
         function: &FunDecl,
         own: Visibility,
@@ -129,11 +150,8 @@ impl Checker<'_> {
             .visibility_modifier_span(function.span)
             .unwrap_or(function.name_span);
         let owner = self.member_owner_name(class, declaring);
-        let policies = self.push_declaration_policies(
-            &super::CheckerScope::root(),
-            &function.annotations,
-            &function.annotation_args,
-        );
+        let policies =
+            self.push_declaration_policies(scope, &function.annotations, &function.annotation_args);
         self.report_weakened(weakening, own, (&function.name, owner), span);
         self.active_lexical_policies.truncate(policies);
     }
@@ -145,6 +163,7 @@ impl Checker<'_> {
     /// a written visibility inherits one and is never weaker.
     pub(super) fn check_enum_entry_override_visibility(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: (DeclId, TypeName),
         enum_receiver: Ty,
         function: &FunDecl,
@@ -162,43 +181,101 @@ impl Checker<'_> {
                     && candidate.semantic_params().as_ref() == signature.params.as_slice()
             })
             .collect::<Vec<_>>();
-        self.report_function_weakening(class, function, function.visibility, &overridden);
+        self.report_function_weakening(scope, class, function, function.visibility, &overridden);
+    }
+
+    /// Validate final-property overrides and override access privileges for `declaration`.
+    pub(super) fn check_class_property_overrides(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: (DeclId, TypeName),
+        declaration: &ClassDecl,
+        receiver: Ty,
+        direct_supertypes: &[Ty],
+        default_owned_class: bool,
+    ) {
+        if self.signature_defaults_only
+            && !default_owned_class
+            && !self.has_selected_signature_default_class_init_or_property(class.0, declaration)
+        {
+            return;
+        }
+        self.check_final_property_overrides(&declaration.body_props, direct_supertypes);
+        self.check_property_override_visibility(
+            scope,
+            class,
+            declaration,
+            receiver,
+            direct_supertypes,
+        );
     }
 
     /// Report each accessor of an overriding property whose visibility is below that of the same
     /// accessor of a member it overrides.
     pub(super) fn check_property_override_visibility(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: (DeclId, TypeName),
         declaration: &ClassDecl,
         receiver: Ty,
         direct_supertypes: &[Ty],
     ) {
-        for parameter in declaration
+        let constructor_param_count = declaration.props.len();
+        for (index, parameter) in declaration
             .props
             .iter()
-            .filter(|parameter| parameter.is_property && parameter.is_override)
+            .enumerate()
+            .filter(|(_, parameter)| parameter.is_property && parameter.is_override)
         {
+            let index_u32 = u32::try_from(index).expect("too many constructor properties");
+            let coordinate = PropertyCoordinate {
+                name: &parameter.name,
+                stable_declaration: self
+                    .active_declarations
+                    .and_then(|active| active.constructor_property_declaration(class.0, index_u32)),
+                source_member: SourceMember::ClassProperty {
+                    file: self.file_index,
+                    owner: class.0 .0,
+                    property: index_u32,
+                },
+                policy_owner: PropertyPolicyOwner::Parameter(parameter),
+            };
             self.check_property_accessors(
+                scope,
                 class,
                 receiver,
                 direct_supertypes,
-                &parameter.name,
-                (&parameter.annotations, &parameter.annotation_args),
+                coordinate,
                 |checker, implementation| checker.parameter_accessors(parameter, implementation),
             );
         }
-        for property in declaration
+        for (index, property) in declaration
             .body_props
             .iter()
-            .filter(|property| property.override_span.is_some() && property.receiver.is_none())
+            .enumerate()
+            .filter(|(_, property)| property.override_span.is_some())
         {
+            let body_index = u32::try_from(index).expect("too many class properties");
+            let property_index =
+                u32::try_from(constructor_param_count + index).expect("too many class properties");
+            let coordinate = PropertyCoordinate {
+                name: &property.name,
+                stable_declaration: self
+                    .active_declarations
+                    .and_then(|active| active.class_body_property_declaration(class.0, body_index)),
+                source_member: SourceMember::ClassProperty {
+                    file: self.file_index,
+                    owner: class.0 .0,
+                    property: property_index,
+                },
+                policy_owner: PropertyPolicyOwner::Body(property),
+            };
             self.check_property_accessors(
+                scope,
                 class,
                 receiver,
                 direct_supertypes,
-                &property.name,
-                (&property.annotations, &property.annotation_args),
+                coordinate,
                 |checker, implementation| checker.declared_accessors(property, implementation),
             );
         }
@@ -206,39 +283,58 @@ impl Checker<'_> {
 
     fn check_property_accessors(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: (DeclId, TypeName),
         receiver: Ty,
         direct_supertypes: &[Ty],
-        name: &str,
-        annotations: (&[AnnotationRef], &[Vec<ExprId>]),
+        coordinate: PropertyCoordinate<'_>,
         accessors: impl FnOnce(&Self, &PropertyInfo) -> (Accessor, Option<Accessor>),
     ) {
         let source = self.fed_source();
-        let is_member = |candidate: &PropertyInfo| candidate.kind == PropKind::Member;
-        let Some(implementation) =
-            crate::symbol_resolver::declared_member_declarations(&source, receiver, name)
-                .into_parts()
-                .1
-                .overloads
-                .into_iter()
-                .find(is_member)
-        else {
+        let Some(implementation) = crate::symbol_resolver::declared_member_declarations(
+            &source,
+            receiver,
+            coordinate.name,
+        )
+        .into_parts()
+        .1
+        .overloads
+        .into_iter()
+        .find(|candidate| {
+            matches!(candidate.kind, PropKind::Member | PropKind::MemberExtension)
+                && match coordinate.stable_declaration {
+                    Some(stable) => candidate.stable_declaration == Some(stable),
+                    None => candidate.source_member == Some(coordinate.source_member),
+                }
+        }) else {
             return;
         };
         let overridden = direct_supertypes
             .iter()
             .flat_map(|supertype| {
-                crate::symbol_resolver::member_declarations_in_hierarchy(&source, *supertype, name)
-                    .into_parts()
-                    .1
-                    .overloads
+                crate::symbol_resolver::member_declarations_in_hierarchy(
+                    &source,
+                    *supertype,
+                    coordinate.name,
+                )
+                .into_parts()
+                .1
+                .overloads
             })
-            .filter(|candidate| is_member(candidate) && candidate.visibility != Visibility::Private)
+            .filter(|candidate| {
+                candidate.visibility != Visibility::Private
+                    && crate::symbol_resolver::property_override_input_slots_match(
+                        &source,
+                        candidate,
+                        &implementation,
+                    )
+            })
             .collect::<Vec<_>>();
         let (getter, setter) = accessors(self, &implementation);
         let mut reported: Vec<(Span, String)> = Vec::new();
         let mut check = |checker: &mut Self,
                          accessor: Accessor,
+                         site: PropertyAnnotationSite,
                          of: fn(&PropertyInfo) -> Option<Visibility>| {
             let members = overridden
                 .iter()
@@ -259,21 +355,40 @@ impl Checker<'_> {
                 return;
             }
             reported.push((accessor.span, message));
+            let accessor_policies = match coordinate.policy_owner {
+                PropertyPolicyOwner::Body(property) => {
+                    checker.push_accessor_policies(scope, property, site)
+                }
+                PropertyPolicyOwner::Parameter(parameter) => checker
+                    .push_selected_declaration_policies(
+                        scope,
+                        &parameter.annotations,
+                        &parameter.annotation_args,
+                        &|annotation| annotation.property_site == Some(site),
+                    ),
+            };
             checker.report_weakened(
                 weakening,
                 accessor.visibility,
                 ("accessor", owner),
                 accessor.span,
             );
+            checker.active_lexical_policies.truncate(accessor_policies);
         };
-        let policies = self.push_declaration_policies(
-            &super::CheckerScope::root(),
-            annotations.0,
-            annotations.1,
-        );
-        check(self, getter, |candidate| Some(candidate.visibility));
+        let (annotations, annotation_args) = match coordinate.policy_owner {
+            PropertyPolicyOwner::Body(property) => {
+                (&property.annotations[..], &property.annotation_args[..])
+            }
+            PropertyPolicyOwner::Parameter(parameter) => {
+                (&parameter.annotations[..], &parameter.annotation_args[..])
+            }
+        };
+        let policies = self.push_property_declaration_policies(scope, annotations, annotation_args);
+        check(self, getter, PropertyAnnotationSite::Getter, |candidate| {
+            Some(candidate.visibility)
+        });
         if let Some(setter) = setter {
-            check(self, setter, |candidate| {
+            check(self, setter, PropertyAnnotationSite::Setter, |candidate| {
                 candidate
                     .setter
                     .is_some()

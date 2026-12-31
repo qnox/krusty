@@ -600,6 +600,7 @@ impl Checker<'_> {
                         },
                     );
                     checker.check_enum_entry_override_visibility(
+                        entry_scope,
                         (d, entry_owner_enum),
                         entry_receiver,
                         method,

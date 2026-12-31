@@ -243,7 +243,7 @@ impl Checker<'_> {
     pub(super) fn check_resolved_function_override(
         &mut self,
         scope: &CheckerScope<'_>,
-        (class, owner): (&ClassDecl, TypeName),
+        (declaration, class, owner): (DeclId, &ClassDecl, TypeName),
         function: &FunDecl,
         implementation: Option<&FunctionInfo>,
         mut overrides_super: bool,
@@ -279,6 +279,15 @@ impl Checker<'_> {
         }
         if overrides_super || final_owner.is_some() {
             self.check_override_default_values(scope, function);
+        }
+        if let Some(implementation) = implementation {
+            self.check_function_override_visibility(
+                scope,
+                (declaration, owner),
+                function,
+                implementation,
+                candidates,
+            );
         }
     }
 

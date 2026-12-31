@@ -31396,33 +31396,21 @@ impl<'a> Checker<'a> {
                     }
                     self.check_resolved_function_override(
                         scope,
-                        (cl, internal),
+                        (d, cl, internal),
                         m,
                         implementation.as_ref(),
                         overrides_super,
                         &candidates,
                     );
-                    if let Some(implementation) = implementation.as_ref() {
-                        self.check_function_override_visibility(
-                            (d, internal),
-                            m,
-                            implementation,
-                            &candidates,
-                        );
-                    }
                 }
-                if !self.signature_defaults_only
-                    || default_owned_class
-                    || self.has_selected_signature_default_class_init_or_property(d, cl)
-                {
-                    self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
-                    self.check_property_override_visibility(
-                        (d, internal),
-                        cl,
-                        receiver,
-                        &direct_supertypes,
-                    );
-                }
+                self.check_class_property_overrides(
+                    scope,
+                    (d, internal),
+                    cl,
+                    receiver,
+                    &direct_supertypes,
+                    default_owned_class,
+                );
             }
             // Parser-hoisted classifiers nested inside a local class are separate arena
             // declarations, but semantically they are entered on this class's lexical rung. Check

@@ -271,13 +271,65 @@ fn a_suppressed_override_is_not_reported() {
          \x20   internal override fun f() {}\n\
          \x20   internal override fun g() {}\n\
          }\n\
-         open class P { open val a: Int = 0; open val b: Int = 0 }\n\
+         open class P {\n\
+         \x20   open val a: Int = 0\n\
+         \x20   open val b: Int = 0\n\
+         \x20   open var w: Int = 1\n\
+         \x20   protected open var c: Int = 1\n\
+         \x20   open val g: Int = 0\n\
+         \x20   open val String.e: Int get() = 1\n\
+         \x20   open var String.v: Int get() = 1; set(value) {}\n\
+         }\n\
          class Q : P() {\n\
          \x20   @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\")\n\
          \x20   internal override val a: Int = 1\n\
          \x20   internal override val b: Int = 1\n\
+         \x20   override var w: Int = 2\n\
+         \x20       @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") private set\n\
+         \x20   @set:Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\")\n\
+         \x20   internal override var c: Int = 2\n\
+         \x20       private set\n\
+         \x20   internal override val g: Int\n\
+         \x20       @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") get() = 1\n\
+         \x20   @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\")\n\
+         \x20   internal override val String.e: Int get() = 2\n\
+         \x20   override var String.v: Int\n\
+         \x20       get() = 2\n\
+         \x20       @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") private set(value) {}\n\
          }\n\
-         class R(@Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") internal override val a: Int) : P()\n",
+         class R(\n\
+         \x20   @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") internal override val a: Int,\n\
+         \x20   @get:Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") protected override var w: Int,\n\
+         ) : P()\n\
+         class R2(@set:Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") protected override var w: Int) : P()\n",
+    );
+}
+
+#[test]
+fn an_extension_property_override_is_compared_with_the_visibility_it_overrides() {
+    assert_matches_kotlinc(
+        "interface J {\n\
+         \x20   val String.e: Int\n\
+         \x20   var String.v: Int\n\
+         \x20   val Int.e: Int\n\
+         }\n\
+         interface G<T> {\n\
+         \x20   val T.ge: Int\n\
+         }\n\
+         open class B {\n\
+         \x20   protected open var String.sv: Int get() = 1; set(value) {}\n\
+         }\n\
+         class E : J, G<String>, B() {\n\
+         \x20   internal override val String.e get() = 1\n\
+         \x20   override val Int.e get() = 1\n\
+         \x20   override var String.v\n\
+         \x20       get() = 1\n\
+         \x20       private set(value) {}\n\
+         \x20   internal override val String.ge get() = 1\n\
+         \x20   internal override var String.sv\n\
+         \x20       get() = 2\n\
+         \x20       private set(value) {}\n\
+         }\n",
     );
 }
 
