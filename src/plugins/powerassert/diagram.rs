@@ -43,14 +43,18 @@ pub fn render(text: &str, call: Span, marks: &[Mark]) -> Vec<Piece> {
             continue;
         }
         // Columns run right to left here, so the ones still to draw are the tail.
-        pieces.text(&stems(&columns, None));
+        pieces.text(&stems(&line.shown, &columns, None));
         pieces.text("\n");
         for (position, &(column, value)) in columns.iter().enumerate() {
-            pieces.text(&stems(&columns[position + 1..], Some(column)));
+            pieces.text(&stems(&line.shown, &columns[position + 1..], Some(column)));
             pieces.value(value);
             pieces.text("\n");
         }
-        if number + 1 < lines.len() {
+        // A blank line of the source already separates the values from what follows.
+        if lines
+            .get(number + 1)
+            .is_some_and(|next| !next.shown.chars().all(char::is_whitespace))
+        {
             pieces.text("\n");
         }
     }
@@ -59,41 +63,51 @@ pub fn render(text: &str, call: Span, marks: &[Mark]) -> Vec<Piece> {
 
 /// A line of the call's source text.
 struct Line {
-    /// The text drawn: the source line less the indentation the call's own line has.
+    /// The text drawn: the source line less the indentation all the call's lines share.
     shown: String,
-    /// The offsets in the file the drawn text covers.
+    /// The offsets in the file the drawn source text covers.
     start: u32,
     end: u32,
+    /// The columns of `shown` before the text at `start`.
+    padding: usize,
 }
 
 impl Line {
     fn column(&self, text: &str, offset: u32) -> usize {
-        text[self.start as usize..offset as usize].chars().count()
+        self.padding + text[self.start as usize..offset as usize].chars().count()
     }
 }
 
-/// The lines of the call, each without the indentation up to the column the call starts at.
+/// The lines of the call, laid out as kotlinc lays them out: the first one indented to the column
+/// the call starts at, then all of them less the indentation the non-blank ones share.
 fn call_lines(text: &str, call: Span) -> Vec<Line> {
     let (lo, hi) = (call.lo as usize, call.hi as usize);
     let line_start = text[..lo].rfind('\n').map_or(0, |newline| newline + 1);
-    let indent = text[line_start..lo].chars().count();
+    let column = text[line_start..lo].chars().count();
+    let lines = || {
+        text[lo..hi]
+            .split('\n')
+            .enumerate()
+            .map(|(number, raw)| (if number == 0 { column } else { 0 }, raw))
+    };
+    let shared = lines()
+        .filter(|(_, raw)| !raw.chars().all(char::is_whitespace))
+        .map(|(before, raw)| before + raw.chars().take_while(|c| c.is_whitespace()).count())
+        .min()
+        .unwrap_or(0);
     let mut start = lo;
-    text[lo..hi]
-        .split('\n')
-        .enumerate()
-        .map(|(number, raw)| {
-            let skipped = if number == 0 {
-                0
-            } else {
-                raw.chars()
-                    .take(indent)
-                    .take_while(|character| matches!(character, ' ' | '\t'))
-                    .count()
-            };
+    lines()
+        .map(|(before, raw)| {
+            let padding = before.saturating_sub(shared);
+            let skipped = raw
+                .char_indices()
+                .nth(shared.saturating_sub(before))
+                .map_or(raw.len(), |(offset, _)| offset);
             let line = Line {
-                shown: raw[skipped..].trim_end_matches('\r').to_string(),
+                shown: " ".repeat(padding) + raw[skipped..].trim_end_matches('\r'),
                 start: (start + skipped) as u32,
                 end: (start + raw.len() + 1) as u32,
+                padding,
             };
             start += raw.len() + 1;
             line
@@ -102,20 +116,28 @@ fn call_lines(text: &str, call: Span) -> Vec<Line> {
 }
 
 /// A row with a `|` at each of `columns` (given right to left), padded out to `end` when a value
-/// follows there.
-fn stems(columns: &[(usize, usize)], end: Option<usize>) -> String {
+/// follows there. The padding has a tab wherever `shown`, the line above, has one, so that the
+/// columns stay under it however wide a tab is drawn.
+fn stems(shown: &str, columns: &[(usize, usize)], end: Option<usize>) -> String {
+    let pad = |row: &mut String, width: usize, until: usize| {
+        let mut above = shown.chars().skip(width);
+        row.extend((width..until).map(|_| match above.next() {
+            Some('\t') => '\t',
+            _ => ' ',
+        }));
+    };
     let mut row = String::new();
     let mut width = 0;
     for &(column, _) in columns.iter().rev() {
         if column < width || end.is_some_and(|end| column >= end) {
             continue;
         }
-        row.extend(std::iter::repeat_n(' ', column - width));
+        pad(&mut row, width, column);
         row.push('|');
         width = column + 1;
     }
     if let Some(end) = end {
-        row.extend(std::iter::repeat_n(' ', end.saturating_sub(width)));
+        pad(&mut row, width, end);
     }
     row
 }
@@ -193,6 +215,30 @@ mod tests {
                 &[("a ==", 0, "1"), ("==", 0, "false"), ("b)", 0, "2")],
             ),
             "\nrequire(\na ==\n| |\n| false\n1\n\n    b)\n    |\n    2\n"
+        );
+    }
+
+    #[test]
+    fn indents_the_first_line_when_a_later_line_starts_left_of_the_call() {
+        assert_eq!(
+            rendered(
+                "  t { require(a ||\n b) }\n",
+                "require(a ||\n b)",
+                &[("a", 0, "1"), ("b)", 0, "2")],
+            ),
+            "\n     require(a ||\n             |\n             1\n\nb)\n|\n2\n"
+        );
+    }
+
+    #[test]
+    fn pads_a_row_with_the_tabs_of_the_line_above() {
+        assert_eq!(
+            rendered(
+                "require(a\t==\tb)",
+                "require(a\t==\tb)",
+                &[("a", 0, "1"), ("==", 0, "false"), ("b)", 0, "2")],
+            ),
+            "\nrequire(a\t==\tb)\n        |\t| \t|\n        |\t| \t2\n        |\tfalse\n        1\n"
         );
     }
 }

@@ -90,6 +90,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+mod held_types;
 mod inline_copies;
 pub mod number_runtime;
 mod range_runtime;

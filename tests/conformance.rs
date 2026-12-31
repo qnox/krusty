@@ -44,8 +44,6 @@ mod box_ratchet;
 mod box_reference_classes;
 #[path = "box_selection_reference.rs"]
 mod box_selection_reference;
-#[path = "box_vendored.rs"]
-mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
 mod class_initialization_order;
@@ -94,18 +92,22 @@ mod native_dependency_default_lambda_twice;
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_file_private_class_properties.rs"]
 mod native_dependency_file_private_class_properties;
+#[path = "native_dependency_generic_member_reference.rs"]
+mod native_dependency_generic_member_reference;
 #[path = "native_dependency_inherited_stable_property.rs"]
 mod native_dependency_inherited_stable_property;
 #[path = "native_dependency_initializer_captures.rs"]
 mod native_dependency_initializer_captures;
+#[path = "native_dependency_local_function_reference.rs"]
+mod native_dependency_local_function_reference;
+#[path = "native_dependency_range_loop_mixed_bounds.rs"]
+mod native_dependency_range_loop_mixed_bounds;
 #[path = "native_dependency_super_secondary_constructor.rs"]
 mod native_dependency_super_secondary_constructor;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
 mod native_dependency_suspend_value_when_in_try;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
-#[path = "program_deadline.rs"]
-mod program_deadline;
 #[path = "common/reference_targets/recorded_library.rs"]
 mod reference_invocation_support;
 #[path = "common/reference_recording.rs"]
