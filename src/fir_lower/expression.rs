@@ -392,16 +392,17 @@ impl BodyLowering<'_> {
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
-                let declared_result = match call.delegated_forwarder {
-                    Some(forwarder) => self
-                        .index
-                        .delegated_function(forwarder)
-                        .map(|function| function.call.result),
-                    None => self.declared_call_result(&call.target),
+                let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
+                    self.index
+                        .delegated_function(forwarder_id)
+                        .map(|function| function.call.result.get())
+                } else {
+                    self.declared_call_result(&call.target)
+                        .map(|declared| declared.get())
                 };
                 let result = self.declaration_result(
                     lowered,
-                    declared_result.map(|declared| declared.get()),
+                    declared_result,
                     expression.ty.get(),
                     source_line,
                 );
