@@ -31,7 +31,7 @@ fun numbers(numbers: Numbers): String {
 }
 
 fun unsigned(numbers: Unsigned): String =
-    "${numbers.size} ${numbers.iterator().next()}"
+    "${numbers.size} ${numbers.contains(2u)} ${numbers.iterator().next()}"
 
 fun named(names: Named): String {
     val previous: Int? = names.put("c", 3)
@@ -45,7 +45,7 @@ fun box(): String {
     val plain = numbers(Numbers(mutableListOf(1, 2, 3)))
     if (plain != "true 1 5 2 false 1 false 26 10") return "plain: $plain"
     val unsigned = unsigned(Unsigned(listOf(1u, 2u)))
-    if (unsigned != "2 1") return "unsigned: $unsigned"
+    if (unsigned != "2 true 1") return "unsigned: $unsigned"
     val named = named(Named(mutableMapOf("a" to 1, "b" to 2)))
     if (named != "null 2 null true 3 [a, b, c]") return "named: $named"
     val text = text(Text("abc"))
