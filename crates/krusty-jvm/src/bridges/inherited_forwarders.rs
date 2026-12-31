@@ -24,6 +24,14 @@ impl SuperclassSources<'_> {
             .delegated_member(forwarder)
     }
 
+    /// Whether `owner`, which implements a dependency's declaration, does so with a delegation
+    /// forwarder: a class of this module declares none of a dependency's members itself, so the
+    /// implementation is a method it generates, named as the Kotlin member is and not as the
+    /// dependency's method (`getSize` for `java.util.Collection.size`).
+    pub(super) fn generates_forwarder(&self, owner: TypeName) -> bool {
+        self.module.source_class_members(owner).is_some()
+    }
+
     /// Whether the forwarder `owner` generates returns the wrapper of its scalar `result`.
     pub(super) fn forwarder_boxes_result(
         &self,

@@ -980,6 +980,11 @@ fn superclass_method_bridges(
                 krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
                     module_function_name(ir, callable).unwrap_or_else(|| edge.name.clone())
                 }
+                krusty::fir::ResolvedFunctionOverrideTarget::External(_)
+                    if superclasses.generates_forwarder(edge.implementation_owner) =>
+                {
+                    edge.name.clone()
+                }
                 krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
                     external_function_name(ir, callables, target)?
                 }
@@ -1227,6 +1232,11 @@ fn property_bridges(
                     property_accessor(ir, property, false)
                         .map(|function| ir.functions[function as usize].name.clone())
                         .unwrap_or_else(|| source_getter.clone())
+                }
+                Some(krusty::fir::ResolvedPropertyOverrideTarget::External(_))
+                    if superclasses.generates_forwarder(edge.implementation_owner) =>
+                {
+                    source_getter.clone()
                 }
                 Some(krusty::fir::ResolvedPropertyOverrideTarget::External(target)) => {
                     external_method_name(callables, target)?
