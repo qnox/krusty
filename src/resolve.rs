@@ -42021,8 +42021,15 @@ impl<'a> Checker<'a> {
                 gm.signature.ret,
             );
             if let Some(bindings) = contextual {
+                let bounded_above = crate::symbol_resolver::lambda_result_formals_bounded_above(
+                    &self.fed_source(),
+                    &gm.signature,
+                    expected,
+                );
                 for (formal, actual) in bindings {
-                    input_subst.entry(formal).or_insert(actual);
+                    if !bounded_above.contains(&formal) {
+                        input_subst.entry(formal).or_insert(actual);
+                    }
                 }
             }
         }
