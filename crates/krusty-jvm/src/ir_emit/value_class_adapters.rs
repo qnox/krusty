@@ -90,3 +90,24 @@ pub(super) fn emit_value_class_box_adapter(
     code.aconst_null();
     code.bind(end);
 }
+
+/// Invoke a realized `box-impl` callee whose `carrier` operand is already on the stack.
+pub(super) fn emit_realized_box(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    callee: &Callee,
+    carrier: Ty,
+) {
+    let Callee::Static {
+        owner,
+        name,
+        descriptor,
+        ..
+    } = callee
+    else {
+        return;
+    };
+    let owner = krusty::jvm::names::owned_classfile_internal_name(*owner);
+    let box_impl = cw.methodref(&owner, name, descriptor);
+    code.invokestatic(box_impl, slot_words(carrier) as i32, 1);
+}

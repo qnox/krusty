@@ -109,6 +109,8 @@ pub(super) fn erased_type_parameter_slot_ty(
     };
     if under.contains_key(&classifier) && super::nullable_is_boxed(classifier, under) {
         Ty::nullable(Ty::obj_name(classifier))
+    } else if under.contains_key(&classifier) {
+        Ty::obj("kotlin/Any")
     } else {
         ty
     }
@@ -132,4 +134,59 @@ pub(super) fn erased_type_parameter_boxes(
             (boxed != *ty).then_some((id, boxed))
         })
         .collect()
+}
+
+/// An expanded inline body whose result is declared as a type parameter erased to a reference
+/// leaves a value class boxed. The box is made where the result is produced; a spliced lambda's
+/// emitter writes it after that lambda's locals end and before the frame closes. Whoever takes the
+/// frame's result unboxes it.
+pub(super) fn box_type_parameter_frame_results(ir: &mut IrFile, under: &super::Under) {
+    let produced = (0..ir.exprs.len() as ExprId)
+        .filter_map(|frame| {
+            let declared = ir.inline_declared_type(frame)?;
+            if !ir.is_inline_result_boundary(frame)
+                || !declared.non_null().is_ty_param()
+                || !super::is_ref(&super::erase(&declared, under))
+            {
+                return None;
+            }
+            let IrExpr::Block {
+                value: Some(value), ..
+            } = ir.exprs[frame as usize]
+            else {
+                return None;
+            };
+            let (converted, producer) = frame_result_producer(ir, value);
+            let ty = ir.logical_type(producer)?;
+            let classifier = ty.obj_internal().filter(|name| under.contains_key(name))?;
+            (!ty.is_nullable()).then_some((converted, classifier))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (converted, classifier) in produced {
+        super::box_wrap(ir, converted, classifier);
+    }
+}
+
+/// The expression to box for a frame whose value is `value`, and the one that produces it through
+/// trailing blocks. A spliced lambda's result is boxed as that lambda block's own value, so the
+/// conversion stands outside the body the lambda wrote.
+fn frame_result_producer(ir: &IrFile, value: ExprId) -> (ExprId, ExprId) {
+    let mut producer = value;
+    let mut lambda_result = None;
+    while let IrExpr::Block {
+        ref stmts,
+        value: Some(inner),
+    } = ir.exprs[producer as usize]
+    {
+        if stmts.iter().any(|&statement| {
+            matches!(
+                ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            )
+        }) {
+            lambda_result = Some(inner);
+        }
+        producer = inner;
+    }
+    (lambda_result.unwrap_or(producer), producer)
 }
