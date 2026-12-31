@@ -1131,6 +1131,8 @@ fn rewrite_callee(
                 } else if rename.module_functions.contains(source) {
                     *name = append_module_suffix(name, rename.suffix);
                 }
+            } else if let Some(IrModuleMemberAccess::Property { target, write, .. }) = access {
+                rewrite_property_accessor(name, *target, *write, rename);
             } else if let Some(renamed) =
                 signature_renamed(rename.by_signature, *owner, name, descriptor)
             {
@@ -1151,16 +1153,8 @@ fn rewrite_callee(
                     *name = append_module_suffix(name, rename.suffix);
                 }
             } else if let Some(IrModuleMemberAccess::Property { target, write, .. }) = access {
-                // A sibling file's `companion { … }` block property accessor: each side is
-                // mangled by its own visibility.
-                let accessors = if *write {
-                    rename.module_setters
-                } else {
-                    rename.module_getters
-                };
-                if accessors.contains(target) {
-                    *name = append_module_suffix(name, rename.suffix);
-                }
+                // A sibling file's `companion { … }` block property accessor.
+                rewrite_property_accessor(name, *target, *write, rename);
             }
         }
         Callee::Module { target, name, .. } | Callee::ModuleWithDefaults { target, name, .. } => {
@@ -1182,6 +1176,27 @@ fn rewrite_callee(
             }
         }
         _ => {}
+    }
+}
+
+/// Give an accessor call the name its property's accessor gained: the declaration's own where this
+/// file declares it, and the module suffix for a sibling file's. Each side is mangled by its own
+/// visibility.
+fn rewrite_property_accessor(
+    name: &mut String,
+    property: krusty::fir::PropertyId,
+    write: bool,
+    rename: &CallRename<'_>,
+) {
+    let (declared, mangled) = if write {
+        (rename.setter_names, rename.module_setters)
+    } else {
+        (rename.getter_names, rename.module_getters)
+    };
+    if let Some(declared) = declared.get(&property) {
+        *name = declared.clone();
+    } else if mangled.contains(&property) {
+        *name = append_module_suffix(name, rename.suffix);
     }
 }
 
