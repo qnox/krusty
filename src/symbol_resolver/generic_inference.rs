@@ -744,55 +744,6 @@ pub(crate) fn expected_result_equality_formals(
         .collect()
 }
 
-/// Type variables whose only evidence is a lambda argument's result, and that the expected result
-/// bounds only from above (a covariant position of the result).
-///
-/// The expected type is an upper constraint there, not the variable's value: the lambda's own
-/// result is the lower constraint that solves it (`Res.Available { Sub() }` expected as
-/// `Res<Base>` is `Res<Sub>`). A variable a lambda reads as an input, or that another parameter
-/// mentions, still takes the expected type, which nothing else can supply first.
-pub(crate) fn lambda_result_formals_bounded_above(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    expected: Ty,
-) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    // The expectation constrains the result at the expected owner: a constructed `Available<T>`
-    // is invariant in `T`, but its supertype `Res<out T>` is what the context asks for.
-    let Some((declared, _)) = matched_result_shapes(source, signature.ret, expected.written_face())
-    else {
-        return crate::fx_hash::HashSet::default();
-    };
-    signature
-        .formals
-        .iter()
-        .filter(|formal| {
-            let formal = formal.as_str();
-            let names = [formal.to_string()];
-            formal_variance_in_type(source, declared, formal)
-                == Some(crate::types::TypeVariance::Out)
-                && signature
-                    .receiver
-                    .is_none_or(|receiver| !crate::types::ty_mentions_param(receiver, &names))
-                && signature
-                    .params
-                    .iter()
-                    .all(|parameter| match parameter.non_null().kind() {
-                        TyKind::Fun(function) => !function
-                            .params
-                            .iter()
-                            .any(|input| crate::types::ty_mentions_param(*input, &names)),
-                        _ => !crate::types::ty_mentions_param(*parameter, &names),
-                    }) && signature.params.iter().any(|parameter| {
-                matches!(
-                    parameter.non_null().kind(),
-                    TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &names)
-                )
-            })
-        })
-        .cloned()
-        .collect()
-}
-
 /// Whether `formal` occurs under a provider-flexible wrapper below the result root and the paired
 /// expected occurrence rejects null. Outer nullability wrappers do not make an occurrence nested;
 /// only entering an object/function component does.
