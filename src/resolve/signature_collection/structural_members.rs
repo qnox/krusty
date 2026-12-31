@@ -235,8 +235,9 @@ fn generated_value_keyword_method_is_suppressed(
     !class.full_value && class.value_field.is_none()
 }
 
-/// A stub the class replaces with a written member of `Any`'s signature. Header syntax keeps
-/// the stub where it cannot tell, such as an `equals` parameter written through a type alias.
+/// A stub the class replaces with a written member of `Any`'s signature. Header extraction always
+/// emits the structural trio stubs; signature finalization suppresses any stub replaced by a
+/// written override whose resolved parameter types match `kotlin.Any`'s signature.
 fn generated_method_is_written(
     headers: &crate::fir::StreamedHeaderModule,
     table: &SymbolTable,

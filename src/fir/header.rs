@@ -43,8 +43,6 @@ pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
 pub(crate) mod actualization;
-mod generated_members;
-use generated_members::spells_out_any_member;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub(crate) use actualization::PlainAlias;
@@ -1193,14 +1191,9 @@ fn extract_file_stub_inventory(
         // constructor properties and does not generate the trio, so a regular subclass keeps
         // `Any`'s identity members. A target realizes the trio of an unboxed class over its carrier.
         if class.is_data || (class.is_value && class.is_final()) {
-            for (ordinal, (name, parameter_count)) in
-                [("toString", 0), ("hashCode", 0), ("equals", 1)]
-                    .into_iter()
-                    .enumerate()
-            {
-                if spells_out_any_member(class, name, parameter_count) {
-                    continue;
-                }
+            // Syntax cannot tell whether a written member has `Any`'s signature, so every stub
+            // is recorded and signature finalization drops the ones the class replaces.
+            for (ordinal, name) in ["toString", "hashCode", "equals"].into_iter().enumerate() {
                 out.push(generated_function_stub(
                     &mut stub_build(source, ids, names),
                     class_id,
