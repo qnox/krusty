@@ -7798,14 +7798,6 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return Ty::Error;
                                 }
-                                if self.reject_suspend_super_call(
-                                    m.suspend(),
-                                    &dispatch_receiver,
-                                    span,
-                                    &name,
-                                ) {
-                                    return Ty::Error;
-                                }
                                 let ret = m.ret;
                                 if let Some(target) = self.selected_super_function(
                                     dispatch_receiver.clone(),
@@ -7877,14 +7869,6 @@ impl<'a> Checker<'a> {
                                 SelectedParameters::of_member(&name, &member),
                                 &member.call_sig,
                                 None,
-                            ) {
-                                return Ty::Error;
-                            }
-                            if self.reject_suspend_super_call(
-                                member.suspend(),
-                                &dispatch_receiver,
-                                span,
-                                &name,
                             ) {
                                 return Ty::Error;
                             }

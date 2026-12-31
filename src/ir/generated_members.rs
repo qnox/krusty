@@ -361,6 +361,27 @@ impl IrFile {
             .find(|member| member.function == function)
     }
 
+    /// Extend a function's complete parameter identities for a parameter a backend appends, in
+    /// whichever record owns them: source facts or a generated publication. A function that
+    /// publishes no parameter surface stays without one.
+    pub fn append_parameter_identity(
+        &mut self,
+        function: FunId,
+        identity: crate::ir::IrParameterIdentity,
+    ) {
+        if let Some(parameters) = self.function_facts.get_mut(function).params.as_mut() {
+            parameters.identities.push(identity);
+        } else if let Some(publication) = self
+            .generated_member_publications
+            .values_mut()
+            .flat_map(|publication| publication.functions.iter_mut())
+            .chain(&mut self.generated_facade_functions)
+            .find(|member| member.function == function)
+        {
+            publication.parameter_identities.push(identity);
+        }
+    }
+
     /// Record generated provenance independently of initializer placement. The JVM backend maps
     /// this semantic fact to `ACC_SYNTHETIC` and omission of declaration nullability annotations.
     pub fn mark_compiler_generated_static(&mut self, index: u32) {

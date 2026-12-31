@@ -532,6 +532,7 @@ fn run_backend_passes_after_plugins(
             suspended_result_returns: &mut facts.suspended_result_returns,
             intrinsic_probe_continuations: &mut facts.intrinsic_probe_continuations,
             specialized_lambda_classes: &mut facts.specialized_suspend_lambda_classes,
+            super_accessors: &facts.super_accessors,
         },
         null_out_dead_spills,
     ) {
@@ -2724,6 +2725,7 @@ mod tests {
                 suspended_result_returns: &mut suspended_result_returns,
                 intrinsic_probe_continuations: &mut intrinsic_probe_continuations,
                 specialized_lambda_classes: &mut specialized_lambda_classes,
+                super_accessors: &crate::module_calls::SuperAccessors::default(),
             },
             true,
         ));

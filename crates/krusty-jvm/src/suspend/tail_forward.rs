@@ -43,12 +43,15 @@ pub(super) enum TailForward {
     /// Every suspension point of a value-returning body, each returned; rewritten by
     /// [`forward_returned_tail_calls`].
     Returned(Vec<ExprId>),
+    /// A generated forwarder's call: the callee's answer is the function's own, neither adapted
+    /// nor resumed here.
+    Delegated(ExprId),
 }
 
 impl TailForward {
     pub(super) fn calls(&self) -> &[ExprId] {
         match self {
-            TailForward::Single(call) => std::slice::from_ref(call),
+            TailForward::Single(call) | TailForward::Delegated(call) => std::slice::from_ref(call),
             TailForward::Returned(calls) => calls,
         }
     }
@@ -110,8 +113,65 @@ fn delegation_carrier(
     Some(super::SuspendedResultReturn::ValueClassCarrier { carrier })
 }
 
+/// The function a tail forward rewrites.
+pub(super) struct ForwardSite {
+    pub(super) function: u32,
+    pub(super) body: ExprId,
+    /// The value index of the function's own `$completion`.
+    pub(super) completion: u32,
+    pub(super) declared_return: Ty,
+}
+
+/// Forward the function's `$completion` into every tail callee and return each `Object` directly,
+/// without a state machine, exactly as kotlinc does.
+pub(super) fn apply_tail_forward(
+    ir: &mut IrFile,
+    site: ForwardSite,
+    forward: &TailForward,
+    suspend_functions: &HashSet<u32>,
+    outputs: &mut super::MachineOutputs<'_>,
+) -> bool {
+    for &call in forward.calls() {
+        let completion = ir.add_expr(IrExpr::GetValue(site.completion));
+        // A generated call that enters its line only where its operands begin (a reference
+        // carrier's `invoke`) enters it at the continuation it now reads too.
+        if let Some(line) = ir.dispatch_line(call) {
+            ir.set_source_line(completion, line);
+        }
+        if !super::append_continuation(ir, call, completion, outputs.default_call_operands) {
+            return false;
+        }
+    }
+    // Checked expression bodies carry one source-oriented grouping block around the actual
+    // statements. Normalize that transparent wrapper now that the forward decision has been made;
+    // the call ids remain stable and `rewrite_forward_body` can rewrite the function's physical
+    // tails in one place.
+    super::splice_return_blocks(ir, site.body);
+    let returned = rewrite_forward_body(
+        ir,
+        site.body,
+        suspend_functions,
+        site.declared_return,
+        forward,
+    );
+    record_return_adaptations(
+        ir,
+        site.function,
+        forward,
+        suspend_functions,
+        returned,
+        site.declared_return,
+        outputs.suspended_result_returns,
+    );
+    // The body may hold EARLY returns besides the forwarded tail (`if (n == 0) return true;
+    // return odd(n - 1)`). The CPS method returns `Object`, so a primitive early return must box
+    // exactly as in a leaf body (kotlinc boxes it and keeps the tail-call shape). The tail
+    // return's coercion is an identity on the callee's already-`Object` result.
+    super::box_returns(ir, site.body)
+}
+
 /// Record how a forwarded CPS `Object` is adapted at this function's return boundary.
-pub(super) fn record_return_adaptations(
+fn record_return_adaptations(
     ir: &IrFile,
     function: u32,
     forward: &TailForward,
@@ -120,6 +180,9 @@ pub(super) fn record_return_adaptations(
     declared_return: Ty,
     returns: &mut super::SuspendedResultReturns,
 ) {
+    if matches!(forward, TailForward::Delegated(_)) {
+        return;
+    }
     if declared_return == Ty::Unit {
         returns.extend(
             returned
@@ -139,7 +202,7 @@ pub(super) fn record_return_adaptations(
 }
 
 /// Rewrite the body so each forwarded call's CPS `Object` is what the function returns.
-pub(super) fn rewrite_forward_body(
+fn rewrite_forward_body(
     ir: &mut IrFile,
     body: ExprId,
     suspend_functions: &HashSet<u32>,
@@ -147,7 +210,9 @@ pub(super) fn rewrite_forward_body(
     forward: &TailForward,
 ) -> Option<ExprId> {
     match forward {
-        TailForward::Single(call) => make_forward_body(ir, body, *call),
+        TailForward::Single(call) | TailForward::Delegated(call) => {
+            make_forward_body(ir, body, *call)
+        }
         TailForward::Returned(calls) => {
             forward_returned_tail_calls(ir, body, suspend_functions, declared_return, calls);
             None
