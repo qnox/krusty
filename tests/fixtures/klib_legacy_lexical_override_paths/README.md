@@ -3,7 +3,7 @@
 The producer and consumer are in the shared
 `tests/box_regressions/multimodule/dependencyLexicalOverridePaths.kt`.
 Kotlin/Wasm 2.0.0 compiled its `lib` module's `Producer.kt`. Both compilers
-link the archived producer in the Wasm comparison.
+link the producer in the Wasm comparison. The archive is not committed: the test builds it from the box program's `lib` module with Kotlin 2.0.0's compiler.
 
 To regenerate, extract `Producer.kt` to a scratch directory, set `stdlib`
 to Kotlin 2.0.0's Kotlin/Wasm JS standard-library KLIB, then use its compiler

@@ -494,6 +494,8 @@ extern const KType kt_type_suspend_function22;
    has a type of its own — one per property — so an `is` against `KProperty0` cannot ask about that
    type and asks about these instead. The whole chain is named on each descriptor, because
    `KType.interfaces` is flattened and an interface's own bases are not walked. */
+extern const KType kt_type_kannotated_element;
+extern const KType kt_type_kdeclaration_container;
 extern const KType kt_type_kcallable;
 extern const KType kt_type_kfunction;
 extern const KType kt_type_kproperty;
@@ -1181,6 +1183,12 @@ KRef kt_map_remove(KRef self, KRef key);
 void kt_map_clear(KRef self);
 kt_boolean kt_map_contains_key(KRef self, KRef key);
 kt_boolean kt_map_contains_value(KRef self, KRef value);
+/* `get` and `containsKey` at a site whose key is a number not yet boxed: the answer the generic
+   entry gives for that number's box, without making one where the map can be asked without. */
+KRef kt_map_get_long(KRef self, kt_long key);
+KRef kt_map_get_int(KRef self, kt_int key);
+kt_boolean kt_map_contains_key_long(KRef self, kt_long key);
+kt_boolean kt_map_contains_key_int(KRef self, kt_int key);
 /* The views, the same object on every call. */
 KRef kt_map_keys(KRef self);
 KRef kt_map_values(KRef self);
@@ -1189,6 +1197,9 @@ KRef kt_map_entries(KRef self);
 /* A set's members, which a map's views answer too: `keys` by key, `entries` by entry and `values`
    by value. A view has no `add`. */
 kt_boolean kt_set_contains(KRef self, KRef value);
+/* `contains` at a site whose element is a number not yet boxed; see `kt_map_get_long`. */
+kt_boolean kt_set_contains_long(KRef self, kt_long value);
+kt_boolean kt_set_contains_int(KRef self, kt_int value);
 kt_boolean kt_set_add(KRef self, KRef value);
 kt_boolean kt_set_remove(KRef self, KRef value);
 kt_boolean kt_set_remove_all(KRef self, KRef elements);
@@ -1231,6 +1242,23 @@ extern const KType kt_type_read_after_eof_exception;
 
 /* Allocate one. `message` may be NULL, which is Kotlin's `null` message. */
 KRef kt_throwable_new(const KType *type, KRef message);
+
+/* Stack traces. `kt_throwable_capture_stack` stores the stack of the caller's caller on a
+   throwable whose message and cause are written, as Kotlin/Native's `Throwable` does when it is
+   constructed. `kt_stack_capture(skip)` is the `NativePtrArray` of the return addresses of the
+   frames above its own, `skip` of them dropped. `kt_throwable_stack_frames` is the throwable's
+   `stackTraceStrings`. The `Kotlin_*` entries are the ones the standard library's `@GCUnsafeCall`
+   declarations name: `Throwable.getCurrentStackTrace`, `getStackTraceStrings` and the three
+   `NativePtrArray` members. */
+void kt_throwable_capture_stack(KRef self);
+KRef kt_throwable_stack_frames(KRef self);
+KRef kt_stack_capture(kt_int skip);
+KRef Kotlin_getCurrentStackTrace(void);
+KRef Kotlin_getStackTraceStrings(KRef trace);
+void *Kotlin_NativePtrArray_get(KRef array, kt_int index);
+void Kotlin_NativePtrArray_set(KRef array, kt_int index, void *address);
+kt_int Kotlin_NativePtrArray_getArrayLength(KRef array);
+extern const KType kt_type_native_ptr_array;
 
 /* `Throwable(message, cause)` and `Throwable(cause)`. The second fills the message from the cause,
    as Kotlin does, so the two one-argument constructors are not one function with a flag. */
@@ -1404,6 +1432,8 @@ KRef kt_box_ulong(kt_long value);
 
 kt_byte    kt_unbox_byte(KRef value);
 kt_short   kt_unbox_short(KRef value);
+/* Throws `ClassCastException`: `object` is not an instance of `type`. */
+void       kt_fail_cast(KRef object, const KType *type);
 kt_int     kt_unbox_int(KRef value);
 kt_long    kt_unbox_long(KRef value);
 kt_char    kt_unbox_char(KRef value);
@@ -1561,6 +1591,8 @@ void kt_print_uint(kt_int value);
 void kt_print_ulong(kt_long value);
 
 void kt_println_any(KRef value);
+/* `kotlin.io.printlnToStdErr`, the entry the standard library's `@GCUnsafeCall` names. */
+void Kotlin_io_Console_printlnToStdErr(KRef message);
 void kt_println_byte(kt_byte value);
 void kt_println_short(kt_short value);
 void kt_println_int(kt_int value);
