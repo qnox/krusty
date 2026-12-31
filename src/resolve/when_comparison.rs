@@ -83,8 +83,11 @@ impl Checker<'_> {
     /// type parameter has all of its bounds, so a builtin scalar or `String` must be comparable
     /// with every one of them. Any other classifier need only be comparable with one: kotlinc
     /// accepts an object that implements just some of the interfaces bounding the parameter.
+    /// Two numbers are promoted to a common type only when neither is read through a parameter.
     pub(super) fn when_values_comparable(&self, subject: Ty, condition: Ty) -> bool {
         let conditions = self.when_subject_bounds(condition);
+        let subjects = self.when_subject_bounds(subject);
+        let through_bounds = conditions != [condition] || subjects != [subject];
         let builtin = conditions.iter().any(|condition| {
             let condition = condition.non_null();
             condition.is_builtin_scalar() || condition == Ty::String
@@ -94,11 +97,10 @@ impl Checker<'_> {
             conditions.iter().any(|condition| {
                 let condition = condition.non_null();
                 subject == condition
-                    || Ty::promote(subject, condition).is_some()
+                    || (!through_bounds && Ty::promote(subject, condition).is_some())
                     || self.when_objs_comparable(subject, condition)
             })
         };
-        let subjects = self.when_subject_bounds(subject);
         if builtin {
             subjects.iter().all(comparable)
         } else {

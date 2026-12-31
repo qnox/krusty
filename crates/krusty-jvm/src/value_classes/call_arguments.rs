@@ -26,12 +26,28 @@ pub(super) fn record_boundaries(
                 ),
             "a call reached value-class lowering without its declared parameters: {callee:?}"
         );
+        if matches!(
+            callee,
+            Callee::Intrinsic {
+                operation: krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty },
+                ..
+            } if ty.non_null().is_ty_param()
+        ) {
+            for &argument in arguments {
+                record_value_boundary(
+                    operations,
+                    context.exprs,
+                    context,
+                    argument,
+                    Ty::nullable(Ty::obj_name(krusty::types::wk::any())),
+                    under,
+                );
+            }
+        }
         return;
     };
     for (&argument, &parameter) in arguments.iter().zip(parameters) {
         let (value, _) = context.through_erased_generic_coercion(argument);
-        // A type parameter bounded by a value class is passed as that class's own occurrence.
-        let parameter = super::member_names::value_class_bound_occurrence(parameter, under);
         record_value_boundary(operations, context.exprs, context, value, parameter, under);
     }
 }

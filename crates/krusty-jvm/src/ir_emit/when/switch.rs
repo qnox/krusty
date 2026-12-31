@@ -170,6 +170,15 @@ impl Emitter<'_> {
         if literal && !self.ir.whens.temporary_subjects.contains(&expression) {
             return None;
         }
+        // A read still typed by a type parameter is compared one condition after another: its
+        // bounds give it a JVM carrier, not the subject type a switch is generated for.
+        if self
+            .ir
+            .logical_type(subject)
+            .is_some_and(|ty| ty.non_null().is_ty_param())
+        {
+            return None;
+        }
         // A string subject's checked type says whether it may be null, including platform types.
         // `UInt` shares `Int`'s JVM carrier, so checked logical type distinguishes it from `Int`.
         let kind = match (self.ir.expr(subject), self.value_ty(subject)) {

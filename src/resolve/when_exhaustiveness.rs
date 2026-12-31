@@ -47,22 +47,16 @@ impl Checker<'_> {
         match (subject, condition.is_predicate()) {
             // A call's result is typed as an `==` operand is: the subject's type binds it only
             // where the call can take that expectation, so a generic `run { "yes" }` stays
-            // `String`. Literals and names keep the expectation the plans are recorded against.
-            (Some(subject), false) if matches!(self.file.expr(cnd), Expr::Call { .. }) => {
+            // `String`. So is every condition of a type parameter subject: a bound gives a literal
+            // no type, so `1` stays `Int` beside a `T : Long` subject. Other literals and names
+            // keep the expectation the plans are recorded against.
+            (Some(subject), false)
+                if matches!(self.file.expr(cnd), Expr::Call { .. })
+                    || self.when_subject_bounds(subject) != [subject] =>
+            {
                 self.equality_operand_type(scope, subject, cnd)
             }
-            (Some(subject), false) => {
-                // A literal is typed by the scalar a bound names, wherever it is written among
-                // them, and by the first bound when none does.
-                let bounds = self.when_subject_bounds(subject);
-                let expected = bounds
-                    .iter()
-                    .map(|bound| bound.non_null())
-                    .find(|bound| bound.is_builtin_scalar())
-                    .or_else(|| bounds.first().map(|bound| bound.non_null()))
-                    .unwrap_or(subject);
-                self.expr_expected(scope, cnd, expected)
-            }
+            (Some(subject), false) => self.expr_expected(scope, cnd, subject),
             _ => self.expr(scope, cnd),
         }
     }
