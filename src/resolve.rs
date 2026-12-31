@@ -42035,7 +42035,9 @@ impl<'a> Checker<'a> {
                     expected,
                 );
                 for (formal, actual) in bindings {
-                    if !bounded_above.contains(&formal) {
+                    // A function-typed expectation also gives the lambda's own result lambda its
+                    // parameters, so it stays the contextual binding.
+                    if !bounded_above.contains(&formal) || actual.non_null().is_fun() {
                         input_subst.entry(formal).or_insert(actual);
                     }
                 }

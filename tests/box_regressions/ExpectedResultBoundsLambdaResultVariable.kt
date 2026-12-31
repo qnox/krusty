@@ -63,6 +63,8 @@ fun twoLambdas(): Out<Animal> = Factory.twoResults({ Cat() }, { Dog() })
 
 fun valueAndLambda(): Out<Animal> = Factory.valueAndResult(Cat()) { Dog() }
 
+fun functionResult(): Out<(String) -> Int> = Factory.out { { it.length } }
+
 fun box(): String {
     if (covariant().get().name() != "cat") return "covariant"
     if (nullable().get()?.name() != "cat") return "nullable"
@@ -73,5 +75,6 @@ fun box(): String {
     if (sink.toString() != "cat") return "contravariant"
     if (twoLambdas().get().name() != "cat") return "twoLambdas"
     if (valueAndLambda().get().name() != "cat") return "valueAndLambda"
+    if (functionResult().get()("ab") != 2) return "functionResult"
     return "OK"
 }
