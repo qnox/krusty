@@ -241,7 +241,11 @@ impl Selection<'_> {
                     function,
                 ) && applied_function_result(self.source, self.index, self.root, function)
                     .is_some_and(|forwarded| {
-                        crate::symbol_resolver::resolution_subtype(self.source, forwarded, result)
+                        crate::symbol_resolver::checked_function_result_refines(
+                            self.source,
+                            (function, forwarded),
+                            (obligation, result),
+                        )
                     })
             })
     }
