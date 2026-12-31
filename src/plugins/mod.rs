@@ -276,6 +276,41 @@ pub struct FrontendClassCheckContext<'a> {
     /// The class's properties in declaration order: primary-constructor properties first, then
     /// the properties declared in its body.
     pub properties: &'a [FrontendPropertyFacts],
+    /// The checked applications of the file's annotations.
+    pub file_annotations: &'a [crate::types::ResolvedAnnotation],
+    /// The classifiers the file's [`FrontendFileTypeClass`] applications serve.
+    pub file_served_classifiers: &'a [TypeName],
+}
+
+/// One node of a property's type as a checker sees it: the type, where the source writes it, and
+/// the classifier facts of its declaration.
+#[derive(Clone, Debug)]
+pub struct FrontendTypeUse {
+    pub ty: Ty,
+    /// The type as a diagnostic quotes it.
+    pub rendered: String,
+    /// The source that writes this type: its reference, or the initializer an inferred type comes
+    /// from. `None` for an argument no source writes, such as one a type alias supplies.
+    pub span: Option<crate::diag::Span>,
+    /// Resolved identities of the type-use annotations on this node itself: written on it, or by
+    /// the type alias it names.
+    pub annotations: Vec<TypeName>,
+    /// Written `*`; `ty` is then the parameter's upper bound.
+    pub star: bool,
+    /// `None` for a type parameter or a function type.
+    pub classifier: Option<FrontendClassifierUse>,
+    pub arguments: Vec<FrontendTypeUse>,
+}
+
+/// The declaration facts of the classifier a [`FrontendTypeUse`] names.
+#[derive(Clone, Debug)]
+pub struct FrontendClassifierUse {
+    pub name: TypeName,
+    pub kind: crate::libraries::TypeKind,
+    pub is_abstract: bool,
+    pub annotations: Vec<TypeName>,
+    /// The annotations on the classes of those annotations.
+    pub meta_annotations: Vec<TypeName>,
 }
 
 /// One property of a [`FrontendClassCheckContext`].
@@ -293,6 +328,8 @@ pub struct FrontendPropertyFacts {
     pub is_lateinit: bool,
     /// The whole declaration, modifiers and annotations included.
     pub declaration_span: crate::diag::Span,
+    /// The property's checked type; `None` when the checker has none.
+    pub type_use: Option<FrontendTypeUse>,
 }
 
 /// A source class as the module's checked declarations describe it once Pass 1 has finished:

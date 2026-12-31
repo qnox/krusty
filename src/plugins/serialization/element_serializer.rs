@@ -177,7 +177,7 @@ fn is_local_interface(ir: &IrFile, classifier: TypeName) -> bool {
         .any(|class| class.fq_name_id() == classifier && class.is_interface)
 }
 
-fn is_reference_array(classifier: TypeName) -> bool {
+pub(super) fn is_reference_array(classifier: TypeName) -> bool {
     classifier == type_name("kotlin/Array")
 }
 

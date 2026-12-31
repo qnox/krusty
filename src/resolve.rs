@@ -30253,8 +30253,6 @@ impl<'a> Checker<'a> {
             // Member annotations see the classifier's own static rungs (nested classifiers and
             // its companion), which the class body scope below has not opened yet.
             self.check_classifier_member_declaration_annotations(scope, cl, current_owner);
-            // Compiler plugins' own class rules read the applications checked just above.
-            self.check_plugin_class_rules(scope, cl);
         }
         // Duplicate primary-constructor parameter names are illegal (kotlinc reports a
         // conflicting declaration). `cl.props` holds every primary-ctor parameter (property
@@ -31078,6 +31076,8 @@ impl<'a> Checker<'a> {
                 inherited_reified_type_parameters.contains(name)
             });
             self.publish_class_type_parameter_owner(scope, cl, current_owner);
+            // Compiler plugins' class rules; types they quote may name the class's parameters.
+            self.check_plugin_class_rules(scope, cl, current_owner);
             scope.declare_context_receivers(&class_context_receivers);
             let mut context_names = crate::fx_hash::HashSet::default();
             for receiver in &class_context_receivers {

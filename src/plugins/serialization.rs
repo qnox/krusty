@@ -36,6 +36,7 @@ pub(crate) use external_serializer::{
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
 mod generated_classifier;
 mod generated_members;
+mod missing_serializer;
 mod program_order_metadata;
 mod property_default;
 mod roles;
@@ -1086,6 +1087,7 @@ impl IrPlugin for SerializationPlugin {
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) {
         diagnostics.extend(transient_initializer::missing_initializers(ctx));
+        diagnostics.extend(missing_serializer::missing_serializers(ctx));
     }
 
     fn declared_serializable_elements(
