@@ -37,6 +37,7 @@ pub(super) fn function(
             .member
             .as_ref()
             .map(|member| member.simple.as_str()),
+        property: None,
     }
     .key();
     // The declaration's own span is all kotlinc's `@FunctionKeyMeta` records of it.

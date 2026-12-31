@@ -36,8 +36,8 @@ use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use callback_parameters::reject_result_callback_arguments;
 use composable_types::{
-    composable_arity, composable_return_arity, declared_composable_callback,
-    reject_composable_types,
+    composable_arity, composable_property_arity, composable_return_arity,
+    declared_composable_callback, reject_composable_types,
 };
 use declarations::{
     composable_declarations, signature_string, simple_type_name, unsupported_defaults,
@@ -46,8 +46,10 @@ use declarations::{
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
-use returned_lambdas::returned_lambda;
 pub(super) use returned_lambdas::LambdaSite;
+use returned_lambdas::{
+    getter_lambda_names, getter_lambda_taker, returned_lambda, returned_lambda_of,
+};
 use static_values::StaticValues;
 
 /// The Compose facts of one file.
@@ -820,6 +822,7 @@ pub(super) fn record(
                 .member
                 .as_ref()
                 .map(|member| member.simple.as_str()),
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -1016,6 +1019,7 @@ pub(super) fn record(
             file_name: source.file_name,
             within: None,
             class: None,
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -1026,6 +1030,54 @@ pub(super) fn record(
                 caller_parameters: ir.functions[declaration.function as usize].params.len() as u32,
                 direct: &direct,
                 arguments: &lambda_arguments,
+                composable: false,
+            },
+            &mut direct_calls,
+            rejections,
+            &mut composable_lambdas,
+        );
+    }
+    // A getter that is not composable returns a composable lambda as a function does.
+    for property in &ir.package_properties {
+        let Some(crate::ir::IrLocalPropertyLayout::TopLevelAccessor {
+            getter,
+            setter: None,
+            receiver: None,
+            ..
+        }) = ir.local_property_layouts.get(&property.property)
+        else {
+            continue;
+        };
+        let Some(arity) = composable_property_arity(property, composable) else {
+            continue;
+        };
+        let Some(lambda) = returned_lambda_of(ir, *getter) else {
+            continue;
+        };
+        answered_lambdas.insert(lambda.lambda);
+        lambda_takers.push(getter_lambda_taker(*getter));
+        let (qualified, signature) = getter_lambda_names(
+            &package,
+            &property.name,
+            (ir.functions[*getter as usize].ret, Some(arity)),
+        );
+        let path = KeyPath {
+            signature: &signature,
+            package: &package,
+            file_name: source.file_name,
+            within: None,
+            class: None,
+            property: Some(&property.name),
+        };
+        scope.register_lambdas(
+            ir,
+            LambdaOwner {
+                path: &path,
+                qualified: &qualified,
+                caller: *getter,
+                caller_parameters: 0,
+                direct: &[],
+                arguments: &[lambda],
                 composable: false,
             },
             &mut direct_calls,
@@ -1091,6 +1143,7 @@ pub(super) fn record(
                 file_name: source.file_name,
                 within: None,
                 class: Some(simple),
+                property: None,
             };
             scope.register_lambdas(
                 ir,
@@ -2397,6 +2450,7 @@ impl BodyScope<'_> {
             file_name: "",
             within: Some(&path),
             class: None,
+            property: None,
         };
         self.register_lambdas(
             ir,

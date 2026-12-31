@@ -30,6 +30,11 @@ pub(super) fn returned_lambda(
     composable: TypeName,
 ) -> Option<LambdaArgument> {
     composable_return_arity(ir, function, composable)?;
+    returned_lambda_of(ir, function)
+}
+
+/// The lambda `function`, whose result is a composable function type, returns.
+pub(super) fn returned_lambda_of(ir: &IrFile, function: FunId) -> Option<LambdaArgument> {
     let body = function_body(ir, function).or_else(|| expression_body(ir, function))?;
     let returned = *body.statements.last()?;
     let IrExpr::Return(Some(result)) = ir.exprs[returned as usize] else {
@@ -51,4 +56,31 @@ pub(super) fn returned_lambda(
         signature: anonymous_signature_of(Some(declared)),
         receiver: matches!(declared.kind(), TyKind::Fun(signature) if signature.has_receiver),
     })
+}
+
+/// The qualified name and `signatureString` of a package property's getter, which a composable
+/// lambda it returns is keyed by.
+pub(super) fn getter_lambda_names(
+    package: &str,
+    property: &str,
+    ret: (Ty, Option<u32>),
+) -> (String, String) {
+    let name = format!("<get-{property}>");
+    let qualified = if package.is_empty() {
+        name
+    } else {
+        format!("{package}.{name}")
+    };
+    let signature = signature_string(&format!("$get-{property}$"), None, std::iter::empty(), ret);
+    (qualified, signature)
+}
+
+/// A getter that is not composable and returns a composable lambda: it takes no parameter.
+pub(super) fn getter_lambda_taker(getter: FunId) -> LambdaTaker {
+    LambdaTaker {
+        function: getter,
+        parameters: Vec::new(),
+        returns_lambda: true,
+        inferred_target: None,
+    }
 }
