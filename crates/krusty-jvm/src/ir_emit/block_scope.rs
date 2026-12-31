@@ -510,7 +510,8 @@ impl Emitter<'_> {
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
                         );
                     } else if self.erased_suspension_point(value).is_some()
-                        && self.erased_results.remove(&value)
+                        && (self.erased_results.remove(&value)
+                            || std::mem::take(&mut self.returns_inlined_lambda_result))
                     {
                         self.emit_erased_suspension(value, code);
                     } else if let Some(cast) = (lambda_body_frame.is_none()

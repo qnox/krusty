@@ -4033,6 +4033,9 @@ struct Emitter<'a> {
     /// The types already on the stack beneath the operand sequence about to be emitted, which an
     /// inlined invoke inside it saves together with its own prefix.
     operand_base: Vec<Ty>,
+    /// A suspend function returns this inline call's value as it is: the one inlined lambda whose
+    /// trailing suspension point supplies it leaves the callee's erased `Object` result.
+    returns_inlined_lambda_result: bool,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
@@ -4245,6 +4248,7 @@ impl<'a> Emitter<'a> {
             erased_results: HashSet::default(),
             held_invoke_results: HashMap::default(),
             operand_base: Vec::new(),
+            returns_inlined_lambda_result: false,
             polymorphic_results: Default::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
