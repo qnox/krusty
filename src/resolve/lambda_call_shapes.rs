@@ -5,7 +5,7 @@
 //! against. Selecting the callable is left to call resolution once the lambdas are checked.
 
 use super::member_extension_selection::MemberExtensionLambdaShape;
-mod open_reference_result;
+pub(super) mod open_reference_result;
 
 use super::*;
 use crate::types::TyKind;
@@ -1279,54 +1279,17 @@ impl Checker<'_> {
                     .is_some_and(|&arg| matches!(self.file.expr(arg), Expr::CallableRef { .. }));
                 Some(argument_parameter)
                     .map(|parameter| {
-                        let wrapper = match parameter.kind() {
-                            TyKind::Nullable(_) => Some(Ty::nullable as fn(Ty) -> Ty),
-                            TyKind::PlatformNullable(_) => {
-                                Some(Ty::platform_nullable as fn(Ty) -> Ty)
-                            }
-                            TyKind::MutabilityFlexible(_) => {
-                                Some(Ty::mutability_flexible as fn(Ty) -> Ty)
-                            }
-                            _ => None,
-                        };
-                        let TyKind::Fun(function) = parameter.non_null().kind() else {
-                            return crate::symbol_resolver::ty_subst_keep_unbound(
-                                parameter,
-                                &expectation_binds,
-                            );
-                        };
                         // Receiver and ordinary-argument constraints already determine the callable
                         // INPUT shape used to select a reference (`List<Int>.map(::Boxed)` expects an
                         // `Int`, not the declaration's still-symbolic `T`). A covariant receiver may
-                        // leave the callable RESULT widenable, so substitute that position only from
-                        // the bindings proven fixed above (`(() -> Nothing).recover { "OK" }`).
-                        let callable = function.with_components(
-                            function
-                                .params
-                                .iter()
-                                .map(|parameter| {
-                                    crate::symbol_resolver::ty_subst_keep_unbound(
-                                        *parameter, &binds,
-                                    )
-                                })
-                                .collect(),
-                            if is_reference {
-                                let mut open = expectation_binds.clone();
-                                for formal in &lower_bounded {
-                                    if ty_mentions_param(function.ret, std::slice::from_ref(formal))
-                                    {
-                                        open.remove(formal.as_str());
-                                    }
-                                }
-                                crate::symbol_resolver::ty_subst_keep_unbound(function.ret, &open)
-                            } else {
-                                crate::symbol_resolver::ty_subst_keep_unbound(
-                                    function.ret,
-                                    &expectation_binds,
-                                )
-                            },
-                        );
-                        wrapper.map_or(callable, |wrap| wrap(callable))
+                        // leave the callable RESULT widenable, and for a callable reference any
+                        // formal only bound from below stays open for its result contribution.
+                        open_reference_result::substitute_reference_parameter(
+                            parameter,
+                            &binds,
+                            &expectation_binds,
+                            if is_reference { &lower_bounded } else { &[] },
+                        )
                     })
                     // A still-symbolic result (`(String) -> R`) is already an authoritative
                     // callable shape: its input selects the reference/lambda overload, while the

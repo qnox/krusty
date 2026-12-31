@@ -81,7 +81,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 )
             });
         // Earlier references provide lower bounds. They can supply input types for this
-        // reference, while a covariant result remains open for its own contribution.
+        // reference, while a covariant or lower-bounded result remains open for its own contribution.
         let bindings = crate::symbol_resolver::callable_reference_expected_bindings(
             &source,
             signature,
@@ -90,16 +90,25 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             &self.known,
             &fixed,
         );
-        let expect = shape.parameter_type(index, &bindings)?;
+        let typed = shape
+            .postponed
+            .argument_parameters
+            .iter()
+            .copied()
+            .zip(shape.typed_arguments.iter().copied())
+            .collect::<Vec<_>>();
+        let (expect, open) =
+            super::lambda_call_shapes::open_reference_result::reference_expected_type(
+                signature,
+                declared,
+                context.explicit_type_args,
+                &bindings,
+                &fixed,
+                &typed,
+            );
         let expected = checker
             .functional_parameter_shape(expect)
             .unwrap_or_else(|| expect.non_null());
-        let open = signature
-            .formals
-            .iter()
-            .copied()
-            .filter(|formal| !bindings.contains_key(formal.as_str()))
-            .collect::<Vec<_>>();
         if !ty_mentions_param(expected, &open) {
             let original = shape.parameter_type(index, &shape.postponed.fixed_input_bindings)?;
             if original == expect {

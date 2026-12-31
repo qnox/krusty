@@ -10944,47 +10944,32 @@ impl<'a> Checker<'a> {
                         );
                         let packed_element =
                             |parameter: Ty| packed_vararg_element(parameter, packed_vararg);
-                        let generic_expected = sig.generic_sig.as_ref().and_then(|generic| {
-                            let source = self.fed_source();
-                            let expected_bindings =
-                                crate::symbol_resolver::callable_reference_expected_bindings(
-                                    &source,
+                        let is_callable_ref = matches!(self.file.expr(a), Expr::CallableRef { .. });
+                        let (generic_expected, postponed_formals) = sig
+                            .generic_sig
+                            .as_ref()
+                            .and_then(|generic| {
+                                self.known_callable_reference_expectation(
                                     generic,
                                     pi,
+                                    (args, known_argument_parameters.as_deref(), packed_vararg),
                                     explicit_type_args.as_slice(),
                                     &known_generic_bindings,
                                     &callable_reference_constraints,
-                                );
-                            generic.params.get(pi).copied().map(|expected| {
-                                packed_element(crate::symbol_resolver::ty_subst_keep_unbound(
-                                    expected,
-                                    &expected_bindings,
-                                ))
+                                    is_callable_ref,
+                                )
                             })
-                        });
+                            .map_or((None, Vec::new()), |(expected, open)| {
+                                (Some(expected), open)
+                            });
                         let expected_parameter = generic_expected
                             .or_else(|| sig.params.get(pi).copied().map(packed_element));
                         let expected_callable = expected_parameter
                             .and_then(|parameter| self.functional_parameter_shape(parameter));
-                        if matches!(self.file.expr(a), Expr::CallableRef { .. }) {
+                        if is_callable_ref {
                             if let Some(expected_callable) =
                                 expected_callable.filter(|ty| ty.is_fun())
                             {
-                                let postponed_formals = sig
-                                    .generic_sig
-                                    .as_ref()
-                                    .map(|generic| {
-                                        generic
-                                            .formals
-                                            .iter()
-                                            .filter(|formal| {
-                                                !known_generic_bindings
-                                                    .contains_key((*formal).as_str())
-                                            })
-                                            .cloned()
-                                            .collect::<Vec<_>>()
-                                    })
-                                    .unwrap_or_default();
                                 let (checked, semantic_checked) = self
                                     .check_postponed_reference_argument(
                                         scope,
