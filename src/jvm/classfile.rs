@@ -39,6 +39,7 @@ mod method_rewrite;
 mod pool_layout;
 mod pool_noting;
 mod record_attribute;
+mod returns;
 mod source_map_annotation;
 mod stack_maps;
 mod stack_widths;
@@ -2053,10 +2054,6 @@ pub struct CodeBuilder {
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
     dead_line: line_numbers::DeadLine,
-    /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
-    /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
-    /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
-    inlined_bytecode: bool,
     /// The offsets where kotlinc's closing `InlineMarker.afterInlineCall` of a loop stands. That call sits between the label bound at the end and the line number
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
@@ -2066,6 +2063,9 @@ pub struct CodeBuilder {
     /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
     /// of the temporaries pass sees them, before it removes the unused labels.
     unnamed_labels: Vec<usize>,
+    /// The offsets right after a return an inlined body wrote into this code (see
+    /// [`Self::mark_inlined_return`]).
+    inlined_return_ends: Vec<usize>,
     /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
@@ -2103,9 +2103,9 @@ impl CodeBuilder {
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
             dead_line: Default::default(),
-            inlined_bytecode: false,
             marker_ends: Vec::new(),
             unnamed_labels: Vec::new(),
+            inlined_return_ends: Vec::new(),
             inline_bracket_live: Vec::new(),
         }
     }
@@ -2465,32 +2465,6 @@ impl CodeBuilder {
     }
     pub fn i2s(&mut self) {
         self.op(0x93, 0);
-    }
-
-    // returns — every one ends the path, so what follows is unreachable (see `dead`).
-    pub fn ireturn(&mut self) {
-        self.op(0xac, -1);
-        self.dead = true;
-    }
-    pub fn lreturn(&mut self) {
-        self.op(0xad, -2);
-        self.dead = true;
-    }
-    pub fn freturn(&mut self) {
-        self.op(0xae, -1);
-        self.dead = true;
-    }
-    pub fn dreturn(&mut self) {
-        self.op(0xaf, -2);
-        self.dead = true;
-    }
-    pub fn areturn(&mut self) {
-        self.op(0xb0, -1);
-        self.dead = true;
-    }
-    pub fn ret_void(&mut self) {
-        self.op(0xb1, 0);
-        self.dead = true;
     }
 
     pub fn implicit_ret_void(&mut self) {

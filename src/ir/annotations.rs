@@ -294,6 +294,17 @@ impl DeclarationAnnotations {
         &self.declared_in_order
     }
 
+    /// Every application on the declaration, SOURCE-retained ones included, as a compiler plugin
+    /// reads them: the checked ones in declaration order, then those lowering attached.
+    pub fn applications_of_every_retention(&self) -> impl Iterator<Item = &AppliedAnnotation> {
+        let attached = self.applications().filter(|application| {
+            self.declared_in_order
+                .iter()
+                .all(|declared| declared.internal != application.internal)
+        });
+        self.declared_in_order.iter().chain(attached)
+    }
+
     /// Applied annotation payloads in declaration order, independent of the physical retention
     /// partition a backend may later require.
     pub fn applications(&self) -> impl Iterator<Item = &AppliedAnnotation> {

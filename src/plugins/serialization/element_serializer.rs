@@ -264,6 +264,11 @@ fn builtin_serializers() -> &'static [BuiltinSerializer] {
                 false,
             ),
             (
+                "kotlin/Unit",
+                "kotlinx/serialization/internal/UnitSerializer",
+                false,
+            ),
+            (
                 "kotlin/CharArray",
                 "kotlinx/serialization/internal/CharArraySerializer",
                 false,
@@ -353,6 +358,7 @@ pub(super) fn builtin_element_key(ty: &Ty) -> Option<TypeName> {
         Ty::Byte => type_name("kotlin/Byte"),
         Ty::Short => type_name("kotlin/Short"),
         Ty::String => type_name("kotlin/String"),
+        Ty::Unit => type_name("kotlin/Unit"),
         semantic => semantic.kotlin_class_internal()?,
     };
     builtin_serializers()
@@ -437,7 +443,7 @@ fn contextual_property_plan_in(
     annotated: &Spelled,
 ) -> Option<ElementSerializerPlan> {
     let nn = ty.non_null();
-    let classifier = nn.kotlin_class_internal()?;
+    let (classifier, type_arguments) = classifier_and_arguments(nn, annotated)?;
     let fallback =
         serializer_plan(ir, ctx, &nn, scope, annotated, FileContextual::Ignored).map(|own| {
             // A nullable property's fallback is its type's serializer made nullable.
@@ -447,12 +453,10 @@ fn contextual_property_plan_in(
                 own
             })
         });
-    let arguments = nn
-        .type_args()
-        .iter()
-        .enumerate()
-        .map(|(ordinal, argument)| {
-            type_argument_serializer_plan(ir, ctx, argument, scope, annotated.arg(ordinal))
+    let arguments = type_arguments
+        .into_iter()
+        .map(|(argument, annotated)| {
+            type_argument_serializer_plan(ir, ctx, &argument, scope, annotated)
         })
         .collect::<Option<Vec<_>>>()?;
     Some(ElementSerializerPlan::ContextualProperty {
@@ -460,6 +464,35 @@ fn contextual_property_plan_in(
         fallback,
         arguments,
     })
+}
+
+/// The classifier a non-null type names and its type arguments, each with its spelling. A function
+/// type names the interface of its arity, and its arguments are its parameters, then its result.
+fn classifier_and_arguments(
+    ty: Ty,
+    annotated: &Spelled,
+) -> Option<(TypeName, Vec<(Ty, &Spelled)>)> {
+    let TyKind::Fun(shape) = ty.kind() else {
+        let arguments = ty
+            .type_args()
+            .iter()
+            .enumerate()
+            .map(|(ordinal, argument)| (*argument, annotated.arg(ordinal)))
+            .collect();
+        return Some((ty.kotlin_class_internal()?, arguments));
+    };
+    let mut arguments: Vec<(Ty, &Spelled)> = shape
+        .params
+        .iter()
+        .enumerate()
+        .map(|(ordinal, parameter)| (*parameter, annotated.arg(ordinal)))
+        .collect();
+    let result = annotated.function_result(shape.params.len(), shape.suspend);
+    arguments.push((shape.ret, result));
+    Some((
+        function_classifier_identity(shape.params.len(), shape.suspend),
+        arguments,
+    ))
 }
 
 fn serializer_plan(
@@ -484,12 +517,27 @@ fn serializer_plan(
             .serializer(identity)
             .map(ElementSerializerPlan::TypeParameter);
     }
+    // A type written `@Contextual T` is served by the run-time `SerializersModule`, whatever kind
+    // of type `T` is. The fallback `ContextualSerializer` keeps is the type's own serializer, which
+    // is planned without this marker.
+    if file_contextual == FileContextual::Applies
+        && super::type_argument_serializers::is_contextual_spelling(annotated)
+    {
+        return contextual_property_plan_in(ir, ctx, ty, scope, annotated);
+    }
     // A function type is the interface of its arity, so it dispatches openly like any other
-    // interface.
+    // interface, unless the file declares that interface contextual.
     if let TyKind::Fun(shape) = nn.kind() {
-        return Some(ElementSerializerPlan::Polymorphic(
-            function_classifier_identity(shape.params.len(), shape.suspend),
-        ));
+        let classifier = function_classifier_identity(shape.params.len(), shape.suspend);
+        if file_contextual == FileContextual::Applies && type_is_contextual(ctx, ir, classifier) {
+            return contextual_property_plan_in(ir, ctx, ty, scope, annotated);
+        }
+        return Some(ElementSerializerPlan::Polymorphic(classifier));
+    }
+    // `Unit` is not spelled as a classifier in `Ty`; its serializer is the runtime's own.
+    if nn == Ty::Unit {
+        return builtin_element_serializer(&nn)
+            .map(|builtin| ElementSerializerPlan::Builtin(builtin.serializer));
     }
     // Include de-erased primitives/`String` (`List<Int>` element `Ty::Int`): they own no `Obj` internal
     // name but DO have a builtin element serializer (resolved at the tail via `builtin_element_serializer`).
@@ -915,7 +963,7 @@ fn emit_constructed_standard_serializer(
     serializer: TypeName,
     arguments: Vec<ElementSerializerPlan>,
 ) -> ExprId {
-    let arguments = arguments
+    let arguments: Vec<ExprId> = arguments
         .into_iter()
         .map(|argument| {
             let argument = emit_element_serializer(ir, ctx, argument);
@@ -928,7 +976,7 @@ fn emit_constructed_standard_serializer(
     super::runtime_bindings::SerializationRuntime::construct(
         ir,
         serializer,
-        runtime.standard_constructor(serializer),
+        runtime.standard_constructor(serializer, arguments.len()),
         arguments,
     )
 }
@@ -987,7 +1035,7 @@ fn emit_element_serializer(
             super::runtime_bindings::SerializationRuntime::construct(
                 ir,
                 class_name,
-                runtime.standard_constructor(class_name),
+                runtime.standard_constructor(class_name, 2),
                 vec![class, serializer],
             )
         }

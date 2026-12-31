@@ -1160,6 +1160,7 @@ mod tests {
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
+            collection_barrier: None,
         }
     }
 

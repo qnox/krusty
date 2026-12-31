@@ -229,7 +229,8 @@ struct PublishedChain {
 
 fn published_chain(libraries: &JvmLibraries, classifier: TypeName) -> Option<PublishedChain> {
     let shape = SymbolSource::classifier(libraries, classifier)?;
-    if shape.kind != crate::libraries::TypeKind::Class || !generates_serializer(&shape.annotations)
+    if shape.kind != crate::libraries::TypeKind::Class
+        || !generates_serializer(libraries, &shape.annotations)
     {
         return None;
     }
@@ -255,7 +256,7 @@ fn published_chain(libraries: &JvmLibraries, classifier: TypeName) -> Option<Pub
         Some(superclass) => {
             let parent = superclass.kotlin_class_internal()?;
             let parent_generates = SymbolSource::classifier(libraries, parent)
-                .is_some_and(|parent| generates_serializer(&parent.annotations));
+                .is_some_and(|parent| generates_serializer(libraries, &parent.annotations));
             if !parent_generates {
                 Vec::new()
             } else {
@@ -449,12 +450,10 @@ fn element_annotations(
                 return None
             }
             name => {
-                let serial_info = type_name("kotlinx/serialization/SerialInfo");
                 let marked = SymbolSource::classifier(libraries, name).is_some_and(|annotation| {
-                    annotation
-                        .annotations
-                        .iter()
-                        .any(|meta| meta.annotation == serial_info)
+                    annotation.annotations.iter().any(|meta| {
+                        crate::plugins::serialization::is_serial_info_marker(meta.annotation)
+                    })
                 });
                 if marked {
                     return None;
@@ -493,12 +492,27 @@ fn type_use_serializers_stated(spelled: &crate::spelling::Spelled) -> bool {
             .all(|(_, argument)| type_use_serializers_stated(argument))
 }
 
-/// `@Serializable` without its own `with` serializer: the plugin generates the serializer.
-fn generates_serializer(annotations: &[crate::types::ResolvedAnnotation]) -> bool {
+/// `@Serializable` without its own `with` serializer, written or implied by a meta-annotation:
+/// the plugin generates the serializer.
+fn generates_serializer(
+    libraries: &JvmLibraries,
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> bool {
     let serializable = type_name("kotlinx/serialization/Serializable");
-    annotations.iter().any(|annotation| {
-        annotation.annotation == serializable
-            && !annotation.arguments.iter().any(|(name, _)| name == "with")
+    if let Some(written) = annotations
+        .iter()
+        .find(|annotation| annotation.annotation == serializable)
+    {
+        return !written.arguments.iter().any(|(name, _)| name == "with");
+    }
+    annotations.iter().any(|application| {
+        SymbolSource::classifier(libraries, application.annotation).is_some_and(|annotation| {
+            annotation.annotations.iter().any(|meta| {
+                crate::plugins::serialization::annotation_implications()
+                    .iter()
+                    .any(|implication| meta.annotation == implication.marker)
+            })
+        })
     })
 }
 

@@ -60,6 +60,7 @@ pub(super) fn named_classifiers(calls: &[FrontendSelectedCall]) -> HashSet<TypeN
 /// size.
 pub(super) struct PlanningClassifierAnnotations<'a> {
     source: SourceClassifierAnnotations<'a>,
+    libraries: &'a dyn SemanticPlatform,
     dependencies: HashMap<TypeName, Vec<TypeName>>,
 }
 
@@ -90,6 +91,19 @@ impl crate::plugins::FrontendClassifierAnnotations for PlanningClassifierAnnotat
         self.source
             .annotations(classifier)
             .or_else(|| self.dependencies.get(&classifier).map(Vec::as_slice))
+    }
+
+    fn is_annotated(&self, classifier: TypeName, annotation: TypeName) -> bool {
+        match self.classifier_annotations(classifier) {
+            Some(annotations) => annotations.contains(&annotation),
+            None => crate::symbol_source::SymbolSource::classifier(self.libraries, classifier)
+                .is_some_and(|shape| {
+                    shape
+                        .annotations
+                        .iter()
+                        .any(|meta| meta.annotation == annotation)
+                }),
+        }
     }
 }
 
@@ -125,6 +139,7 @@ pub(super) fn classifier_annotations_for_calls<'a>(
         .collect();
     PlanningClassifierAnnotations {
         source,
+        libraries,
         dependencies,
     }
 }

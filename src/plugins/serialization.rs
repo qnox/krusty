@@ -25,6 +25,7 @@ mod enum_serializer;
 mod external_parent;
 mod external_serializer;
 mod intrinsic_serializer;
+mod meta_serializable;
 mod override_edges;
 mod runtime_bindings;
 pub(crate) use deserialization_constructor::deserialization_parameter_ty;
@@ -34,7 +35,7 @@ pub(crate) use external_serializer::{
     custom_class_serializer, generated_external_serializer, plain_enum_serializer,
 };
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
-mod generated_classifier;
+pub(crate) mod generated_classifier;
 mod generated_members;
 mod program_order_metadata;
 mod property_default;
@@ -103,6 +104,7 @@ use annotations::{
 };
 use signatures::generated_serializer_signature;
 
+pub(crate) use meta_serializable::{annotation_implications, classifier_annotations};
 pub(crate) use serial_annotations::external_shapes as external_annotation_shapes;
 pub use serial_info::SerialInfoAnnotationClasses;
 pub(crate) use serial_info::{is_serial_info_marker, serial_info_markers};
@@ -527,7 +529,8 @@ fn serialized_type_spelling(
     ty: Ty,
 ) -> Option<Vec<TypeName>> {
     let classifier = ty.kotlin_class_internal()?;
-    if ctx.has_classifier_annotation(classifier, serializable) {
+    let implications = annotation_implications();
+    if ctx.has_classifier_annotation(classifier, serializable, &implications) {
         return Some(vec![classifier]);
     }
     // Only a constructed standard type whose every argument is itself annotated is planned. A
@@ -545,7 +548,7 @@ fn serialized_type_spelling(
     let mut spelling = vec![classifier];
     for argument in arguments {
         let argument = argument.kotlin_class_internal()?;
-        if !ctx.has_classifier_annotation(argument, serializable) {
+        if !ctx.has_classifier_annotation(argument, serializable, &implications) {
             return None;
         }
         spelling.push(argument);
@@ -722,7 +725,22 @@ fn decode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
         return None;
     }
     let fq = ty.kotlin_class_internal()?;
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "decodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)B",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "decodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)S",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "decodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)C",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "decodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)I",
@@ -783,7 +801,22 @@ fn encode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
     }
     let fq = ty.kotlin_class_internal()?;
     let d = "Lkotlinx/serialization/descriptors/SerialDescriptor;";
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "encodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IB)V",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "encodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IS)V",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "encodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IC)V",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "encodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;II)V",
@@ -845,34 +878,6 @@ fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId, serialized: Ty) -> Ex
     )
 }
 
-/// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):
-/// `ContextualSerializer(<ty>::class)`, wrapped `.nullable` for a nullable property. `None` when the
-/// property isn't contextual or its type has no class internal (a primitive can't be contextual).
-fn contextual_serializer_for(ir: &mut IrFile, is_contextual: bool, ty: &Ty) -> Option<ExprId> {
-    if !is_contextual {
-        return None;
-    }
-    let classifier = ty.non_null().obj_internal()?;
-    let base = build_contextual_serializer(ir, classifier);
-    Some(if is_nullable(ty) {
-        wrap_nullable_serializer(ir, base, *ty)
-    } else {
-        base
-    })
-}
-
-/// `new ContextualSerializer(<type>::class)` — the serializer a `@Contextual` property's serialize and
-/// deserialize bodies fall back to when the cached child serializer is unavailable. Its descriptor
-/// `kind` is CONTEXTUAL; the actual serializer is resolved from the `SerializersModule` at run time.
-fn build_contextual_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;)V",
-        vec![kclass],
-    )
-}
-
 /// `new ContextualSerializer(<type>::class, fallback, typeArgumentsSerializers)` — the serializer
 /// kotlinc builds for every contextual type, a property's or a collection element's alike.
 fn build_contextual_property_serializer(
@@ -882,10 +887,19 @@ fn build_contextual_property_serializer(
     type_arguments: ExprId,
 ) -> ExprId {
     let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;Lkotlinx/serialization/KSerializer;[Lkotlinx/serialization/KSerializer;)V",
-        vec![kclass, fallback, type_arguments],
+    construct_contextual_serializer(ir, vec![kclass, fallback, type_arguments])
+}
+
+/// `new ContextualSerializer(arguments…)` through the runtime constructor the file bound for that
+/// many operands, which every target resolves from the runtime library itself.
+fn construct_contextual_serializer(ir: &mut IrFile, arguments: Vec<ExprId>) -> ExprId {
+    let class = type_name(runtime_bindings::CONTEXTUAL_SERIALIZER);
+    let runtime = runtime_bindings::SerializationRuntime::of(ir);
+    runtime_bindings::SerializationRuntime::construct(
+        ir,
+        class,
+        runtime.standard_constructor(class, arguments.len()),
+        arguments,
     )
 }
 
@@ -1095,6 +1109,12 @@ impl IrPlugin for SerializationPlugin {
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) -> Option<crate::plugins::FrontendNamedClassConstruction> {
         custom_serializer_class::select_constructor(ctx, diagnostics)
+    }
+
+    fn annotation_implications(
+        &self,
+    ) -> Vec<crate::plugins::implied_annotations::AnnotationImplication> {
+        annotation_implications().to_vec()
     }
 
     fn plan_frontend_expressions(
