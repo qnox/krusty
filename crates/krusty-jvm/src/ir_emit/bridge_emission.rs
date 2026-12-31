@@ -90,7 +90,7 @@ pub(super) fn emit_barrier_check(
     slot: u16,
     check: krusty::ir::CollectionBarrierCheck,
     class: &str,
-    outcome: crate::collection_barriers::BarrierOutcome,
+    answer: &BarrierAnswer<'_>,
 ) {
     let next = code.new_label();
     code.aload(slot);
@@ -112,24 +112,40 @@ pub(super) fn emit_barrier_check(
                 code.instance_of(class);
             }
             code.ifne(next);
-            emit_barrier_outcome(outcome, cw, code);
+            emit_barrier_answer(answer, cw, code);
         }
         krusty::ir::CollectionBarrierCheck::Presence { admits_null } => {
             code.ifnonnull(next);
             if !admits_null {
-                emit_barrier_outcome(outcome, cw, code);
+                emit_barrier_answer(answer, cw, code);
             }
         }
     }
     code.bind(next);
 }
 
-pub(super) fn emit_barrier_outcome(
-    outcome: crate::collection_barriers::BarrierOutcome,
+/// What a failed collection check returns from the method that makes it.
+#[derive(Clone, Copy)]
+pub(super) struct BarrierAnswer<'a> {
+    pub(super) outcome: crate::collection_barriers::BarrierOutcome,
+    /// The slot and JVM type of each declared parameter, in order.
+    pub(super) arguments: &'a [(u16, Ty)],
+    /// The JVM result of the checking method.
+    pub(super) result: Ty,
+}
+
+pub(super) fn emit_barrier_answer(
+    answer: &BarrierAnswer<'_>,
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
 ) {
-    match outcome {
+    match answer.outcome {
+        crate::collection_barriers::BarrierOutcome::Argument(index) => {
+            let (slot, argument) = answer.arguments[usize::from(index)];
+            load(argument, slot, code);
+            adapt_inherited_result(cw, code, argument, answer.result);
+            super::emit_return(answer.result, code);
+        }
         crate::collection_barriers::BarrierOutcome::False => {
             code.push_int(0, cw);
             code.ireturn();
@@ -361,6 +377,28 @@ enum BridgeRealization {
     TargetResult,
 }
 
+fn special_parameters(bridge: &krusty::ir::Bridge) -> Vec<Ty> {
+    let Some(barrier) = &bridge.barrier_plan else {
+        return bridge.erased_params.clone();
+    };
+    bridge
+        .concrete_params
+        .iter()
+        .enumerate()
+        .map(|(index, &concrete)| {
+            let checked = barrier
+                .parameters
+                .iter()
+                .any(|checked| checked.parameter == index);
+            if checked {
+                bridge.erased_params[index]
+            } else {
+                concrete
+            }
+        })
+        .collect()
+}
+
 /// Emit one planned bridge in kotlinc's form. A special bridge whose implementation result
 /// erases to a narrower JVM reference than the overridden declaration's is two methods: the special
 /// bridge at the implementation's result (`final HashSet<String> keySet()`, `final Integer
@@ -393,7 +431,14 @@ fn emit_planned_bridge(
     {
         let target = bridge_target_result(class.ir, class.class, class.override_results, b);
         let erased = jvm_declared_ty(&b.erased_ret);
-        if target.is_reference() && erased.is_reference() && target != erased {
+        let answers_argument = b.barrier_plan.as_ref().is_some_and(|barrier| {
+            matches!(
+                barrier.outcome,
+                crate::collection_barriers::BarrierOutcome::Argument(_)
+            )
+        });
+        if (target.is_reference() || answers_argument) && erased.is_reference() && target != erased
+        {
             for realization in [
                 BridgeRealization::ErasedCopy,
                 BridgeRealization::TargetResult,
@@ -488,7 +533,10 @@ fn emit_planned_bridge(
         && jvm_declared_ty(&b.erased_ret).is_reference()
         && jvm_declared_ty(&b.concrete_ret) != jvm_declared_ty(&b.erased_ret)
         && b.target_ret.is_none();
+    // The special bridge tests only the checked parameters, so it takes every other one at the
+    // implementation's own type (`Integer getOrDefault(Object, int)`).
     let special = krusty::ir::Bridge {
+        erased_params: special_parameters(b),
         erased_ret: b.concrete_ret,
         ..b.clone()
     };
@@ -536,6 +584,19 @@ fn emit_planned_bridge(
     } else {
         emit_bridge(class, cw, bridge_index, b, None, BridgeRealization::Planned);
     }
+}
+
+/// The local slot of each parameter of an instance method.
+fn parameter_slots(parameters: &[Ty]) -> Vec<(u16, Ty)> {
+    let mut slot = 1u16;
+    parameters
+        .iter()
+        .map(|&parameter| {
+            let at = slot;
+            slot += slot_words(parameter);
+            (at, parameter)
+        })
+        .collect()
 }
 
 /// The class's own static value-class member a bridge calls, when it calls one.
@@ -603,6 +664,18 @@ fn emit_bridge(
         .and_then(|parameters| parameters.get(1..))
         .map_or_else(|| jvm_tys(&b.concrete_params), <[Ty]>::to_vec);
     let tr = bridge_target_result(ir, c, override_results, b);
+    // The special bridge of an adapted member takes its unchecked parameters as the target does.
+    let takes_target_parameters =
+        realization == BridgeRealization::TargetResult && b.barrier_plan.is_some();
+    let ep = if takes_target_parameters {
+        special_parameters(&krusty::ir::Bridge {
+            concrete_params: cp.clone(),
+            erased_params: ep,
+            ..b.clone()
+        })
+    } else {
+        ep
+    };
     let (er, cr) = if realization == BridgeRealization::TargetResult {
         (tr, tr)
     } else {
@@ -727,12 +800,15 @@ fn emit_bridge(
     }
     let body_pc = u16::try_from(code.bytes.len()).expect("parameter checks fit a method");
     if let Some(barrier) = &b.barrier_plan {
+        let arguments = parameter_slots(&ep);
+        let answer = BarrierAnswer {
+            outcome: barrier.outcome,
+            arguments: &arguments,
+            result: er,
+        };
         for checked in &barrier.parameters {
             let parameter = checked.parameter;
-            let slot = 1 + ep[..parameter]
-                .iter()
-                .map(|ty| slot_words(*ty))
-                .sum::<u16>();
+            let slot = arguments[parameter].0;
             // A primitive parameter's JVM type is the scalar. `instanceof` names its boxed wrapper
             // (`Int` → `java/lang/Integer`); the unbox below still goes through `Number`. A
             // value-class parameter arrives as that class's box. The unbox adapter names the box;
@@ -743,7 +819,7 @@ fn emit_bridge(
                 .unwrap_or_else(|| {
                     barrier_instanceof_name(b.concrete_params[parameter], cp[parameter])
                 });
-            emit_barrier_check(cw, &mut code, slot, checked.check, &class, barrier.outcome);
+            emit_barrier_check(cw, &mut code, slot, checked.check, &class, &answer);
         }
         // The erased parameters' classes enter the pool here, as kotlinc's frames intern them.
         for ty in &ep {
@@ -793,7 +869,19 @@ fn emit_bridge(
         // concrete override taking the underlying): checkcast the incoming `Object` to the boxed `X`,
         // then `unbox-impl` it to the underlying `ct` the target expects.
         // A carrier that holds null (`X?` over a non-null reference) takes a null past `unbox-impl`.
-        if let Some(plan) = adapter.and_then(|adapter| adapter.parameter(k)) {
+        // A parameter the special bridge already takes as the target does needs no unboxing.
+        let adapted_parameter = adapter
+            .and_then(|adapter| adapter.parameter(k))
+            .filter(|_| {
+                !takes_target_parameters
+                    || b.barrier_plan.as_ref().is_some_and(|barrier| {
+                        barrier
+                            .parameters
+                            .iter()
+                            .any(|checked| checked.parameter == k)
+                    })
+            });
+        if let Some(plan) = adapted_parameter {
             emit_value_class_unbox_adapter(cw, &mut code, plan.owner, *ct, plan.null_preserving);
         } else if et != ct {
             if et.is_reference() && ct.is_reference() {

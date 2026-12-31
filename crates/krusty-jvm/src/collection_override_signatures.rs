@@ -100,9 +100,17 @@ pub(super) fn select(ir: &IrFile, classpath: &Classpath) -> CollectionOverrideSi
                             MappedBuiltinMemberKind::Function,
                         )
                     })?;
-                (jvm_tys(&ir.functions[function as usize].params) == declared_parameters).then_some(
-                    OverrideSignature::ErasedCheckedParameters(type_safe.checked_parameters),
-                )
+                let parameters = jvm_tys(&ir.functions[function as usize].params);
+                type_safe
+                    .checked_parameters
+                    .iter()
+                    .all(|&index| {
+                        let index = usize::from(index);
+                        parameters.get(index) == declared_parameters.get(index)
+                    })
+                    .then_some(OverrideSignature::ErasedCheckedParameters(
+                        type_safe.checked_parameters,
+                    ))
             });
             if let Some(policy) = policy {
                 result.by_function.insert(function, policy);

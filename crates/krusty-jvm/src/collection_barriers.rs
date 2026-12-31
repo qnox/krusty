@@ -34,6 +34,8 @@ fn valid_result(outcome: BarrierOutcome, erased: Ty, concrete: Ty) -> bool {
     match outcome {
         BarrierOutcome::False => erased == Ty::Boolean && same_or_nothing(erased, concrete),
         BarrierOutcome::NotFound => erased == Ty::Int && same_or_nothing(erased, concrete),
+        // The returned argument is adapted to whatever the checking method returns.
+        BarrierOutcome::Argument(_) => true,
         BarrierOutcome::Null => {
             krusty::jvm::method_descriptors::jvm_declared_ty(&erased).is_reference()
                 && krusty::jvm::method_descriptors::jvm_declared_ty(&concrete).is_reference()
@@ -78,8 +80,8 @@ pub(crate) fn bridge_has_type_safe_barrier(bridge: &Bridge) -> bool {
     // result is a primitive: this bridge replaces it, so it carries the checks, final, even when
     // every checked parameter stays an erased `Object` (`contains(T): Nothing`). A reference
     // result (`Map.get`) stays an ordinary bridge.
-    let replaces_entry =
-        outcome != BarrierOutcome::Null && bridge.concrete_ret.non_null() == Ty::Nothing;
+    let replaces_entry = matches!(outcome, BarrierOutcome::False | BarrierOutcome::NotFound)
+        && bridge.concrete_ret.non_null() == Ty::Nothing;
     !checked_parameters.iter().any(|&index| {
         let index = usize::from(index);
         index >= bridge.erased_params.len() || !bridge.erased_params[index].is_erased_top()
@@ -137,9 +139,10 @@ fn signed_jvm_primitive(ty: Ty) -> bool {
     )
 }
 
-/// An override that keeps the erased descriptor gets no bridge, so its own entry rejects a `null`
-/// argument for each checked parameter whose type erases to `Object` but excludes `null`, and
-/// returns the neutral result instead of failing a parameter assertion.
+/// An override whose checked parameters keep the erased `Object` slot gets no special bridge, so its
+/// own entry rejects a `null` argument for each of them whose type excludes `null`, and returns the
+/// neutral result instead of failing a parameter assertion. An unchecked parameter may have any
+/// type (`getOrDefault(key: K, defaultValue: String)`).
 fn method_entry_semantics(
     edge: &IrFunctionOverride,
     parameters: &[Ty],
@@ -152,7 +155,11 @@ fn method_entry_semantics(
     } = edge.collection_barrier?;
     if parameters.len() != edge.declared_parameters.len()
         || semantic.len() != parameters.len()
-        || !parameters.iter().all(|parameter| parameter.is_erased_top())
+        || !checked_parameters.iter().all(|&index| {
+            parameters
+                .get(usize::from(index))
+                .is_some_and(|parameter| parameter.is_erased_top())
+        })
         || !valid_result(outcome, edge.applied_result, physical_result)
     {
         return None;

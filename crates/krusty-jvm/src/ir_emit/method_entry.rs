@@ -19,28 +19,16 @@ pub(super) fn emit(
     // A non-null `Any` collection parameter shares the Java method's descriptor, so `null` never
     // reaches a bridge. The recorded plan returns the neutral result; that parameter has no
     // further `checkNotNullParameter`, because the guard already proved it present.
-    let mut covered = Vec::new();
-    if receiver_value && holder_receiver.is_none() {
-        if let Some(plan) = env.collection_method_entry_barriers.plan(function) {
-            for checked in &plan.parameters {
-                let value = u32::try_from(checked.parameter)
-                    .expect("a barrier parameter index fits")
-                    + u32::from(receiver_value);
-                if let Some(&(slot, _)) = emitter.slots.get(&value) {
-                    bridge_emission::emit_barrier_check(
-                        emitter.cw,
-                        code,
-                        slot,
-                        checked.check,
-                        "java/lang/Object",
-                        plan.outcome,
-                    );
-                    covered.push(checked.parameter);
-                }
-            }
-        }
-    }
-
+    let barrier = env
+        .collection_method_entry_barriers
+        .plan(function)
+        .filter(|_| receiver_value && holder_receiver.is_none());
+    let covered: Vec<usize> = barrier.map_or_else(Vec::new, |plan| {
+        plan.parameters
+            .iter()
+            .map(|checked| checked.parameter)
+            .collect()
+    });
     // kotlinc guards each non-null reference parameter of a visible function with
     // `Intrinsics.checkNotNullParameter(param, "name")` at method entry.
     let declared = &ir.functions[function as usize];
@@ -74,6 +62,37 @@ pub(super) fn emit(
                 "(Ljava/lang/Object;Ljava/lang/String;)V",
             );
             code.invokestatic(method, 2, 0);
+        }
+    }
+
+    // The guards follow the assertions of the unchecked parameters, which one of them may return.
+    if let Some(plan) = barrier {
+        let arguments: Vec<(u16, Ty)> = parameter_types
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &ty)| {
+                let value = u32::try_from(index).ok()? + u32::from(receiver_value);
+                emitter.slots.get(&value).map(|&(slot, _)| (slot, ty))
+            })
+            .collect();
+        let answer = bridge_emission::BarrierAnswer {
+            outcome: plan.outcome,
+            arguments: &arguments,
+            result: super::jvm_declared_ty(&env.override_results.physical_result(ir, function)),
+        };
+        for checked in &plan.parameters {
+            let value = u32::try_from(checked.parameter).expect("a barrier parameter index fits")
+                + u32::from(receiver_value);
+            if let Some(&(slot, _)) = emitter.slots.get(&value) {
+                bridge_emission::emit_barrier_check(
+                    emitter.cw,
+                    code,
+                    slot,
+                    checked.check,
+                    "java/lang/Object",
+                    &answer,
+                );
+            }
         }
     }
 }
