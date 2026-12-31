@@ -9,6 +9,21 @@ pub(super) fn is_super_qualifier(spelling: &str) -> bool {
     spelling == "super" || spelling.starts_with("super<") || spelling.starts_with("super@")
 }
 
+/// The declared supertypes a `super` or `super<T>` qualifier searches.
+pub(super) fn super_searched_supertypes(
+    declared_supertypes: &[Ty],
+    super_ty: Option<&str>,
+) -> Vec<Ty> {
+    declared_supertypes
+        .iter()
+        .copied()
+        .filter(|ty| {
+            ty.obj_internal()
+                .is_none_or(|internal| super_ty.is_none_or(|t| internal.qualifier_matches(t)))
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedSuperCall {
     /// Exact dispatch receiver selected by `super` / `super@Label`. A labeled super may target an
@@ -69,15 +84,6 @@ pub struct ResolvedSuperCall {
     /// Exact identities of the declarations the selected declaration overrides, as the member
     /// hierarchy proved them.
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
-}
-
-/// The written arguments of a `super` call and the supertypes it searches.
-pub(super) struct SuperCallArguments<'a> {
-    pub(super) call: ExprId,
-    pub(super) name: &'a str,
-    pub(super) args: &'a [ExprId],
-    pub(super) searched: &'a [Ty],
-    pub(super) expected: Option<Ty>,
 }
 
 impl ResolvedSuperCall {
@@ -551,56 +557,61 @@ impl Checker<'_> {
         }
     }
 
-    /// The arguments of a `super` call as selection reads them. A lambda or callable reference has
-    /// no type of its own: the inherited overloads shape it, as they do for any member call.
-    pub(super) fn super_call_arg_kinds(
+    /// The arguments of a `super` call as selection reads them, together with their types. A
+    /// lambda or callable reference has no type of its own: the inherited overloads shape it, as
+    /// they do for any member call.
+    pub(super) fn super_call_arguments(
         &mut self,
         scope: &CheckerScope<'_>,
-        call: SuperCallArguments<'_>,
-    ) -> Vec<CallArgKind> {
-        if !call
-            .args
-            .iter()
-            .any(|&arg| self.file.is_callable_syntax(arg))
-        {
-            return self.call_arg_kinds(scope, call.args);
-        }
-        let mut members: Vec<FunctionInfo> = Vec::new();
-        let mut receiver = None;
-        for searched in super_search_types(call.searched) {
-            for function in self.resolver().member_overloads(searched, call.name) {
-                if !members
-                    .iter()
-                    .any(|existing| same_overload(existing, &function))
-                {
-                    receiver.get_or_insert(searched);
-                    members.push(function);
+        call: ExprId,
+        name: &str,
+        args: &[ExprId],
+        searched: &[Ty],
+        expected: Option<Ty>,
+    ) -> (Vec<CallArgKind>, Vec<Ty>) {
+        let arg_kinds = if !args.iter().any(|&arg| self.file.is_callable_syntax(arg)) {
+            self.call_arg_kinds(scope, args)
+        } else {
+            let mut members: Vec<FunctionInfo> = Vec::new();
+            let mut receiver = None;
+            for searched_ty in super_search_types(searched) {
+                for function in self.resolver().member_overloads(searched_ty, name) {
+                    if !members
+                        .iter()
+                        .any(|existing| same_overload(existing, &function))
+                    {
+                        receiver.get_or_insert(searched_ty);
+                        members.push(function);
+                    }
                 }
             }
-        }
-        // `super` names an implementation, and only one the class may see.
-        let (_, mut members) = partition_super_visibility(self, members);
-        if members.iter().any(|function| !function.flags.is_abstract) {
-            members.retain(|function| !function.flags.is_abstract);
-        }
-        if members.is_empty() {
-            // Nothing shapes them: each is checked as written, so its own errors are reported.
-            self.arg_tys(scope, call.args);
-            return self.call_arg_kinds(scope, call.args);
-        }
-        let type_args = self.resolved_explicit_type_args(scope, call.call);
-        self.provider_member_lambda_arg_kinds(
-            scope,
-            call.call,
-            ProviderMemberFamily {
-                result_constraint: CallResultConstraint::direct(call.expected),
-                receiver: receiver.unwrap_or_else(|| Ty::obj_name(crate::types::wk::any())),
-                members,
-            },
-            call.name,
-            call.args,
-            &type_args,
-        )
+            // `super` names an implementation, and only one the class may see.
+            let (_, mut members) = partition_super_visibility(self, members);
+            if members.iter().any(|function| !function.flags.is_abstract) {
+                members.retain(|function| !function.flags.is_abstract);
+            }
+            if members.is_empty() {
+                // Nothing shapes them: each is checked as written, so its own errors are reported.
+                self.arg_tys(scope, args);
+                self.call_arg_kinds(scope, args)
+            } else {
+                let type_args = self.resolved_explicit_type_args(scope, call);
+                self.provider_member_lambda_arg_kinds(
+                    scope,
+                    call,
+                    ProviderMemberFamily {
+                        result_constraint: CallResultConstraint::direct(expected),
+                        receiver: receiver.unwrap_or_else(|| Ty::obj_name(crate::types::wk::any())),
+                        members,
+                    },
+                    name,
+                    args,
+                    &type_args,
+                )
+            }
+        };
+        let arg_tys = arg_kinds.iter().map(CallArgKind::ty).collect();
+        (arg_kinds, arg_tys)
     }
 
     /// Refuse a `super` call to a `suspend` member that dispatches on an ENCLOSING instance
