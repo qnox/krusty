@@ -119,6 +119,11 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
         crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
     );
+    file.language.jvm_serializable_lambda_on_inlined_literals = feature_deprecation(
+        features,
+        "ForbidJvmSerializableLambdaOnInlinedFunctionLiterals",
+        crate::diagnostic_wording::JVM_SERIALIZABLE_LAMBDA_ON_INLINED_MESSAGE,
+    );
     file.language.deprecation_migrations =
         crate::features::DeprecationMigrations::from_features(features);
     file.language.check_opt_in_on_pure_enum_entries = features.has("CheckOptInOnPureEnumEntries");

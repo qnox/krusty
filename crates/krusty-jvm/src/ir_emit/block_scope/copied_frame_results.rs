@@ -233,6 +233,9 @@ impl Emitter<'_> {
         else {
             return None;
         };
+        // A declaration's erased result read at its call-site type and then at the lambda's
+        // result type is one narrowing, written by the lambda from the value it left.
+        let arg = crate::call_result_boundaries::through_implicit_coercions(self.ir, arg);
         if self.inline_coercions.is_deferred(value)
             || spliced_lambda_result_owner(self.ir, arg).is_some()
             || self.transformed_result(value).is_some()
