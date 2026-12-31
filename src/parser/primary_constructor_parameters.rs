@@ -124,7 +124,7 @@ impl Parser<'_> {
         self.skip_semicolons(); // a wrapped declaration puts the type on the next line (`val x:\n  T`)
         let ty = self.parse_vararg_aware_type(is_vararg);
         let default = self.primary_parameter_default(annotation_class);
-        let declaration_end = self.t[self.i.saturating_sub(1)].span.hi;
+        let declaration_end = self.last_written_span().hi;
         let has = |modifier: &str| modifiers.iter().any(|m| m == modifier);
         PropParam {
             name,

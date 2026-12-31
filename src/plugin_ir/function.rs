@@ -786,6 +786,22 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             }
         }
         let span = self.span(expression.origin)?;
+        if let FirExprKind::EnumEntry {
+            classifier,
+            ordinal: _,
+            name,
+            self_receiver: None,
+        } = &expression.kind
+        {
+            // kotlinc gives a read of an entry the offsets of its name, without the qualifier.
+            return Ok(ExpressionIr {
+                span: plugin_span(self.offsets, self.calls.get(span).unwrap_or(span)),
+                kind: ExpressionKind::GetEnumValue {
+                    class: class_name(*classifier),
+                    entry: name.to_string(),
+                },
+            });
+        }
         let kind = match &expression.kind {
             FirExprKind::Constant(constant) => {
                 // kotlinc leaves a read of a `const val` as its value where the read is written,

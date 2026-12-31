@@ -270,6 +270,11 @@ pub enum ExpressionKind {
     DelegatingConstructorCall(Box<CallIr>),
     /// Where a constructor that calls the superclass's runs the class's initializers.
     InstanceInitializerCall,
+    /// A read of an enum's entry.
+    GetEnumValue {
+        class: ClassName,
+        entry: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

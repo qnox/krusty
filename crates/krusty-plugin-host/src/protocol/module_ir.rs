@@ -303,6 +303,11 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
             put_call(payload, call);
         }
         ExpressionKind::InstanceInitializerCall => payload.push(16),
+        ExpressionKind::GetEnumValue { class, entry } => {
+            payload.push(17);
+            put_class_name(payload, class);
+            put_str(payload, entry);
+        }
         ExpressionKind::Block(block) => {
             payload.push(5);
             put_type(payload, &block.ty);
@@ -722,6 +727,10 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
         4 => ExpressionKind::Call(Box::new(read_call(payload)?)),
         15 => ExpressionKind::DelegatingConstructorCall(Box::new(read_call(payload)?)),
         16 => ExpressionKind::InstanceInitializerCall,
+        17 => ExpressionKind::GetEnumValue {
+            class: read_class_name(payload)?,
+            entry: payload.string()?,
+        },
         5 => ExpressionKind::Block(Box::new(BlockIr {
             ty: read_type(payload)?,
             origin: match payload.byte()? {

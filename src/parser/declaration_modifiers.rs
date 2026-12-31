@@ -120,7 +120,7 @@ impl Parser<'_> {
                 }
                 let (qname, annotation_span, name_end) = self.parse_annotation_reference();
                 let args = self.parse_annotation_args();
-                let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
+                let application_end = self.last_written_span().hi.max(name_end);
                 if !qname.is_empty() {
                     let annotation = AnnotationRef {
                         name: qname,
@@ -141,7 +141,7 @@ impl Parser<'_> {
         }
         let (qname, annotation_span, name_end) = self.parse_annotation_reference();
         let args = self.parse_annotation_args();
-        let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
+        let application_end = self.last_written_span().hi.max(name_end);
         if target == "file" && !qname.is_empty() {
             let annotation = AnnotationRef {
                 name: qname.clone(),

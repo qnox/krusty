@@ -105,7 +105,7 @@ impl Parser<'_> {
     pub(super) fn parse_type_argument_list(&mut self) -> (Vec<TypeRef>, Span) {
         let open = self.tok().span;
         let args = self.parse_type_argument_list_contents();
-        let close = self.t[self.i.saturating_sub(1)].span;
+        let close = self.last_written_span();
         (args, Span::new(open.lo, close.hi.max(open.hi)))
     }
 

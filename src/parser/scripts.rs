@@ -127,7 +127,7 @@ impl Parser<'_> {
             body_props.push(script_result_property(expression, span));
             self.file.script_result = Some(expression);
         }
-        let end = self.t[self.i.saturating_sub(1)].span;
+        let end = self.last_written_span();
         let mut class = class_recovery::error_class_decl(Span::new(start.lo, end.hi.max(start.lo)));
         class.name = name.to_string();
         class.name_span = Span::new(start.lo, start.lo);
