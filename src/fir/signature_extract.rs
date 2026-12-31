@@ -1688,10 +1688,19 @@ impl SignatureConstraintExtractor {
                             );
                         }
                         Stmt::AssignMember {
-                            receiver, value, ..
+                            receiver,
+                            name,
+                            value,
+                            safe,
+                            ..
                         } => {
-                            effects.push(self.expression(file, *receiver, scope, origin)?);
-                            effects.push(self.expression(file, *value, scope, origin)?);
+                            effects.extend(self.member_assignment_effects(
+                                file,
+                                (*receiver, name, *safe),
+                                *value,
+                                scope,
+                                origin,
+                            )?);
                         }
                         Stmt::AssignIndex {
                             array,

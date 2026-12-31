@@ -48,7 +48,34 @@ class Scope {
         val box: Box<Long> = build { weight = 8 }
         return box.items
     }
+
+    // Without a declared result type the write is still the only evidence, also in a nested lambda.
+    fun nested() = build { with(this) { weight = 1 } }
+
+    fun iterated() = build { listOf(2).forEach { weight = it } }
+
+    fun twoReceivers() = two { other ->
+        weight = 3
+        other.items += 1
+    }
+
+    fun stored() = hold { this.last = 4L }
+
+    fun storedByName() = hold { last = 5L }
+
+    fun inferred(): String {
+        val numbers = "${nested().items}${iterated().items}${twoReceivers().items}"
+        return "$numbers${stored().last}${storedByName().last}"
+    }
 }
+
+fun <T> two(block: Box<T>.(Box<T>) -> Unit): Box<T> = Box<T>().apply { block(this) }
+
+class Holder<T> {
+    var last: T? = null
+}
+
+fun <T> hold(block: Holder<T>.() -> Unit): Holder<T> = Holder<T>().apply(block)
 
 fun <T> build(block: Box<T>.() -> Unit): Box<T> = Box<T>().apply(block)
 
@@ -59,6 +86,7 @@ class Box<T> {
 fun box(): String {
     val scope = Scope()
     val result = scope.assigned(Log()) + scope.compounded(Log()) + scope.incremented(Log()) +
-        scope.generic(Box<String>()) + scope.extended(Log()) + scope.built()
-    return if (result == "3;1;1;3;5;479;8") "OK" else result
+        scope.generic(Box<String>()) + scope.extended(Log()) + scope.built() +
+        scope.inferred()
+    return if (result == "3;1;1;3;5;479;812445") "OK" else result
 }
