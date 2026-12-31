@@ -17,6 +17,7 @@ mod arithmetic;
 mod arrays;
 use arrays::IndexCheck;
 mod boxed;
+mod builtin_overrides;
 mod c_abi;
 mod c_globals;
 mod calls;
@@ -74,6 +75,7 @@ mod reified_templates;
 mod representation;
 mod safepoints;
 mod scalar_handover;
+pub(super) use scalar_handover::type_inline_locals;
 mod scope;
 mod static_c_function;
 mod statics;
@@ -2061,6 +2063,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             {
                 let operation = (**operation).clone();
                 Some(self.static_c_struct_entry(&operation))
+            }
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::IndirectCCall { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.indirect_c_call(&operation))
             }
             IrExpr::Checked(operation) => self.emitted_dependency_property(id, operation),
             _ => None,
