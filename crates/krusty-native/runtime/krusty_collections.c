@@ -92,15 +92,25 @@ static KRef kt_list_to_string(KRef self);
 static const kt_fn kt_list_vtable[] = {(kt_fn)kt_list_equals, (kt_fn)kt_list_hash_code,
                                        (kt_fn)kt_list_to_string};
 
-const KType kt_type_list = {KT_ANONYMOUS("kotlin.collections.List"),
-                            .instance_size = sizeof(KList),
-                            .reference_count = 1,
-                            .reference_offsets = kt_list_offsets,
-                            .super = &kt_type_any,
-                            .vtable = kt_list_vtable,
-                            .vtable_length = 3,
-                            .interfaces = kt_list_interfaces,
-                            .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *)};
+#define KT_LIST_TYPE                                                                               \
+    {KT_ANONYMOUS("kotlin.collections.List"),                                                      \
+     .instance_size = sizeof(KList),                                                               \
+     .reference_count = 1,                                                                         \
+     .reference_offsets = kt_list_offsets,                                                         \
+     .super = &kt_type_any,                                                                        \
+     .vtable = kt_list_vtable,                                                                     \
+     .vtable_length = 3,                                                                           \
+     .interfaces = kt_list_interfaces,                                                             \
+     .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *)}
+const KType kt_type_list = KT_LIST_TYPE;
+/* The same list over an array the program still holds. No write goes through the list, but one to
+   the array shows in it, so it is not its own snapshot. */
+static const KType kt_type_array_view_list = KT_LIST_TYPE;
+
+/* Either class of `listOf`'s list, whoever else holds its array. */
+static kt_boolean kt_is_list_of(KRef value) {
+    return value->header.type == &kt_type_list || value->header.type == &kt_type_array_view_list;
+}
 
 /* `kotlin.enums.EnumEntries`, the interface `E.entries` is typed as. Like the collection
    interfaces it has no instances of its own, and lists its bases flattened. */
@@ -132,10 +142,9 @@ static const KType kt_type_enum_entries = {
     .interfaces = kt_enum_entries_interfaces,
     .interface_count = sizeof(kt_enum_entries_interfaces) / sizeof(KType *)};
 
-/* Either class of the immutable list; both are a `KList` over an array that is every element. */
+/* Any class of the read-only list; each is a `KList` over an array that is every element. */
 static kt_boolean kt_is_read_only_list(KRef value) {
-    return value != NULL &&
-           (value->header.type == &kt_type_list || value->header.type == &kt_type_enum_entries);
+    return value != NULL && (kt_is_list_of(value) || value->header.type == &kt_type_enum_entries);
 }
 
 /* ---- a growable list ------------------------------------------------------------------------
@@ -365,7 +374,22 @@ KRef kt_list_of(KRef elements) {
     return (KRef)list;
 }
 
-KRef kt_list_empty(void) { return kt_list_of(kt_array_new(&kt_type_array, 0)); }
+KRef kt_list_viewing(KRef elements) {
+    KList *list = (KList *)kt_gc_allocate(&kt_type_array_view_list, sizeof(KList));
+    list->elements = elements;
+    return (KRef)list;
+}
+
+/* The storage of every list with nothing in it. A zero-length array holds nothing to write and no
+   list shows its storage, so lists share this one instead of each allocating its own: a growing list
+   replaces its storage on the first `add` (`kt_mutable_list_reserve`), never writes into this. It is
+   a constant of the image, not an object of the heap, so it is no root and the collector never sees
+   it. */
+static const KArray kt_empty_elements = {{&kt_type_array}, 0};
+
+static inline KRef kt_shared_empty_elements(void) { return (KRef)&kt_empty_elements; }
+
+KRef kt_list_empty(void) { return kt_list_of(kt_shared_empty_elements()); }
 
 /* `E.entries` over `values`, an array the caller made for it alone and never writes again. */
 KRef kt_enum_entries_of(KRef values) {
@@ -630,7 +654,7 @@ kt_boolean kt_list_contains(KRef list, KRef value) { return kt_list_index_of(lis
 
 KRef kt_mutable_list_new(void) {
     KMutableList *list = (KMutableList *)kt_gc_allocate(&kt_type_mutable_list, sizeof(KMutableList));
-    list->elements = kt_array_new(&kt_type_array, 0);
+    list->elements = kt_shared_empty_elements();
     list->size = 0;
     list->modifications = 0;
     return (KRef)list;
@@ -659,7 +683,7 @@ static kt_boolean kt_mutable_list_refuses_write(KRef self) {
     /* A list the runtime made read-only reaches a write only where a program asked for the JVM's
        `is MutableList` answer; it has no growable layout to read a flag from, and refuses as the
        JVM's read-only lists do. */
-    if (root->header.type != &kt_type_list && !((const KMutableList *)root)->read_only) {
+    if (!kt_is_list_of(root) && !((const KMutableList *)root)->read_only) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
@@ -1287,7 +1311,7 @@ void kt_mutable_list_clear(KRef self) {
    the runtime made read-only answers a mutation the way Kotlin's does. */
 
 static kt_boolean kt_read_only_list(KRef value) {
-    if (value->header.type != &kt_type_list && !(kt_is_sub_list(value) && !kt_is_writable_list(value))) {
+    if (!kt_is_list_of(value) && !(kt_is_sub_list(value) && !kt_is_writable_list(value))) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
@@ -2890,6 +2914,106 @@ static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
 }
 
 KRef kt_iterable_to_list(KRef iterable) { return kt_iterable_snapshot(iterable, 0); }
+
+/* A reference array of `length` elements that starts with the first `count` of `elements`. */
+static KRef kt_references_resized(KRef elements, kt_int count, kt_int length) {
+    KRef resized = kt_array_new(&kt_type_array, length);
+    memcpy(kt_elements_of(resized), kt_elements_of(elements), (size_t)count * sizeof(KRef));
+    return resized;
+}
+
+/* `Iterable<T>.toList()` where the program did not ask for the standard library's body. Kotlin
+   promises a list of the receiver's elements and nothing about its class. A list this runtime made
+   read-only over an array of its own has no writer left, so it is its own snapshot; a view of an
+   array the program holds is copied as an array is; a growable list is copied once, into
+   storage of its exact size; a set and a range of a list are read into storage of their size;
+   everything else is walked into an array that grows. */
+KRef kt_iterable_read_only_list(KRef iterable) {
+    if (iterable == NULL) {
+        kt_null_receiver();
+        return NULL;
+    }
+    if (iterable->header.type == &kt_type_list) {
+        return iterable;
+    }
+    if (iterable->header.type == &kt_type_mutable_list) {
+        kt_int size = ((const KMutableList *)iterable)->size;
+        KRef elements = kt_array_new(&kt_type_array, size);
+        /* Built before the copy so the array is a root through it. */
+        KRef result = kt_list_of(elements);
+        /* Through the list's own reader: only it knows how the list stores an element. */
+        for (kt_int at = 0; at < size; at++) {
+            kt_elements_of(elements)[at] = kt_list_get(iterable, at);
+        }
+        return result;
+    }
+    if (iterable->header.type == &kt_type_array_view_list) {
+        kt_int size = kt_list_size(iterable);
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        memcpy(kt_elements_of(elements), kt_elements_of(((const KList *)iterable)->elements),
+               (size_t)size * sizeof(KRef));
+        return result;
+    }
+    /* A set or a view of a map knows its size, so its elements go straight into their storage. */
+    kt_int size = kt_is_map(iterable) ? -1 : kt_map_collection_size(iterable);
+    if (size >= 0) {
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        KRef iterator = kt_iterable_iterator(iterable);
+        for (kt_int at = 0; at < size && kt_more(iterator); at++) {
+            KRef element = kt_iterator_next(iterator);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return kt_raised() ? NULL : result;
+    }
+    /* A range of a list is read by index, which also raises for a range its list outgrew. */
+    if (kt_is_sub_list(iterable)) {
+        kt_int length = kt_list_size(iterable);
+        if (kt_raised()) {
+            return NULL;
+        }
+        KRef elements = kt_array_new(&kt_type_array, length);
+        KRef result = kt_list_of(elements);
+        for (kt_int at = 0; at < length; at++) {
+            KRef element = kt_list_get(iterable, at);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return result;
+    }
+    /* Storage of this function's own, never a growable list's: how a list stores its elements is
+       that list's business. */
+    KRef elements = kt_array_new(&kt_type_array, 10);
+    kt_int count = 0;
+    KRef iterator = kt_iterable_iterator(iterable);
+    while (kt_more(iterator)) {
+        KRef element = kt_iterator_next(iterator);
+        if (kt_raised()) {
+            return NULL;
+        }
+        if (count == kt_length_of(elements)) {
+            if (count == 0x7fffffff) {
+                kt_fail_oom();
+            }
+            elements = kt_references_resized(elements, count,
+                                             count > 0x7fffffff / 2 ? 0x7fffffff : count * 2);
+        }
+        kt_elements_of(elements)[count++] = element;
+    }
+    if (kt_raised()) {
+        return NULL;
+    }
+    if (count < kt_length_of(elements)) {
+        elements = kt_references_resized(elements, count, count);
+    }
+    return kt_list_of(elements);
+}
 
 KRef kt_iterable_reversed(KRef iterable) { return kt_iterable_snapshot(iterable, 1); }
 
