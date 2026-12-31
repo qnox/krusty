@@ -14,6 +14,8 @@ pub(crate) fn member_scope_receiver(receiver: Ty) -> Ty {
     match receiver.kind() {
         TyKind::Nothing => Ty::obj_name(crate::types::wk::any()),
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => member_scope_receiver(bound),
+        // `T & Any` has the members of `T`'s bounds; its non-null view drops the `?` of the bound.
+        TyKind::DefinitelyNotNull(parameter) => member_scope_receiver(parameter).non_null(),
         TyKind::BYTE => Ty::obj("kotlin/Byte"),
         TyKind::SHORT => Ty::obj("kotlin/Short"),
         TyKind::INT => Ty::obj("kotlin/Int"),
@@ -43,6 +45,7 @@ pub(crate) fn supports_member_lookup(receiver: Ty) -> bool {
             | TyKind::Obj(..)
             | TyKind::TyParam(..)
             | TyKind::Var(..)
+            | TyKind::DefinitelyNotNull(_)
             | TyKind::Fun(..)
             | TyKind::Intersection(_)
     )
@@ -84,6 +87,87 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
         return vec![crate::libraries::function_classifiers::supertype_classifier(receiver)];
     }
     source.project_nominal_supertypes(ty).unwrap_or_default()
+}
+
+/// The rung of `kotlin.Any`, which follows every other type wherever it stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnyRung {
+    /// Past every type that lists it, so a redeclaration of one of its members hides `Any`'s: what
+    /// a class has to implement is read this way.
+    Farthest,
+    /// The nearest rung that lists it: a call reads `Any`'s member beside a redeclaration that
+    /// only some supertypes inherit. kotlinc calls `Object.toString` for `I3 : I1, I2` where only
+    /// `I2` redeclares it.
+    Nearest,
+}
+
+/// `root` and its applied supertypes in override order: every type comes before all of its
+/// supertypes, and its rung is the longest chain that reaches it from `root`. A member lookup that
+/// takes the nearest rung therefore never prefers a declaration over one that overrides it, however
+/// short the other path to the overridden declaration is (`class C : I, Base()` where `Base`'s
+/// superclass overrides a property of `I`'s superinterface). The components of an intersection all
+/// stand at its own rung.
+///
+/// `declaration_of` is asked once per type, for what the caller reads there and the type's direct
+/// supertypes; the answer comes back beside the type.
+pub(crate) fn override_ordered_hierarchy<D>(
+    root: Ty,
+    any: AnyRung,
+    mut declaration_of: impl FnMut(Ty) -> (D, Vec<Ty>),
+) -> Vec<(Ty, u32, D)> {
+    fn components(ty: Ty) -> Vec<Ty> {
+        match intersection_components(ty) {
+            Some(parts) => parts.iter().copied().flat_map(components).collect(),
+            None => vec![ty],
+        }
+    }
+    let roots = components(root);
+    // Reverse postorder of a depth-first walk is a topological order. Parents are walked last to
+    // first so that the reversal leaves unrelated supertypes in declaration order.
+    let mut postorder = Vec::new();
+    let mut declarations = crate::fx_hash::HashMap::default();
+    let mut pending = roots.iter().map(|&root| (root, false)).collect::<Vec<_>>();
+    while let Some((current, expanded)) = pending.pop() {
+        if expanded {
+            postorder.push(current);
+        } else if let std::collections::hash_map::Entry::Vacant(entry) = declarations.entry(current)
+        {
+            let (declaration, direct) = declaration_of(current);
+            let direct = direct.into_iter().flat_map(components).collect::<Vec<_>>();
+            pending.push((current, true));
+            pending.extend(direct.iter().map(|&parent| (parent, false)));
+            entry.insert((declaration, direct));
+        }
+    }
+    let mut rungs = roots
+        .iter()
+        .map(|&root| (root, 0u32))
+        .collect::<crate::fx_hash::HashMap<_, _>>();
+    let mut ordered = postorder
+        .into_iter()
+        .rev()
+        .filter_map(|current| {
+            let (declaration, direct) = declarations.remove(&current)?;
+            let rung = rungs.get(&current).copied().unwrap_or(0);
+            for parent in direct {
+                let universal =
+                    parent.non_null().kotlin_class_internal() == Some(crate::types::wk::any());
+                rungs
+                    .entry(parent)
+                    .and_modify(|listed: &mut u32| {
+                        *listed = if universal && any == AnyRung::Nearest {
+                            (*listed).min(rung + 1)
+                        } else {
+                            (*listed).max(rung + 1)
+                        };
+                    })
+                    .or_insert(rung + 1);
+            }
+            Some((current, rung, declaration))
+        })
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|&(_, rung, _)| rung);
+    ordered
 }
 
 /// Applied semantic hierarchy in breadth-first order. Providers expose only direct declarations;
