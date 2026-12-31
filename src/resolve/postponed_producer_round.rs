@@ -245,7 +245,16 @@ impl Checker<'_> {
             .signature
             .formals
             .iter()
-            .filter_map(|formal| {
+            .enumerate()
+            .filter_map(|(index, formal)| {
+                // A written type argument or the receiver already fixes the formal.
+                let written = context
+                    .type_args
+                    .get(index)
+                    .is_some_and(|argument| *argument != Ty::Error);
+                if written || context.receiver_bindings.contains_key(formal.as_str()) {
+                    return None;
+                }
                 let upper = *expected.get(formal.as_str())?;
                 let actual = *inferred.get(formal.as_str())?;
                 (bindings.get(formal.as_str()) == Some(&upper)
