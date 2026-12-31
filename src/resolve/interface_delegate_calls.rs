@@ -95,8 +95,16 @@ impl Checker<'_> {
         let source = actual_symbols
             .as_ref()
             .map_or(&normal as &dyn SymbolSource, |actual| actual);
-        let calls =
-            super::interface_delegation::delegate_member_calls(source, index, delegation, delegate);
+        let declarations = super::interface_delegation::PropertyDeclarations {
+            index,
+            body_local: Some(&self.checked_local_properties),
+        };
+        let calls = super::interface_delegation::delegate_member_calls(
+            source,
+            &declarations,
+            delegation,
+            delegate,
+        );
         match calls {
             Some(calls) => {
                 self.interface_delegate_calls.insert(value, calls);

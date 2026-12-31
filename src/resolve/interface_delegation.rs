@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 mod delegate_calls;
 mod inherited_superclass_members;
 
+use super::body_local_property_selection::BodyLocalProperties;
 pub(super) use delegate_calls::delegate_member_calls;
 
 use crate::fir::{
@@ -152,7 +153,7 @@ fn effective_function<'a>(
 
 fn effective_property<'a>(
     source: &dyn SymbolSource,
-    index: &ResolvedModuleIndex,
+    declarations: &PropertyDeclarations<'_>,
     root: Ty,
     candidates: impl IntoIterator<Item = &'a PropertyInfo>,
 ) -> Option<(&'a PropertyInfo, Option<&'a PropertyInfo>)> {
@@ -161,7 +162,7 @@ fn effective_property<'a>(
         .map(|candidate| {
             Some((
                 candidate,
-                applied_property_signature(source, index, root, candidate)?.1,
+                applied_property_signature(source, declarations, root, candidate)?.1,
             ))
         })
         .collect::<Option<Vec<_>>>()?;
@@ -252,12 +253,22 @@ fn stable_member_signature(
     owner: TypeName,
     declaration: crate::fir::DeclarationId,
 ) -> Option<(Vec<Ty>, Ty)> {
+    let signature = index.signature(declaration)?;
+    applied_signature(source, root, owner, &signature.parameters, signature.result)
+}
+
+/// A member's declared types as `root`'s application of its `owner` substitutes them.
+fn applied_signature(
+    source: &dyn SymbolSource,
+    root: Ty,
+    owner: TypeName,
+    parameters: &[ResolvedTy],
+    result: ResolvedTy,
+) -> Option<(Vec<Ty>, Ty)> {
     let applied_owner = applied_owner_type(source, root, owner)?;
     let classifier = source.classifier(owner)?;
     let bindings = crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
-    let signature = index.signature(declaration)?;
-    let parameters = signature
-        .parameters
+    let parameters = parameters
         .iter()
         .map(|parameter| {
             crate::symbol_resolver::specialize_signature_input_type(
@@ -267,11 +278,8 @@ fn stable_member_signature(
             )
         })
         .collect();
-    let result = crate::symbol_resolver::specialize_signature_output_type(
-        source,
-        signature.result.get(),
-        &bindings,
-    );
+    let result =
+        crate::symbol_resolver::specialize_signature_output_type(source, result.get(), &bindings);
     Some((parameters, result))
 }
 
@@ -290,15 +298,82 @@ fn applied_function_result(
     }
 }
 
+/// Where a property's declaration is read.
+///
+/// A classifier declared in the body being checked publishes its properties into the index only
+/// after that body, so a delegation inside the body reads them from the checker's own checked
+/// declarations.
+pub(super) struct PropertyDeclarations<'a> {
+    pub(super) index: &'a ResolvedModuleIndex,
+    pub(super) body_local: Option<&'a BodyLocalProperties>,
+}
+
+/// A property as declared, before any receiver's type arguments apply.
+struct DeclaredProperty {
+    identity: crate::fir::PropertyId,
+    context_parameters: Box<[ResolvedTy]>,
+    extension_receiver: Option<ResolvedTy>,
+    ty: ResolvedTy,
+}
+
+impl<'a> PropertyDeclarations<'a> {
+    fn published(index: &'a ResolvedModuleIndex) -> Self {
+        Self {
+            index,
+            body_local: None,
+        }
+    }
+
+    /// `property`'s `declaration`.
+    fn declared(
+        &self,
+        property: &PropertyInfo,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<DeclaredProperty> {
+        if let Some(identity) = self.index.property_for_declaration(declaration) {
+            let signature = self.index.signature(declaration)?;
+            let header = self.index.property(identity)?;
+            let context_parameters = signature
+                .parameters
+                .get(..header.context_parameter_count as usize)?;
+            return Some(DeclaredProperty {
+                identity,
+                context_parameters: context_parameters.into(),
+                extension_receiver: header.extension_receiver,
+                ty: signature.result,
+            });
+        }
+        let checked = self
+            .body_local?
+            .get(&(property.owner, property.name.clone()))
+            .filter(|checked| checked.stable_declaration == Some(declaration))?;
+        Some(DeclaredProperty {
+            // The identity publication gives the declaration.
+            identity: crate::fir::PropertyId::from_raw(declaration.raw()),
+            context_parameters: resolved_types(checked.context_params.iter().copied())?,
+            // The overlay holds no extension properties.
+            extension_receiver: None,
+            ty: ResolvedTy::new(checked.ty).ok()?,
+        })
+    }
+}
+
 fn applied_property_signature(
     source: &dyn SymbolSource,
-    index: &ResolvedModuleIndex,
+    declarations: &PropertyDeclarations<'_>,
     root: Ty,
     property: &PropertyInfo,
 ) -> Option<(Vec<Ty>, Ty)> {
     match property.stable_declaration {
         Some(declaration) => {
-            stable_member_signature(source, index, root, property.owner, declaration)
+            let declared = declarations.declared(property, declaration)?;
+            applied_signature(
+                source,
+                root,
+                property.owner,
+                &declared.context_parameters,
+                declared.ty,
+            )
         }
         None => Some((
             property
@@ -593,7 +668,7 @@ struct PropertyCallShape<'a> {
 }
 
 fn property_call(
-    index: &ResolvedModuleIndex,
+    declarations: &PropertyDeclarations<'_>,
     receiver: Ty,
     property: &PropertyInfo,
     shape: PropertyCallShape<'_>,
@@ -616,16 +691,12 @@ fn property_call(
         &property.getter
     };
     let (target, declared_result) = if let Some(declaration) = property.stable_declaration {
-        let property_id = index.property_for_declaration(declaration)?;
-        let signature = index.signature(declaration)?;
-        let header = index.property(property_id)?;
-        let mut declared_parameters = signature
-            .parameters
-            .get(..header.context_parameter_count as usize)?
-            .to_vec();
-        declared_parameters.extend(header.extension_receiver);
+        let declared = declarations.declared(property, declaration)?;
+        let property_id = declared.identity;
+        let mut declared_parameters = declared.context_parameters.into_vec();
+        declared_parameters.extend(declared.extension_receiver);
         if setter {
-            declared_parameters.push(signature.result);
+            declared_parameters.push(declared.ty);
         }
         (
             ResolvedDelegatedCallTarget::Module {
@@ -644,7 +715,7 @@ fn property_call(
                 result: if setter {
                     ResolvedTy::new(Ty::Unit).ok()?
                 } else {
-                    signature.result
+                    declared.ty
                 },
                 interface: callable.owner_is_interface,
             },
@@ -750,10 +821,11 @@ fn delegated_property(
     candidates: Vec<&PropertyInfo>,
     inherited_class_candidates: Vec<&PropertyInfo>,
 ) -> Option<ResolvedDelegatedProperty> {
+    let declarations = PropertyDeclarations::published(index);
     let (getter, setter) =
-        effective_property(source, index, interface, candidates.iter().copied())?;
+        effective_property(source, &declarations, interface, candidates.iter().copied())?;
     let (context_parameters, property_type) =
-        applied_property_signature(source, index, interface, getter)?;
+        applied_property_signature(source, &declarations, interface, getter)?;
     if getter.context_param_names.len() != context_parameters.len()
         || getter.context_parameter_identities.len() != context_parameters.len()
     {
@@ -779,7 +851,8 @@ fn delegated_property(
     // of the same slot that the forwarder's type is compatible with is overridden too, as an
     // override view coalesces them (`List.size` and `Collection.size`).
     for candidate in candidates {
-        let Some((_, applied_ty)) = applied_property_signature(source, index, interface, candidate)
+        let Some((_, applied_ty)) =
+            applied_property_signature(source, &declarations, interface, candidate)
         else {
             continue;
         };
@@ -807,8 +880,12 @@ fn delegated_property(
     let inherited_class = inherited_class_candidates
         .into_iter()
         .filter_map(|candidate| {
-            let (_, applied_ty) =
-                applied_property_signature(source, index, delegating_classifier, candidate)?;
+            let (_, applied_ty) = applied_property_signature(
+                source,
+                &declarations,
+                delegating_classifier,
+                candidate,
+            )?;
             let compatible = if candidate.setter.is_some() {
                 applied_ty.canonical_semantic() == property_type.canonical_semantic()
             } else {
@@ -837,7 +914,7 @@ fn delegated_property(
     }
     let accessor_call = |property: &PropertyInfo, setter: bool| {
         property_call(
-            index,
+            &declarations,
             interface,
             property,
             PropertyCallShape {
@@ -953,7 +1030,7 @@ pub(super) fn delegated_type_parameters(
         .map(Vec::into_boxed_slice)
 }
 
-/// A delegated member plan: publishable forwarders, plus declarations whose signatures mention an
+/// A delegated member plan: publishable forwarders, plus declarations whose declarations mention an
 /// error type. Those declarations are still implemented by the delegation, but no forwarder is
 /// published because [`ResolvedTy`] rejects an error type.
 struct DelegationMemberPlan {

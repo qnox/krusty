@@ -28,6 +28,9 @@ pub(super) struct CheckedLocalProperty {
     pub(super) read_stability: crate::libraries::PropertyReadStability,
 }
 
+/// The checked properties of the classifiers declared in the active bounded body.
+pub(super) type BodyLocalProperties = HashMap<(TypeName, String), CheckedLocalProperty>;
+
 impl CheckedLocalProperty {
     fn readable(&self) -> bool {
         !self.deprecated_hidden && self.accessor_availability.getter

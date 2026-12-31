@@ -24615,8 +24615,7 @@ struct Checker<'a> {
     /// finalized module provider is immutable during that check, so later expressions in the same
     /// unit consult this semantic overlay. It is dropped with the checker and never becomes a third
     /// pass, retained AST coordinate, or lowering fallback.
-    checked_local_properties:
-        HashMap<(TypeName, String), body_local_property_selection::CheckedLocalProperty>,
+    checked_local_properties: body_local_property_selection::BodyLocalProperties,
     /// Member-extension property headers declared by classifiers in the active bounded body. They
     /// join provider declarations before ordinary applicability/specificity and disappear with the
     /// checker; the immutable index is completed only after the body check succeeds.
