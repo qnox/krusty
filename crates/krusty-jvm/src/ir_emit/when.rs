@@ -641,7 +641,7 @@ impl Emitter<'_> {
                     .source_line(*last)
                     .filter(|&line| line != 0)
                     .map(|line| self.mapped_expression_line(*last, line));
-                self.discarded_values.dropped(line);
+                self.operand_lines.discarded_values.dropped(line);
             }
         }
         discard_joined_value(keeps_value, result_ty, code);
