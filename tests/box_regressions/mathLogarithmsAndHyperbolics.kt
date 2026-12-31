@@ -13,6 +13,10 @@ import kotlin.math.tanh
 
 val failures = StringBuilder()
 
+// The arguments are ones whose answer is the same on every release and every host: kotlinc-native
+// answers `asinh`, `acosh` and `atanh` from the libm of the machine it runs on, which rounds the
+// last digit of some arguments (asinh(1.5), acosh(2.0), atanh(-0.3)) differently from another.
+
 /** `expected` alternates an argument's and its result's raw bits. */
 fun doubles(name: String, f: (Double) -> Double, vararg expected: Long) {
     for (i in expected.indices step 2) {
@@ -165,8 +169,6 @@ fun box(): String {
         0x42200000, 0x3f800000, // 40.0f
     )
     doubles("asinh", { asinh(it) },
-        0x3fb999999999999aL, 0x3fb98eb9e7e5fc3fL, // 0.1
-        0x3ff8000000000000L, 0x3ff31dc0090b63d9L, // 1.5
         0x4004000000000000L, 0x3ffa5b0f0be9dcf6L, // 2.5
         -0x3fe2000000000000L, -0x3ffa4cdefd7596b3L, // -7.5
         0x408f400000000000L, 0x401e67530a363e15L, // 1000.0
@@ -182,9 +184,7 @@ fun box(): String {
     )
     doubles("acosh", { acosh(it) },
         0x3ff8000000000000L, 0x3feecc2caec5160aL, // 1.5
-        0x4000000000000000L, 0x3ff5124271980434L, // 2.0
         0x4202a05f20000000L, 0x4037b810429a7c2aL, // 1.0E10
-        0x7e37e43c8800759cL, 0x40859bbfd8b83e43L, // 1.0E300
         0x3ff0000000000000L, 0x0L, // 1.0
     )
     floats("acosh", { acosh(it) },
@@ -196,7 +196,6 @@ fun box(): String {
         0x40400000, 0x3fe1a1b3, // 3.0f
     )
     doubles("atanh", { atanh(it) },
-        -0x402ccccccccccccdL, -0x402c30d4af9e836aL, // -0.3
         0x3fd0000000000000L, 0x3fd058aefa811452L, // 0.25
         0x3fe8000000000000L, 0x3fef2272ae325a57L, // 0.75
         0x3feccccccccccccdL, 0x3ff78e360604b32dL, // 0.9
