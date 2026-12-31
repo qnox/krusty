@@ -73,6 +73,9 @@ impl Checker<'_> {
         // yielded during this walk does not outlive it: a later level that already selected has
         // cleared its own entry, and every other exit drops it here.
         self.clear_retained_member_extension_rejection(call);
+        // A safe call's result names the enclosing declaration's type parameters as fixed types
+        // too, so the lexical formals are recorded for every kind of call.
+        self.record_call_site_lexical_formals(scope, call);
         self.checked_calls.push(call);
         let checked = check(self);
         self.checked_calls.pop();

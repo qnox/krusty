@@ -567,7 +567,7 @@ pub(crate) fn expected_result_keeps_call_evidence(
     is_subtype: impl Fn(Ty, Ty) -> bool,
 ) -> bool {
     let admits_null = |ty: Ty| ty.admits_null() || ty.upper_bound_admits_null();
-    if generic_sig.ret.is_nullable() && !admits_null(expected) {
+    if generic_sig.ret.is_nullable() && !expected.admits_null() {
         return false;
     }
     if !nested_result_is_input_constrained(provisional.open, generic_sig) {
