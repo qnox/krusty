@@ -1,7 +1,7 @@
 //! Decoding of plugin-produced local lambda expressions (`FunctionExpressionIr`).
 
 use krusty_plugin_api::ir::{
-    BodyIr, ExpressionIr, ExpressionKind, FunctionExpressionIr, StatementIr,
+    BodyIr, ExpressionIr, ExpressionKind, FunctionExpressionIr, LoopBodyIr, StatementIr,
 };
 
 use crate::fir_lower::{
@@ -151,8 +151,10 @@ impl BodyDecoder<'_, '_> {
             line_starts: self.line_starts.clone(),
             values: child_values,
             next_ir_slot: param_count as u32,
+            loops: self.loops.in_lambda(),
         };
         let roots = child_decoder.statements(&lambda.body)?;
+        self.loops.labelled = child_decoder.loops.labelled;
         let ends_with_return = lambda.body.statements.last().is_some_and(|statement| {
             matches!(
                 statement,
@@ -239,6 +241,17 @@ fn collect_in_expr(
                 ));
             }
             collect_in_expr(to, outer_len, captures)
+        }
+        ExpressionKind::Break(_) | ExpressionKind::Continue(_) => Ok(()),
+        ExpressionKind::Loop(loop_ir) => {
+            collect_in_expr(&loop_ir.condition, outer_len, captures)?;
+            match &loop_ir.body {
+                LoopBodyIr::Empty => Ok(()),
+                LoopBodyIr::Expression(body) => collect_in_expr(body, outer_len, captures),
+                LoopBodyIr::Braced { statements, .. } => statements
+                    .iter()
+                    .try_for_each(|statement| collect_in_statement(statement, outer_len, captures)),
+            }
         }
         ExpressionKind::Return(inner) | ExpressionKind::Throw(inner) => {
             collect_in_expr(inner, outer_len, captures)

@@ -29,6 +29,8 @@ use crate::common::{fresh_classpath, jdk_modules, run_box, scratch_dir, stdlib_j
 
 #[path = "plugin_ir_apply_e2e/discarded_results_rewrite.rs"]
 mod discarded_results_rewrite;
+#[path = "plugin_ir_apply_e2e/loops_rewrite.rs"]
+mod loops_rewrite;
 #[path = "plugin_ir_apply_e2e/synthetic_power_assert.rs"]
 mod synthetic_power_assert;
 #[path = "plugin_ir_apply_e2e/type_operator_rewrite.rs"]

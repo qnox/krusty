@@ -11,6 +11,7 @@ mod call_spans;
 mod constructor;
 mod encoder;
 mod function;
+mod loops;
 mod operators;
 mod property;
 mod type_operator;

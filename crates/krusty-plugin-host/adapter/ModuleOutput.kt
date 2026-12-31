@@ -64,6 +64,14 @@ import org.jetbrains.kotlin.ir.util.parentAsClass
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.util.render
+import org.jetbrains.kotlin.ir.expressions.IrBreak
+import org.jetbrains.kotlin.ir.expressions.IrBreakContinue
+import org.jetbrains.kotlin.ir.expressions.IrComposite
+import org.jetbrains.kotlin.ir.expressions.IrContainerExpression
+import org.jetbrains.kotlin.ir.expressions.IrContinue
+import org.jetbrains.kotlin.ir.expressions.IrDoWhileLoop
+import org.jetbrains.kotlin.ir.expressions.IrLoop
+import org.jetbrains.kotlin.ir.expressions.IrWhileLoop
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.Variance
 
@@ -104,6 +112,8 @@ internal class ModuleWriter(
     private val classProperties = HashMap<IrClass, List<IrProperty>>()
     private val primaryConstructors = HashMap<IrClass, IrConstructor>()
     private val secondaryConstructors = HashMap<IrClass, List<IrConstructor>>()
+    /** The loops being written, outermost first, which a jump names by its depth among them. */
+    private val loops = ArrayList<IrLoop>()
     private val initializerBlocks = HashMap<IrClass, List<IrAnonymousInitializer>>()
 
     fun write(files: List<IrFile>): ByteArray {
@@ -559,6 +569,51 @@ internal class ModuleWriter(
         }
     }
 
+    private fun DataOutputStream.writeLoop(
+        loop: IrLoop,
+        function: IrFunction,
+        values: MutableList<IrValueDeclaration>,
+        postTest: Boolean,
+    ) {
+        writeByte(19)
+        writeBoolean(postTest)
+        val label = loop.label
+        writeBoolean(label != null)
+        if (label != null) writeString(label)
+        // A `do`-`while`'s condition sees what its body declares.
+        withScope(values) {
+            if (!postTest) writeExpression(loop.condition, function, values)
+            loops += loop
+            try {
+                val body = loop.body
+                val braced = if (postTest) body is IrComposite else body is IrBlock
+                when {
+                    body == null -> writeByte(0)
+                    braced -> {
+                        writeByte(2)
+                        writeOffsets(body)
+                        val statements = (body as IrContainerExpression).statements
+                        writeStatements(statements, function, values)
+                    }
+                    else -> {
+                        writeByte(1)
+                        writeExpression(body, function, values)
+                    }
+                }
+            } finally {
+                loops.removeAt(loops.lastIndex)
+            }
+            if (postTest) writeExpression(loop.condition, function, values)
+        }
+    }
+
+    private fun DataOutputStream.writeJump(tag: Int, jump: IrBreakContinue, function: IrFunction) {
+        val depth = loops.asReversed().indexOfFirst { it === jump.loop }
+        if (depth < 0) throw uncovered(function, "a jump out of a loop of another function")
+        writeByte(tag)
+        writeInt(depth)
+    }
+
     private inline fun withScope(values: MutableList<IrValueDeclaration>, block: () -> Unit) {
         val mark = values.size
         try {
@@ -713,6 +768,10 @@ internal class ModuleWriter(
                     writeExpression(branch.result, function, values)
                 }
             }
+            is IrWhileLoop -> writeLoop(expression, function, values, postTest = false)
+            is IrDoWhileLoop -> writeLoop(expression, function, values, postTest = true)
+            is IrBreak -> writeJump(20, expression, function)
+            is IrContinue -> writeJump(21, expression, function)
             is IrThrow -> {
                 writeByte(9)
                 writeExpression(expression.value, function, values)

@@ -34,6 +34,7 @@ import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrWhenImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetClassImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrWhileLoopImpl
 import org.jetbrains.kotlin.ir.types.addAnnotations
 import org.jetbrains.kotlin.ir.types.defaultType
@@ -120,6 +121,13 @@ private class Rewrite(private val mode: String) : IrGenerationExtension {
                         }
                         (function.body as IrBlockBody).statements.add(0, loop)
                     }
+                    "uncovered" -> (function.body as IrBlockBody).statements.add(
+                        0,
+                        IrGetClassImpl(
+                            UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.anyType,
+                            IrConstImpl.boolean(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.booleanType, false),
+                        ),
+                    )
                     "default" -> function.parameters.firstOrNull()?.let { parameter ->
                         parameter.defaultValue = pluginContext.irFactory.createExpressionBody(
                             UNDEFINED_OFFSET, UNDEFINED_OFFSET,

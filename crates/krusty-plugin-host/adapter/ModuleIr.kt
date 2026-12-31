@@ -89,6 +89,13 @@ import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstructorCallImpl
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
+import org.jetbrains.kotlin.ir.expressions.IrBreakContinue
+import org.jetbrains.kotlin.ir.expressions.IrLoop
+import org.jetbrains.kotlin.ir.expressions.impl.IrBreakImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrCompositeImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrContinueImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrDoWhileLoopImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrWhileLoopImpl
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
@@ -109,6 +116,8 @@ import org.jetbrains.kotlin.fir.moduleData
 internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private val builtIns = ir.irBuiltIns
     private val factory = ir.pluginContext.irFactory
+    /** The loops being built, outermost first, which a jump names by its depth among them. */
+    private val loops = ArrayList<IrLoop>()
 
     /** The module's top-level functions, by file and then by position in it, as krusty numbers them. */
     private val functions = mutableListOf<List<IrSimpleFunction>>()
@@ -874,6 +883,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             7 -> readFunctionExpression(start, end)
             8 -> readWhen(start, end)
             9 -> readThrow(start, end)
+            19 -> readLoop(start, end)
+            20 -> readJump(start, end) { loop -> IrBreakImpl(start, end, builtIns.nothingType, loop) }
+            21 -> readJump(start, end) { loop -> IrContinueImpl(start, end, builtIns.nothingType, loop) }
             10 -> readTry(start, end)
             14 -> readTypeOperator(start, end)
             17 -> {
@@ -1027,6 +1039,64 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         3 -> IrStatementOrigin.ANDAND
         4 -> IrStatementOrigin.OROR
         else -> throw Refused("unknown when origin $tag")
+    }
+
+    private fun DataInputStream.readJump(start: Int, end: Int, jump: (IrLoop) -> IrExpression): Node {
+        val depth = readInt()
+        return Node { _, _ ->
+            val loop = loops.getOrNull(loops.lastIndex - depth)
+                ?: throw Refused("a jump at $start-$end leaves a loop that is not there")
+            // fir2ir labels a jump with its loop's label, written or not.
+            jump(loop).also { (it as IrBreakContinue).label = loop.label }
+        }
+    }
+
+    private fun DataInputStream.readLoop(start: Int, end: Int): Node {
+        val postTest = readBoolean()
+        val label = if (readBoolean()) readString() else null
+        val leading = if (postTest) null else readExpression()
+        var bracedStart = 0
+        var bracedEnd = 0
+        var expression: Node? = null
+        var statements: List<Node>? = null
+        when (val tag = readByte().toInt()) {
+            0 -> {}
+            1 -> expression = readExpression()
+            2 -> {
+                bracedStart = readInt()
+                bracedEnd = readInt()
+                statements = readList { readStatement() }
+            }
+            else -> throw Refused("unknown loop body $tag")
+        }
+        val condition = leading ?: readExpression()
+        return Node { function, values ->
+            val loop: IrLoop = if (postTest) {
+                IrDoWhileLoopImpl(start, end, builtIns.unitType, IrStatementOrigin.DO_WHILE_LOOP)
+            } else {
+                IrWhileLoopImpl(start, end, builtIns.unitType, IrStatementOrigin.WHILE_LOOP)
+            }
+            loop.label = label
+            // A `do`-`while`'s condition sees what its body declares.
+            withScope(values) {
+                if (!postTest) loop.condition = condition.expression(function, values)
+                loops += loop
+                try {
+                    loop.body = expression?.expression(function, values) ?: statements?.let { braced ->
+                        val built = braced.map { it.build(function, values) }
+                        if (postTest) {
+                            IrCompositeImpl(bracedStart, bracedEnd, builtIns.unitType, null, built)
+                        } else {
+                            IrBlockImpl(bracedStart, bracedEnd, builtIns.unitType, null, built)
+                        }
+                    }
+                } finally {
+                    loops.removeAt(loops.lastIndex)
+                }
+                if (postTest) loop.condition = condition.expression(function, values)
+            }
+            loop
+        }
     }
 
     private fun DataInputStream.readThrow(start: Int, end: Int): Node {
