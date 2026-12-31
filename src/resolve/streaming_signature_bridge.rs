@@ -1597,38 +1597,27 @@ impl ProductionSignatureSemantics<'_> {
         // `super.Inner(args)` is a constructor call on an inner classifier inherited through the
         // selected direct super receiver, not a method named `Inner`. Classifier construction is
         // its own scope-tower facet, so select it before collecting callable members.
-        if let Some(receiver) = class_super {
-            if let Some(result) = self.bound_inner_constructor_result(
-                scope,
-                receiver,
-                member_spelling,
-                arguments,
-                type_arguments,
-            )? {
-                return Ok(result);
-            }
-        } else {
-            let mut constructors =
-                interface_supers.iter().copied().filter_map(|receiver| {
-                    match self.bound_inner_constructor_result(
+        let constructor_receivers = interface_supers.iter().filter(|_| class_super.is_none());
+        let mut constructors =
+            class_super
+                .iter()
+                .chain(constructor_receivers)
+                .filter_map(|&receiver| {
+                    self.bound_inner_constructor_result(
                         scope,
                         receiver,
                         member_spelling,
                         arguments,
                         type_arguments,
-                    ) {
-                        Ok(Some(result)) => Some(Ok(result)),
-                        Ok(None) => None,
-                        Err(diagnostic) => Some(Err(diagnostic)),
-                    }
+                    )
+                    .transpose()
                 });
-            if let Some(selected) = constructors.next() {
-                let selected = selected?;
-                if constructors.next().is_some() {
-                    return Err(Self::failure());
-                }
-                return Ok(selected);
+        if let Some(selected) = constructors.next() {
+            let selected = selected?;
+            if constructors.next().is_some() {
+                return Err(Self::failure());
             }
+            return Ok(selected);
         }
         let select = |receiver: Ty| {
             self.with_resolver(scope, |resolver| {
@@ -1650,9 +1639,7 @@ impl ProductionSignatureSemantics<'_> {
                 else {
                     return None;
                 };
-                if selected.kind != crate::libraries::FnKind::Member
-                    || selected.callable.is_abstract
-                {
+                if selected.kind != crate::libraries::FnKind::Member {
                     return None;
                 }
                 let mut member = selected.member_with_return(result);
@@ -1661,10 +1648,16 @@ impl ProductionSignatureSemantics<'_> {
             })
             .ok()
         };
-        let selected = class_super.and_then(select).or_else(|| {
-            let mut selected = interface_supers.into_iter().filter_map(select);
-            let candidate = selected.next()?;
-            selected.next().is_none().then_some(candidate)
+        // An abstract member types the call too: the superclass may delegate it, and the body
+        // check refuses it otherwise.
+        let selected = [false, true].into_iter().find_map(|is_abstract| {
+            let select =
+                |ty| select(ty).filter(|(_, member, _)| member.is_abstract() == is_abstract);
+            class_super.and_then(select).or_else(|| {
+                let mut selected = interface_supers.iter().copied().filter_map(select);
+                let candidate = selected.next()?;
+                selected.next().is_none().then_some(candidate)
+            })
         });
         let (receiver, member, argument_types) = selected.ok_or_else(Self::failure)?;
         if let Some(signature) =
