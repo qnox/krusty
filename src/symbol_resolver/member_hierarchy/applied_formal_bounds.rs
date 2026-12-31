@@ -2,7 +2,25 @@
 
 use crate::fx_hash::HashMap;
 use crate::libraries::GenericSig;
-use crate::types::{ty_mentions_param, ty_with_transitive_param_bounds, Ty, TyParamName};
+use crate::symbol_resolver::GSigBinds;
+use crate::types::{
+    ty_mentions_param, ty_subst_keep_unbound, ty_with_transitive_param_bounds, Ty, TyParamName,
+};
+
+/// Read the applied member's own bounds at `bindings`, the arguments its receiver gives the
+/// declaring class, and refresh them as [`refreshed_formal_bounds`] does.
+pub(crate) fn apply_formal_bounds(
+    signature: &mut GenericSig,
+    bindings: &GSigBinds,
+) -> HashMap<TyParamName, Ty> {
+    let declared_bounds = (0..signature.formals.len())
+        .map(|ordinal| signature.primary_formal_bound(ordinal))
+        .collect::<Vec<_>>();
+    for bound in signature.formal_bounds.iter_mut().flatten() {
+        *bound = ty_subst_keep_unbound(*bound, bindings);
+    }
+    refreshed_formal_bounds(signature, &declared_bounds)
+}
 
 /// Refresh the applied member's own bound graph after the receiver substitution, returning every
 /// formal whose bound it changed with its refreshed primary bound. kotlinc's fake override
@@ -12,7 +30,7 @@ use crate::types::{ty_mentions_param, ty_with_transitive_param_bounds, Ty, TyPar
 /// `fun <T : E, U : T>` seen through `I<String>` takes a `U : T : String`, although `U`'s
 /// declared bound mentions no supertype argument. The graph is hydrated with the cycle-safe
 /// transitive bound operation, so an F-bound (`T : Comparable<T>`) terminates.
-pub(super) fn refreshed_formal_bounds(
+fn refreshed_formal_bounds(
     signature: &mut GenericSig,
     declared_bounds: &[Ty],
 ) -> HashMap<TyParamName, Ty> {

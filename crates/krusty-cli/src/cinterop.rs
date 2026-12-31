@@ -33,6 +33,8 @@ Options:
     -Xkotlinc-compatible -> reproduce kotlinc-native's defects instead of fixing them
     -Xfix-kotlinc-defects[=<quirk>,...] -> fix kotlinc's defects, or the ones named, when
         -Xkotlinc-compatible reproduces them
+    -Xskip-def-code -> leave the C code of the .def file out: building needs no C compiler, and the
+        functions that code defines stay declared but not callable
     -help, -h -> Usage info
 ";
 
@@ -57,6 +59,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut stock_only_signatures = None;
     let mut fixes = QuirkFixes::NONE;
     let mut compatible = false;
+    let mut skip_def_code = false;
     let mut libraries = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
@@ -103,6 +106,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             "-Xmodule-name" => module_name = Some(value()?),
             "-library" | "-l" => libraries.push(PathBuf::from(value()?)),
             "-Xstock-only-signatures" => stock_only_signatures = Some(PathBuf::from(value()?)),
+            "-Xskip-def-code" => skip_def_code = true,
             "-Xccall-mode" => match value()?.as_str() {
                 "direct" => {}
                 other => {
@@ -146,6 +150,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.no_pack = no_pack;
     options.module_name = module_name;
     options.stock_only_signatures = stock_only_signatures;
+    options.skip_def_code = skip_def_code;
     options.libraries = libraries;
     // Like a Kotlin/Native compilation, cinterop follows the language and the C library by
     // default, and only `-Xkotlinc-compatible` reproduces kotlinc-native's defects.
@@ -170,7 +175,7 @@ mod tests {
         let mut command = arguments(
             "-def zlib.def -o out/zlib -target linux_arm64 -pkg z -compiler-option -DX=1 \
              -linker-option=-lm -header extra.h -nopack -no-default-libs -Xccall-mode direct \
-             -Xmodule-name zz -Xstock-only-signatures stock.sigs -compiler-options",
+             -Xmodule-name zz -Xstock-only-signatures stock.sigs -Xskip-def-code -compiler-options",
         );
         command.push("-I/a -I/b".to_string());
         let Invocation::Build(options) = parse(&command).expect("parses") else {
@@ -190,6 +195,7 @@ mod tests {
         expected.no_pack = true;
         expected.module_name = Some("zz".to_string());
         expected.stock_only_signatures = Some(PathBuf::from("stock.sigs"));
+        expected.skip_def_code = true;
         assert_eq!(*options, expected);
     }
 

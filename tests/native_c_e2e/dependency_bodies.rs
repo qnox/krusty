@@ -16,7 +16,8 @@ use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
 
 use super::common;
 use super::interop::{
-    c_compiler, c_object, fixture, Scratch, POINTER_IMPLEMENTATION, SUM_IMPLEMENTATION,
+    c_compiler, c_object, fixture, struct_fields, Scratch, POINTER_IMPLEMENTATION,
+    SUM_IMPLEMENTATION,
 };
 use krusty::features::Session;
 
@@ -406,9 +407,10 @@ fn compile_consumer_with_platform(
     // `krusty cinterop` carries the target C library's exports in every library it makes: it is
     // offered to the link, and imported only for a name nothing else defines.
     assert!(
-        imports
-            .iter()
-            .all(|library| library.soname() == "libc.so.6"),
+        imports.iter().all(|library| matches!(
+            library.soname(),
+            "libc.so.6" | "libpthread.so.0" | "libdl.so.2"
+        )),
         "the consumer is offered no library but the target C library"
     );
     Ok(objects)
@@ -520,10 +522,13 @@ fn an_official_library_body_calls_its_interop_klib_c_function_directly() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
+    let Some(interop) = fixture() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         SUM_PRODUCER,
-        &["-l".to_owned(), fixture().display().to_string()],
+        &["-l".to_owned(), interop.display().to_string()],
     ) else {
         return require("the Kotlin/Native distribution");
     };
@@ -531,7 +536,7 @@ fn an_official_library_body_calls_its_interop_klib_c_function_directly() {
         target,
         &[
             stdlib,
-            KlibLibraryInput::dependency(fixture()),
+            KlibLibraryInput::dependency(interop),
             KlibLibraryInput::dependency(library),
         ],
         SUM_CONSUMER,
@@ -928,8 +933,9 @@ fn an_official_library_body_takes_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         POINTED_PRODUCER,
@@ -1065,8 +1071,9 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         RECORD_PRODUCER,
@@ -1153,8 +1160,9 @@ fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter()
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         GENERIC_PRODUCER,
@@ -1227,8 +1235,9 @@ fn an_official_library_body_compares_two_pointers_to_one_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         POINTER_EQUALITY_PRODUCER,
@@ -1290,8 +1299,9 @@ fn an_official_library_body_reads_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         ADDRESS_PRODUCER,
@@ -1352,10 +1362,13 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
+    let Some(interop) = fixture() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         POINTER_ARGUMENT_PRODUCER,
-        &["-l".to_owned(), fixture().display().to_string()],
+        &["-l".to_owned(), interop.display().to_string()],
     ) else {
         return require("the Kotlin/Native distribution");
     };
@@ -1363,7 +1376,7 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
         target,
         &[
             stdlib,
-            KlibLibraryInput::dependency(fixture()),
+            KlibLibraryInput::dependency(interop),
             KlibLibraryInput::dependency(library),
         ],
         POINTER_ARGUMENT_CONSUMER,
@@ -2219,8 +2232,45 @@ fn struct_value_klib(scratch: &Path) -> PathBuf {
     library
 }
 
+// PLATFORM-SPECIFIC: as above, through the `invoke` of a C function pointer.
+const STRUCT_POINTER_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.structvalue.*
+import kotlinx.cinterop.*
+
+fun box(): String {
+    val pair = sv_make_pair(1.5, 2.5)
+    if (sv_pair_sum_pointer()!!(pair) != 4.0) return \"pair\"
+    val mixed = sv_make_mixed_pointer()!!(3, 0.5)
+    if (sv_mixed_sum(mixed) != 3.5) return \"mixed\"
+    val big = sv_make_big(1, 2, 3)
+    if (sv_big_sum_pointer()!!(10, big, 100) != 160L) return \"big\"
+    return \"OK\"
+}
+";
+
+const STRUCT_POINTER_C: &str = r#"
+typedef struct { double x; double y; } SvPair;
+typedef struct { long a; double b; } SvMixed;
+typedef struct { long a; long b; long c; } SvBig;
+SvPair sv_make_pair(double x, double y) { SvPair r; r.x = x; r.y = y; return r; }
+SvBig sv_make_big(long a, long b, long c) { SvBig r; r.a = a; r.b = b; r.c = c; return r; }
+double sv_mixed_sum(SvMixed mixed) { return (double)mixed.a + mixed.b; }
+static double pair_sum(SvPair pair) { return pair.x + pair.y; }
+static SvMixed make_mixed(long a, double b) { SvMixed r; r.a = a; r.b = b; return r; }
+static long big_sum(long scale, SvBig big, long offset) { return scale * (big.a + big.b + big.c) + offset; }
+double (*sv_pair_sum_pointer(void))(SvPair) { return pair_sum; }
+SvMixed (*sv_make_mixed_pointer(void))(long, double) { return make_mixed; }
+long (*sv_big_sum_pointer(void))(long, SvBig, long) { return big_sum; }
+"#;
+
 /// Build the struct fixture and run `consumer` against the C functions in `STRUCT_CLASSES_C`.
 fn run_struct_consumer(consumer: &str, message: &str) {
+    run_struct_consumer_over(consumer, STRUCT_CLASSES_C, message);
+}
+
+/// Build the struct fixture and run `consumer` against the C functions in `c_source`.
+fn run_struct_consumer_over(consumer: &str, c_source: &str, message: &str) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
@@ -2236,7 +2286,7 @@ fn run_struct_consumer(consumer: &str, message: &str) {
     objects.push(super::interop::c_object(
         &super::interop::c_compiler().expect("a host C compiler"),
         &scratch.0,
-        STRUCT_CLASSES_C,
+        c_source,
     ));
     assert_eq!(
         run_static(target, &scratch.0, &objects),
@@ -2297,6 +2347,15 @@ fn c_struct_calls_keep_their_scratch_locals_in_a_suspend_function() {
     run_struct_consumer(
         STRUCT_SUSPEND_CONSUMER,
         "a struct value lives across suspensions and a finally",
+    );
+}
+
+#[test]
+fn c_function_pointers_pass_and_return_structs_by_value() {
+    run_struct_consumer_over(
+        STRUCT_POINTER_CONSUMER,
+        STRUCT_POINTER_C,
+        "a struct crosses a C function pointer as the C compiler's own functions expect",
     );
 }
 
@@ -2518,5 +2577,132 @@ fn a_library_member_that_dispatch_reaches_allocates_a_struct_in_one_unit() {
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "a struct a dispatched library member allocates is laid out with its superclasses in the \
          unit that holds the member, not in a unit cut while that one is being lowered"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and the `invoke` of a C function pointer
+// exist only in the Kotlin/Native stdlib.
+const C_FUNCTION_INVOKE_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+
+fun twice(value: Int): Int = value * 2
+
+fun apply(function: CPointer<CFunction<(Int) -> Int>>, value: Int): Int = function(value)
+
+fun box(): String {
+    val increment = staticCFunction<Int, Int> { it + 1 }
+    if (increment(41) != 42) return \"increment: ${increment(41)}\"
+    val mixed = staticCFunction<Int, Long, Double, Double> { a, b, c -> a + b + c }
+    if (mixed(1, 20L, 0.5) != 21.5) return \"mixed: ${mixed(1, 20L, 0.5)}\"
+    if (apply(staticCFunction(::twice), 21) != 42) return \"reference\"
+    val nothing = staticCFunction<Unit> { }
+    nothing()
+    val cell = nativeHeap.alloc<IntVar>()
+    val store = staticCFunction<CPointer<IntVar>, Int, Unit> { pointer, value -> pointer.pointed.value = value }
+    store(cell.ptr, 7)
+    val stored = cell.value
+    nativeHeap.free(cell)
+    return if (stored == 7) \"OK\" else \"store: $stored\"
+}
+";
+
+#[test]
+fn a_source_calls_a_c_function_pointer_through_its_invoke() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", C_FUNCTION_INVOKE_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], C_FUNCTION_INVOKE_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`invoke` calls a staticCFunction entry through its address with the C signature its type arguments name"
+    );
+}
+
+// PLATFORM-SPECIFIC: `refTo` and `staticCFunction` exist only in Kotlin/Native's cinterop. A C
+// function receives the pinned array's address and calls back into Kotlin, which collects garbage
+// while the array is still pinned: the bytes the callback reads through the address must be intact.
+const VALUES_REF_CALLBACK_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
+import fixture.valuesref.*
+import kotlinx.cinterop.*
+
+fun box(): String {
+    val bytes = ByteArray(4) { (it + 1).toByte() }
+    val sum = rv_visit(bytes.refTo(0), bytes.size, staticCFunction { data, count ->
+        val garbage = ArrayList<IntArray>()
+        for (round in 0 until 50) garbage.add(IntArray(1000))
+        kotlin.native.runtime.GC.collect()
+        var total = 0
+        for (index in 0 until count) total += data!![index]
+        total
+    })
+    return if (sum == 10) \"OK\" else \"sum: $sum\"
+}
+";
+
+const VALUES_REF_CALLBACK_C: &str = r#"
+typedef int (*rv_visit_t)(const char *data, int count);
+int rv_visit(const char *data, int count, rv_visit_t visit) { return visit(data, count); }
+"#;
+
+#[test]
+fn a_referenced_array_stays_pinned_while_a_callback_collects_garbage() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let library = scratch.0.join("values_ref_callback.klib");
+    let fixtures =
+        Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(fixtures.join("values_ref_callback.def"))
+        .args(["-Xccall-mode", "direct"])
+        .current_dir(&fixtures)
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the callback fixture silently"
+    );
+    let mut objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        VALUES_REF_CALLBACK_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(super::interop::c_object(
+        &super::interop::c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        VALUES_REF_CALLBACK_C,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`array.refTo(0)` keeps the array pinned for the call, so a collection in the callback \
+         leaves the bytes the C function was handed intact"
     );
 }
