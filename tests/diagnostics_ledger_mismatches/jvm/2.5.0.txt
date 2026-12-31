@@ -2365,7 +2365,6 @@ compiler/testData/diagnostics/tests/inference/completion/lambdaWithVariableAndNo
 compiler/testData/diagnostics/tests/inference/completion/nestedVariance.kt
 compiler/testData/diagnostics/tests/inference/completion/postponedArgumentsAnalysis/basic.kt
 compiler/testData/diagnostics/tests/inference/completion/postponedArgumentsAnalysis/lackOfDeepIncorporation.kt
-compiler/testData/diagnostics/tests/inference/completion/postponedArgumentsAnalysis/lambdasInTryCatch.kt
 compiler/testData/diagnostics/tests/inference/completion/postponedArgumentsAnalysis/notInferableParameterOfAnonymousFunction.kt
 compiler/testData/diagnostics/tests/inference/completion/postponedArgumentsAnalysis/takingExtensibilityFromDeclarationOfAnonymousFunction.kt
 compiler/testData/diagnostics/tests/inference/completion/withExact.kt
@@ -2842,7 +2841,6 @@ compiler/testData/diagnostics/tests/inline/usageIsNotInlinable.kt
 compiler/testData/diagnostics/tests/inline/valueOfKFunctionTypeAsArgumentOfInlineFunction.kt
 compiler/testData/diagnostics/tests/inline/vararg.kt
 compiler/testData/diagnostics/tests/inline/when.kt
-compiler/testData/diagnostics/tests/inline/wrongUsage.kt
 compiler/testData/diagnostics/tests/inlineClasses/inefficientEqualsOverridingInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanImplementInterfaceByDelegation.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanOnlyImplementInterfaces.kt
@@ -3193,7 +3191,6 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/functionAndPropert
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/inlineClasses/declarationClash.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverload.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGet.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetAndProxy.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetOpenCharAt.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithFinalGet.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/inheritFromJavaCollectionSubclassWithContainsOverload.kt
@@ -3935,10 +3932,8 @@ compiler/testData/diagnostics/tests/platformTypes/methodCall/flexibilityThroughT
 compiler/testData/diagnostics/tests/platformTypes/methodCall/multipleExactBoundsNullable.kt
 compiler/testData/diagnostics/tests/platformTypes/noAnnotationInClassPath.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/methodTypeParameter.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/noInheritanceReturnType.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/onTypeProjection.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/substitutionInSuperType.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/supplier.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/arithmetic.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/array.kt
@@ -4853,7 +4848,6 @@ compiler/testData/diagnostics/tests/targetedBuiltIns/backwardCompatibility/deriv
 compiler/testData/diagnostics/tests/targetedBuiltIns/backwardCompatibility/finalize.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/forEachRemainingNullability.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/getOrDefault.kt
-compiler/testData/diagnostics/tests/targetedBuiltIns/mutableMapRemove.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/optionalGetOrNullOnProjections.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/optionalGetOrNullOnStarProjection.kt
 compiler/testData/diagnostics/tests/testWithModifiedMockJdk/notConsideredGetter.kt
@@ -5135,14 +5129,11 @@ compiler/testData/diagnostics/tests/visibility/exposedTypeParameters.kt
 compiler/testData/diagnostics/tests/visibility/innerNestedAndAnonymousClasses.kt
 compiler/testData/diagnostics/tests/visibility/invisiblePrivateThroughSubClass.kt
 compiler/testData/diagnostics/tests/visibility/invisiblePrivateThroughSubClassDoubleSmartCast.kt
-compiler/testData/diagnostics/tests/visibility/invisiblePrivateThroughSubClassSmartCast.kt
 compiler/testData/diagnostics/tests/visibility/invisibleSetterOfJavaClass.kt
 compiler/testData/diagnostics/tests/visibility/javaInterfaceFieldDirectAccess.kt
-compiler/testData/diagnostics/tests/visibility/kt56283.kt
 compiler/testData/diagnostics/tests/visibility/kt63434.kt
 compiler/testData/diagnostics/tests/visibility/lackOfInvisibleSetterOfJavaClassInSamePackage.kt
 compiler/testData/diagnostics/tests/visibility/moreSpecificProtected.kt
-compiler/testData/diagnostics/tests/visibility/moreSpecificProtectedSimple.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticInterfaceFieldViaKotlinClass.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticInterfaceMethod.kt
 compiler/testData/diagnostics/tests/visibility/packagePrivateStaticViaInternal.kt
@@ -5338,7 +5329,6 @@ compiler/testData/diagnostics/testsWithStdLib/callableReferences/manyInnerManyOu
 compiler/testData/diagnostics/testsWithStdLib/callableReferences/manyInnermanyOuterCandidatesAmbiguity.kt
 compiler/testData/diagnostics/testsWithStdLib/cast/AsInsideIn.kt
 compiler/testData/diagnostics/testsWithStdLib/cast/IsArray.kt
-compiler/testData/diagnostics/testsWithStdLib/castForFunctionsWithDifferentArities.kt
 compiler/testData/diagnostics/testsWithStdLib/commonCollections.kt
 compiler/testData/diagnostics/testsWithStdLib/comparingDifferentSubclassesCommonInterface.kt
 compiler/testData/diagnostics/testsWithStdLib/comparingPlatformTypes.kt
@@ -5818,7 +5808,6 @@ compiler/testData/diagnostics/testsWithStdLib/regression/kt37727.kt
 compiler/testData/diagnostics/testsWithStdLib/regression/kt9820_javaFunctionTypeInheritor.kt
 compiler/testData/diagnostics/testsWithStdLib/reified/kt11881.kt
 compiler/testData/diagnostics/testsWithStdLib/reified/reifiedNothingSubstitution.kt
-compiler/testData/diagnostics/testsWithStdLib/removeOnAbstractMap.kt
 compiler/testData/diagnostics/testsWithStdLib/repeatedAnnotations.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/callableReferenceCase.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/callableReferenceUnboundCase.kt
