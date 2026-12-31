@@ -1,4 +1,25 @@
 // WITH_STDLIB
+// FILE: shadowed.kt
+package p
+
+class Any
+
+interface S {
+    fun equals(o: Any?): Boolean
+}
+
+data class D(val n: Int) : S {
+    override fun equals(o: Any?) = false
+}
+
+fun checkShadowed(): String {
+    if (D(1) != D(1)) return "shadowed generated equals is missing"
+    if (D(1) == D(2)) return "shadowed generated equals is wrong"
+    if (D(1).equals(Any())) return "shadowed overload is not called"
+    return "OK"
+}
+
+// FILE: main.kt
 interface Same {
     fun equals(other: Same): Boolean
 }
@@ -11,18 +32,6 @@ data class Overridden(val number: Int) : Same {
 
 data class Aliased(val number: Int) {
     override fun equals(other: Anything) = other === this
-}
-
-object Shadowed {
-    class Any
-
-    interface Same {
-        fun equals(other: Any?): Boolean
-    }
-
-    data class Value(val number: Int) : Same {
-        override fun equals(other: Any?) = false
-    }
 }
 
 data class Written(val number: Int) {
@@ -38,8 +47,7 @@ fun box(): String {
     if (value != Overridden(1)) return "generated equals is missing"
     if (Overridden(1).equals(Overridden(1) as Same)) return "overload is not called"
     if (Aliased(1) == Aliased(1)) return "written equals is replaced"
-    if (Shadowed.Value(1) != Shadowed.Value(1)) return "shadowed Any hides the generated equals"
-
+    // A local class publishes its signatures apart from the file's classes.
     data class Local(val number: Int) {
         override fun toString() = "local"
     }
@@ -47,5 +55,5 @@ fun box(): String {
     val written = Written(1)
     if (written.toString() != "written" || written.hashCode() != 7) return "written members"
     if (written == Written(1)) return "written equals is replaced"
-    return "OK"
+    return p.checkShadowed()
 }
