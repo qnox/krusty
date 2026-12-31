@@ -33,6 +33,7 @@ pub(super) fn publish(
             IrFunctionOverride {
                 implementation: crate::ir::ResolvedFunctionOverrideTarget::External(target),
                 implementation_function: Some(implementation),
+                implementation_forwarder: None,
                 implementation_owner: serializer,
                 overridden: crate::ir::ResolvedFunctionOverrideTarget::External(target),
                 overridden_owner: crate::types::type_name(owner),
@@ -122,6 +123,7 @@ pub(super) fn publish(
                 .into(),
                 implementation_getter: Some(members.descriptor),
                 implementation_setter: None,
+                implementation_forwarder: None,
                 implementation_owner: serializer,
                 overridden: crate::ir::ResolvedPropertyOverrideTarget::External(overridden.target),
                 overridden_owner: crate::types::type_name(owner),

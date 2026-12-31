@@ -310,6 +310,9 @@ pub(crate) fn overridden_functions(
         .get(&class.fq_name_id())
         .into_iter()
         .flatten()
+        // A superclass's forwarder keeps the slot it has there; the interface table is filled
+        // from the edge itself.
+        .filter(|edge| edge.implementation_forwarder.is_none())
     {
         let implementation = match (&edge.implementation, edge.implementation_function) {
             (_, Some(fid)) => Some(fid),
@@ -402,7 +405,10 @@ pub(crate) fn overridden_properties(
     let Some(overrides) = ir.property_overrides.get(&class.fq_name_id()) else {
         return Ok(map);
     };
-    for edge in overrides {
+    for edge in overrides
+        .iter()
+        .filter(|edge| edge.implementation_forwarder.is_none())
+    {
         let implemented_here = edge.implementation_getter.is_some()
             || edge.implementation_setter.is_some()
             || match edge.implementation.checked() {

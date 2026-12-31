@@ -181,6 +181,7 @@ fn empty_source_class_members(
         function_overrides: Box::default(),
         property_overrides: Box::default(),
         interface_delegations: Box::default(),
+        inherited_forwarders: Box::default(),
         inherited_defaults: inherited_defaults.into_boxed_slice(),
     }
 }

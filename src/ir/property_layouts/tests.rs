@@ -434,6 +434,7 @@ fn copied_override(explicit: bool) -> (IrFile, u32) {
                 implementation: crate::fir::ResolvedPropertyOverrideTarget::Module(TARGET).into(),
                 implementation_getter: ir.classes[class as usize].properties[0].getter,
                 implementation_setter: ir.classes[class as usize].properties[0].setter,
+                implementation_forwarder: None,
                 implementation_owner: owner,
                 overridden: crate::fir::ResolvedPropertyOverrideTarget::Module(base_target),
                 overridden_owner: "p/Base".into(),

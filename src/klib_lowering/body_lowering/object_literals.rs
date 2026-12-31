@@ -1503,6 +1503,7 @@ impl<'a> BodyLowering<'a> {
                 .push(IrFunctionOverride {
                     implementation: target,
                     implementation_function: Some(fun),
+                    implementation_forwarder: None,
                     implementation_owner: owner,
                     overridden: target,
                     overridden_owner: record.owner,
@@ -1550,6 +1551,7 @@ impl<'a> BodyLowering<'a> {
             .push(IrFunctionOverride {
                 implementation: target,
                 implementation_function: Some(fun),
+                implementation_forwarder: None,
                 implementation_owner: owner,
                 overridden: target,
                 overridden_owner: record.owner,
@@ -1623,6 +1625,7 @@ impl<'a> BodyLowering<'a> {
                     },
                     implementation_getter: Some(fun),
                     implementation_setter: None,
+                    implementation_forwarder: None,
                     implementation_owner: owner,
                     overridden: target,
                     overridden_owner: record.owner,

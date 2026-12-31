@@ -217,6 +217,11 @@ impl<'a> CommonIrBodySink<'a> {
         finalize_constructor_field_indices(index, self.ir)?;
         super::annotation_constructions::publish_element_defaults(self.ir);
         let forwarder_methods = finalize_interface_delegations(index, self.ir)?;
+        super::interface_delegation::record_inherited_forwarders(
+            index,
+            self.ir,
+            &forwarder_methods,
+        )?;
         super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;

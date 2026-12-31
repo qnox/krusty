@@ -876,6 +876,28 @@ pub(super) fn publish_referenced(
                 }
             }
         }
+        for inherited in index.inherited_forwarders(declaration) {
+            callables.extend(
+                inherited
+                    .function_targets()
+                    .filter_map(|target| match target {
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                            Some(callable)
+                        }
+                        crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
+                    }),
+            );
+            properties.extend(
+                inherited
+                    .property_targets()
+                    .filter_map(|target| match target {
+                        crate::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                            Some(property)
+                        }
+                        crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+                    }),
+            );
+        }
         for delegation in &header.interface_delegations {
             for member in &delegation.members {
                 match member {

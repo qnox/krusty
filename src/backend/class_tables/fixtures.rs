@@ -83,6 +83,7 @@ pub fn record_override(ir: &mut IrFile, class: ClassId, implementation: FunId, o
         .push(crate::ir::IrFunctionOverride {
             implementation: ResolvedFunctionOverrideTarget::Module(implementation_id),
             implementation_function: None,
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: ResolvedFunctionOverrideTarget::Module(overridden_id),
             overridden_owner: ir.functions[overridden as usize]
@@ -126,6 +127,7 @@ pub fn record_any_override(
                 3000 + implementation,
             )),
             implementation_function: Some(implementation),
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(2)),
             overridden_owner: crate::types::wk::any(),
@@ -164,6 +166,7 @@ pub fn record_semantic_override(
                 3000 + implementation,
             )),
             implementation_function: Some(implementation),
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(2)),
             overridden_owner: crate::types::type_name("fixture/Root"),
@@ -199,6 +202,7 @@ pub fn record_external_interface_override(ir: &mut IrFile, class: ClassId, imple
                 4000 + implementation,
             )),
             implementation_function: Some(implementation),
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(3)),
             overridden_owner: crate::types::type_name("fixture/Collection"),
