@@ -369,6 +369,9 @@ pub enum IrPropertyOrigin {
     #[default]
     Declaration,
     CaptureStorage,
+    /// A Kotlin property a compiler plugin declares. No source declaration stands behind it, so
+    /// its accessor has no source line.
+    PluginDeclaration,
 }
 
 #[derive(Clone, Debug)]

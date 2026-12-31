@@ -94,7 +94,7 @@ impl ResolvedModuleIndex {
                     continue;
                 };
                 let after_members = self
-                    .is_classifier_plugin_callable(declaration, owner, declarations)
+                    .is_classifier_plugin_member(declaration, owner, declarations)
                     .then(|| subtree_ends.get(&owner).map(|end| end + 1))
                     .flatten();
                 let Some(order) = after_members.or_else(|| self.source_orders.get(owner).copied())
@@ -110,8 +110,9 @@ impl ResolvedModuleIndex {
         }
     }
 
-    /// Whether `declaration` is a function a frontend plugin contributed to the classifier `owner`.
-    fn is_classifier_plugin_callable(
+    /// Whether `declaration` is a function or property a frontend plugin contributed to the
+    /// classifier `owner`.
+    fn is_classifier_plugin_member(
         &self,
         declaration: DeclarationId,
         owner: DeclarationId,
@@ -120,13 +121,16 @@ impl ResolvedModuleIndex {
         declarations
             .anchor(owner)
             .is_some_and(|owner| owner.kind == DeclarationKind::Classifier)
-            && self
+            && (self
                 .callable_for_declaration(declaration)
                 .is_some_and(|callable| {
                     self.callable_behavior(callable.id)
                         .plugin_expression
                         .is_some()
                 })
+                || self
+                    .property_for_declaration(declaration)
+                    .is_some_and(|property| self.property_plugin_declaration(property).is_some()))
     }
 }
 

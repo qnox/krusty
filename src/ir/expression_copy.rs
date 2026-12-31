@@ -238,7 +238,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         generated_facade_functions: _,
         synthesized_data_class_members: _,
         checked_callable_functions: _,
-        plugin_declaration_functions: _,
+        plugin_declarations: _,
         referenced_module_callables: _,
         referenced_module_properties: _,
         referenced_module_classifiers: _,

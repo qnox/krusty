@@ -9,6 +9,8 @@
 
 use super::*;
 
+use crate::plugins::runtime_declarations::BoundRuntimeFunction;
+
 use deserialization_constructor::{
     complete_deserialization_constructor, declare_deserialization_constructor,
 };
@@ -435,33 +437,25 @@ pub(super) fn complete(
     if !is_value {
         arguments.push(ir.add_expr(IrExpr::Const(IrConst::Int(wire.len() as i32))));
     }
-    let pgsd = SerializationRuntime::construct(
+    let element_entries = wire
+        .iter()
+        .enumerate()
+        .map(|(i, element)| {
+            let name = element.serial_name(ctx, ir);
+            (name, foo_optional.get(i).copied().unwrap_or(false))
+        })
+        .collect::<Vec<_>>();
+    let mut init_stmts = build_descriptor(
         ir,
-        type_name(descriptor_internal),
-        descriptor_constructor,
-        arguments,
+        &runtime_bindings,
+        DescriptorConstruction {
+            internal: type_name(descriptor_internal),
+            constructor: descriptor_constructor,
+            arguments,
+            local: desc_local,
+        },
+        element_entries,
     );
-    let dvar = ir.add_expr(IrExpr::Variable {
-        index: desc_local,
-        ty: class_ty(descriptor_internal),
-        init: Some(pgsd),
-        named: false,
-    });
-    let mut init_stmts = vec![dvar];
-    for (i, element) in wire.iter().enumerate() {
-        let d = ir.add_expr(IrExpr::GetValue(desc_local));
-        let element_name = element.serial_name(ctx, ir);
-        let nm = ir.add_expr(IrExpr::Const(IrConst::String(element_name)));
-        let is_optional = foo_optional.get(i).copied().unwrap_or(false);
-        let opt = ir.add_expr(IrExpr::Const(IrConst::Boolean(is_optional)));
-        init_stmts.push(runtime_bindings.add_element_call(
-            ir,
-            type_name(descriptor_internal),
-            d,
-            nm,
-            opt,
-        ));
-    }
     let this0 = ir.add_expr(IrExpr::GetValue(0));
     let dval = ir.add_expr(IrExpr::GetValue(desc_local));
     let descriptor_store = ir.add_expr(IrExpr::SetField {
@@ -561,6 +555,43 @@ pub(super) fn complete(
             serialized.wire,
         )
     })
+}
+
+/// The construction of one descriptor into the local that holds it while it is populated.
+pub(super) struct DescriptorConstruction<'a> {
+    pub(super) internal: TypeName,
+    pub(super) constructor: &'a BoundRuntimeFunction,
+    pub(super) arguments: Vec<ExprId>,
+    pub(super) local: u32,
+}
+
+/// The statements that build a descriptor and add each element's serial name and optionality.
+pub(super) fn build_descriptor(
+    ir: &mut IrFile,
+    runtime_bindings: &SerializationRuntime,
+    construction: DescriptorConstruction<'_>,
+    elements: Vec<(KtString, bool)>,
+) -> Vec<ExprId> {
+    let DescriptorConstruction {
+        internal,
+        constructor,
+        arguments,
+        local,
+    } = construction;
+    let descriptor = SerializationRuntime::construct(ir, internal, constructor, arguments);
+    let mut statements = vec![ir.add_expr(IrExpr::Variable {
+        index: local,
+        ty: Ty::obj_name(internal),
+        init: Some(descriptor),
+        named: false,
+    })];
+    for (name, optional) in elements {
+        let receiver = ir.add_expr(IrExpr::GetValue(local));
+        let name = ir.add_expr(IrExpr::Const(IrConst::String(name)));
+        let optional = ir.add_expr(IrExpr::Const(IrConst::Boolean(optional)));
+        statements.push(runtime_bindings.add_element_call(ir, internal, receiver, name, optional));
+    }
+    statements
 }
 
 /// Declare an abstract class's members: it has no `$serializer`, but its subclasses delegate to

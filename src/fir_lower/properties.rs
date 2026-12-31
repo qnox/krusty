@@ -1560,6 +1560,8 @@ fn materialize_member_property(
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: if property.flags.has(DeclarationFlags::CAPTURE_STORAGE) {
             crate::ir::IrPropertyOrigin::CaptureStorage
+        } else if index.property_plugin_declaration(property_id).is_some() {
+            crate::ir::IrPropertyOrigin::PluginDeclaration
         } else {
             crate::ir::IrPropertyOrigin::Declaration
         },
@@ -1604,6 +1606,13 @@ fn materialize_member_property(
             .cloned()
             .unwrap_or_default(),
     });
+    if let Some(plugin) = index.property_plugin_declaration(property_id) {
+        ir.plugin_declarations
+            .properties
+            .entry(plugin)
+            .or_default()
+            .push((class_id, property_index));
+    }
     realizations.insert(
         property_id,
         IrLocalPropertyLayout::Member {

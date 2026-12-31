@@ -858,7 +858,7 @@ fn prepared_property(
             Visibility::Public | Visibility::Private
         )
         || property.setter_visibility != property.visibility
-        || !matches!(property.origin, crate::ir::IrPropertyOrigin::Declaration)
+        || matches!(property.origin, crate::ir::IrPropertyOrigin::CaptureStorage)
     {
         return None;
     }
@@ -1031,7 +1031,7 @@ fn prepared_getter_only_property(
         || property.needs_access_bridge
         || property.visibility != Visibility::Public
         || property.setter_visibility != property.visibility
-        || !matches!(property.origin, crate::ir::IrPropertyOrigin::Declaration)
+        || matches!(property.origin, crate::ir::IrPropertyOrigin::CaptureStorage)
     {
         return None;
     }

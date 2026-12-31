@@ -1620,11 +1620,8 @@ pub struct IrFile {
     /// Common lowering publishes the edge once; checked-operation realization consumes it without
     /// name lookup or overload reconstruction.
     pub checked_callable_functions: crate::fx_hash::HashMap<crate::fir::CallableId, FunId>,
-    /// Frontend-plugin declaration identity to its predeclared common-IR callable. Backend plugin
-    /// realization fills this exact declaration instead of rediscovering a generated member by
-    /// owner/name/descriptor or emitting a duplicate alongside it.
-    pub plugin_declaration_functions:
-        crate::fx_hash::HashMap<crate::libraries::PluginExpressionDeclaration, Vec<FunId>>,
+    /// What compiler plugins' frontend hooks declared, by the identity each plugin gave it.
+    pub plugin_declarations: PluginDeclarations,
     /// Referenced current-module callables copied from finalized declaration headers. The stable
     /// identity remains only as an exact edge; the backend consumes this semantic container record
     /// instead of reopening the frontend module index.
@@ -3027,6 +3024,7 @@ pub use debug_locals::{IrCatchBinding, IrCatchName, IrLambdaForm, IrLambdaOrigin
 pub use debug_locals::{IrDebugLocalProvenance, IrInlineLocalRole};
 pub use generated_members::{
     IrGeneratedClassRole, IrGeneratedFunctionRole, IrMemberPlacement, IrValueClassAnyMember,
+    PluginDeclarations,
 };
 pub use generated_members::{
     IrGeneratedDeclarationDebug, IrGeneratedFunctionMetadata, IrGeneratedFunctionMetadataScope,

@@ -324,6 +324,38 @@ pub struct DeclaredPropertySig {
     pub context_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
     pub source_member: Option<crate::libraries::SourceMember>,
     pub stable_declaration: Option<crate::fir::DeclarationId>,
+    /// Set when a compiler plugin declares the property and no source declaration does: the
+    /// identity under which the plugin finds it again in common IR.
+    pub plugin_declaration: Option<crate::libraries::PluginExpressionDeclaration>,
+}
+
+impl DeclaredPropertySig {
+    /// The typed storage of a captured value, which is no Kotlin property: source lookup never
+    /// sees it, so it shadows nothing.
+    pub(super) fn capture_storage(name: &str, ty: Ty) -> Self {
+        Self {
+            stores_backing_field: false,
+            ty,
+            storage_ty: None,
+            visibility: Visibility::Private,
+            source_visible: false,
+            is_const: false,
+            annotations: Vec::new(),
+            getter_name: property_getter_name(name),
+            setter_name: None,
+            setter_parameter_name: None,
+            setter_visibility: None,
+            has_custom_getter: false,
+            is_abstract: false,
+            is_open: false,
+            context_params: Vec::new(),
+            context_param_names: Vec::new(),
+            context_parameter_identities: Vec::new(),
+            source_member: None,
+            stable_declaration: None,
+            plugin_declaration: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -183,6 +183,7 @@ mod tests {
                     vec![crate::types::TypeVariance::Invariant],
                 ),
                 declared_functions: &[],
+                declared_property_names: &[],
             },
             &mut members,
         );
@@ -247,6 +248,7 @@ mod tests {
                 },
                 type_parameters: &crate::types::TypeParameters::default(),
                 declared_functions: &[],
+                declared_property_names: &[],
             },
             &mut members,
         );

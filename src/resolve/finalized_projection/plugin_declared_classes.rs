@@ -7,7 +7,11 @@
 //! class's stable identity; it makes none of the plugin's decisions.
 
 use super::SymbolTable;
-use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind, ResolvedModuleIndex};
+use crate::fir::{
+    DeclarationFlags, DeclarationId, DeclarationKind, PropertyId, ResolvedModuleIndex,
+};
+use crate::fx_hash::HashMap;
+use crate::libraries::PluginExpressionDeclaration;
 use crate::plugins::{FrontendDeclaredClass, FrontendDeclaredProperty};
 use crate::spelling::Spelled;
 
@@ -41,6 +45,37 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
     }
     for (declaration, record) in records {
         index.publish_serializable_class_elements(declaration, record);
+    }
+}
+
+/// The properties compiler plugins declare on the module's source classes.
+pub(in crate::resolve) struct PluginProperties(HashMap<DeclarationId, PluginExpressionDeclaration>);
+
+impl PluginProperties {
+    pub(in crate::resolve) fn of(table: &SymbolTable) -> Self {
+        Self(
+            table
+                .class_declarations()
+                .flat_map(|class| class.declared_props.values())
+                .filter_map(|property| {
+                    Some((property.stable_declaration?, property.plugin_declaration?))
+                })
+                .collect(),
+        )
+    }
+
+    /// Publish where the generated property `declaration` comes from: a plugin's declaration is a
+    /// Kotlin property, any other is a capture's storage and hidden from source.
+    pub(in crate::resolve) fn publish_origin(
+        &self,
+        index: &mut ResolvedModuleIndex,
+        declaration: DeclarationId,
+        property: PropertyId,
+    ) {
+        match self.0.get(&declaration) {
+            Some(&plugin) => index.publish_property_plugin_declaration(property, plugin),
+            None => index.publish_property_source_hidden(property),
+        }
     }
 }
 

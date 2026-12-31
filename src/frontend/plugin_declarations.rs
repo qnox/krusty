@@ -90,6 +90,9 @@ pub(crate) fn install_streamed_plugin_declarations(
                 .values()
                 .flatten()
                 .any(|s| s.plugin_expression.is_some() && s.stable_declaration.is_none())
+                || c.declared_props
+                    .values()
+                    .any(|p| p.plugin_declaration.is_some() && p.stable_declaration.is_none())
         })
         .map(|c| c.internal)
         .collect();
@@ -215,6 +218,39 @@ pub(crate) fn install_streamed_plugin_declarations(
                 .and_then(|v| v.get_mut(ordinal))
                 .expect("a planned plugin callable must remain in its owner")
                 .stable_declaration = Some(decl);
+        }
+
+        // `declared_props` is unordered, so the identities are assigned in name order.
+        let mut properties = table
+            .class_by_type_name(internal)
+            .into_iter()
+            .flat_map(|class| class.declared_props.iter())
+            .filter(|(_, property)| {
+                property.plugin_declaration.is_some() && property.stable_declaration.is_none()
+            })
+            .map(|(name, property)| (name.clone(), property.visibility))
+            .collect::<Vec<_>>();
+        properties.sort_by(|left, right| left.0.cmp(&right.0));
+        for (name, visibility) in properties {
+            let flags = F::default()
+                .with(F::FINAL, true)
+                .with(F::OVERRIDE, true)
+                .with(F::LOCAL_CLASS, owner_is_local)
+                .with(F::COMPILER_GENERATED, true);
+            let sibling = unused_sibling(headers, stable_owner, DeclarationKind::Property);
+            let declaration = add_stub(
+                headers,
+                sr,
+                stable_owner,
+                (DeclarationKind::Property, sibling),
+                Some(&name),
+                (visibility, flags),
+            );
+            table
+                .class_by_type_name_mut(internal)
+                .and_then(|class| class.declared_props.get_mut(&name))
+                .expect("a planned plugin property must remain in its owner")
+                .stable_declaration = Some(declaration);
         }
     }
 }
