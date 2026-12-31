@@ -374,28 +374,6 @@ impl Emitter<'_> {
         .then_some(*arg)
     }
 
-    /// The nullable box a primitive-typed smart cast reads: kotlinc's implicit cast narrows the
-    /// type only, so a consumer that takes the box as it is never unboxes it.
-    fn smart_cast_box_operand(&self, part: u32) -> Option<u32> {
-        let IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } = *self.ir.expr(part)
-        else {
-            return None;
-        };
-        let source_is_nullable_box = self
-            .ir
-            .logical_type(arg)
-            .is_some_and(|source| source.is_nullable());
-        (!type_operand.is_nullable()
-            && source_is_nullable_box
-            && !ir_ty_to_jvm(&type_operand).is_reference())
-        .then_some(arg)
-    }
-
     /// Emit one `invokedynamic` argument, answering the type the recipe takes it at. The bootstrap
     /// takes a reference argument in the slot that produced it: a suspension point's result stays
     /// the erased `Object` the call returns, and a captured `var` its `ObjectRef.element`. The
@@ -403,13 +381,17 @@ impl Emitter<'_> {
     fn emit_indy_concat_operand(&mut self, part: u32, code: &mut CodeBuilder) -> Ty {
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
-        // A smart cast of a nullable box to its primitive is kotlinc's implicit cast: the
-        // bootstrap takes the box the variable holds, not the unboxed value.
-        if let Some(boxed) = self.smart_cast_box_operand(part) {
-            self.emit_value(boxed, code);
-            return self.value_ty(boxed);
-        }
         if !ty.is_reference() {
+            // A smart cast of a box to its primitive is kotlinc's `IMPLICIT_CAST`: the
+            // bootstrap takes the box already on hand, with no cast or unboxing.
+            if let Some(boxed) = self.smart_cast_box(part) {
+                return self.emit_indy_concat_operand(boxed, code);
+            }
+            // A non-null cast from a reference to a primitive (`x as Long`) already produces the
+            // target wrapper box after its check; `StringConcatFactory` takes that box directly.
+            if let Some(boxed) = self.emit_non_null_cast_box(part, code) {
+                return boxed;
+            }
             // A generic declaration's result read as a primitive reaches the bootstrap as the box
             // the declaration returns, as kotlinc passes it, with no cast or unboxing.
             if let Some((result, slot)) = self.erased_scalar_result(part) {
