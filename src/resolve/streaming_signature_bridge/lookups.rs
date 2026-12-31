@@ -664,7 +664,7 @@ impl ProductionSignatureSemantics<'_> {
 
     /// The alias expansion recorded for `spelling`, including a nested alias. Callers use the
     /// record immediately; it does not survive signature-graph evaluation.
-    pub(super) fn signature_source_alias_expansion(
+    pub(in crate::resolve) fn signature_source_alias_expansion(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
@@ -683,7 +683,7 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_classifier_binding(scope, spelling).0
     }
 
-    pub(super) fn qualified_type_classifier(
+    pub(in crate::resolve) fn qualified_type_classifier(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,

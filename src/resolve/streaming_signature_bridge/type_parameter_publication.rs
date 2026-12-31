@@ -10,20 +10,6 @@ use super::super::SymbolTable;
 /// A written bound: its type parameter, syntax, reference and the parameter's declared span.
 pub(super) type DeclaredBound = (String, crate::fir::HeaderTypeId, TypeRef, crate::diag::Span);
 
-/// The names a bound of a declaration in `scope` is read through.
-pub(super) fn bound_names<'a>(
-    semantics: &'a super::ProductionSignatureSemantics<'_>,
-    scope: crate::fir::SignatureScope,
-) -> impl super::super::type_parameter_scope::BoundNames + 'a {
-    StreamedBoundNames {
-        headers: semantics.headers,
-        table: semantics.table,
-        source: scope.source,
-        classifier: move |name: &str| semantics.qualified_type_classifier(scope, name),
-        alias: move |name: &str| semantics.signature_source_alias_expansion(scope, name),
-    }
-}
-
 pub(super) fn publish_declared_counts(
     headers: &crate::fir::StreamedHeaderModule,
     index: &mut crate::fir::ResolvedModuleIndex,
@@ -207,7 +193,7 @@ pub(super) fn symbolic(
     let provisional = super::super::TParams::symbolic_from_decl_enclosing(
         declared_names,
         &semantic_bounds,
-        &bound_names(semantics, scope),
+        &StreamedBoundNames { semantics, scope },
         &|name| {
             // This declaration's own parameter shadows an enclosing parameter with the same name.
             (!declared_names.iter().any(|declared| declared == name))

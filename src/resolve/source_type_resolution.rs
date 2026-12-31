@@ -11,6 +11,7 @@ use crate::diagnostic_wording::unresolved_type_reference;
 use crate::types::FunctionTypeKinds;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TypeName};
 
+use super::streaming_signature_bridge::ProductionSignatureSemantics;
 use super::type_parameter_scope::BoundNames;
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
@@ -572,34 +573,34 @@ impl BoundNames for CheckedBoundNames<'_, '_> {
 }
 
 /// A written bound read in a streamed declaration's header.
-pub(super) struct StreamedBoundNames<'a, F, A> {
-    pub(super) headers: &'a crate::fir::StreamedHeaderModule,
-    pub(super) table: &'a SymbolTable,
-    pub(super) source: crate::fir::SourceFileId,
-    pub(super) classifier: F,
-    pub(super) alias: A,
+pub(super) struct StreamedBoundNames<'a, 'b> {
+    pub(super) semantics: &'a ProductionSignatureSemantics<'b>,
+    pub(super) scope: crate::fir::SignatureScope,
 }
 
-impl<F, A> BoundNames for StreamedBoundNames<'_, F, A>
-where
-    F: Fn(&str) -> Option<TypeName>,
-    A: Fn(&str) -> Option<(TypeName, Vec<String>, Ty)>,
-{
+impl BoundNames for StreamedBoundNames<'_, '_> {
     fn classifier(&self, name: &str) -> Option<TypeName> {
-        (self.classifier)(name)
+        self.semantics.qualified_type_classifier(self.scope, name)
     }
 
     fn alias(&self, name: &str, _: TypeName) -> Option<(Vec<String>, Ty)> {
         // As the checked scope's: the alias travels on the winning classifier binding.
-        (self.alias)(name).map(|(_, formals, expansion)| (formals, expansion))
+        self.semantics
+            .signature_source_alias_expansion(self.scope, name)
+            .map(|(_, formals, expansion)| (formals, expansion))
     }
 
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
-        bound_function_type_annotations(self.headers, self.table, self.source, reference)
+        bound_function_type_annotations(
+            self.semantics.headers,
+            self.semantics.table,
+            self.scope.source,
+            reference,
+        )
     }
 
     fn function_type_kinds(&self) -> FunctionTypeKinds {
-        self.table.function_type_kinds().clone()
+        self.semantics.table.function_type_kinds().clone()
     }
 }
 
