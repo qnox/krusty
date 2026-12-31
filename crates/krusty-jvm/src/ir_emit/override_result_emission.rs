@@ -160,6 +160,17 @@ impl Emitter<'_> {
         method_descriptor(&parameters, jvm_declared_ty(&Ty::nullable(primitive)))
     }
 
+    /// The reference call `e`, whose callee is declared with the wrapper of `primitive`, leaves: an
+    /// overridden declaration's realization can erase that wrapper.
+    fn boxed_call_result_on_stack(&self, e: ExprId, primitive: Ty) -> Ty {
+        self.ir
+            .jvm_overridden_call_realizations
+            .get(&e)
+            .map(|realization| ty_from_descriptor_ret(&realization.descriptor))
+            .filter(|ty| ty.is_reference())
+            .unwrap_or_else(|| jvm_declared_ty(&Ty::nullable(primitive)))
+    }
+
     /// Emit `node`, the expression `e`, leaving the value of its Kotlin type: a call whose callee
     /// returns the wrapper of its primitive result is unboxed.
     pub(super) fn emit_value_node(&mut self, e: ExprId, node: &IrExpr, code: &mut CodeBuilder) {
@@ -173,18 +184,12 @@ impl Emitter<'_> {
         if let Some(primitive) = self.boxed_call_result(e) {
             let inserted = self.erased_results.insert(e);
             self.emit_physical_value_node(e, node, code);
+            // A consumer that recorded the call takes the reference its callee answered with.
             if inserted {
                 self.erased_results.remove(&e);
+                let on_stack = self.boxed_call_result_on_stack(e, primitive);
+                unbox_prim_from(self.cw, code, on_stack, primitive);
             }
-            let wrapper = jvm_declared_ty(&Ty::nullable(primitive));
-            let on_stack = self
-                .ir
-                .jvm_overridden_call_realizations
-                .get(&e)
-                .map(|realization| ty_from_descriptor_ret(&realization.descriptor))
-                .filter(|ty| ty.is_reference())
-                .unwrap_or(wrapper);
-            unbox_prim_from(self.cw, code, on_stack, primitive);
         } else {
             self.emit_physical_value_node(e, node, code);
         }
@@ -249,8 +254,11 @@ impl Emitter<'_> {
             }
             // The value is already the wrapper this return declares. Unboxing it to box it again
             // is the identity pair; a primitive consumer of the same value still unboxes.
-            if self.emit_retained_wrapper(value, code).is_some()
-                || self.emit_retained_array_element(value, code).is_some()
+            if let Some(reference) = self.emit_retained_wrapper(value, code) {
+                self.narrow_on_stack(reference, ret, code);
+                return;
+            }
+            if self.emit_retained_array_element(value, code).is_some()
                 || self.emit_erased_invocation_wrapper(value, returned, ret, code)
             {
                 return;
@@ -353,15 +361,16 @@ impl Emitter<'_> {
 
     /// Emit `expression` as the wrapper a reference slot wants when a coercion would otherwise
     /// unbox that wrapper and the slot would box a new one. `None`, having emitted nothing, when
-    /// `expression` is not such a value.
+    /// `expression` is not such a value. The type answered is the one on the stack, which an
+    /// overridden declaration's realization can have erased.
     pub(super) fn emit_retained_wrapper(
         &mut self,
         expression: ExprId,
         code: &mut CodeBuilder,
     ) -> Option<Ty> {
         let (producer, wrapper) = self.retained_wrapper_producer(expression)?;
-        if self.emit_boxed_call_reference(producer, code).is_some() {
-            return Some(wrapper);
+        if let Some(reference) = self.emit_boxed_call_reference(producer, code) {
+            return Some(reference);
         }
         let node = self.ir.expr(producer).clone();
         self.mark_expression_start(producer, code);
@@ -434,7 +443,8 @@ impl Emitter<'_> {
 
     /// Emit `e` for a consumer that takes a reference, when it is a call whose callee returns the
     /// wrapper of its primitive result: the wrapper is the reference, so nothing unboxes it only to
-    /// box it again. The wrapper's type, or `None`, having emitted nothing, for anything else.
+    /// box it again. The type the call leaves, which an overridden declaration's realization can
+    /// have erased, or `None`, having emitted nothing, for anything else.
     pub(super) fn emit_boxed_call_reference(
         &mut self,
         e: ExprId,
@@ -443,8 +453,12 @@ impl Emitter<'_> {
         let primitive = self.boxed_call_result(e)?;
         let node = self.ir.expr(e).clone();
         self.mark_expression_start(e, code);
+        let inserted = self.erased_results.insert(e);
         self.emit_physical_value_node(e, &node, code);
-        Some(jvm_declared_ty(&Ty::nullable(primitive)))
+        if inserted {
+            self.erased_results.remove(&e);
+        }
+        Some(self.boxed_call_result_on_stack(e, primitive))
     }
 }
 
