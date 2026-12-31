@@ -13,6 +13,11 @@ use krusty::types::{Ty, TyKind};
 /// includes `Unit` (`kotlin.Unit`), `Nothing` (`java.lang.Void`), and type parameters whose
 /// ultimate bound erases to a reference type (including `Unit` and `Nothing`, but not `Int`/`Char`).
 pub(super) fn requires_reference_guard(ir: &IrFile, ty: Ty) -> bool {
+    // `T & Any` keeps `T`'s boxed representation even where `T`'s bound is a primitive's nullable
+    // form, so it is always a reference.
+    if matches!(ty.kind(), TyKind::DefinitelyNotNull(_)) {
+        return true;
+    }
     if crate::declared_type_nullability::admits_null_by_some_bound(ir, ty) {
         return false;
     }
@@ -470,6 +475,10 @@ mod tests {
         assert!(requires_reference_guard(
             &ir,
             Ty::ty_param("R", Ty::obj("kotlin/Any"))
+        ));
+        assert!(requires_reference_guard(
+            &ir,
+            Ty::ty_param("T", Ty::nullable(Ty::Int)).marked_definitely_not_null()
         ));
         assert!(!requires_reference_guard(&ir, Ty::ty_param("T", Ty::Char)));
         assert!(!requires_reference_guard(&ir, Ty::ty_param("T", Ty::Int)));

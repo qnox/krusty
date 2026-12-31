@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::codegen::{CraneliftBackend, Entry};
+use crate::codegen::{CraneliftBackend, DependencyOperations, Entry};
 use crate::interop_libraries::NativeKlibInputs;
 use crate::NativeTarget;
 use krusty::backend::fragment_actualization::SeparateActualization;
@@ -57,6 +57,8 @@ pub struct NativeCompileOptions {
     pub worker_threads: Option<std::num::NonZeroUsize>,
     /// `-Xreport-all-warnings`: a failed compilation reports its warnings beside its errors.
     pub report_all_warnings: bool,
+    /// `-Xnative-parallel`: the program's threads may run on several cores.
+    pub parallel: bool,
 }
 
 /// What a Kotlin/Native compilation writes (`-produce`).
@@ -105,6 +107,7 @@ impl NativeCompileOptions {
             plugins: PluginConfig::default(),
             worker_threads: None,
             report_all_warnings: false,
+            parallel: false,
         }
     }
 
@@ -327,7 +330,10 @@ pub fn compile_native(
     let phase_clock = krusty::trace::Stopwatch::start();
     let artifacts = match options.produce {
         NativeProduct::Program => {
-            let mut backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
+            let mut backend = CraneliftBackend::new(options.target)
+                .with_entry(Entry::Main)
+                .with_parallel(options.parallel)
+                .with_dependency_operations(DependencyOperations::reproducing(session.reference()));
             if let Some(actualization) = separate_actualization {
                 backend = backend.with_separate_actualization(actualization);
             }
