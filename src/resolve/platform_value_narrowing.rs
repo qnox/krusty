@@ -6,9 +6,7 @@
 //! `Intrinsics.checkNotNullExpressionValue` on the JVM.
 
 use super::qualifiers::{incdec_runtime_operands, QualifierInput};
-use super::{
-    Checker, CheckerScope, ExprLowering, IncDecSite, ResolvedPropertyAccess, TypeInfo,
-};
+use super::{Checker, CheckerScope, ExprLowering, IncDecSite, ResolvedPropertyAccess, TypeInfo};
 use crate::ast::{Expr, ExprId, Stmt, StmtId};
 use crate::libraries::PropertyInfo;
 use crate::symbol_resolver::ResolvedMember;
