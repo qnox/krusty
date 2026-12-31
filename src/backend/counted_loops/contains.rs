@@ -168,8 +168,10 @@ impl Realizer<'_> {
         let lower = self.cast(ordered.lower, comparison);
         let upper = self.cast(ordered.upper, comparison);
         let value_for_lower = self.reread(ordered.value);
+        let value_for_lower = self.cast(value_for_lower, comparison);
         let lower_clause = self.lower_clause(comparison, lower, value_for_lower);
         let value_for_upper = self.reread(ordered.value);
+        let value_for_upper = self.cast(value_for_upper, comparison);
         let upper_operation = if bounds.upper_inclusive {
             IrBinOp::Le
         } else {
@@ -454,12 +456,45 @@ impl Realizer<'_> {
         }
     }
 
+    /// The value beneath the implicit casts kotlinc's operand does not carry: an upcast is no
+    /// node there, and a `T` narrowed to `T & Any`, then read at its scalar bound, is still a `T`.
+    fn without_type_parameter_views(&self, mut operand: ExprId) -> ExprId {
+        loop {
+            operand = self.ir.without_upcasts(operand);
+            let IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } = *self.ir.expr(operand)
+            else {
+                return operand;
+            };
+            let views = self.ir.checked_type(arg).is_some_and(|from| {
+                let Some(parameter) = from.ty_param_name() else {
+                    return false;
+                };
+                let narrows = type_operand.ty_param_name() == Some(parameter)
+                    && type_operand
+                        .ty_param_bound()
+                        .is_some_and(|bound| !bound.is_nullable());
+                narrows || from.through_scalar_bound() == type_operand
+            });
+            if !views {
+                return operand;
+            }
+            operand = arg;
+        }
+    }
+
     /// `createTemporaryVariableIfNecessary`: an operand that may have side effects is stored in a
     /// temporary of its own type and read from it.
     fn temporary_if_necessary(&mut self, operand: ExprId) -> (Option<ExprId>, ExprId) {
         if !self.has_side_effects(operand) {
             return (None, operand);
         }
+        // The temporary holds the value beneath them, and a reading converts it again.
+        let operand = self.without_type_parameter_views(operand);
         let ty = self
             .ir
             .checked_type(operand)
