@@ -2227,7 +2227,12 @@ pub(super) fn fun_arg_matches(
     arg: &Ty,
     lambda_literal: bool,
 ) -> bool {
-    let Some(arg_arity) = arg.fun_arity() else {
+    // A nullable function value fits only a parameter that admits `null`, and is then matched
+    // like the function type under it.
+    if arg.is_nullable() && !param.admits_null() {
+        return false;
+    }
+    let Some(arg_arity) = arg.non_null().fun_arity() else {
         return false;
     };
     let param = param.non_null();
