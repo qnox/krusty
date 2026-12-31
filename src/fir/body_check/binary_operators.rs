@@ -170,8 +170,8 @@ impl BodyFirChecker<'_> {
             return Ok(FirExprKind::Equality {
                 operation,
                 mode: crate::types::EqualityMode::Structural,
-                lhs: self.equality_operand(lhs, enhanced[0])?,
-                rhs: self.equality_operand(rhs, enhanced[1])?,
+                lhs: self.equality_operand(lhs, enhanced[0], None)?,
+                rhs: self.equality_operand(rhs, enhanced[1], None)?,
             });
         }
         let nullable_numeric = lhs_ty
