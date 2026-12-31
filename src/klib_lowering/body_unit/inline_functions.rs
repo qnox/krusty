@@ -10,7 +10,7 @@
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedResult};
+use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedCode, SplicedResult};
 use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibDeclarationSignature;
@@ -125,6 +125,13 @@ impl super::super::body_lowering::termination::InlineCompletion for super::Linke
             && declares_inline(function)
             && super::super::body_lowering::termination::never_completes(arena, function, self)
     }
+}
+
+/// A body to expand: whose code it is, and the type arguments its copy reads.
+struct ExpandedBody<'a> {
+    function: FunId,
+    bindings: &'a TypeBindings,
+    code: SplicedCode,
 }
 
 /// A function the unit lowered from its serialized body, with the selected declaration it was
@@ -800,14 +807,12 @@ impl Expansion {
         let written = self.definition_stacks.get(&lambda.function).cloned();
         let running = written.map(|written| std::mem::replace(&mut self.stack, written));
         let expanded = self.prepare_lambda(ir, &lambda).and_then(|()| {
-            self.splice_bound(
-                ir,
-                site,
-                lambda.function,
-                operands,
-                Vec::new(),
-                &lambda.bindings,
-            )
+            let body = ExpandedBody {
+                function: lambda.function,
+                bindings: &lambda.bindings,
+                code: SplicedCode::CallSiteLambda,
+            };
+            self.splice_bound(ir, site, body, operands, Vec::new())
         });
         if let Some(running) = running {
             self.stack = running;
@@ -827,19 +832,28 @@ impl Expansion {
         statements: Vec<ExprId>,
     ) -> Result<ExprId, KlibBodyDeclineReason> {
         let bindings = Self::bindings(ir, site);
-        self.splice_bound(ir, site, function, operands, statements, &bindings)
+        let body = ExpandedBody {
+            function,
+            bindings: &bindings,
+            code: SplicedCode::InlineDeclaration,
+        };
+        self.splice_bound(ir, site, body, operands, statements)
     }
 
-    /// [`Self::splice`] with the type arguments `bindings` the copied body reads.
+    /// [`Self::splice`] of the body `expanded`.
     fn splice_bound(
         &mut self,
         ir: &mut IrFile,
         site: ExprId,
-        function: FunId,
+        expanded: ExpandedBody<'_>,
         operands: Vec<InlineOperand>,
         mut statements: Vec<ExprId>,
-        bindings: &TypeBindings,
     ) -> Result<ExprId, KlibBodyDeclineReason> {
+        let ExpandedBody {
+            function,
+            bindings,
+            code,
+        } = expanded;
         if !self.stack.insert(function) {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a recursive inline function",
@@ -859,6 +873,7 @@ impl Expansion {
                 reified_bindings: &bindings.reified,
                 statement: false,
                 label_prefix: "$klib_inline$",
+                code,
             },
             &mut self.next_temporary,
         )
@@ -1037,7 +1052,12 @@ impl Expansion {
             })
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        self.splice_bound(ir, site, impl_fn, operands, Vec::new(), bindings)?;
+        let body = ExpandedBody {
+            function: impl_fn,
+            bindings,
+            code: SplicedCode::InlineDeclaration,
+        };
+        self.splice_bound(ir, site, body, operands, Vec::new())?;
         // The block runs only as its expansions, never created.
         ir.inline_only_fns.insert(impl_fn);
         self.blocks.insert(impl_fn);

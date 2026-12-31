@@ -15,7 +15,7 @@ mod value_numbering;
 
 pub(crate) use body_splice::{
     fresh_value_base, splice_inline_body, InlineBodySplice, InlineBodySpliceFailure, InlineOperand,
-    SplicedResult,
+    SplicedCode, SplicedResult,
 };
 pub(crate) use enclosure::default_enclosure;
 pub(crate) use escaping_lambda::{
