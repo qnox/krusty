@@ -3,6 +3,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+here="$root/scripts"
+sarif() { bash "$here/report-sarif.sh" "$@" || true; }
 revision=954412bd36b13c510eaa49b12000a0a2c39bde17
 patches=("$root"/tools/krusty-bazel/intellij/*.patch)
 scratch="$(mktemp -d)"
@@ -38,6 +40,7 @@ download() {
     if ! has_pinned_content "$part" "$expected"; then
       rm -f "$part"
       echo "check-intellij-patch: $path at $revision does not match its pinned SHA-256 $expected" >&2
+      sarif intellij-patch "check-intellij-patch: $path at $revision does not match its pinned SHA-256 $expected" scripts/check-intellij-patch.sh
       return 1
     fi
     mv "$part" "$cached"
@@ -62,6 +65,7 @@ done
 # The build compiles with Kotlin 2.4.21 exactly: no artifact of the revision's 2.4.21-RC is left.
 if grep -rlF '2.4.21-RC' "$scratch" --exclude-dir=.git; then
   echo "check-intellij-patch: the files above still name Kotlin 2.4.21-RC" >&2
+  sarif intellij-patch "check-intellij-patch: the patched files still name Kotlin 2.4.21-RC" tools/krusty-bazel/intellij
   exit 1
 fi
 

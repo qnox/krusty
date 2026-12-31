@@ -6,7 +6,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+here="$root/scripts"
 cd "$root"
+sarif() { bash "$here/report-sarif.sh" "$@" || true; }
 
 allowlist=${BINARY_FILES_ALLOWLIST:-scripts/binary-files.allowlist}
 listed=$(sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$allowlist" | sort)
@@ -21,12 +23,14 @@ unlisted=$(comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$found") | sed '
 if [ -n "$unlisted" ]; then
   echo "binary files committed without an entry in $allowlist (generate them from sources instead):" >&2
   printf '  %s\n' $unlisted >&2
+  for file in $unlisted; do sarif binary-files "binary file committed without an entry in $allowlist: $file" "$file"; done
   status=1
 fi
 stale=$(comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$found") | sed '/^$/d')
 if [ -n "$stale" ]; then
   echo "entries in $allowlist that are not tracked binaries (remove them):" >&2
   printf '  %s\n' $stale >&2
+  for file in $stale; do sarif binary-files "entry in $allowlist that is not a tracked binary: $file" "$allowlist"; done
   status=1
 fi
 exit "$status"
