@@ -1593,14 +1593,7 @@ impl BodyLowering<'_> {
         let invoke_function = |lowering: &mut Self| {
             lowering
                 .invoke_external_function_value(function, lambda_ty, invocation_operands, call_line)
-                .map(|invocation| {
-                    if frame.inline_only
-                        && matches!(lowering.ir.expr(function), IrExpr::GetValue(_))
-                    {
-                        lowering.ir.mark_stray_argument_end(invocation);
-                    }
-                    (invocation, None)
-                })
+                .map(|invocation| (invocation, None))
         };
         let lambda_slot = match self.ir.expr(function) {
             IrExpr::GetValue(slot) => *slot,
