@@ -514,7 +514,7 @@ fn property_target_is_internal(
 
 /// The common-IR function implementing `edge`: a compiler-generated forwarder's own function, or the
 /// function lowered from the selected source declaration.
-pub(super) fn implementation_function(
+pub(crate) fn implementation_function(
     ir: &IrFile,
     edge: &krusty::ir::IrFunctionOverride,
 ) -> Option<krusty::ir::FunId> {

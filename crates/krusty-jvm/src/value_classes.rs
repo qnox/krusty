@@ -35,6 +35,7 @@ mod inline_body_slots;
 mod input_trace;
 mod interface_entries;
 mod lambda_slots;
+mod local_members;
 mod mangled_calls;
 pub(crate) mod member_names;
 mod module_members;
@@ -682,6 +683,7 @@ pub(crate) fn lower_value_classes(
     // kotlinc names a property accessor's extension receiver after the property, not after the
     // accessor's mangled name.
     let property_accessors = mangled_calls::property_accessors(ir);
+    let keeps_source_name = local_members::LocalMembers::of(ir).functions_keeping_source_names(ir);
     for (fid, f) in ir.functions.iter_mut().enumerate() {
         let is_box_impl = f.name == "box-impl";
         // A USER value-class member function's body runs on the BOXED object; its value-class-typed
@@ -706,9 +708,6 @@ pub(crate) fn lower_value_classes(
         // `base-<hash>`. Index-resolved `MethodCall`s pick this up automatically; virtual and super
         // calls are rewritten below through their exact selected declaration identity.
         if !synthesized {
-            // A top-level (facade/file-class) function has no dispatch receiver — its value-class RETURN
-            // is not mangled; a member's is.
-            let is_file_class = f.dispatch_receiver.is_none();
             // Keep the declared signature for `@Metadata`, which names the Kotlin function and its
             // declared types — the mangling and erasure below are a JVM realization it records
             // separately. Only worth keeping when a value class is actually involved.
@@ -733,25 +732,19 @@ pub(crate) fn lower_value_classes(
             let mangled = if realized_members.accessors.contains_key(&(fid as u32)) {
                 // Already named from its declared accessor signature, before it gained the carrier.
                 source_name.clone()
-            } else if lower_value_member || block_members.contains(&(fid as u32)) {
+            } else {
                 // A block member takes the same `-impl` name as an instance member realized over
                 // the carrier, without gaining the carrier.
-                vc_member_impl_name(
-                    &source_name,
-                    &orig_params[fid],
-                    &orig_rets[fid],
-                    &callable_under,
-                    is_suspend,
-                )
-            } else {
-                vc_mangle(
-                    &source_name,
-                    &orig_params[fid],
-                    &orig_rets[fid],
-                    &callable_under,
-                    is_file_class,
-                    is_suspend,
-                )
+                local_members::DeclaredFunction {
+                    name: &source_name,
+                    parameters: &orig_params[fid],
+                    result: &orig_rets[fid],
+                    over_carrier: lower_value_member || block_members.contains(&(fid as u32)),
+                    keeps_source_name: keeps_source_name.contains(&(fid as u32)),
+                    is_file_class: f.dispatch_receiver.is_none(),
+                    suspend: is_suspend,
+                }
+                .jvm_name(&callable_under)
             };
             if mangled != source_name {
                 if let Some(owner) = f.dispatch_receiver {
