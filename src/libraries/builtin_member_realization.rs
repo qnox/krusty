@@ -687,7 +687,10 @@ pub fn primitive_binary_operands(
 /// `Boolean` as itself, numeric operands at their promoted type (`Int.compareTo(Long)` compares
 /// `Long`s).
 pub fn primitive_compare_operand(receiver: Ty, parameter: Ty) -> Option<Ty> {
-    let receiver = receiver.canonical_semantic().non_null();
+    let receiver = receiver
+        .canonical_semantic()
+        .range_operand_bound()
+        .non_null();
     let parameter = parameter.canonical_semantic().non_null();
     if receiver == Ty::Boolean && parameter == Ty::Boolean {
         Some(Ty::Boolean)

@@ -661,8 +661,7 @@ impl Emitter<'_> {
             return None;
         };
         let target = krusty::types::stored_value_ty(type_operand);
-        if self.inline_coercions.is_deferred(value) || !super::ir_ty_to_jvm(&target).is_reference()
-        {
+        if self.inline_coercions.is_deferred(value) {
             return None;
         }
         if self.erased_suspension_point(value) == Some(arg) {
@@ -681,16 +680,28 @@ impl Emitter<'_> {
         {
             return None;
         }
+        // An unboxing is owned here only where the call leaves a reference slot.
+        let physical = super::ir_ty_to_jvm(&target);
+        if !physical.is_reference() && !self.value_ty(arg).is_reference() {
+            return None;
+        }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        // kotlinc writes the call's line again before the cast of an inlined call's result.
+        // kotlinc writes the call's line again before the adaptation of an inlined call's result.
         let restored_line = (self.declared_block == Some(block))
             .then_some(arg)
             .filter(|arg| self.ir.inline_call_sites.contains(arg))
             .and_then(|arg| self.ir.source_line(arg))
             .map(|line| self.mapped_expression_line(arg, line));
-        (code.stack_height() - before == 1)
-            .then_some(PendingResultCast::Call(target, restored_line))
+        (code.stack_height() - before == 1).then_some(if physical.is_reference() {
+            PendingResultCast::Call(target, restored_line)
+        } else {
+            PendingResultCast::Unboxing {
+                call: arg,
+                target: physical,
+                restored_line,
+            }
+        })
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
@@ -701,6 +712,17 @@ impl Emitter<'_> {
                     code.mark_line(line);
                 }
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
+            }
+            PendingResultCast::Unboxing {
+                call,
+                target,
+                restored_line,
+            } => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
+                self.adapt_physical_operand_for(call, self.value_ty(call), target, code);
             }
             PendingResultCast::Suspension(result) => {
                 self.coerce_erased_suspension_result(result, code);
@@ -2863,6 +2885,12 @@ fn jump_to_next(code: &mut CodeBuilder) {
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
     Call(Ty, Option<u32>),
+    /// An ordinary call's boxed result, unboxed to this primitive.
+    Unboxing {
+        call: u32,
+        target: Ty,
+        restored_line: Option<u32>,
+    },
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }

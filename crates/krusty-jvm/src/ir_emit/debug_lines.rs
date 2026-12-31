@@ -50,6 +50,9 @@ pub(super) struct OperandLines {
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// A value class's box whose consumer marks the boxed value's line once that value is evaluated,
+    /// ahead of the box (see [`Emitter::marking_boxed_operand`]).
+    pub(super) marked_box: Option<ExprId>,
     /// The operand of the coercion that narrows the initializer of a vararg's array temporary,
     /// when that operand is a bytecode-inlined call. kotlinc declares the temporary as a variable
     /// and marks its initializer's line again after the inlined body, before the narrowing cast.
@@ -311,6 +314,10 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
+        if let Some(&(slot, ty)) = self.held_invoke_results.get(&e) {
+            crate::ir_emit::load(ty, slot, code);
+            return;
+        }
         if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);
         } else {
