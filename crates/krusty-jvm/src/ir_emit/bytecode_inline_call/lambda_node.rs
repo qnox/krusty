@@ -968,7 +968,13 @@ impl Emitter<'_> {
         // where `$completion` stands, does not take its slot.
         let value_parameters = parameter_slots.len() - usize::from(suspend);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
-            if suspend || is_callable_reference {
+            if suspend {
+                emitter.emit_suspend_fn_body_inline(
+                    inline_body,
+                    &parameter_slots[..value_parameters],
+                    &mut scratch,
+                )
+            } else if is_callable_reference {
                 emitter.emit_fn_body_inline(
                     inline_body,
                     &parameter_slots[..value_parameters],
