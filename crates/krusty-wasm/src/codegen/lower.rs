@@ -404,6 +404,13 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        module.name_function(
+            index,
+            match function.dispatch_receiver {
+                Some(owner) => format!("{}.{}", owner.render(), function.name),
+                None => function.name.to_string(),
+            },
+        );
         if let Some(external) = ir.js_externals.get(&(id as FunId)) {
             if ir.host_imports.contains_key(&(id as FunId)) {
                 return Err("a JavaScript external with a second host declaration".into());
@@ -799,6 +806,10 @@ fn expression_type(
         | IrExpr::PropertyWrite { .. }
         | IrExpr::While { .. }
         | IrExpr::InlineFrameMarker
+        // The node leaves nothing on the stack whatever type is recorded beside it, as when an
+        // expanded dependency body records the erased `T` its value stands for; a use that wants
+        // the `Unit` object converts from `Unit`.
+        | IrExpr::UnitInstance
         | IrExpr::Block { value: None, .. } => Ty::Unit,
         IrExpr::Block {
             value: Some(value), ..

@@ -35,6 +35,69 @@ pub(super) struct UnnarrowedReads {
     branch_flow_types: HashMap<ExprId, Ty>,
 }
 
+/// A local initialized with a smart-cast value whose declared type stays part of the cast.
+pub(super) struct SmartCastAlias {
+    /// The type the value already has, which the new local is declared with.
+    pub(super) declared: Ty,
+    /// The types proved for the value beside it.
+    proofs: Vec<Ty>,
+}
+
+impl Checker<'_> {
+    /// `val q = k` where a smart cast made `k` a `K & A`: kotlinc types `q` the same way, so it
+    /// is declared `K`, takes `k` as it is, and starts with `k`'s proofs.
+    pub(super) fn aliased_smart_cast(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (is_var, annotation): (bool, Option<Ty>),
+        init: ExprId,
+        actual: Ty,
+    ) -> Option<SmartCastAlias> {
+        if is_var || annotation.is_some() {
+            return None;
+        }
+        let path = self.unnarrowed_read_path(init, false)?;
+        let mut proofs = self.lookup_intersection_narrowing(scope, &path);
+        let declared = StablePathRead::new(self)
+            .declared_ty(scope, &path)?
+            .non_null();
+        if proofs.len() < 2 || !proofs.contains(&declared) {
+            return None;
+        }
+        proofs.retain(|&proof| proof != declared);
+        // The value may be declared nullable: the proofs that add to it also prove it non-null.
+        self.record_unnarrowed_read(init, (declared != actual).then_some(declared));
+        Some(SmartCastAlias { declared, proofs })
+    }
+
+    /// Gives the new `val` `name` what its initializer proves beyond the declared type: the parts
+    /// of an inferred intersection, or the proofs of the value it aliases.
+    pub(super) fn inherit_initializer_proofs(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+        (is_var, annotation): (bool, Option<Ty>),
+        init: ExprId,
+        alias: Option<SmartCastAlias>,
+    ) {
+        if is_var || annotation.is_some() {
+            return;
+        }
+        let Some(path) = self.visible_value_path(scope, name) else {
+            return;
+        };
+        for constituent in self.inferred_expression_intersection(init) {
+            scope.narrow_intersection(path.clone(), constituent);
+        }
+        let casts = alias
+            .into_iter()
+            .flat_map(|alias| alias.proofs)
+            .map(|proof| (path.clone(), proof))
+            .collect::<Vec<_>>();
+        self.apply_narrowings(scope, &casts, &[], false);
+    }
+}
+
 /// The members one view of a smart-cast receiver adds beside those a call selects through.
 pub(super) struct BesideSmartCast {
     /// The type the members are called on.
