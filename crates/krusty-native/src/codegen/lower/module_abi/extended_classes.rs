@@ -17,6 +17,7 @@ use super::super::objects::{constructor_parameters, secondary_constructor_parame
 use super::super::*;
 use krusty::backend::class_tables::module_slots::{PlanKey, PublishedClassSlots};
 use krusty::backend::class_tables::SlotKey;
+use krusty::backend::interface_defaults::InterfaceMember;
 use krusty::backend::interface_identity::{member_identity, property_member_identity};
 use krusty::fir::ResolvedPropertyOverrideTarget;
 use krusty::fx_hash::HashSet;
@@ -343,45 +344,21 @@ impl FileLowering<'_> {
         Ok(id)
     }
 
-    /// The default bodies of every interface this file declares, which a later file's class
-    /// enters through a `super` call. An interface has no layout, only the members it defines.
+    /// The default bodies of this file's interfaces, which a later file's class enters through a
+    /// `super` call.
     pub(in super::super) fn interface_default_records(
         &self,
-    ) -> Vec<(TypeName, HashMap<krusty::fir::CallableId, InterfaceDefault>)> {
-        let mut callables: HashMap<krusty::ir::FunId, krusty::fir::CallableId> = HashMap::default();
-        for (&callable, &function) in &self.ir.checked_callable_functions {
-            callables.insert(function, callable);
-        }
-        let mut records = Vec::new();
-        for (index, class) in self.ir.classes.iter().enumerate() {
-            if !class.is_interface
-                || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
-                || class.is_local_class
-                || class.is_anonymous_object
-                || krusty::backend::is_declared_in_executable_code(self.ir, index as ClassId)
-            {
-                continue;
-            }
-            let mut defaults = HashMap::default();
-            for &function in &class.methods {
-                let (Some(&callable), Some(id)) =
-                    (callables.get(&function), self.functions[function as usize])
-                else {
-                    continue;
-                };
-                if self.ir.functions[function as usize].body.is_none() {
-                    continue;
-                }
+    ) -> Vec<(InterfaceMember, InterfaceDefault)> {
+        krusty::backend::interface_defaults::interface_default_bodies(self.ir)
+            .into_iter()
+            .filter_map(|(member, function)| {
+                let id = self.functions[function as usize]?;
                 let parameters =
                     super::super::super::super::captures::carried_parameters(self.ir, function);
                 let result = self.ir.functions[function as usize].ret;
-                defaults.insert(callable, (self.object_function(id), parameters, result));
-            }
-            if !defaults.is_empty() {
-                records.push((class.fq_name, defaults));
-            }
-        }
-        records
+                Some((member, (self.object_function(id), parameters, result)))
+            })
+            .collect()
     }
 
     /// The record of every class a later file extends, as this file laid it out.

@@ -2,6 +2,7 @@
 //! `super` property access. Neither dispatches.
 
 use super::*;
+use krusty::backend::interface_defaults::InterfaceMember;
 
 impl Body<'_> {
     /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
@@ -9,12 +10,24 @@ impl Body<'_> {
     /// qualifier runs directly, and a default one is the field the qualifier contributes.
     pub(super) fn super_property(
         &mut self,
-        owner: TypeName,
+        (owner, params, result): (TypeName, &[Ty], Ty),
         target: PropertyId,
         setter: bool,
         receiver: u32,
         args: &[u32],
     ) -> Result<(), Unsupported> {
+        // An interface another file declares has no layout here, only the accessors that file
+        // defines.
+        if !self.ir.local_property_layouts.contains_key(&target) {
+            let member = if setter {
+                InterfaceMember::Setter(target)
+            } else {
+                InterfaceMember::Getter(target)
+            };
+            if let Some(function) = self.file_classes()?.interface_default(member) {
+                return self.other_file_super_call(function, (params, result), receiver, args);
+            }
+        }
         let (class, index) = self.member_property(None, target)?;
         // An interface's property the named class implements by delegation: the access enters
         // the accessor that class runs for it.

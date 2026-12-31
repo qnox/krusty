@@ -10,6 +10,7 @@
 //! type checks consume the exact class identity independently. Dependency support classes retain
 //! their own program-wide records.
 
+use krusty::backend::interface_defaults::InterfaceMember;
 use krusty::fx_hash::HashMap;
 
 use krusty::backend::class_tables::LaidOutSuperclass;
@@ -167,7 +168,7 @@ pub(super) struct LaidOutClasses {
     classes: HashMap<TypeName, LaidOutClass>,
     /// The default bodies of the interfaces earlier files of the source module declare, each with
     /// its function type, which a `super` call of a later file enters.
-    interface_defaults: HashMap<CallableId, (u32, u32)>,
+    interface_defaults: HashMap<InterfaceMember, (u32, u32)>,
     /// Canonical program-owned source layouts, independent of constructor selections.
     published_source: HashMap<KlibClassIdentity, LaidOutClass>,
     /// Constructor linkage only indexes the canonical class layout and its producer ordinal.
@@ -334,12 +335,12 @@ impl LaidOutClasses {
     /// Record the default bodies a file of the source module defines for its interfaces.
     pub(super) fn insert_interface_defaults(
         &mut self,
-        defaults: impl IntoIterator<Item = (CallableId, (u32, u32))>,
+        defaults: impl IntoIterator<Item = (InterfaceMember, (u32, u32))>,
     ) {
         self.interface_defaults.extend(defaults);
     }
 
-    pub(super) fn interface_defaults(&self) -> &HashMap<CallableId, (u32, u32)> {
+    pub(super) fn interface_defaults(&self) -> &HashMap<InterfaceMember, (u32, u32)> {
         &self.interface_defaults
     }
 

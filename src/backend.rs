@@ -31,6 +31,7 @@ mod entry;
 pub mod enums;
 pub(crate) mod function_value_conversions;
 pub mod instance_links;
+pub mod interface_defaults;
 pub mod interface_identity;
 pub mod ktype_objects;
 pub mod local_properties;
