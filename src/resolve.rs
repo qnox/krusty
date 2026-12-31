@@ -10953,12 +10953,11 @@ impl<'a> Checker<'a> {
                             .and_then(|generic| {
                                 self.known_callable_reference_expectation(
                                     generic,
-                                    pi,
+                                    (pi, is_callable_ref),
                                     (args, known_argument_parameters.as_deref(), packed_vararg),
                                     explicit_type_args.as_slice(),
                                     &known_generic_bindings,
                                     &callable_reference_constraints,
-                                    is_callable_ref,
                                 )
                             })
                             .map_or((None, Vec::new(), None), |expectation| {

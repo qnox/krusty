@@ -53,12 +53,11 @@ impl Checker<'_> {
     pub(in crate::resolve) fn known_callable_reference_expectation(
         &self,
         generic: &crate::libraries::GenericSig,
-        pi: usize,
+        (pi, is_callable_ref): (usize, bool),
         (args, argument_parameters, packed_vararg): (&[ExprId], Option<&[usize]>, bool),
         explicit_type_args: &[Ty],
         known_generic_bindings: &crate::symbol_resolver::GSigBinds,
         callable_reference_constraints: &crate::fx_hash::HashSet<crate::types::TyParamName>,
-        is_callable_ref: bool,
     ) -> Option<ReferenceExpectation> {
         let source = self.fed_source();
         let expected_bindings = crate::symbol_resolver::callable_reference_expected_bindings(

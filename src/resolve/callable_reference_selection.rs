@@ -1193,8 +1193,7 @@ pub(super) fn parameter_plan_with_bounds(
 /// decision here also lets signature evaluation try members before it demands any extension
 /// candidate whose own inferred signature may currently be under computation.
 fn select_adapted_bound_instance_candidate(
-    source: &dyn SymbolSource,
-    profile: crate::kotlin_version::ReferenceProfile,
+    reference: ReferenceSource<'_>,
     overloads: &[FunctionInfo],
     bind_contexts: bool,
     expected: InstanceReferenceExpectation<'_>,
@@ -1202,6 +1201,7 @@ fn select_adapted_bound_instance_candidate(
     mut is_assignable: impl FnMut(Ty, Ty) -> bool,
     shape_at_least_as_specific: impl FnMut(&[Ty], &[Ty]) -> bool,
 ) -> Option<(FunctionInfo, Vec<AdaptedRefArgument>, Vec<Ty>)> {
+    let ReferenceSource { source, profile } = reference;
     let InstanceReferenceExpectation {
         shape: expected,
         type_variable_inputs,
@@ -1383,8 +1383,7 @@ pub(super) fn select_adapted_instance_candidate<'a>(
         None => expected,
     };
     let (selected, mut plan, type_arguments) = select_adapted_bound_instance_candidate(
-        reference.source,
-        reference.profile,
+        reference,
         overloads,
         bind_contexts,
         InstanceReferenceExpectation {
