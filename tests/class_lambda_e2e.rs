@@ -1005,8 +1005,9 @@ fun box(): String = if (use(4) == 5) "OK" else "fail"
     );
 }
 
-// The existing whole portable input already owns its runtime-corpus entry. These classfile
-// comparisons additionally pin the constructor receiver's complete ABI in both lambda strategies.
+// The upstream corpus runs this shape on every backend (closures/captureInSuperConstructorCall/
+// kt4174.kt). These classfile comparisons additionally pin the constructor receiver's complete ABI
+// in both lambda strategies.
 #[test]
 fn constructor_prefix_receiver_matches_complete_reference_bytes_in_both_lambda_modes() {
     let source = include_str!(
